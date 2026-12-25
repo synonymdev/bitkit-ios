@@ -36,6 +36,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     /// Set once Paykit answered that another installation signs for the identity, until this one does. For a pubky linked from Pubky
     /// Ring that is Ring, or another app it approved.
     var isSignedElsewhere: Bool?
+    /// Set instead of `removedAppId` where Pubky Ring took back Bitkit's access to a pubky it had approved no app of Bitkit for.
+    var wasRefusedWithoutApp: Bool?
 
     struct ReplacedApp: Codable, Equatable {
         let reference: Data
@@ -53,7 +55,7 @@ struct PaykitEnrollmentState: Codable, Equatable {
     }
 
     var isRemoved: Bool {
-        appId != nil && removedAppId == appId
+        appId == nil ? wasRefusedWithoutApp == true : removedAppId == appId
     }
 
     static func fresh(

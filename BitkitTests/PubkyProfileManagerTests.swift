@@ -1451,15 +1451,35 @@ final class PubkyProfileManagerTests: XCTestCase {
         try await withRingIdentity { _, _ in
             let manager = PubkyProfileManager()
 
-            await manager.initialize { .removedByRing }
+            await manager.initialize { .removedByRing(isNew: false) }
 
             XCTAssertFalse(manager.sessionRestorationFailed)
             XCTAssertNil(manager.publicKey)
             XCTAssertTrue(manager.isRemovedByRing)
             XCTAssertTrue(manager.isProfileSignInPending)
             var attempts = 0
-            await manager.retrySessionRestoration(sleep: { _ in attempts += 1 }, hasStoredIdentity: { true }, initializeSession: { .removedByRing })
+            await manager.retrySessionRestoration(
+                sleep: { _ in attempts += 1 },
+                hasStoredIdentity: { true },
+                initializeSession: { .removedByRing(isNew: false) }
+            )
             XCTAssertEqual(attempts, 0, "Only the user connects it again")
+        }
+    }
+
+    @MainActor
+    func testARestoreThatFindsTheAccessTakenBackTellsOnce() async throws {
+        try await withRingIdentity { _, _ in
+            let manager = PubkyProfileManager()
+
+            await manager.initialize { .removedByRing(isNew: true) }
+
+            XCTAssertTrue(manager.sessionRestorationFailed, "The toast of a failed restore")
+            XCTAssertNil(manager.publicKey)
+            XCTAssertTrue(manager.isRemovedByRing)
+            manager.sessionRestorationFailed = false
+            await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: { XCTFail("There is no session any more") })
+            XCTAssertFalse(manager.sessionRestorationFailed)
         }
     }
 
@@ -1491,7 +1511,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         try await withRingIdentity { _, publicKey in
             let manager = PubkyProfileManager()
             try await manager.reconnectRemovedIdentity(visit: PaykitOpenAttempt()) { _ in XCTFail("Ring removed nothing") }
-            await manager.initialize { .removedByRing }
+            await manager.initialize { .removedByRing(isNew: false) }
             var asked: [String] = []
 
             try await manager.reconnectRemovedIdentity(visit: PaykitOpenAttempt()) { asked.append($0) }

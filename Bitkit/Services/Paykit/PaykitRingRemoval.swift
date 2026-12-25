@@ -1,8 +1,8 @@
 import Combine
 import Foundation
 
-/// That Pubky Ring removed this app from a pubky it manages. The enrollment marker keeps it beside the App ID that ended, so it
-/// outlives a restart and a sign-out, and goes once a new approval replaces the marker.
+/// That Pubky Ring removed this app from a pubky it manages, or took back its access to that. The enrollment marker keeps it beside the
+/// App ID that ended, so it outlives a restart and a sign-out, and goes once a new approval replaces the marker.
 enum PaykitRingRemoval {
     /// What kept the wallet closed while a removal stands: only a new approval opens it again.
     struct RemovedByRing: Error {}
@@ -32,6 +32,20 @@ enum PaykitRingRemoval {
         else { return false }
         marker.removedAppId = appId
         marker.forgetRingSession()
+        try store.save(marker)
+        return true
+    }
+
+    /// Keeps that Ring took back Bitkit's access to a pubky it had approved no app of Bitkit for. False when the marker names one by now,
+    /// or another pubky, or when Ring doesn't manage it.
+    static func keepWithoutApp(
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) throws -> Bool {
+        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
+              marker.appId == nil, marker.isManagedByRing, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
+        else { return false }
+        marker.wasRefusedWithoutApp = true
         try store.save(marker)
         return true
     }

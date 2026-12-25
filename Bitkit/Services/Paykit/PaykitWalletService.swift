@@ -282,6 +282,8 @@ final class PaykitWalletService: Sendable {
             return true
         } catch PubkyServiceError.identityChanged {
             throw PubkyServiceError.identityChanged
+        } catch let removed as PaykitRingRemoval.RemovedByRing {
+            throw removed
         } catch let error as PubkyError {
             switch error {
             case .Identity, .AuthFailed, .Refused, .InvalidCapabilities: throw error
@@ -1339,6 +1341,12 @@ final class PaykitWalletService: Sendable {
         guard let state = try stateStore.load(), state.replaced != nil, PubkyPublicKeyFormat.matches(state.identity, adopted.pubky),
               try SharedPubkyKeychain.readSecret(sourceApp: adopted.sourceApp, pubky: adopted.pubky) == nil
         else { return false }
+        return try waitForRing(for: state, stateStore, attempt: attempt)
+    }
+
+    private static func waitForRing(
+        for state: PaykitEnrollmentState, _ stateStore: PaykitEnrollmentStateStore, attempt: PaykitOpenAttempt
+    ) throws -> Bool {
         try setAside(for: state, attempt: attempt)
         defer { keepSentRequests(of: state.replaced, stateStore) }
         return try stateStore.waitForRing()
@@ -1902,11 +1910,12 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Keeps that Pubky Ring removed this app, closes the wallet, whose feed ends with this, and ends the session Ring granted.
-    /// A pubky made in Bitkit, which signs for it itself, gets a new app at once instead.
-    static func keepRemoval(of appId: Data) async throws -> Bool {
+    /// A pubky made in Bitkit, which signs for it itself, gets a new app at once instead. While the Dispatch may still list the app,
+    /// `mayBeListed`, what it sent can be paid and stays open.
+    static func keepRemoval(of appId: Data, mayBeListed: Bool = false) async throws -> Bool {
         await shared.ringSignIn.end(appId: appId)
-        PaykitWalletRequests.shared.appWasRemoved(appId)
-        if AdoptedPubkyReference.current == nil {
+        PaykitWalletRequests.shared.appWasRemoved(appId, endsSent: !mayBeListed)
+        if !mayBeListed, AdoptedPubkyReference.current == nil {
             guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
             Logger.warn("This app was removed from its identity, enrolling a new one", context: context)
             // Not awaited: the close waits for the feed.
@@ -1919,6 +1928,31 @@ final class PaykitWalletService: Sendable {
         let session = try KeychainPaykitEnrollmentStateStore().load()?.ringSession
         guard try PaykitRingRemoval.keep(appId: appId) else { return false }
         Logger.warn("Pubky Ring removed this app, wallet closed", context: context)
+        closeRemoved(ending: session)
+        return true
+    }
+
+    /// Keeps that the homeserver ended Bitkit's session of `pubky`, which Pubky Ring manages. That is a removal too, also while the
+    /// Dispatch still lists the app, as when Ring couldn't reach it.
+    static func keepEndedSession(of pubky: String) async throws {
+        let store = KeychainPaykitEnrollmentStateStore()
+        guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky) else { return }
+        if let appId = marker.appId {
+            _ = try await keepRemoval(of: appId, mayBeListed: true)
+            return
+        }
+        let isKept = if marker.replaced == nil {
+            try PaykitRingRemoval.keepWithoutApp(store: store)
+        } else {
+            try waitForRing(for: marker, store, attempt: PaykitOpenAttempt())
+        }
+        guard isKept else { return }
+        Logger.warn("Pubky Ring took back Bitkit's access, wallet closed", context: context)
+        closeRemoved()
+    }
+
+    /// Tells of a removal that is kept, closes the wallet and ends `session`, which Ring granted.
+    private static func closeRemoved(ending session: String? = nil) {
         NotificationCenter.default.post(name: PaykitRingRemoval.removedNotification, object: nil)
         // Not awaited: the close waits for the feed. Only the wallet, since a sign-in through Ring may be under way.
         let revoke = revokeRingSession
@@ -1929,7 +1963,6 @@ final class PaykitWalletService: Sendable {
                 await endOnServer(session, revoke)
             }
         }
-        return true
     }
 
     /// How long the feed waits before it reads again while the records stay unlisted, or a reconciliation needs more reads: twice as

@@ -95,6 +95,30 @@ final class PaykitRingRemovalTests: XCTestCase {
         XCTAssertEqual(store.state?.isRingApproved, false)
     }
 
+    func testAccessTakenBackWithoutAnAppStandsUntilANewApproval() throws {
+        var refused = marker()
+        (refused.appId, refused.ringSession) = (nil, nil)
+        let store = MemoryStateStore(refused)
+        XCTAssertFalse(try PaykitRingRemoval.keepWithoutApp(adopted: Self.ring, store: store), "Ring doesn't manage it")
+        try store.noteSigner(isElsewhere: true)
+        let managed = store.state
+        XCTAssertFalse(try PaykitRingRemoval.keepWithoutApp(adopted: nil, store: store), "A pubky made in Bitkit")
+        XCTAssertFalse(try PaykitRingRemoval.keepWithoutApp(adopted: (Self.ring.sourceApp, Self.otherPubky), store: store))
+        XCTAssertEqual(store.state, managed)
+
+        XCTAssertTrue(try PaykitRingRemoval.keepWithoutApp(adopted: Self.ring, store: store))
+
+        // As a later launch reads it.
+        let encoded = try JSONEncoder().encode(XCTUnwrap(store.state))
+        let next = try MemoryStateStore(JSONDecoder().decode(PaykitEnrollmentState.self, from: encoded))
+        XCTAssertTrue(try PaykitRingRemoval.stands(for: Self.pubky, store: next))
+        XCTAssertFalse(try PaykitRingRemoval.stands(for: Self.otherPubky, store: next))
+
+        next.save(marker())
+        XCTAssertFalse(try PaykitRingRemoval.stands(for: Self.pubky, store: next), "Ring approved Bitkit")
+        XCTAssertFalse(try PaykitRingRemoval.keepWithoutApp(adopted: Self.ring, store: next), "It has an app by now")
+    }
+
     func testOnlyTheApprovalThatEndedIsKeptAsRemoved() throws {
         let store = MemoryStateStore(marker())
 

@@ -58,8 +58,8 @@ class PubkyProfileManager: ObservableObject {
         case restorationFailed
         /// The identity's shared Paykit state was saved by a newer Paykit, so only an app update can restore it.
         case restorationNeedsUpdate
-        /// Pubky Ring removed Bitkit from the pubky, so only the user connects it again.
-        case removedByRing
+        /// Pubky Ring removed Bitkit from the pubky, so only the user connects it again. The user isn't told yet while it `isNew`.
+        case removedByRing(isNew: Bool)
     }
 
     typealias RemoteProfileResolver = @Sendable (String) async throws -> PubkyProfile
@@ -506,8 +506,11 @@ class PubkyProfileManager: ObservableObject {
             // With this session's secret, so a sign-out stops it. After the update from v0.1 the first restore names the
             // identity; a session change before that restore drops that removal (`beginSessionMutation`).
             Self.removeV01EndpointsOnce(pk)
-        case .removedByRing:
+        case let .removedByRing(isNew):
             showRemovedByRing()
+            if isNew {
+                sessionRestorationFailed = true
+            }
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
             hasUnrestoredSession = true
@@ -2581,6 +2584,7 @@ class PubkyProfileManager: ObservableObject {
         savedSessionSecret: String?,
         storedSecretKeyHex: String?,
         importSession: (String) async throws -> String,
+        checkRing: () async throws -> Void = {},
         signInWithSecretKey: (String) async throws -> String,
         publicKeyFromSecretKey: (String) throws -> String = {
             try PubkyProfileManager.publicKeyFromSecretKey($0)
@@ -2599,6 +2603,15 @@ class PubkyProfileManager: ObservableObject {
                 }
                 Logger.warn("Failed to import saved session, attempting re-sign-in: \(error)", context: "PubkyProfileManager")
             }
+        }
+
+        do {
+            try await checkRing()
+        } catch is PaykitRingRemoval.RemovedByRing {
+            return .removedByRing(isNew: true)
+        } catch {
+            Logger.warn("Pubky Ring manages the pubky, keeping saved session for retry: \(error)", context: "PubkyProfileManager")
+            return isTemporarySessionRestorationError(error) ? .restorationDeferred : .restorationFailed
         }
 
         guard let storedSecretKeyHex,
