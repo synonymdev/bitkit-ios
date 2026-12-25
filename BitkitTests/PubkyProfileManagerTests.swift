@@ -895,6 +895,76 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// A pubky made in Bitkit gets a new app at once, but not while that can't be enrolled, as without a connection.
+    @MainActor
+    func testAProfileWhoseAppWasRemovedStaysUntilTheNextOneOpens() async throws {
+        final class Phone: PaykitEnrollmentStateStore, @unchecked Sendable {
+            var marker: PaykitEnrollmentState?
+            var isOpen = true
+
+            func load() -> PaykitEnrollmentState? {
+                marker
+            }
+
+            func save(_ state: PaykitEnrollmentState) {
+                marker = state
+            }
+        }
+        let savedOpen = PubkyProfileManager.openPaykitWallet
+        defer { PubkyProfileManager.openPaykitWallet = savedOpen }
+        try await withEmptyIdentityStorage {
+            let (pubky, appId) = ("pubky" + String(repeating: "y", count: 52), Data([4]))
+            let phone = Phone()
+            phone.marker = PaykitEnrollmentState(
+                reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: appId, identity: pubky, scopes: "s"
+            )
+            let hasWallet = { try PaykitWalletService.holdsWallet(isPaykitOn: true, identity: pubky, isOfRing: false, store: phone) }
+            PubkyProfileManager.openPaykitWallet = {
+                try await PaykitWalletService.openBeforeProfileDeletion(hasWallet: hasWallet, start: {
+                    phone.isOpen ? nil : WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+                })
+            }
+            let manager = PubkyProfileManager(
+                profileDeleter: { _ in
+                    XCTFail("Nobody knows whether a subscription runs")
+                    throw CancellationError()
+                },
+                activeSubscriptionEnds: {
+                    try await PaykitWalletService.subscriptionEndsBeforeProfileDeletion(
+                        isOpen: { phone.isOpen }, hasWallet: hasWallet, isOfRing: { false },
+                        readNow: { throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, held: { [] }
+                    )
+                }
+            )
+            manager.publicKey = pubky
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+            func refusal() async -> Error? {
+                do {
+                    try await manager.performProfileDeletion {
+                        try await manager.deleteProfile(expectedSession: session) { XCTFail("The contacts stay") }
+                    }
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+
+            let first = await refusal()
+            XCTAssertEqual(first.map(PaykitWalletService.isRemoved), true)
+            // The feed ends with that read, and the wallet closes.
+            XCTAssertTrue(try phone.enrollAnew(insteadOf: appId))
+            phone.isOpen = false
+            for _ in 0 ..< 2 {
+                let retry = await refusal()
+                guard case WalletError.RetryLater? = retry else { return XCTFail("\(String(describing: retry))") }
+            }
+
+            XCTAssertEqual(manager.currentSession, session)
+            XCTAssertFalse(manager.isDeletingProfile)
+        }
+    }
+
     @MainActor
     func testAPhoneAnotherOneTookOverFromDeletesNothing() async throws {
         let savedOpen = PubkyProfileManager.openPaykitWallet

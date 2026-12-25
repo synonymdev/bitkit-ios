@@ -665,12 +665,16 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Whether this phone has a Paykit wallet for its pubky, open or not. Neither one that Pubky Ring removed nor any while payments
-    /// are switched off counts.
+    /// are switched off counts. For a pubky made in Bitkit a removed one does, as the next opening enrolls a new app.
     static func holdsWallet(
         isPaykitOn: Bool = PaykitFeatureFlags.isUIEnabled, identity: String? = heldIdentity(),
-        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+        isOfRing: Bool = AdoptedPubkyReference.current != nil, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) throws -> Bool {
         guard isPaykitOn, let identity, let state = try store.load(), PubkyPublicKeyFormat.matches(state.identity, identity) else { return false }
+        // Also while the next app isn't installed yet, whose marker still names the removed one.
+        if !isOfRing, state.removedAppId != nil {
+            return true
+        }
         return state.appId != nil && !state.isRemoved
     }
 
