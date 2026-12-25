@@ -86,9 +86,10 @@ final class PaykitAllowancesModel {
         hasEntries && entry(id: proposal.id)?.isAnswerable != true
     }
 
-    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+    /// `seen` are the records the user saw listed before they set it.
+    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data] = []) async throws {
         try await change(.propose, on: .contact(publicKey)) {
-            try await host.propose(to: publicKey, terms: terms, limits: limits)
+            try await host.propose(to: publicKey, terms: terms, limits: limits, besides: seen)
         } isListed: { record in
             record.map { entry(id: $0) != nil } ?? false
         }
@@ -579,6 +580,8 @@ struct SetAllowanceView: View {
 
     let model: PaykitAllowancesModel
     let contact: PubkyContact
+    /// The records of the Allowances that were listed when the sheet opened.
+    let seen: [Data]
     let onBack: () -> Void
 
     @State private var perPaymentIndex = 1
@@ -679,7 +682,7 @@ struct SetAllowanceView: View {
         // The button's task outlives the sheet: one closed, or a wallet that changed, during Face ID or the PIN saves nothing.
         guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
         do {
-            try await model.propose(to: contact.publicKey, terms: terms, limits: limits)
+            try await model.propose(to: contact.publicKey, terms: terms, limits: limits, besides: seen)
         } catch {
             // A wipe or sign-out ended it: nothing to report.
             guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }

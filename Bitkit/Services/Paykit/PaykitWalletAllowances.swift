@@ -304,10 +304,14 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     func allowances() async throws -> [PaykitAllowance] {
-        let wallet = try await openWallet()
+        try await read(openWallet()).allowances
+    }
+
+    /// `isWhole` when the list leaves none out, so that one it lacks isn't there.
+    private func read(_ wallet: PaykitAllowancesWallet) async throws -> (allowances: [PaykitAllowance], isWhole: Bool) {
         // Another one can have been signed in while this waited for the wallet.
         let identity = identity()
-        let views = try await listedAllowances(wallet)
+        let (views, isWhole) = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
         let limits = pickedLimits()
         let allowances = views.compactMap {
@@ -316,34 +320,36 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             )
         }
         lock.withLock { lastShown = (identity, allowances) }
-        return allowances
+        return (allowances, isWhole)
     }
 
     /// The Allowances as the screens show them.
-    private func listedAllowances(_ wallet: PaykitAllowancesWallet) async throws -> [AllowanceView] {
+    private func listedAllowances(_ wallet: PaykitAllowancesWallet) async throws -> (views: [AllowanceView], isWhole: Bool) {
         let list = try await wallet.allowances()
-        return lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
+        let views = lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
+        return (views, list.leftOut == 0)
     }
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
     /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
+    /// None is sent beside one for the contact that isn't among the `seen` records, those the user saw listed.
     /// Returns its record, or nil for one that may have been sent.
     @discardableResult
-    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws -> Data? {
-        try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
+    func propose(
+        to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data] = []
+    ) async throws -> Data? {
+        try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits, besides: seen) }
     }
 
-    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws -> Data? {
+    private func proposeNow(
+        to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data]
+    ) async throws -> Data? {
         let peer = try PaykitWalletContacts.peer(publicKey)
-        let shown = lock.withLock { lastShown }
         let wallet = try await openWallet()
         let identity = identity()
-        if !wasReadWhole(wallet) {
-            let known = shown.identity == identity ? shown.allowances.map(\.record) : []
-            if let kept = try await keptAllowance(for: publicKey, besides: known, wallet) {
-                notifyChanged()
-                return kept
-            }
+        if let unseen = try await unseenAllowance(for: publicKey, besides: seen, wallet) {
+            notifyChanged()
+            return unseen
         }
         let sent: SentAllowance
         do {
@@ -369,31 +375,34 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         return sent.record
     }
 
-    /// The record of an Allowance for the contact that this wallet pays under or proposed, if the feed or the store has one that the
-    /// user didn't see listed. Paykit can have kept it before the app started again or the user signed in again, and nothing here
-    /// knows of it until the wallet read its feed.
-    private func keptAllowance(for publicKey: String, besides known: [Data], _ wallet: PaykitAllowancesWallet) async throws -> Data? {
+    /// The record of an Allowance for the contact that this wallet pays under or proposed, if it has one that the user didn't see
+    /// listed. Throws while nothing says that there is none. Paykit can have kept one before the app started again or the user signed
+    /// in again, and then nothing here knows of it until the wallet read its feed.
+    private func unseenAllowance(for publicKey: String, besides seen: [Data], _ wallet: PaykitAllowancesWallet) async throws -> Data? {
         var failure: Error?
-        do {
-            var end = PaykitFeedReadEnd.more
-            for _ in 0 ..< PaykitWalletRequests.maxFeedReads where end == .more {
-                end = try await wallet.catchUp()
+        if !wasReadWhole(wallet) {
+            do {
+                var end = PaykitFeedReadEnd.more
+                for _ in 0 ..< PaykitWalletRequests.maxFeedReads where end == .more {
+                    end = try await wallet.catchUp()
+                }
+            } catch {
+                failure = error
             }
-        } catch {
-            failure = error
+            await showRead(wallet)
         }
-        await showRead(wallet)
-        // Also in what came before a read that failed or stopped: the list shows it from then on, so the next time it would be known.
-        let kept = try await allowances().first {
-            $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !known.contains($0.record)
+        let (allowances, isWhole) = try await read(wallet)
+        // Also in what came before a read that failed or stopped.
+        let unseen = allowances.first {
+            $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !seen.contains($0.record)
         }
-        if let kept {
-            return kept.record
+        if let unseen {
+            return unseen.record
         }
         if let failure {
             throw failure
         }
-        guard wasReadWhole(wallet) else { throw PaykitAllowanceError.unavailable }
+        guard isWhole, wasReadWhole(wallet) else { throw PaykitAllowanceError.unavailable }
         return nil
     }
 
@@ -490,7 +499,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         guard lock.withLock({ alarm == nil }) else { return PaykitPausedPayments(pause: .unavailable) }
         var pauses: [PaykitAllowancePause] = []
         var offers: [(record: Data, offer: PaykitPausedPayments.Offer)] = []
-        for allowance in try await listedAllowances(wallet) where Self.isPaused(allowance) {
+        for allowance in try await listedAllowances(wallet).views where Self.isPaused(allowance) {
             var resume: AllowanceResume?
             do {
                 resume = try await wallet.allowanceResume(record: allowance.record)
