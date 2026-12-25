@@ -2376,6 +2376,55 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertNil(wallet)
     }
 
+    func testTheWalletOfARemovedAppIsClosedAndForgottenBeforeTheNextAppsOpens() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        async let closed: Void = lifecycle.shutdown(while: { true }, then: { recorder.record("forget") })
+        await waitUntil { recorder.attempt?.isCurrent == false }
+        await lifecycle.start()
+        await closed
+
+        let steps = recorder.events.filter { ["close wallet1", "forget", "marker wallet2"].contains($0) }
+        XCTAssertEqual(steps, ["close wallet1", "forget", "marker wallet2"])
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet2")
+        await lifecycle.shutdown()
+    }
+
+    func testTheWalletOfANewerAppStaysOpenWhenTheOneBeforeWasRemoved() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+
+        await lifecycle.endStarts(while: { false })
+        await lifecycle.shutdown(while: { false }, then: { recorder.record("forget") })
+
+        XCTAssertEqual(recorder.attempt?.isCurrent, true)
+        XCTAssertFalse(recorder.events.contains("forget"))
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet1")
+        await lifecycle.shutdown()
+    }
+
+    func testAnOpeningSavesNothingOnceItsAppWasRemoved() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, holdOpen: true)
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        // Without waiting for the opening, which may be what found the removal.
+        await lifecycle.endStarts(while: { true })
+        recorder.release()
+        _ = await start.value
+
+        XCTAssertEqual(recorder.events, ["marker refused", "close wallet1"])
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+    }
+
     /// The wallet that opened without its session stays open only while nothing tells that there is none.
     func testAnOpenWalletClosesOnceTheSessionAnswersThatItHasNone() async {
         let answers: [(error: Error?, closes: Bool)] = [

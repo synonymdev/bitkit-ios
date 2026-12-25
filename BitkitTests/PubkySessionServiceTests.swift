@@ -555,6 +555,41 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    /// The app that was to come in the place of one whose store can't be read never came. An opening under way may still use the store.
+    func testAnEndedSessionLeavesAnUnreadableStoreToTheNextApproval() async throws {
+        try isolatePaykitStorage()
+        let identity = try linkFromRing {
+            $0.replaced = .init(reference: Data(repeating: 9, count: 16), appId: Data([4]))
+            $0.isSignedElsewhere = true
+        }
+        try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+        let database = PaykitWalletStore.databaseUrl(in: Env.paykitStorage)
+        try Data("damaged".utf8).write(to: database)
+        var unfinished = PaykitMethodAttempt(
+            attemptId: "unfinished", endpoint: "bolt11", payload: "invoice", amountValue: "1500", rail: .lightning, createdAtMs: 1,
+            state: .submitting
+        )
+        unfinished.paysFor = PaykitIncomingRequest.ID(request: RequestId(payee: Data([1]), requestHash: Data([0xAB]))).journalKey
+        try PaykitMethodJournalFile.live.save([unfinished])
+        let homeserver = Homeserver()
+        homeserver.refusal = Self.refused
+
+        let result = try await homeserver.service().restorePersistedSession()
+
+        XCTAssertEqual(result, .removedByRing(isNew: true))
+        let marker = try KeychainPaykitEnrollmentStateStore().load()
+        XCTAssertEqual(marker?.isRemoved, true)
+        XCTAssertEqual(marker?.appId, Data([4]))
+        XCTAssertEqual(try? Data(contentsOf: database), Data("damaged".utf8), "It stays where it is")
+
+        var approved = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        approved.appId = Data([5])
+        approved.ringSession = "next-ring"
+        try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(approved)
+        let checks = PaykitRingWallet.pendingStorage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent)
+        XCTAssertEqual(try PaykitPaymentChecks(url: checks).stored().map(\.attemptId), ["unfinished"])
+    }
+
     func testOnlyAProvenRefusalSaysThatAnApprovalEnded() async {
         let unproven = PubkyError.Identity(reason: "restore Pubky grant before revocation (HTTP 401)")
         for (refusal, endFailure, isStanding, ends) in [
@@ -575,6 +610,7 @@ final class PubkySessionServiceTests: XCTestCase {
     /// Ring takes back the access of every app at once, so also of the one an approval that waited was meant to replace.
     func testAnApprovalRingTookBackEndsTheAccessToItsPubky() async throws {
         try isolatePaykitStorage()
+        let other = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
         for isSignedIn in [true, false] {
             for change in [
                 { $0.appId = Data([4]); $0.ringSession = "ring" }, { $0.appId = Data([4]); $0.isSignedElsewhere = true },
@@ -586,10 +622,10 @@ final class PubkySessionServiceTests: XCTestCase {
                 }
                 let marker = try KeychainPaykitEnrollmentStateStore().load()
 
-                try await PaykitWalletService.keepEndedApproval(for: PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32)))
+                try await PaykitWalletService.keepEndedApproval(for: other) { _ in }
                 XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load(), marker, "Another pubky's")
 
-                try await PaykitWalletService.keepEndedApproval(for: identity)
+                try await PaykitWalletService.keepEndedApproval(for: identity) { _ in }
                 XCTAssertTrue(try PaykitRingRemoval.needsApproval(for: identity))
                 let kept = try KeychainPaykitEnrollmentStateStore().load()
                 XCTAssertEqual(kept?.isRemoved, true)
@@ -600,7 +636,9 @@ final class PubkySessionServiceTests: XCTestCase {
             }
         }
         try Keychain.delete(key: .paykitEnrollment)
-        try await PaykitWalletService.keepEndedApproval(for: "pubky\(SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: Self.ringSecret))")
+        try await PaykitWalletService.keepEndedApproval(for: "pubky\(SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: Self.ringSecret))") {
+            _ in XCTFail("Nothing to close")
+        }
         XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
     }
 
@@ -2490,6 +2528,8 @@ private extension PubkySessionService.Backend {
             startPaykitWallet: startPaykitWallet,
             startEnrolledPaykitWallet: startEnrolledPaykitWallet,
             askForRingSession: { secret, _ in _ = try await importSession(secret, nil) },
+            // Closing the wallet of a removed app isn't waited for, so it would go on after the test.
+            keepEndedSession: { try await PaykitWalletService.keepEndedSession(of: $0) { _ in } },
             joinedClientSetup: joinedClientSetup,
             queuedSignInChange: queuedSignInChange
         )
