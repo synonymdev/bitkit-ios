@@ -665,6 +665,30 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
     }
 
+    func testFeeRatesThatComeLateDontReachTheSendThatReplacedTheirs() async throws {
+        let rates = Gate()
+        let spark = SparkStub()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        defer {
+            rates.open()
+            close(sheets, window)
+            // The service holds it weakly
+            withExtendedLifetime(spark) {}
+        }
+        connect(spark)
+        app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500)
+        app.selectedWalletToPayFrom = .lightning
+        let flow = try await openRequest(on: [(PaykitBitcoin.lightningBolt11, "invoice")], app: app, sheets: sheets)
+        try await waitUntil { !flow.isSetupPending }
+        let load = try XCTUnwrap(flow.setupFeeRateTask)
+
+        app.resetSendState(ownerID: UUID())
+        rates.open()
+        await load.value
+
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+    }
+
     func testARequestPaidFromSavingsWaitsForTheFeeRates() async throws {
         let rates = Gate()
         let (app, sheets, _, window, wallet) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
