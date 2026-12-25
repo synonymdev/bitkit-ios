@@ -2395,44 +2395,6 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(left?.isRemoved, true)
     }
 
-    /// Where Ring may only share the key, another Bitkit can have removed the app, and Ring may have nothing to approve.
-    func testOnlyTheRemovalOfAnAppThatRingApprovedIsKeptAtOnce() async throws {
-        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
-        let (marker, approved) = try ringMarker(of: identity)
-        try isolateKeychain(.paykitWalletBackup)
-        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: identity)
-        let cases: [(name: String, asks: Bool, signerId: Data?, change: (inout PaykitEnrollmentState) -> Void)] = [
-            ("Bitkit set the pubky up", true, Data([7]), { _ in }),
-            ("another installation signed once", true, Data([7]), { $0.isSignedElsewhere = true }),
-            ("Bitkit never signed", false, nil, { _ in }),
-            ("Ring approved it", false, Data([7]), { $0.ringSession = "ring" }),
-            ("Ring approved it, before a sign-out", false, Data([7]), { $0.ringSessionEnded = true }),
-        ]
-        for (name, asks, signerId, change) in cases {
-            try Keychain.delete(key: .paykitWalletBackup)
-            if let signerId {
-                try PaykitWalletBackupStore.keychain.update { try $0.setSignerId(signerId, of: PaykitWalletContacts.peer(identity)) }
-            }
-            var before = approved
-            before.ringSession = nil
-            change(&before)
-            try marker.save(before)
-            var openings = 0
-
-            let isAnotherOnes = try await PaykitWalletService.removalWasRead(of: Data([3]), adopted: ring) { openings += 1 }
-            XCTAssertFalse(isAnotherOnes, name)
-            XCTAssertEqual(try marker.load(), before, name)
-            let isKept = try await PaykitWalletService.removalWasRead(of: Data([4]), adopted: ring) { openings += 1 }
-
-            XCTAssertTrue(isKept, name)
-            XCTAssertEqual(openings, asks ? 1 : 0, name)
-            let after = try marker.load()
-            XCTAssertEqual(after?.isRemoved, !asks, name)
-            XCTAssertEqual(after?.isRestoring, asks ? true : nil, name)
-            XCTAssertEqual(after?.restoredSignerId, asks ? signerId : nil, name)
-        }
-    }
-
     /// A slow sign-out can get to the session once another pubky signed in, and a sign-out leaves its marker here.
     func testASignOutLeavesTheRingSessionOfAnotherPubky() async throws {
         let (marker, kept) = try ringMarker(of: PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32)))

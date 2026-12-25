@@ -124,21 +124,6 @@ extension PaykitEnrollmentStateStore {
         }
     }
 
-    /// The app `appId` of `identity`, which is linked from Pubky Ring, was removed. Ring may only share the key, and then another Bitkit
-    /// removed it. So the next opening asks Paykit who signs, as after a restore, by `signerId`, the one this wallet signed by last.
-    /// False for an app that Ring approved, without a signer ID, and when the marker names another app by now.
-    func asksWhoSigns(insteadOf appId: Data, of identity: String, signerId: @autoclosure () throws -> Data?) throws -> Bool {
-        try changing {
-            guard var state = try load(), state.appId == appId, PubkyPublicKeyFormat.matches(state.identity, identity),
-                  !state.isRemoved, !state.isRingApproved, let signerId = try state.restoredSignerId ?? signerId()
-            else { return false }
-            state.isRestoring = true
-            state.restoredSignerId = signerId
-            try save(state)
-            return true
-        }
-    }
-
     /// Pubky Ring signs for the identity, so without a backup nothing but its approval brings the app that is to come in the place of
     /// one whose store can't be read. Until then the marker is that of an app Ring removed. False when no app is to be replaced.
     func waitForRing() throws -> Bool {

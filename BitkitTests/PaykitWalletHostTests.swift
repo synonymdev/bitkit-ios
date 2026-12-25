@@ -1151,35 +1151,6 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
-    /// The feed of the open wallet told the removal, and Paykit's answer to the signer ID decides whose it was.
-    func testAnAppThatRingNeverApprovedIsReplacedOnlyWhereBitkitSigns() async throws {
-        for ring in [nil, UUID()] {
-            let steps = FakeSteps()
-            let stateStore = MemoryStateStore()
-            let backup = Backup()
-            _ = try await open(opening(steps, stateStore, backup, signsItself: false) { nil })
-            if let ring {
-                (steps.account.signer, steps.account.signerId) = (ring, Data([9]))
-            }
-            var kept: [Data] = []
-            let opening = opening(steps, stateStore, backup, signsItself: false, keepsRemoval: {
-                kept.append($0)
-                return true
-            }, storeRemoved: { _ in steps.account.signer = UUID() }) { nil }
-            XCTAssertTrue(try stateStore.asksWhoSigns(insteadOf: Data([0xA1]), of: pubkyA, signerId: backup.signerId))
-            steps.feed = [.removed]
-            steps.appId = Data([0xA2])
-
-            let opened = try? await open(opening)
-
-            XCTAssertEqual(opened?.wallet, ring == nil ? "wallet" : nil)
-            XCTAssertEqual(kept, ring == nil ? [] : [Data([0xA1])])
-            XCTAssertEqual(stateStore.state?.appId, Data([ring == nil ? 0xA2 : 0xA1]))
-            XCTAssertEqual(stateStore.state?.isSignedElsewhere, ring == nil ? nil : true)
-            XCTAssertEqual(steps.isSigner, ring == nil)
-        }
-    }
-
     /// The opening that finds the removal has yet to say so, which is what makes Bitkit ask Ring.
     func testTheRemovalOfARestoredAppDoesntEndTheOpeningThatFindsIt() async throws {
         try isolateKeychain(.paykitEnrollment)
