@@ -454,14 +454,15 @@ struct PaykitAppApproval: Sendable {
     }
 
     /// Paykit's own check of the request in `link`. Nothing is signed or sent for it. One that asks for the user's files too is
-    /// refused: the screen names a shop's rights alone.
+    /// refused: the screen names a shop's rights alone. Paykit's own folder for a right isn't such a file, and Paykit says what
+    /// that folder is for. A path without a purpose is the app's own wish.
     func review(link: String, signer: PaykitAppSigner) async throws -> ReviewedApp {
         try await callSigner(signer) { try await Self.review(link, on: $0, identitySecret: $1) }
     }
 
     private static func review(_ link: String, on host: PaykitAppApprovalHost, identitySecret: Data) async throws -> ReviewedApp {
         let app = try await host.reviewApp(identitySecret: identitySecret, link: link)
-        guard app.summary().grantPaths.isEmpty else { throw PubkyAuthRequestError.unsupportedAppRequest }
+        guard app.summary().grantPaths.allSatisfy({ $0.purpose != nil }) else { throw PubkyAuthRequestError.unsupportedAppRequest }
         return app
     }
 

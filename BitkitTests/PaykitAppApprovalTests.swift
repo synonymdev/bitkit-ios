@@ -292,17 +292,40 @@ final class PaykitAppApprovalTests: XCTestCase {
     }
 
     func testALinkThatAsksForTheUsersFilesTooIsNotApproved() async {
-        let host = FakeAppHost()
-        host.grantPaths = [GrantPathView(path: "/pub/pubky.app/profile.json", access: .readWrite, purpose: nil)]
+        let file = GrantPathView(path: "/pub/pubky.app/profile.json", access: .readWrite, purpose: nil)
 
-        do {
-            _ = try await approval(host).approve(shop, link: link())
-            XCTFail("Expected the link to be refused")
-        } catch {
-            XCTAssertEqual(error as? PubkyAuthRequestError, .unsupportedAppRequest)
-            XCTAssertEqual(host.calls, ["review"])
+        for paths in [[file], Self.shopFolders + [file]] {
+            let host = FakeAppHost()
+            host.grantPaths = paths
+            do {
+                _ = try await approval(host).approve(shop, link: link())
+                XCTFail("Expected the link to be refused")
+            } catch {
+                XCTAssertEqual(error as? PubkyAuthRequestError, .unsupportedAppRequest)
+                XCTAssertEqual(host.calls, ["review"])
+            }
         }
     }
+
+    func testALinkWithPaykitsFoldersForTheShopsRightsIsApproved() async throws {
+        let host = FakeAppHost()
+        host.grantPaths = Self.shopFolders
+
+        let outcome = try await approval(host).approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertTrue(host.calls.contains("approve"))
+    }
+
+    /// The folders Paykit adds for a shop's rights.
+    private static let shopFolders = [
+        GrantPathView(
+            path: "/priv/paykit/v1/payee/labels/shop/",
+            access: .readWrite,
+            purpose: "Keep the history of payments received through this app"
+        ),
+        GrantPathView(path: "/priv/paykit/v1/settlements/", access: .readWrite, purpose: "Keep track of which payments were credited"),
+    ]
 
     func testAWalletThatClosesEndsTheWaitForTheSigner() async {
         let host = FakeAppHost()
