@@ -2914,6 +2914,15 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             XCTAssertNotNil(answer)
         }
         XCTAssertEqual(verified.withLock { $0 }, ["lightning": [hash], "onchain": ["aa"], "usdt": ["0xab:17"]])
+
+        // No receipt is sent for a payment without a request.
+        verified.withLock { $0 = [:] }
+        for var proof in proofs {
+            proof.paidFor = .unrequested
+            let answer = try await subject.verify(proof: proof)
+            XCTAssertNotNil(answer)
+        }
+        XCTAssertEqual(verified.withLock { $0 }, [:])
     }
 
     func testAUsdtProofVerifiesOnlyAPaymentToThisWalletOfTheFullAmount() async throws {

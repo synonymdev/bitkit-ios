@@ -1146,7 +1146,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             else { return nil }
             let receivedAtMs = try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
             if receivedAtMs != nil {
-                onVerified(proof.attemptId, [hash])
+                noteVerified(proof, [hash])
             }
             return receivedAtMs
         case let (.onchain, .onchain(script, _)):
@@ -1157,11 +1157,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 try await self.rails.receivedOnchain(address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             }
             guard let received else { return nil }
-            onVerified(proof.attemptId, received.txids)
+            noteVerified(proof, received.txids)
             return received.confirmedAtMs
         default:
             return nil
         }
+    }
+
+    /// For the receipt, which only a payment for a request gets.
+    private func noteVerified(_ proof: MethodProof, _ payments: [String]) {
+        guard proof.paidFor != .unrequested else { return }
+        onVerified(proof.attemptId, payments)
     }
 
     /// A read that fails is no answer, so it is thrown rather than read as a payment that isn't there. Paykit asks again.
@@ -1199,9 +1205,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as the
         // amount paid, so the transfer must be exactly that. No transfer shows that 0 was paid.
         guard units > 0, proof.paidFor == .unrequested ? verified.amount == units : verified.amount >= units else { return nil }
-        if let attemptId {
-            onVerified(attemptId, [transfer])
-        }
+        noteVerified(proof, [transfer])
         return receivedAtMs
     }
 
