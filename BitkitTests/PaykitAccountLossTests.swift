@@ -162,6 +162,27 @@ final class PaykitAccountLossTests: XCTestCase {
         }
     }
 
+    func testAStartThatASignOutOrWipeCutShortTellsNoError() async throws {
+        for (isLeaving, isReset) in [(true, false), (false, true)] {
+            let accountLoss = accountLoss(.lost(loss))
+            let isMade = try await PaykitWalletService.startAccountAgain(accountLoss, start: { _ in
+                if isReset {
+                    accountLoss.reset()
+                }
+                throw WalletError.Closed
+            }, isLeaving: { isLeaving })
+            XCTAssertFalse(isMade)
+        }
+
+        do {
+            // Closed for the background, the user has to tap again.
+            try await PaykitWalletService.startAccountAgain(
+                accountLoss(.lost(loss)), start: { _ in throw WalletError.Closed }, isLeaving: { false }
+            )
+            XCTFail("The user has to hear of it")
+        } catch WalletError.Closed {}
+    }
+
     func testAnAnswerFromBeforeAStartOrOfAnotherIdentityCountsNoMore() async throws {
         let accountLoss = accountLoss(.lost(loss))
         let earlier = accountLoss.version
