@@ -334,6 +334,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var paying = try await payingAllowances(wallet)
         if !paying.unclear.isEmpty, await readKept(paying.unclear, wallet) {
             paying = try await payingAllowances(wallet)
+            // What a deleted contact asks for is the user's to pay, and waited for the answer.
+            Self.handBacks.send()
         }
         if try startsAny(of: paying) {
             // What is there as an Allowance starts stays the user's, also what a read still under way has brought by now.

@@ -1415,7 +1415,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         listFromBackup(contact)
         await wallet.delete(peer: contact.bytes)
         await wallet.grantReply(to: contact.bytes)
+        let handBacks = OSAllocatedUnfairLock(initialState: 0)
+        let presenter = PaykitAutomaticPayments.handBacks.sink { handBacks.withLock { $0 += 1 } }
+        defer { presenter.cancel() }
         let service = try await service(paying: [allowance()])
+        XCTAssertEqual(handBacks.withLock { $0 }, 1, "Their requests waited for the answer")
 
         pass(minutes: 1)
         let since = try request()
