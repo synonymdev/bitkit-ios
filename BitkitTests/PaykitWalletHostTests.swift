@@ -4009,6 +4009,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testANewAppReconcilesOnceInTheBackgroundAfterItsFirstWholeRead() async throws {
+        try isolateLoss()
         let store = KeychainPaykitEnrollmentStateStore()
         try store.save(markerThatAwaitsReconciliation())
         let (enrolled, openedLater) = (FeedWallet(), FeedWallet())
@@ -4053,6 +4054,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAReconciliationThatCantRunNowWaitsForALaterOpening() async throws {
+        try isolateLoss()
         defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
         let store = KeychainPaykitEnrollmentStateStore()
         let cases: [(name: String, stopped: Bool, paying: Bool, nodeRuns: Bool, error: Error?)] = [
