@@ -443,6 +443,11 @@ struct SendConfirmationView: View {
                         testIdPrefix: "ReviewAmount",
                         onTap: navigateToAmount
                     )
+                } else if app.selectedWalletToPayFrom == .lightning, app.paykitRoute != nil,
+                          let sats = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis
+                {
+                    // Spending has no way to pay the contact yet, or none.
+                    MoneyStack(sats: Int(sats), showSymbol: true, testIdPrefix: "ReviewAmount", onTap: navigateToAmount)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -460,6 +465,9 @@ struct SendConfirmationView: View {
                     onchainView(invoice)
                 } else if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
                     lightningView(invoice)
+                } else if app.selectedWalletToPayFrom == .lightning, let route = app.paykitRoute {
+                    // Another source can be picked while Spending has no way to pay, which has no fee either.
+                    paykitRouteView(route, totalFeeSat: nil, note: oneOffPaymentRequestNote)
                 }
             } else {
                 if let request = oneOffPaymentRequest {
@@ -898,7 +906,7 @@ struct SendConfirmationView: View {
         }
     }
 
-    func paykitRouteView(_ route: PaykitRouteUi, totalFeeSat: UInt64, note: String?) -> some View {
+    func paykitRouteView(_ route: PaykitRouteUi, totalFeeSat: UInt64?, note: String?) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 SendSectionView(t("wallet__send_from")) {
@@ -924,15 +932,17 @@ struct SendConfirmationView: View {
                 }
             }
 
-            SendSectionView(t("wallet__send_fee_and_speed")) {
-                HStack(spacing: 0) {
-                    Image("bolt-hollow")
-                        .foregroundColor(.purpleAccent)
-                        .frame(width: 16, height: 16)
-                        .padding(.trailing, 4)
-                    BodySSBText("\(t("fee__instant__title")) (")
-                    MoneyText(sats: Int(totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
-                    BodySSBText(")")
+            if let totalFeeSat {
+                SendSectionView(t("wallet__send_fee_and_speed")) {
+                    HStack(spacing: 0) {
+                        Image("bolt-hollow")
+                            .foregroundColor(.purpleAccent)
+                            .frame(width: 16, height: 16)
+                            .padding(.trailing, 4)
+                        BodySSBText("\(t("fee__instant__title")) (")
+                        MoneyText(sats: Int(totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
+                        BodySSBText(")")
+                    }
                 }
             }
 
@@ -1741,6 +1751,8 @@ struct SendConfirmationView: View {
             amountSats = route.deliveredSat ?? wallet.sendAmountSats ?? 0
         }
         guard amountSats > 0 else { return }
+        // What can pay it shows while the router is asked.
+        app.paykitRoute = route
         let questionId = UUID()
         routeQuestion.ask(questionId, from: app.selectedWalletToPayFrom)
         defer { routeQuestion.end(questionId) }
