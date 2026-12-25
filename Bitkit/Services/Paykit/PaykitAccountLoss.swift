@@ -89,11 +89,13 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
-    /// The start begun at `version` ended.
-    func ended(_ state: State, at version: Int) {
+    /// The start begun at `version` ended. False where the identity left meanwhile, as nothing of the start counts any more then.
+    @discardableResult
+    func ended(_ state: State, at version: Int) -> Bool {
         change { current in
-            guard current.version == version else { return }
+            guard current.version == version else { return false }
             current = (state, version + 1)
+            return true
         }
     }
 

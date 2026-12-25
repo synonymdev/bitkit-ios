@@ -183,6 +183,35 @@ final class PaykitAccountLossTests: XCTestCase {
         } catch WalletError.Closed {}
     }
 
+    func testAStartThatWentThroughAfterASignOutOrWipeTellsOfNoSuccess() async throws {
+        for (isLeaving, isReset) in [(true, false), (false, true)] {
+            let accountLoss = accountLoss(.lost(loss))
+            let isMade = try await PaykitWalletService.startAccountAgain(accountLoss, start: { _ in
+                if isReset {
+                    accountLoss.reset()
+                }
+            }, isLeaving: { isLeaving })
+            XCTAssertFalse(isMade, "leaving: \(isLeaving)")
+            XCTAssertEqual(accountLoss.state, .none)
+        }
+    }
+
+    func testAStartOfAnIdentityThatLeftTellsNoErrorThoughTheNextOneLostItsAccountToo() async throws {
+        let next = AccountLoss(dispatchOrigin: loss.dispatchOrigin, generation: 7, reason: .dataLost)
+        for error in [WalletError.Closed, nil] {
+            let accountLoss = accountLoss(.lost(loss))
+            let isMade = try await PaykitWalletService.startAccountAgain(accountLoss, start: { _ in
+                accountLoss.reset()
+                accountLoss.found(.lost(next), at: accountLoss.version)
+                if let error {
+                    throw error
+                }
+            }, isLeaving: { false })
+            XCTAssertFalse(isMade)
+            XCTAssertEqual(accountLoss.state, .lost(next))
+        }
+    }
+
     func testAnAnswerFromBeforeAStartOrOfAnotherIdentityCountsNoMore() async throws {
         let accountLoss = accountLoss(.lost(loss))
         let earlier = accountLoss.version

@@ -661,7 +661,7 @@ final class PaykitWalletService: Sendable {
 
     /// Starts the account again at its server, which lost it. Only the user's tap calls it. Paykit goes on with a start that had
     /// begun when it is asked for the same loss again. False without one to begin, as while another one runs, and when a sign-out or
-    /// wipe cut it short.
+    /// wipe came before its end.
     @discardableResult
     static func startAccountAgain(
         _ lost: PaykitAccountLoss = .shared,
@@ -675,12 +675,13 @@ final class PaykitWalletService: Sendable {
             try await start(begun.loss)
         } catch {
             Logger.warn("The Paykit account not started again: \(describe(error))", context: context)
-            lost.ended(isManagedElsewhere(error) ? .inRing(begun.loss) : .lost(begun.loss), at: begun.version)
-            guard lost.state != .none, await !isLeaving() else { return false }
+            guard lost.ended(isManagedElsewhere(error) ? .inRing(begun.loss) : .lost(begun.loss), at: begun.version),
+                  await !isLeaving()
+            else { return false }
             throw error
         }
-        lost.ended(.none, at: begun.version)
-        return true
+        guard lost.ended(.none, at: begun.version) else { return false }
+        return await !isLeaving()
     }
 
     /// Whether the wallet may still be restored as `enrollment` of `identity`: while the backup was read, the user may have
