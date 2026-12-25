@@ -750,6 +750,22 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testAnEarlierPaymentThatBlockedTheFirstOneIsNotTheFirstPayment() throws {
+        let id = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
+        let startMs = Date().paykitMs
+        let subscription = try XCTUnwrap(PaykitSubscription(RecurringRequest(
+            id: id, record: Data([3]), amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: nil,
+            acceptanceCreatedAtMs: nil, status: .open,
+            recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
+        ), payee: "payee"))
+        let approved = PaykitIncomingRequest.ID(request: id)
+        let firstPayment = SubscriptionFirstPayment(subscription, request: approved)
+
+        XCTAssertTrue(firstPayment.isPaid(by: approved.journalKey))
+        XCTAssertFalse(firstPayment.isPaid(by: nil), "An ordinary Savings payment")
+        XCTAssertFalse(firstPayment.isPaid(by: "another request"))
+    }
+
     func testOnlyARetryMadeOnThePendingScreenEndsOnTheSentScreen() async throws {
         let cases: [(name: String, isRetried: Bool, isSparkFunding: Bool, opensSent: Bool)] = [
             ("retried here", true, false, true),

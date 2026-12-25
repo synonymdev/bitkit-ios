@@ -4291,6 +4291,42 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// What follows a read can take until after the account was lost, or go by it once more.
+    func testAReadFromBeforeALossTellsNoMoreThatTheAccountIsReconciled() async throws {
+        try isolateLoss()
+        let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
+        wallet.holdsOutcomes = true
+        try await whileTheFeedRuns(wallet) {
+            // The feed ends only then, also after a check that failed.
+            defer { wallet.releaseOutcomes() }
+            func followed(_ name: String, by follow: () -> Void) async throws {
+                let reads = wallet.allowanceReads
+                follow()
+                try await waitUntil(name) { wallet.allowanceReads > reads }
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertFalse(automatic.isReconciled(wallet), name)
+            }
+            try await waitUntil("read") { wallet.count(of: "payment outcomes") == 1 }
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil("lost") { PaykitAccountLoss.shared.state != .none }
+            try await followed("The read from before ends") { wallet.releaseOutcomes() }
+
+            wallet.receiveError = nil
+            PaykitWalletService.returned()
+            try await waitUntil("known again") { automatic.isReconciled(wallet) }
+
+            // As after another app started it again.
+            wallet.generation = 2
+            wallet.recordsUnlisted = "records_unlisted"
+            wallet.endWait()
+            try await waitUntil("records unlisted") { !automatic.isReconciled(wallet) }
+            try await followed("As once the node started") { PaykitWalletService.lastReads.followAgain() }
+            wallet.recordsUnlisted = nil
+            try await waitUntil("records listed") { automatic.isReconciled(wallet) }
+        }
+    }
+
     /// As after a server that was wrong for a moment. Nothing started again, so the reconciliation from before still counts.
     func testAutomaticPaymentsGoOnWithTheNextReadThatFindsTheAccountAsBefore() async throws {
         try isolateLoss()
@@ -4351,8 +4387,17 @@ final class PaykitWalletServiceTests: XCTestCase {
         try isolatePaykitStorage()
         // No reconciliation runs while a pay screen is open, and a test before can leave one open.
         PaykitStoreBackups.shared.isPayScreenOpen = false
+        try isolateKeychain(.paykitEnrollment)
+        try installApp(Data([4]))
         PaykitAccountLoss.shared.reset()
         addTeardownBlock { PaykitAccountLoss.shared.reset() }
+    }
+
+    /// The app this installation has from now on.
+    private func installApp(_ appId: Data) throws {
+        var state = try PaykitEnrollmentState.fresh(identity: "identity", scopes: "scopes")
+        state.appId = appId
+        try KeychainPaykitEnrollmentStateStore().save(state)
     }
 
     /// Paykit has nothing to finish there. Another app of the user's may have paid the request, which only the reconciliation finds.
@@ -4399,9 +4444,33 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(wallet.count(of: "resume allowance"), 0)
 
+            // The feed pauses after a read that failed.
+            let receives = wallet.receives
+            wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+            wallet.endWait()
+            try await waitUntil { wallet.receives > receives }
+
             wallet.endReconcile()
             try await waitUntil("at once") { wallet.count(of: "resume allowance") == 1 }
             XCTAssertTrue(PaykitAccountLoss.shared.isReconciled(since: 2))
+        }
+    }
+
+    func testTheReconciliationSinceTheLossWaitsNoLongerThanAPaymentScreenIsOpen() async throws {
+        try isolateLoss()
+        PaykitStoreBackups.shared.isPayScreenOpen = true
+        defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
+        let wallet = walletSinceLoss()
+        wallet.holdsReconcile = false
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            // The first wait ends at once, for the request.
+            try await waitUntil { wallet.receives == 2 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.count(of: "reconcile"), 0)
+
+            PaykitStoreBackups.shared.isPayScreenOpen = false
+            try await waitUntil("at once") { PaykitAccountLoss.shared.isReconciled(since: 2) }
+            XCTAssertEqual(wallet.receives, 2)
         }
     }
 
@@ -4451,6 +4520,21 @@ final class PaykitWalletServiceTests: XCTestCase {
             let offered = try await offers(requests(of: last))
             XCTAssertEqual(offered, [true, true])
             XCTAssertEqual(last.count(of: "reconcile"), 0, "Not at each start of the app")
+        }
+    }
+
+    /// It is set up in the same store. What the removed one reconciled says nothing of what this one knows.
+    func testAnAppThatReplacesARemovedOneReconcilesTheAccountItself() async throws {
+        try isolateLoss()
+        for (appId, reconciles) in [(Data([4]), 1), (Data([4]), 0), (Data([5]), 1)] {
+            try installApp(appId)
+            let wallet = walletSinceLoss()
+            wallet.holdsReconcile = false
+            try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+                try await waitUntil(appId.hex) { PaykitAccountLoss.shared.isReconciled(since: 2) }
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(wallet.count(of: "reconcile"), reconciles, appId.hex)
+            }
         }
     }
 
@@ -5450,8 +5534,21 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return paymentEntries
     }
 
+    /// Whether what follows a read waits for `releaseOutcomes`.
+    var holdsOutcomes = false
+    private let outcomeEnds = AsyncStream<Void>.makeStream()
+
+    func releaseOutcomes() {
+        holdsOutcomes = false
+        outcomeEnds.continuation.finish()
+    }
+
     override func paymentOutcomes() async throws -> [PaymentOutcome] {
-        []
+        calls.withLock { $0.append("payment outcomes") }
+        if holdsOutcomes {
+            await Task { [outcomeEnds] in for await _ in outcomeEnds.stream {} }.value
+        }
+        return []
     }
 
     func count(of call: String) -> Int {
