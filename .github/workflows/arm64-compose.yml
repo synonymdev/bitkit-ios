@@ -14,11 +14,10 @@ permissions:
 
 env:
   SIMULATOR_NAME: iPhone 17
-  SIMULATOR_OS_VERSION: "26.5"
   GIT_LFS_SKIP_SMUDGE: "1"
 
 concurrency:
-  group: arm64-gate-logging-${{ github.ref }}
+  group: arm64-gate-ios27-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -73,6 +72,8 @@ jobs:
 
   build-local:
     runs-on: macos-26
+    env:
+      SIMULATOR_OS_VERSION: "26.5"
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -155,7 +156,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [onchain, channels, payments]
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 210
     defaults:
       run:
@@ -164,6 +165,7 @@ jobs:
       contents: read
       actions: read
     env:
+      SIMULATOR_OS_VERSION: "27.2"
       BITCOIN_FALLBACK_FEE: "0.00001"
       BACKEND: local
       LND_HOST: 127.0.0.1
@@ -195,7 +197,7 @@ jobs:
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: "26.6"
+          xcode-version: "27.2"
       - uses: actions/setup-node@v7
         with:
           node-version: 22
