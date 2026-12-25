@@ -3494,6 +3494,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (PaykitFakeRefusal(.heldAfterRestore(record: Data([3]))), "held_after_restore"),
             (PaykitFakeRefusal(.attemptFailed), "attempt_failed"),
             (PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.notFound)), "attempt_failed"),
+            (
+                PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.identityUnavailable, code: "identity_unavailable")),
+                "attempt_failed"
+            ),
             (PaykitFakeRefusal(.notFound), "not_found"),
         ]
         for (refusal, code) in refusals {
@@ -7686,6 +7690,65 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let listed = try await app.host.incomingRequests()
             XCTAssertEqual(listed.map(\.status), [.payable], "The user can pay it again")
             XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false])
+        }
+    }
+
+    func testAnAutomaticPaymentWaitsOutAnOutageOnlyWhenNothingWasPaidAndNoneBegan() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        func attemptFailed(_ cause: RefusalKind, _ code: String) -> PaykitFakeFailure {
+            PaykitFakeFailure(
+                code: "attempt_failed", refusal: PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(cause, code: code))
+            )
+        }
+        let unconfirmed = WalletError.RetryLater(failure: attemptFailed(.identityUnavailable, "identity_unavailable"))
+        let answers: [(name: String, error: WalletError, begins: String?, waits: Bool)] = [
+            ("no connection", .RetryLater(failure: PaykitFakeFailure(code: "transport")), nil, true),
+            ("no Homeserver", .RetryLater(failure: PaykitFakeFailure(code: "homeserver")), nil, true),
+            ("no answer before it", .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), nil, true),
+            ("attempt failed, identity", unconfirmed, nil, true),
+            ("attempt failed, server", .RetryLater(failure: attemptFailed(.dispatchUnavailable, "dispatch_unavailable")), nil, true),
+            ("attempt failed, stopped", .Recovery(failure: attemptFailed(.unknown, "stopped")), nil, true),
+            ("attempt failed, check", .NeedsUser(failure: attemptFailed(.heldForUser(reason: .attemptCheck), "attempt_check")), nil, false),
+            ("attempt failed, destination", .NotSent(failure: attemptFailed(.destination, "destination")), nil, false),
+            (
+                "Paykit still sends it",
+                .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", keptBatch: Data([1]))), nil, false
+            ),
+            ("no answer after it began", .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), "a1", false),
+            ("attempt failed after it began", unconfirmed, "a2", false),
+        ]
+        for (index, (name, error, begins, waits)) in answers.enumerated() {
+            var request = oneTime(payee: payee)
+            request.id = RequestId(payee: payee, requestHash: Data(repeating: UInt8(index + 1), count: 32))
+            request.manualOnly = false
+            await wallet.set(requests: [])
+            await wallet.set(allowances: [allowance(from: payee)])
+            let app = app()
+            await app.automatic.afterReceive(wallet, isReconciled: true).value
+            await wallet.set(requests: [request])
+            let before = await wallet.allowancePayCalls.count
+
+            await wallet.set(begins: begins)
+            if let begins {
+                var begun = lightningAttempt(begins, paymentHash: "abcd")
+                begun.paysFor = PaykitIncomingRequest.ID(request: request.id).journalKey
+                await wallet.set(beforePaying: { [journalStore, begun] in try? journalStore?.save([begun]) })
+            }
+            await wallet.set(payResult: PaymentResult(decision: .error(error: error), publicFailures: []))
+            await app.automatic.afterReceive(wallet, isReconciled: true).value
+            let covered = await app.automatic.covered(among: [request])
+            XCTAssertEqual(covered.hidden, waits ? [request.id] : [], name)
+
+            await wallet.set(begins: nil)
+            await wallet.set(beforePaying: {})
+            let paid = PaymentOutcome.paid(attemptId: "b\(index)", proofMessageId: nil)
+            await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: paid), publicFailures: []))
+            for _ in 0 ..< 2 {
+                await app.automatic.afterReceive(wallet, isReconciled: true).value
+            }
+            let calls = await wallet.allowancePayCalls.count - before
+            XCTAssertEqual(calls, waits ? 2 : 1, name)
         }
     }
 

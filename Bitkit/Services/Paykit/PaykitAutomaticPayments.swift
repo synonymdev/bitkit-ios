@@ -76,14 +76,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private static let context = "PaykitAutomaticPayments"
 
     /// Refusals a later read can lift: the contact's private list, a record or its key hasn't arrived yet, Paykit waits for one, or
-    /// an identity or the server can't be read just now, as in an outage. Also while the server lost the account, doesn't take this app
-    /// or contradicts what it showed before, and until all records are listed after it started again. What was asked for before the
-    /// loss Paykit never pays by itself then.
-    private static let waitingCodes: Set<String> = [
+    /// an identity or the server can't be reached or read just now, as in an outage. Also while the server lost the account, doesn't
+    /// take this app or contradicts what it showed before, and until all records are listed after it started again. What was asked for
+    /// before the loss Paykit never pays by itself then. With each, nothing was paid.
+    static let waitingCodes: Set<String> = [
         "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
         "floor_unreadable", "stopped", "alarm", "chain", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
         "dispatch_not_found", "dispatch_stale_generation", "identity_unavailable", "dispatch_unavailable", "dispatch_not_current",
-        "gone",
+        "gone", "transport", "homeserver",
+        // Refused or thrown, it came before the payment began. One that may have gone out is `unknown` instead.
+        "transport_no_answer",
     ]
     /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
@@ -514,7 +516,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 case nil, .mayBePaid:
                     break
                 }
-            } catch let WalletError.Recovery(failure) where Self.waitingCodes.contains(failure.code()) {
+            } catch let error as WalletError where Self.isWait(error) {
                 return .deferred
             } catch {
                 let isPaused = PaykitWalletPause.shared.isTold(by: error, at: pauseVersion)
@@ -529,6 +531,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard candidate.usable.count == candidate.allowances.count, await isOpen(candidate.request.id) else { return .notPaid }
         await reachLimit(candidate)
         return .notPaid
+    }
+
+    /// Whether a later read can lift what `error` names. Only what comes before Paykit is told to pay is thrown.
+    private static func isWait(_ error: WalletError) -> Bool {
+        switch error {
+        case let .Recovery(failure), let .RetryLater(failure), let .OutcomeUnknown(failure): waitingCodes.contains(failure.code())
+        default: false
+        }
     }
 
     /// Whether the wallet closes, iOS took its store or Paykit refused for a pause, with no payment of the request begun, so its

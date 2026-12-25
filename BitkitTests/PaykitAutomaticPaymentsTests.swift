@@ -2347,11 +2347,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let handedBack = OSAllocatedUnfairLock(initialState: 0)
         let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
         defer { handBacks.cancel() }
-        for code in ["identity_unavailable", "dispatch_unavailable"] {
+        var outages: [(name: String, answer: Result<PaykitPayResult?, Error>)] = [
+            "identity_unavailable", "dispatch_unavailable", "transport", "homeserver", "transport_no_answer",
+        ].map { ($0, .success(.refused(code: $0))) }
+        // As when the destinations can't be read before the payment.
+        outages += [
+            ("transport, thrown", .failure(WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))),
+            ("transport_no_answer, thrown", .failure(WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))),
+        ]
+        for (outage, answer) in outages {
             for isPaidByHand in [false, true] {
-                let name = "\(code), paid by hand: \(isPaidByHand)"
+                let name = "\(outage), paid by hand: \(isPaidByHand)"
                 startOver()
-                payer.answer(.success(.refused(code: code)))
+                payer.answer(answer)
                 let service = try await service(paying: [allowance()])
                 let request = try request()
 
