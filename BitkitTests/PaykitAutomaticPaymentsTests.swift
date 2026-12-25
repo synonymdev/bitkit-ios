@@ -1912,6 +1912,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         subscription.cancel()
     }
 
+    func testWhatAnAllowanceCoveredMayOpenOnceWhenItPaysNothingAnyMore() async throws {
+        canPay.withLock { $0 = false }
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await read([request], by: service)
+        let waiting = await service.covered(among: [request])
+        XCTAssertEqual(waiting, .init(waiting: [request.id]))
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+
+        for _ in 0 ..< 2 {
+            service.setNotResumed(Data([1]))
+        }
+
+        await fulfillment(of: [told], timeout: 5)
+        XCTAssertEqual(handedBack.withLock { $0 }, 1)
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init())
+    }
+
     @MainActor
     func testAWalletWithoutChannelsPaysOnceTheNodeRunsAndSparkIsReadyAndCoversIt() async throws {
         let lightning = Bitkit.LightningService.shared

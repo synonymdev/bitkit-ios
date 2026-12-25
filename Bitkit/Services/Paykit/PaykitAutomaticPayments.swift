@@ -276,8 +276,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         lock.withLock { notResumed.contains(record) }
     }
 
+    /// The Allowance `record` pays nothing any more. What it covered is the user's now, so it may open, which is told once.
     func setNotResumed(_ record: Data) {
-        lock.withLock { _ = notResumed.insert(record) }
+        guard lock.withLock({ notResumed.insert(record).inserted }) else { return }
+        Self.notifyHandedBack()
     }
 
     /// The executor of the Allowance `record`, or of every one, may resume again.
@@ -727,8 +729,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         if forGood {
             leaveToUser(candidate.request.id)
         }
-        Self.notifyRequestsChanged()
-        Self.handBacks.send()
+        Self.notifyHandedBack()
+    }
+
+    private static func notifyHandedBack() {
+        notifyRequestsChanged()
+        handBacks.send()
     }
 
     /// The request is the user's to pay for good. A payment by hand says so as it begins, so whatever comes of it, none
