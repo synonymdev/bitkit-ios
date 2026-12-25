@@ -844,6 +844,38 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    /// Only a USDT payment names its payer, so its payee can credit the request.
+    func testOfThePublicEndpointsOnlyUsdtPaysARequestOrAPeriod() throws {
+        rails.balances = (1500, 5000)
+        let usdt = FakeUsdt()
+        usdt.spendable = 10_000_000
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let (sats, units) = (PaykitBitcoin.amount(sats: 1500), PaykitUsdt.amount(units: 1_000_000))
+        let lightning = PaykitPaymentPlan(rail: .lightning, amountSats: 1500)
+        let savings = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 300)
+        let cases: [(identifier: String, payload: String, amount: Amount, plan: PaykitPaymentPlan, paysRequests: Bool)] = [
+            (PaykitBitcoin.lightningBolt11, candidate(1, PaykitBitcoin.lightningBolt11).payload, sats, lightning, false),
+            (PaykitBitcoin.lightningLnurl, candidate(1, PaykitBitcoin.lightningLnurl).payload, sats, lightning, false),
+            (p2wpkh, address, sats, savings, false),
+            (PaykitUsdt.identifier, usdtAddress, units, .usdt(units: 1_000_000, feeCap: 20), true),
+        ]
+        for (identifier, payload, amount, plan, paysRequests) in cases {
+            for isPreview in [false, true] {
+                (rails.plan, rails.previewed) = isPreview ? (nil, PaykitPreview()) : (plan, nil)
+                for paidFor in [PaidFor.request, .billingPeriod, .unrequested] {
+                    let selected = try subject.selectEndpoints(
+                        candidates: [EndpointCandidate(id: 1, identifier: identifier, payload: payload, source: .public, paidFor: paidFor)],
+                        requestedAmount: amount
+                    )
+
+                    let name = "\(identifier), \(paidFor), preview: \(isPreview)"
+                    XCTAssertEqual(selected.payable, paysRequests || paidFor == .unrequested ? [1] : [], name)
+                    XCTAssertEqual(selected.undecided, [], name)
+                }
+            }
+        }
+    }
+
     func testAPreviewOffersEveryEndpointThisWalletPaysAlsoWithoutTheBalance() throws {
         rails.plan = nil
         rails.previewed = PaykitPreview()
