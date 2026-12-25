@@ -4180,8 +4180,17 @@ final class PaykitWalletServiceTests: XCTestCase {
         try isolatePaykitStorage()
         // No reconciliation runs while a pay screen is open, and a test before can leave one open.
         PaykitStoreBackups.shared.isPayScreenOpen = false
+        try isolateKeychain(.paykitEnrollment)
+        try installApp(Data([4]))
         PaykitAccountLoss.shared.reset()
         addTeardownBlock { PaykitAccountLoss.shared.reset() }
+    }
+
+    /// The app this installation has from now on.
+    private func installApp(_ appId: Data) throws {
+        var state = try PaykitEnrollmentState.fresh(identity: "identity", scopes: "scopes")
+        state.appId = appId
+        try KeychainPaykitEnrollmentStateStore().save(state)
     }
 
     /// Paykit has nothing to finish there. Another app of the user's may have paid the request, which only the reconciliation finds.
@@ -4280,6 +4289,21 @@ final class PaykitWalletServiceTests: XCTestCase {
             let offered = try await offers(requests(of: last))
             XCTAssertEqual(offered, [true, true])
             XCTAssertEqual(last.count(of: "reconcile"), 0, "Not at each start of the app")
+        }
+    }
+
+    /// It is set up in the same store. What the removed one reconciled says nothing of what this one knows.
+    func testAnAppThatReplacesARemovedOneReconcilesTheAccountItself() async throws {
+        try isolateLoss()
+        for (appId, reconciles) in [(Data([4]), 1), (Data([4]), 0), (Data([5]), 1)] {
+            try installApp(appId)
+            let wallet = walletSinceLoss()
+            wallet.holdsReconcile = false
+            try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+                try await waitUntil(appId.hex) { PaykitAccountLoss.shared.isReconciled(since: 2) }
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(wallet.count(of: "reconcile"), reconciles, appId.hex)
+            }
         }
     }
 
