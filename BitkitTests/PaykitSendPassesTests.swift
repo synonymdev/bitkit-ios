@@ -81,11 +81,42 @@ final class PaykitSendPassesTests: XCTestCase {
         try await waitUntil { flushCount == 2 && ended.withLock { $0 } == 1 }
 
         running.cancel()
-        try await Task.sleep(for: .milliseconds(100))
-        holds.continuation.finish()
-        await running.value
-        XCTAssertEqual(ended.withLock { $0 }, 2, "The close of the wallet waits for a pass that goes on")
+        let closed: Void? = await withDeadline(.seconds(3)) { await running.value }
+        XCTAssertNotNil(closed, "The close of the wallet waits for no contact")
+        XCTAssertEqual(ended.withLock { $0 }, 1)
         XCTAssertEqual(flushCount, 2)
+        holds.continuation.finish()
+    }
+
+    /// While contacts can't be reached, each pass takes long, and one is asked for again and again.
+    func testAPassIsGivenUpAfterItsLimitSoThatPassesDontPileUp() async throws {
+        let passes = PaykitSendPasses(screenReads: PaykitScreenReads(), patience: .milliseconds(20), limit: .milliseconds(300))
+        let holds = AsyncStream<Void>.makeStream()
+        let givenUp = OSAllocatedUnfairLock(initialState: 0)
+        let asks = passes.start()
+        let running = Task { [flushes] in
+            await passes.run(asks) {
+                flushes.withLock { $0 += 1 }
+                await withTaskCancellationHandler {
+                    // Like a Paykit call, this goes on when its task is cancelled.
+                    await Task { for await _ in holds.stream {} }.value
+                } onCancel: {
+                    givenUp.withLock { $0 += 1 }
+                }
+            }
+        }
+
+        for count in 1 ... 3 {
+            passes.ask()
+            try await waitUntil { flushCount == count }
+        }
+        try await waitUntil { givenUp.withLock { $0 } == 3 }
+
+        passes.ask()
+        try await waitUntil { flushCount == 4 }
+        holds.continuation.finish()
+        running.cancel()
+        await running.value
     }
 
     func testOnlyAReadWithNewsOrOneThatIsWaitedForStartsAPass() async throws {

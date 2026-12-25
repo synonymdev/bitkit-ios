@@ -13,19 +13,22 @@ final class PaykitSendPasses: @unchecked Sendable {
 
     let screenReads: PaykitScreenReads
     private let patience: Duration
+    private let limit: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let lock = NSLock()
     private var starts: AsyncStream<Start>.Continuation?
     /// Where the last read of the feed ended. Nil when the next one asks for a pass wherever it ends.
     private var lastRead: PaykitStoreBackup.Cursor?
 
-    /// `patience` is how long a pass has the next one wait for its end.
+    /// `patience` is how long a pass has the next one wait for its end, and `limit` how long it goes on at most, so that passes don't
+    /// pile up while contacts can't be reached.
     init(
-        screenReads: PaykitScreenReads = .shared, patience: Duration = .seconds(3),
+        screenReads: PaykitScreenReads = .shared, patience: Duration = .seconds(3), limit: Duration = .seconds(60),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.screenReads = screenReads
         self.patience = patience
+        self.limit = limit
         self.sleep = sleep
     }
 
@@ -54,8 +57,10 @@ final class PaykitSendPasses: @unchecked Sendable {
                 await screenReads.areDone()
                 guard !Task.isCancelled else { return }
                 let (passEnds, passEnd) = AsyncStream<Void>.makeStream()
-                running.addTask {
-                    await flush()
+                running.addTask { [limit] in
+                    // A Paykit call goes on when its task is cancelled, so neither the limit nor the close of the wallet waits for it.
+                    // What it didn't send stays queued.
+                    _ = await withDeadline(limit, flush)
                     passEnd.finish()
                 }
                 _ = await withDeadline(patience) { for await _ in passEnds {} }

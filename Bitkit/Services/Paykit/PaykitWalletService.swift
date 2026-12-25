@@ -162,8 +162,6 @@ final class PaykitWalletService: Sendable {
     /// Ends the pause after a read of the feed that stopped or failed, once the account started again.
     private static let retryWaker = PaykitFeedWaker<Void>()
     static let sendPasses = PaykitSendPasses()
-    /// Only a flush that hangs takes longer.
-    private static let flushLimit: Duration = .seconds(300)
     static let feedReads = PaykitFeedReads()
     static let lastReads = PaykitLastReads<FeedRead>()
     /// Each read, nil where it left more to read at once: what the public endpoints go by.
@@ -1484,27 +1482,24 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// One pass over what waits to be sent. A Paykit call goes on when its task is cancelled, so the close of the wallet, which
-    /// cancels this one, doesn't wait for it here. What it didn't send stays queued.
+    /// One pass over what waits to be sent.
     private static func sendWaiting(_ wallet: NativeWallet) async {
         guard !PaykitWalletPause.shared.stands else { return }
         let version = PaykitWalletPause.shared.version
         let followDeliveries = { @Sendable in await PaykitWalletRequests.shared.followDeliveries(wallet) }
-        _ = await withDeadline(flushLimit) {
-            do {
-                try await PaykitSendPasses.sendAll(partSent: followDeliveries) {
-                    try await PaykitWalletReads.shared.changing { try await wallet.flush() }
-                }
-                await followDeliveries()
-            } catch WalletError.Closed {
-                // Closing the wallet ends it, and the next start sends what is left.
-            } catch {
-                guard !Task.isCancelled else { return }
-                Logger.warn("What waits for contacts not sent: \(describe(error))", context: context)
-                if PaykitWalletPause.shared.isTold(by: error, at: version) || isRemoved(error) {
-                    // Its next read ends the feed.
-                    feedWaker.wake()
-                }
+        do {
+            try await PaykitSendPasses.sendAll(partSent: followDeliveries) {
+                try await PaykitWalletReads.shared.changing { try await wallet.flush() }
+            }
+            await followDeliveries()
+        } catch WalletError.Closed {
+            // Closing the wallet ends it, and the next start sends what is left.
+        } catch {
+            guard !Task.isCancelled else { return }
+            Logger.warn("What waits for contacts not sent: \(describe(error))", context: context)
+            if PaykitWalletPause.shared.isTold(by: error, at: version) || isRemoved(error) {
+                // Its next read ends the feed.
+                feedWaker.wake()
             }
         }
     }
