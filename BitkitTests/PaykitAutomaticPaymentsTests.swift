@@ -1319,6 +1319,9 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             let request = try request()
             await wallet.set(removalError: error)
             await wallet.setWhileRemoving {
+                // Another one of them that ends meanwhile leaves this one under way.
+                service.noteLeaving(contact.bytes, isUnderWay: true)
+                service.noteLeaving(contact.bytes, isUnderWay: false)
                 await wallet.set(requests: [request])
                 for _ in 1 ... 2 {
                     await service.afterReceive(wallet, isReconciled: true).value
@@ -1628,8 +1631,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private func contacts(_ service: PaykitAutomaticPayments) -> PaykitWalletContacts {
         PaykitWalletContacts(
             wallet: { [wallet] in wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
-            contactGone: { try service.noteGone($0) }, contactKept: { service.noteKept($0) },
-            contactLeaving: { service.noteLeaving($0, isUnderWay: $1) }, requestsLeft: { _ in }
+            contactGone: { try service.noteGone($0) }, contactKept: { service.noteKept($0) }, requestsLeft: { _ in }
         )
     }
 
@@ -1640,6 +1642,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     /// As the user does it, who has them listed as deleted first.
     private func delete(_ contact: (publicKey: String, bytes: Data), by service: PaykitAutomaticPayments) async throws {
+        service.noteLeaving(contact.bytes, isUnderWay: true)
+        defer { service.noteLeaving(contact.bytes, isUnderWay: false) }
         try Self.deletedContacts.add(contact.publicKey, of: Self.owner)
         try await contacts(service).removeContact(publicKey: contact.publicKey)
     }

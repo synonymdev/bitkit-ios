@@ -1821,7 +1821,11 @@ final class ContactsManagerTests: XCTestCase {
         let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey])
         await host.failRemovals(of: [aliceKey, carolKey])
         await host.holdRemovals()
-        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        var leaving: [(key: String, isUnderWay: Bool, isListed: Bool)] = []
+        let manager = makeManager(
+            host: host, fetch: { _ in nil },
+            contactLeaving: { leaving.append(($0, $1, deleted.contains($0, of: ownerKey))) }
+        )
         try await manager.loadContacts(for: ownerKey)
 
         let removal = Task { try await manager.removeContact(publicKey: aliceKey) }
@@ -1829,10 +1833,15 @@ final class ContactsManagerTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertTrue(deleted.contains(aliceKey, of: ownerKey))
+        XCTAssertEqual(leaving.map(\.key), [aliceKey])
+        XCTAssertEqual(leaving.map(\.isUnderWay), [true])
+        XCTAssertEqual(leaving.map(\.isListed), [false], "Known before the list has her")
         await host.releaseRemovals()
         let removed = await removal.result
         XCTAssertThrowsError(try removed.get())
         XCTAssertEqual(deleted.all, [ownerKey: [carolKey]])
+        XCTAssertEqual(leaving.map(\.isUnderWay), [true, false])
+        XCTAssertEqual(leaving.last?.isListed, false, "Until it is known that she stays")
 
         do {
             try await manager.deleteAllContacts()
@@ -2422,13 +2431,15 @@ final class ContactsManagerTests: XCTestCase {
         signIn: TestSignIn? = nil,
         isPaykitUIEnabled: @escaping () -> Bool = { false },
         contactPhotos: ContactPhotos = .shared,
-        deletedContacts: DeletedContacts = DeletedContacts()
+        deletedContacts: DeletedContacts = DeletedContacts(),
+        contactLeaving: @escaping (String, Bool) -> Void = { _, _ in }
     ) -> ContactsManager {
         let signIn = signIn ?? TestSignIn()
         return ContactsManager(
             contactsHost: host,
             contactPhotos: contactPhotos,
             deletedContacts: deletedContacts,
+            contactLeaving: contactLeaving,
             fetchFollows: { _ in [] },
             fetchRemoteProfile: fetch,
             hasDispatchApp: hasDispatchApp,

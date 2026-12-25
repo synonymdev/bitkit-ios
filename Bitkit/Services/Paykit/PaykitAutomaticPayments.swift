@@ -170,8 +170,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since. Another phone
     /// can have deleted them after that, so a payment asks the wallet again.
     private var isKept: [Data: Bool] = [:]
-    /// Whose deletion is under way here. The wallet has them until it ends.
-    private var leaving: Set<Data> = []
+    /// Whose deletion is under way here, and how many of them are. The wallet has them until it ends.
+    private var leaving: [Data: Int] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
@@ -606,11 +606,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// made meanwhile, so what they ask for waits.
     func noteLeaving(_ peer: Data, isUnderWay: Bool) {
         lock.withLock {
-            if isUnderWay {
-                leaving.insert(peer)
-            } else {
-                leaving.remove(peer)
-            }
+            let others = (leaving[peer] ?? 0) + (isUnderWay ? 1 : -1)
+            leaving[peer] = others > 0 ? others : nil
         }
     }
 
@@ -619,7 +616,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// those who were saved again.
     private func isDeleted(_ peer: Data) -> Bool? {
         guard isListedDeleted(peer) else { return false }
-        return lock.withLock { isKept[peer].flatMap { $0 && leaving.contains(peer) ? nil : !$0 } }
+        return lock.withLock { isKept[peer].flatMap { $0 && leaving[peer] != nil ? nil : !$0 } }
     }
 
     /// Asks the wallet, right before a payment, whether someone on the list of deleted contacts is a contact still.

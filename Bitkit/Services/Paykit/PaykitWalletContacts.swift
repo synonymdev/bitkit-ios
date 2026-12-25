@@ -26,7 +26,6 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     /// Notes that a contact is deleted or blocked, so the Allowances with them start anew once they are back.
     private let contactGone: @Sendable (_ peer: Data) throws -> Void
     private let contactKept: @Sendable (_ peer: Data) -> Void
-    private let contactLeaving: @Sendable (_ peer: Data, _ isUnderWay: Bool) -> Void
     /// Runs before a contact is deleted, so none of their open requests opens on its own afterwards.
     private let requestsLeft: @Sendable (_ publicKey: String) async -> Void
     /// Told who is being saved and who is being removed, so the first gets a payment list and the second's is taken back.
@@ -44,9 +43,6 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         },
         contactGone: @escaping @Sendable (_ peer: Data) throws -> Void = { try PaykitAutomaticPayments.shared.noteGone($0) },
         contactKept: @escaping @Sendable (_ peer: Data) -> Void = { PaykitAutomaticPayments.shared.noteKept($0) },
-        contactLeaving: @escaping @Sendable (_ peer: Data, _ isUnderWay: Bool) -> Void = {
-            PaykitAutomaticPayments.shared.noteLeaving($0, isUnderWay: $1)
-        },
         requestsLeft: @escaping @Sendable (_ publicKey: String) async -> Void = {
             await PaykitWalletRequests.shared.leaveInList(from: $0)
         },
@@ -57,7 +53,6 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         self.denyListChanged = denyListChanged
         self.contactGone = contactGone
         self.contactKept = contactKept
-        self.contactLeaving = contactLeaving
         self.requestsLeft = requestsLeft
         self.lists = lists
     }
@@ -164,8 +159,6 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     /// subscription that still runs, so it has to end first.
     func removeContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
         let peer = try Self.peer(publicKey)
-        contactLeaving(peer, true)
-        defer { contactLeaving(peer, false) }
         let wallet = try await openWallet(while: isStillCurrent)
         try await PaykitContactsError.requireNoActiveSubscription(subscriptionEnds(publicKey))
         try await turns.run {

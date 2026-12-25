@@ -197,6 +197,8 @@ class ContactsManager: ObservableObject {
     private let contactsHost: any PaykitContactsHost
     private let contactPhotos: ContactPhotos
     private let deletedContacts: DeletedContacts
+    /// Told as a deletion of the contact begins and once it ended.
+    private let contactLeaving: (_ publicKey: String, _ isUnderWay: Bool) -> Void
     private let contactEdits = ContactEdits()
     private let rememberedContacts = RememberedContacts()
     /// Those of the open wallet's identity, read once for `shownContact`.
@@ -219,6 +221,10 @@ class ContactsManager: ObservableObject {
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
         contactPhotos: ContactPhotos = .shared,
         deletedContacts: DeletedContacts = DeletedContacts(),
+        contactLeaving: @escaping (_ publicKey: String, _ isUnderWay: Bool) -> Void = {
+            guard let peer = try? PaykitWalletContacts.peer($0) else { return }
+            PaykitAutomaticPayments.shared.noteLeaving(peer, isUnderWay: $1)
+        },
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { try await PubkyService.hasDispatchApp(publicKey: $0) },
@@ -239,6 +245,7 @@ class ContactsManager: ObservableObject {
         self.contactsHost = contactsHost
         self.contactPhotos = contactPhotos
         self.deletedContacts = deletedContacts
+        self.contactLeaving = contactLeaving
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
         self.hasDispatchApp = hasDispatchApp
@@ -1320,6 +1327,9 @@ class ContactsManager: ObservableObject {
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
         guard let owner else { return try await contactsHost.removeContact(publicKey: key) { await isCurrent() } }
         let wasNoted = deletedContacts.contains(key, of: owner)
+        // Before the list has them: with the wallet having them still, they would count as saved again.
+        contactLeaving(key, true)
+        defer { contactLeaving(key, false) }
         try deletedContacts.add(key, of: owner)
         do {
             try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
