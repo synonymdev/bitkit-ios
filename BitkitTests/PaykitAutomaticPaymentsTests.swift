@@ -2839,6 +2839,27 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
     }
 
+    /// As after a start whose read of the feed was cut off in the middle: the wallet still lists a request that the last page cancels.
+    func testARequestTheRestOfTheFeedCancelsIsntPaidThoughTheAppComesInFrontBefore() async throws {
+        let allowance = try allowance()
+        await service(paying: [allowance]).stop()
+        wallet = FakeWallet()
+        await wallet.set(allowances: [allowance])
+        let (cancelled, open) = try (request(1), request(2))
+        await wallet.set(requests: [cancelled, open])
+        let service = service()
+        for _ in 1 ... 2 {
+            let pass = await service.payWaiting()
+            XCTAssertNil(pass)
+        }
+        XCTAssertEqual(payer.payments, [])
+
+        try await read([request(1, status: .cancelled), open], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [open.id])
+    }
+
     // MARK: Limits
 
     func testARequestAboveALimitIsTheUsersForGoodAndToldOnce() async throws {

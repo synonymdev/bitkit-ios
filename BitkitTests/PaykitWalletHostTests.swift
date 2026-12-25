@@ -3828,12 +3828,7 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     /// Paykit holds the wallet for seconds while it resumes.
     func testAnOpenedWalletResumesItsPaymentsOnceAndNotAtEachRead() async throws {
-        let open = PaymentEntry(
-            attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: Data([2]), requestHash: nil, period: nil,
-            allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .paying,
-            commitPending: false, restored: false, paidByMethod: false, recordHeld: false, paid: nil, rate: nil, receipt: nil
-        )
-        for entries in [[], [open]] {
+        for entries in [[], [payment(.paying)]] {
             let wallet = FeedWallet()
             wallet.paymentEntries = entries
             let resumes = PaykitPaymentResumes()
@@ -3849,6 +3844,103 @@ final class PaykitWalletServiceTests: XCTestCase {
                 try await waitUntil { wallet.paymentResumes == 1 + entries.count }
             }
         }
+    }
+
+    /// What waits behind the event the feed stopped at could cancel its request.
+    func testAPaymentUnderWayBeforeARestartIsSettledOnceAReadGetsToTheEndOfTheFeed() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet(isStopped: true)
+        // So that a return to the app has the feed read again.
+        wallet.loss = Self.loss
+        wallet.paymentEntries = [payment(.paying)]
+        wallet.afterResume = ([payment(.finished)], [])
+        let resumes = PaykitPaymentResumes()
+        func comeBack() {
+            resumes.returned()
+            PaykitWalletService.returned()
+        }
+        try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
+            try await waitUntil { PaykitAccountLoss.shared.state == .lost(Self.loss) }
+            comeBack()
+            try await waitUntil { wallet.receives == 2 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.paymentResumes, 0, "Both reads stopped")
+
+            wallet.isStopped = false
+            wallet.loss = nil
+            comeBack()
+            try await waitUntil { wallet.paymentResumes == 1 }
+            XCTAssertEqual(wallet.receives, 3)
+
+            // A return begins nothing anew: the wallet read its feed since it opened, and nothing is open any more.
+            comeBack()
+            wallet.endWait()
+            try await waitUntil { wallet.receives == 4 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.paymentResumes, 1, "It is settled")
+        }
+    }
+
+    /// The connection drops in the middle of the first read, the app closes its wallet in the background and opens it anew. An
+    /// automatic payment waits for the read of the wallet that makes it, as the rest of the feed can cancel its request.
+    func testAStartWhoseReadIsCutOffSettlesAndPaysOnlyOnceTheOpenWalletReadItsFeedToTheEnd() async throws {
+        try isolateLoss()
+        let automaticPayments = PaykitAutomaticPayments.shared
+        for wasReadBefore in [false, true] {
+            PaykitAccountLoss.shared.reset()
+            let resumes = PaykitPaymentResumes()
+            func open(hasMore: Bool, _ check: (FeedWallet) async throws -> Void) async throws {
+                let wallet = FeedWallet(hasMore: hasMore)
+                wallet.readsUntilCutOff = 1
+                // So that a return to the app has the feed read again.
+                wallet.loss = Self.loss
+                wallet.paymentEntries = [payment(.paying)]
+                try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) { try await check(wallet) }
+            }
+            func comeInFront(_ wallet: FeedWallet) async throws {
+                try await waitUntil { PaykitAccountLoss.shared.state == .lost(Self.loss) }
+                let reads = wallet.receives
+                resumes.returned()
+                PaykitWalletService.returned()
+                try await waitUntil { wallet.receives == reads + 1 }
+            }
+            func assertWaits(_ wallet: FeedWallet) async throws {
+                try await waitUntil { wallet.receives >= 2 }
+                try await comeInFront(wallet)
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(wallet.paymentResumes, 0)
+                XCTAssertFalse(automaticPayments.isReconciled(wallet), "Nothing is paid automatically")
+            }
+
+            try await open(hasMore: !wasReadBefore) { first in
+                if wasReadBefore {
+                    try await waitUntil { first.paymentResumes == 1 && automaticPayments.isReconciled(first) }
+                } else {
+                    try await assertWaits(first)
+                }
+            }
+            try await open(hasMore: true) { second in
+                try await assertWaits(second)
+
+                (second.readsUntilCutOff, second.hasMore) = (nil, false)
+                second.afterResume = ([payment(.finished)], [])
+                try await comeInFront(second)
+                second.loss = nil
+                try await waitUntil { second.paymentResumes == 1 && automaticPayments.isReconciled(second) }
+
+                resumes.returned()
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(second.paymentResumes, 1, "It is settled")
+            }
+        }
+    }
+
+    private func payment(_ stage: PaymentStage) -> PaymentEntry {
+        PaymentEntry(
+            attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: Data([2]), requestHash: nil, period: nil,
+            allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: stage,
+            commitPending: false, restored: false, paidByMethod: stage == .finished, recordHeld: false, paid: nil, rate: nil, receipt: nil
+        )
     }
 
     func testNoPaymentResumesBeforeTheWalletReadItsFeed() async throws {
@@ -5770,7 +5862,9 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var generation: UInt64 = 1
     /// What the wallet knows of an account its server lost.
     var loss: AccountLoss?
-    private let hasMore: Bool
+    var hasMore: Bool
+    /// After how many reads of the feed the connection is gone.
+    var readsUntilCutOff: Int?
     private let flushError: Error?
     private let allowance: AllowanceView?
 
@@ -5820,6 +5914,9 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         if let receiveError {
             throw receiveError
         }
+        if let readsUntilCutOff, receives > readsUntilCutOff {
+            throw URLError(.networkConnectionLost)
+        }
         return WalletReceiveReport(
             generation: generation, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, sendersAwaited: 0,
             events: feed, applied: [],
@@ -5852,13 +5949,17 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     private(set) var paymentResumes = 0
 
     var resumeError: Error?
+    /// What a resume leaves and learns.
+    var afterResume: (entries: [PaymentEntry], outcomes: [PaymentOutcome])?
 
     override func resumePayments() async throws -> [PaymentOutcome] {
         paymentResumes += 1
         if let resumeError {
             throw resumeError
         }
-        return []
+        guard let afterResume else { return [] }
+        paymentEntries = afterResume.entries
+        return afterResume.outcomes
     }
 
     /// Whether each reconciliation lasts until `endReconcile`.

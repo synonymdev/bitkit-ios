@@ -1482,7 +1482,10 @@ final class PaykitWalletService: Sendable {
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
                     if let read {
                         lastReads.ended(read)
-                        firstRead.continuation.finish()
+                        // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
+                        if read.isWhole {
+                            firstRead.continuation.finish()
+                        }
                     }
                     publications.ended(read)
                 }
