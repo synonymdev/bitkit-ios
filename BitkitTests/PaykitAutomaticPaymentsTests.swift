@@ -95,8 +95,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             deletedNext = peer
         }
 
+        private var afterRequests: (@Sendable () async -> Void)?
+        private var whileAdmitting: (@Sendable () async -> Void)?
+
+        /// `change` happens while the wallet is asked whether it admits someone, the first time after it is asked for the requests.
+        func setWhileAdmitting(_ change: @escaping @Sendable () async -> Void) {
+            afterRequests = change
+        }
+
         func admits(peer: Data) async throws -> Bool {
-            (!deleted.contains(peer) || replied.contains(peer)) && !blocked.contains(peer)
+            let change = whileAdmitting
+            whileAdmitting = nil
+            await change?()
+            return (!deleted.contains(peer) || replied.contains(peer)) && !blocked.contains(peer)
         }
 
         func set(allowances: [AllowanceView]) {
@@ -144,6 +155,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         func requests() async throws -> OneTimeRequestList {
             defer { listRead() }
+            if let afterRequests {
+                whileAdmitting = afterRequests
+                self.afterRequests = nil
+            }
             if let deletedNext {
                 delete(peer: deletedNext)
                 self.deletedNext = nil
@@ -1187,9 +1202,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let contacts = contacts(service)
         whileAskedToPay.withLock { [wallet, listedDeleted] in
             $0 = {
-                listedDeleted.withLock { $0 = [contact.bytes] }
-                try? await contacts.removeContact(publicKey: contact.publicKey)
-                await wallet?.grantReply(to: contact.bytes)
+                await wallet?.setWhileAdmitting {
+                    listedDeleted.withLock { $0 = [contact.bytes] }
+                    try? await contacts.removeContact(publicKey: contact.publicKey)
+                    await wallet?.grantReply(to: contact.bytes)
+                }
             }
         }
 
