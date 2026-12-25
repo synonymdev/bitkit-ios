@@ -17,7 +17,7 @@ env:
   GIT_LFS_SKIP_SMUDGE: "1"
 
 concurrency:
-  group: arm64-gate-ios27-video-${{ github.ref }}
+  group: arm64-gate-ios27-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -219,8 +219,7 @@ jobs:
           path: gate.noindex
       - name: Install native backend on this runner
         run: |
-          brew install uv ffmpeg
-          ffmpeg -hide_banner -encoders | grep -w libx264
+          brew install uv
           if [[ "$SHARD" == channels ]]; then brew install sdl3 sdl3_image jpeg-turbo; fi
           mkdir -p "$RUNNER_TEMP/regtest"
           tar -xf regtest.tar -C "$RUNNER_TEMP/regtest"
@@ -237,18 +236,14 @@ jobs:
             .ci/.github/native-regtest/backend.py start "$BITKIT_LOCAL_BACKEND_ROOT" .ldk/backup-server
 
       - name: Boot the iOS simulator after native regtest is ready
+        timeout-minutes: 10
         run: |
           defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
           udid=$(xcrun simctl list devices available -j | jq -er \
             --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
             --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl boot "$udid"
-          open "$(xcode-select -p)/Applications/Simulator.app" --args -CurrentDeviceUDID "$udid"
-
-      - name: Wait for the iOS simulator
-        timeout-minutes: 10
-        run: xcrun simctl bootstatus "$SIMULATOR_UDID"
+          xcrun simctl bootstatus "$udid" -b
 
       - name: Wait for parallel builds to publish their artifacts
         timeout-minutes: 65
@@ -305,7 +300,7 @@ jobs:
         id: gate
         timeout-minutes: 120
         env:
-          RECORD_VIDEO: "true"
+          RECORD_VIDEO: "false"
         shell: bash
         run: |
           gate=.ci/.github/ios-gate/shards.mjs
