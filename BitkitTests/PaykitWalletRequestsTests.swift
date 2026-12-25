@@ -7371,6 +7371,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(receiptMsgIdOfRecord: { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code)) })
             await wallet.set(activity: [[oneTime, subscription]])
             let host = host()
+            host.noteRead(wallet, end: .complete)
 
             for _ in 0 ..< 3 {
                 try await host.followOrders(wallet)
@@ -7390,10 +7391,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let opened = FakeWallet(plans: plans, orders: orders)
             await opened.set(receiptMsgIdOfRecord: { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code)) })
             await opened.set(activity: [[changedOneTime, changedSubscription]])
+            host.noteRead(opened, end: .complete)
             try await host.followOrders(opened)
             confirmed = await opened.confirmedRecords
             XCTAssertEqual(confirmed, asked, "\(code), by the wallet opened anew")
         }
+    }
+
+    func testACreditPaykitCantTellYetIsAskedForUntilItCan() async throws {
+        let oneTime = payee(1, hash: Data(repeating: 6, count: 32), status: .proofReceived)
+        await wallet.set(receiptMsgIdOfRecord: { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "maybe_credited")) })
+        await wallet.set(activity: [[oneTime]])
+        let host = host()
+
+        // With records still to be listed, the answer can change by itself.
+        host.noteRead(wallet, end: .incomplete)
+        try await host.followOrders(wallet)
+        try await host.followOrders(wallet)
+        host.noteRead(wallet, end: .complete)
+        try await host.followOrders(wallet)
+        try await host.followOrders(wallet)
+        var confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 3)
+
+        // Once reconciled, the wallet may tell, of the same record.
+        host.walletReconciled()
+        await wallet.set(receiptMsgIdOfRecord: { _ in "receipt" })
+        try await host.followOrders(wallet)
+        confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 4)
     }
 
     func testEachCreditedPeriodKeepsTheReceiptOfItsPayment() async throws {
