@@ -1148,6 +1148,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
     }
 
+    /// A contact's clock can be 5 minutes ahead, so an acceptance can look later than a removal that came after it.
+    func testAnAllowanceAcceptedByAClockThatIsAheadStartsAnewWithItsContact() async throws {
+        let contact = try peer()
+        for wasRead in [true, false] {
+            startAfresh()
+            var allowance = try allowance()
+            let acceptedAtMs = nowMs + 5 * 60 * 1000
+            allowance.acceptanceCreatedAtMs = acceptedAtMs
+            let service = service()
+            await wallet.set(allowances: [allowance])
+            if wasRead {
+                await service.afterReceive(wallet, isReconciled: true).value
+            }
+            let older = try request(madeAt: acceptedAtMs)
+
+            try await contacts(service).removeContact(publicKey: contact.publicKey, isStillCurrent: { true })
+            try await contacts(service).saveContact(publicKey: contact.publicKey)
+
+            try await assertOnlyNewRequestsArePaid(older, by: service, "read before: \(wasRead)")
+        }
+    }
+
     private func contacts(_ service: PaykitAutomaticPayments) -> PaykitWalletContacts {
         PaykitWalletContacts(
             wallet: { [wallet] in wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
