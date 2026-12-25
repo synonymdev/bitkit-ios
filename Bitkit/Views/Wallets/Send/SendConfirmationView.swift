@@ -1760,17 +1760,26 @@ struct SendConfirmationView: View {
             routedIncomingRequestId = request.id
             // A request has no amount screen to pick its source, so pick it as that screen would: Savings when it covers
             // the amount and fee, otherwise Spending, where the Spark leg can carry it.
-            if !hasSwitchedSource, app.selectedWalletToPayFrom == .onchain, app.scannedLightningInvoice == nil, app.lnurlPayData == nil,
-               await Self.requestStartsOnSpending(
-                   savingsSendableSats: savingsSendableSats(),
-                   amountSats: amountSats,
-                   offersSparkLeg: route.offersSparkLeg
-               ),
-               // The user can have picked another source meanwhile.
-               !hasSwitchedSource, app.selectedWalletToPayFrom == .onchain, !hwSend.isActive
-            {
-                skipNextSourceReroute = true
-                app.selectedWalletToPayFrom = .lightning
+            if !hasSwitchedSource, app.selectedWalletToPayFrom == .onchain, app.scannedLightningInvoice == nil, app.lnurlPayData == nil {
+                let startsOnSpending = await Self.requestStartsOnSpending(
+                    savingsSendableSats: savingsSendableSats(),
+                    amountSats: amountSats,
+                    offersSparkLeg: route.offersSparkLeg
+                )
+                // The user can have picked another source meanwhile. Spending asks for its own route then, and Savings is asked
+                // for one once it pays instead of a hardware wallet.
+                guard app.selectedWalletToPayFrom == .onchain, !hwSend.isActive else {
+                    if hwSend.isActive {
+                        hasSwitchedSource = true
+                        awaitingRouteSource = .onchain
+                        routedWallet = nil
+                    }
+                    return
+                }
+                if startsOnSpending, !hasSwitchedSource {
+                    skipNextSourceReroute = true
+                    app.selectedWalletToPayFrom = .lightning
+                }
             }
         }
         let walletType = app.selectedWalletToPayFrom

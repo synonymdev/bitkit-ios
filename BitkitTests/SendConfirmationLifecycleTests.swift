@@ -1164,6 +1164,66 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(app.paykitRoute?.totalFeeSat, 300)
     }
 
+    /// Which source a request starts on depends on what Savings can send, and reading that takes a moment.
+    func testSpendingPickedWhileTheSourceIsWorkedOutIsAskedForItsRouteOnce() async throws {
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.totalLightningSats = 100_000
+        let (app, setup, router) = (AppViewModel(), SendConfirmationTestSetup(), HeldRouter())
+        wallet.whileCalculatingMax = { app.selectedWalletToPayFrom = .lightning }
+        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: nil, router: router.route)
+        defer { close(window) }
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
+
+        setup.isPending = false
+        await waitUntil { router.asks > 0 }
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(router.asks, 1)
+        router.answer(.success(.service(leg: ServiceRouteLeg(
+            service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(2500), debit: .sats(2800), atomicity: "trusted",
+            validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
+        ))))
+        await waitUntil { app.paykitRoute?.serviceLeg != nil }
+        XCTAssertEqual(app.paykitRoute?.totalFeeSat, 300)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+    }
+
+    func testSavingsIsAskedForItsRouteOnceNoHardwareWalletPaysInstead() async throws {
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.totalLightningSats = 100_000
+        let (app, setup, router) = (AppViewModel(), SendConfirmationTestSetup(), HeldRouter())
+        let hwSend = hardwareSend()
+        var hasPicked = false
+        wallet.whileCalculatingMax = {
+            guard !hasPicked else { return }
+            hasPicked = true
+            hwSend.selectWallet("trezor:test-wallet", initialAvailableSats: 1_000_000)
+        }
+        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: nil, hwSend: hwSend, router: router.route)
+        defer { close(window); wallet.resume(); ToastWindowManager.shared.hideToast() }
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
+
+        setup.isPending = false
+        await waitUntil { hasPicked }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(hasPicked)
+        XCTAssertEqual(router.asks, 0)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+
+        hwSend.selectWallet(nil)
+        await waitUntil { router.asks == 1 }
+        XCTAssertEqual(router.asks, 1)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain, "The user picked Savings")
+        router.answer(.success(.direct(endpoint: endpoint)))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(router.asks, 1)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+    }
+
     func testASavingsRouteThatWasRefusedDoesNotCountWhileAHardwareWalletPays() async throws {
         let wallet = ControlledSendWallet(operation: .fee)
         wallet.spendableOnchainBalanceSats = 0
