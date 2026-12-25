@@ -1730,6 +1730,7 @@
 "wallet__activity_invoice_comment" = "Comment";
 "wallet__activity_invoice" = "Invoice";
 "wallet__activity_all" = "All Activity";
+"wallet__activity_error_load_failed" = "Failed to load activity";
 "wallet__activity_tabs__all" = "All";
 "wallet__activity_tabs__sent" = "Sent";
 "wallet__activity_tabs__received" = "Received";

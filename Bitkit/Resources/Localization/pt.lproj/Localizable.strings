@@ -1435,6 +1435,7 @@
 "wallet__activity_boosted_rbf" = "TRANSAÇÃO IMPULSIONADA {num} (RBF)";
 "wallet__activity_boost_fee" = "Taxa de Boost";
 "wallet__activity_boost_fee_description" = "Transação recebida acelerada";
+"wallet__activity_error_load_failed" = "Falha ao carregar atividade";
 "wallet__activity_explorer" = "Abrir o Explorador de Blocos";
 "wallet__activity_successful" = "Sucesso";
 "wallet__activity_invoice_note" = "Descrição do invoice";
