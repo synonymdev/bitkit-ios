@@ -397,7 +397,7 @@ actor PubkySessionService {
     private var firstRestore: (hasBegun: Bool, isRunning: Bool) = (false, false)
     /// The last restore got no answer, as without a connection, so the next one asks again.
     private var isRestoreDeferred = false
-    /// Whether `checkRing` asked the homeserver in this start of the app if it ended the session.
+    /// Whether `checkRing` asked the homeserver if it ended the session, in this start of the app or since the user's last tap.
     private var hasAskedForEnd = false
     private var isWalletWipeRunning = false
     /// Sign-outs, discards and local resets in progress. While one runs nothing signs in, persists a session or opens the
@@ -490,11 +490,15 @@ actor PubkySessionService {
         return session.sessionSecret
     }
 
-    /// Restores the stored session, or signs in again with the stored key. Called once per launch.
-    func restorePersistedSession() async throws -> PubkyProfileManager.SessionInitializationResult {
+    /// Restores the stored session, or signs in again with the stored key. Called once per launch, and to try again. `isAsked` on
+    /// the user's tap, which asks the homeserver once more whether it ended the session.
+    func restorePersistedSession(isAsked: Bool = false) async throws -> PubkyProfileManager.SessionInitializationResult {
         let epoch = try admit()
         return try await oneAtATime {
             try self.check(epoch)
+            if isAsked {
+                self.hasAskedForEnd = false
+            }
             try await self.configureClient()
             try self.check(epoch)
             self.backend.startRepublish(nil)
@@ -517,6 +521,10 @@ actor PubkySessionService {
                 signInWithSecretKey: { try await self.signInNow(secretKeyHex: $0, epoch: epoch).sessionSecret }
             )
             self.isRestoreDeferred = result == .restorationDeferred
+            if isAsked, case .removedByRing = result {
+                // The tap goes on in Ring, so there is nothing to tell.
+                return .removedByRing(isNew: false)
+            }
             return result
         }
     }
@@ -609,7 +617,7 @@ actor PubkySessionService {
                 // just refused, it succeeds only when the homeserver says that the grant was revoked or has expired. It isn't a
                 // question, though: it would end a good grant that is accepted again by that moment, and the user would have to
                 // approve once more in Ring. So it comes only right after the homeserver itself refused this session, and once in each
-                // start of the app. When it fails, nothing is proven: the session stays, and nothing signs in.
+                // start of the app and for each tap of the user. When it fails, nothing is proven: the session stays, and nothing signs in.
                 guard case let .Identity(reason) = refusal, reason.contains("(HTTP 401)"), !hasAskedForEnd else { throw refusal }
                 try check(epoch)
                 hasAskedForEnd = true

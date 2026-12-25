@@ -63,6 +63,29 @@ final class PaykitRingRemovalTests: XCTestCase {
 
     // MARK: - The kept removal
 
+    func testSigningInTakesRingsApprovalWhereItApprovedNoAppOrTookItBack() throws {
+        func needsApproval(
+            _ pubky: String = PaykitRingRemovalTests.pubky, _ change: (inout PaykitEnrollmentState) -> Void = { _ in }
+        ) throws -> Bool {
+            var state = marker()
+            state.ringSession = nil
+            change(&state)
+            return try PaykitRingRemoval.needsApproval(for: pubky, store: MemoryStateStore(state))
+        }
+
+        XCTAssertTrue(try needsApproval { $0.appId = nil; $0.isSignedElsewhere = true })
+        XCTAssertTrue(try needsApproval { $0.isSignedElsewhere = true }, "The app of a Bitkit that signed for the pubky itself")
+        XCTAssertTrue(try needsApproval { $0.appId = nil; $0.isSignedElsewhere = true; $0.wasRefusedWithoutApp = true })
+        XCTAssertTrue(try needsApproval { $0.ringSessionEnded = true; $0.removedAppId = $0.appId })
+
+        XCTAssertFalse(try needsApproval { $0.ringSession = "session" }, "Approved")
+        XCTAssertFalse(try needsApproval { $0.ringSessionEnded = true }, "Approved, and signed out since")
+        XCTAssertFalse(try needsApproval { $0.ringSessionEnded = true; $0.isSignedElsewhere = true })
+        XCTAssertFalse(try needsApproval(), "Bitkit signs for it")
+        XCTAssertFalse(try needsApproval(Self.otherPubky) { $0.isSignedElsewhere = true })
+        XCTAssertFalse(try PaykitRingRemoval.needsApproval(for: Self.pubky, store: MemoryStateStore(nil)))
+    }
+
     func testARemovalStandsForItsPubkyUntilANewApproval() throws {
         let store = MemoryStateStore(marker())
         XCTAssertFalse(try PaykitRingRemoval.stands(for: Self.pubky, store: store))

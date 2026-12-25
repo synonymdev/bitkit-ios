@@ -20,6 +20,15 @@ enum PaykitRingRemoval {
         return marker.isRemoved && PubkyPublicKeyFormat.matches(marker.identity, pubky)
     }
 
+    /// Whether signing in with `pubky` takes Ring's approval first, so the key Ring shares isn't used: a removal stands, or Ring manages the
+    /// pubky, as far as this phone knows, and approved no app of Bitkit for it. One it approved goes on, also after a sign-out.
+    static func needsApproval(
+        for pubky: String, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) throws -> Bool {
+        guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky) else { return false }
+        return marker.isRemoved || marker.isManagedByRing && !marker.isRingApproved
+    }
+
     /// Keeps that the approval of `appId` ended, without the session Ring granted with it. False when the marker names another
     /// approval by now, or the pubky is one made in Bitkit, which signs for it itself.
     static func keep(

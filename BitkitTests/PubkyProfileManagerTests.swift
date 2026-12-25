@@ -1491,7 +1491,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         let adopted = try await PubkyProfileManager().signInWithRingIdentity(
             pubky: profile.publicKey,
             isRequestOpen: { _ in false },
-            isRemoved: { $0 == profile.publicKey },
+            needsApproval: { $0 == profile.publicKey },
             askRing: { _ in
                 steps.append("ask")
                 return .signedIn

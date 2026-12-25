@@ -757,24 +757,24 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Signs in with a pubky the user picked from Pubky Ring: with the key Ring shares, unless Ring manages the pubky. Then
-    /// Bitkit asks Ring to approve it first, or goes on with a request that is still open. `visit` ends when the user leaves
-    /// the screen that asked: from then on Ring isn't opened any more, and a sign-in that needs it ends without a word. `check`
-    /// says whether Ring may still be asked otherwise.
+    /// Bitkit asks Ring to approve it first, or goes on with a request that is still open. An app that Ring approved before goes on
+    /// as it is. `visit` ends when the user leaves the screen that asked: from then on Ring isn't opened any more, and a sign-in
+    /// that needs it ends without a word. `check` says whether Ring may still be asked otherwise.
     func signInWithRingIdentity(
         pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         check: () throws -> Void = {},
         isRequestOpen: ((String) async -> Bool)? = nil,
-        isRemoved: (String) throws -> Bool = { try PaykitRingRemoval.stands(for: $0) },
+        needsApproval: (String) throws -> Bool = { try PaykitRingRemoval.needsApproval(for: $0) },
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         adopt: ((String) async throws -> PubkyProfile?)? = nil
     ) async throws -> PubkyProfile? {
         let isRequestOpen = isRequestOpen ?? { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
         let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
         let adopt = adopt ?? { try await self.adoptRingIdentity(pubky: $0) }
-        // While a removal stands only a new approval signs in, never the shared key.
-        let isRemoved = try isRemoved(pubky)
-        if !isRemoved, await !isRequestOpen(pubky) {
+        // Where only a new approval signs in, the shared key isn't tried first: Paykit's answer could come too late to undo it.
+        let needsApproval = try needsApproval(pubky)
+        if !needsApproval, await !isRequestOpen(pubky) {
             do {
                 return try await adopt(pubky)
             } catch is RingManagesIdentity {}
@@ -812,7 +812,9 @@ class PubkyProfileManager: ObservableObject {
         }
         do {
             _ = try await signInWithRingIdentity(
-                pubky: pubky, visit: visit, check: check, isRequestOpen: isRequestOpen, askRing: askRing
+                pubky: pubky, visit: visit, check: check, isRequestOpen: isRequestOpen,
+                // The pubky is signed in, and its wallet says whether Ring is still needed.
+                needsApproval: { try PaykitRingRemoval.stands(for: $0) }, askRing: askRing
             ) { _ in
                 try check()
                 guard await !PaykitWalletService.isManagedElsewhere(start()) else { throw RingManagesIdentity() }
@@ -2545,6 +2547,11 @@ class PubkyProfileManager: ObservableObject {
 
     private nonisolated static func initializePersistedSession() async throws -> SessionInitializationResult {
         try await PubkySessionService.shared.restorePersistedSession()
+    }
+
+    /// As a restore Bitkit makes by itself, on the user's tap.
+    nonisolated static func restoreAskedSession() async throws -> SessionInitializationResult {
+        try await PubkySessionService.shared.restorePersistedSession(isAsked: true)
     }
 
     private nonisolated static func notifyAppStateBackupChanged() {

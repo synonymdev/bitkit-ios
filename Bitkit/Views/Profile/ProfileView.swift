@@ -353,18 +353,29 @@ struct ProfileView: View {
         }
     }
 
-    private func refreshProfile() async {
+    /// `isAsked` on the user's tap.
+    private func refreshProfile(isAsked: Bool = false) async {
         isRefreshing = true
         defer { isRefreshing = false }
         guard pubkyProfile.profile == nil else {
             await pubkyProfile.loadProfile()
             return
         }
-        async let restoration: Void = pubkyProfile.restoreSessionIfNeeded()
+        async let restoration: Void = restoreSession(isAsked: isAsked)
         await pubkyProfile.loadProfile()
         await restoration
+        // A tap goes on in Ring then.
+        guard !(isAsked && pubkyProfile.isRemovedByRing) else { return }
         if pubkyProfile.profileForDisplay == nil {
             await pubkyProfile.loadProfile()
+        }
+    }
+
+    private func restoreSession(isAsked: Bool) async {
+        if isAsked {
+            await pubkyProfile.restoreSessionIfNeeded(initializeSession: { try await PubkyProfileManager.restoreAskedSession() })
+        } else {
+            await pubkyProfile.restoreSessionIfNeeded()
         }
     }
 
@@ -449,12 +460,13 @@ struct ProfileView: View {
         .accessibilityIdentifier("ProfileRetry")
     }
 
-    /// Asks Pubky Ring to approve Bitkit again after it removed Bitkit; otherwise loads the profile again.
+    /// Asks Pubky Ring to approve Bitkit again after it removed Bitkit, also when only this tap finds that out; otherwise loads the
+    /// profile again.
     private func retryLoad() async {
-        guard pubkyProfile.isRemovedByRing else {
-            await refreshProfile()
-            return
+        if !pubkyProfile.isRemovedByRing {
+            await refreshProfile(isAsked: true)
         }
+        guard pubkyProfile.isRemovedByRing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         do {

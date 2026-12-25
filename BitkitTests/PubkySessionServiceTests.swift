@@ -133,7 +133,9 @@ final class PubkySessionServiceTests: XCTestCase {
 
     /// The homeserver as one start of the app after the other finds it.
     private final class Homeserver: @unchecked Sendable {
-        /// What it refuses the stored session with, if it does.
+        /// The session Bitkit stored last.
+        var stored = "saved-secret"
+        /// What it refuses that one with, if it does.
         var refusal: PubkyError?
         /// Why ending that session fails, if it does.
         var endFailure: PubkyError?
@@ -144,7 +146,7 @@ final class PubkySessionServiceTests: XCTestCase {
         func service() -> PubkySessionService {
             PubkySessionService(backend: .stub(
                 importSession: { secret, _ in
-                    if secret == "saved-secret", let refusal = self.refusal {
+                    if secret == self.stored, let refusal = self.refusal {
                         throw refusal
                     }
                     return PubkySessionServiceTests.ringSession(secret)
@@ -154,7 +156,7 @@ final class PubkySessionServiceTests: XCTestCase {
                     return PubkySessionServiceTests.ringSession("new-secret")
                 },
                 revoke: { secret in
-                    XCTAssertEqual(secret, "saved-secret")
+                    XCTAssertEqual(secret, self.stored)
                     self.ends += 1
                     if let endFailure = self.endFailure {
                         throw endFailure
@@ -253,6 +255,96 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    /// Ring's approval tells that another installation signs, so Bitkit stays out after the next Revoke too.
+    func testBitkitStaysOutAlsoAfterASecondRevoke() async throws {
+        try isolatePaykitStorage()
+        for hadApp in [false, true] {
+            let identity = try linkFromRing {
+                $0.isSignedElsewhere = true
+                $0.appId = hadApp ? Data([4]) : nil
+            }
+            let homeserver = Homeserver()
+            homeserver.refusal = Self.refused
+            let first = try await homeserver.service().restorePersistedSession()
+            XCTAssertEqual(first, .removedByRing(isNew: true))
+
+            var approved = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+            approved.appId = Data([5])
+            approved.ringSession = "ring"
+            try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(approved)
+            _ = try await homeserver.service().signIn(secretKeyHex: Self.ringSecret)
+            homeserver.stored = "new-secret"
+
+            let second = try await homeserver.service().restorePersistedSession()
+            XCTAssertEqual(second, .removedByRing(isNew: true))
+            for _ in 0 ..< 2 {
+                let next = try await homeserver.service().restorePersistedSession()
+                XCTAssertEqual(next, .removedByRing(isNew: false))
+            }
+            XCTAssertEqual(homeserver.signIns, 1, "Only after the approval")
+            XCTAssertEqual(homeserver.ends, 2)
+        }
+    }
+
+    /// Nothing was revoked: Ring isn't asked again, and whoever has a request can still pay it.
+    @MainActor
+    func testSigningInAgainAfterASignOutGoesOnWithTheAppRingApproved() async throws {
+        try isolatePaykitStorage()
+        let identity = try linkFromRing { $0.appId = Data([4]); $0.ringSession = "ring" }
+        try PaykitSentRequestFile.live.save([PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1]), status: .requested, appId: Data([4])
+        )])
+        let homeserver = Homeserver()
+        let service = homeserver.service()
+        _ = try await service.restorePersistedSession()
+        await PaykitWalletService.shared.shutdown(identityLeaves: true)
+        try await service.signOut()
+        let left = try XCTUnwrap(KeychainPaykitEnrollmentStateStore().load())
+        XCTAssertNil(left.ringSession)
+
+        _ = try await PubkyProfileManager().signInWithRingIdentity(
+            pubky: identity,
+            askRing: { _ in
+                XCTFail("Ring approved the app already")
+                return .failed
+            },
+            adopt: { _ in
+                _ = try await service.signIn(secretKeyHex: Self.ringSecret)
+                return nil
+            }
+        )
+
+        XCTAssertEqual(homeserver.signIns, 1)
+        XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load(), left)
+        XCTAssertEqual(try PaykitSentRequestFile.live.load().map(\.status), [.requested])
+        let restored = try await homeserver.service().restorePersistedSession()
+        XCTAssertEqual(restored, .restored(publicKey: identity))
+    }
+
+    /// Bitkit had no approved app when it was signed out. Paykit's answer could come too late to undo a sign-in with the shared key.
+    @MainActor
+    func testSigningInAgainAsksRingFirstWhereItApprovedNoApp() async throws {
+        let identity = try linkFromRing(session: nil) { $0.isSignedElsewhere = true }
+        for ending in [PaykitRingSignIn.Ending.cancelled, .signedIn] {
+            var steps: [String] = []
+
+            _ = try? await PubkyProfileManager().signInWithRingIdentity(
+                pubky: identity,
+                askRing: { _ in
+                    steps.append("ask")
+                    return ending
+                },
+                adopt: { _ in
+                    steps.append("sign in")
+                    return nil
+                }
+            )
+
+            XCTAssertEqual(steps, ending == .signedIn ? ["ask", "sign in"] : ["ask"])
+        }
+    }
+
     /// Else its request could be paid once more.
     func testAPaymentMadeBeforeTheAccessWasTakenBackIsKnownAfterTheNextApproval() async throws {
         try isolatePaykitStorage()
@@ -340,6 +432,32 @@ final class PubkySessionServiceTests: XCTestCase {
             let restored = try await homeserver.service().restorePersistedSession()
             XCTAssertEqual(restored, .restored(publicKey: identity), "The clock is right again, or the connection is back")
         }
+    }
+
+    /// "Reconnect" asks the homeserver once more in the same start of the app, and Ring only once that proves the end.
+    func testATapAsksAgainWhetherTheSessionEnded() async throws {
+        try isolatePaykitStorage()
+        _ = try linkFromRing { $0.appId = Data([4]); $0.ringSession = "ring" }
+        let homeserver = Homeserver()
+        (homeserver.refusal, homeserver.endFailure) = (Self.refused, .Identity(reason: "restore Pubky grant before revocation (HTTP 401)"))
+        let service = homeserver.service()
+
+        for (isAsked, ends) in [(false, 1), (false, 1), (true, 2), (false, 2), (true, 3)] {
+            let unproven = try await service.restorePersistedSession(isAsked: isAsked)
+            XCTAssertEqual(unproven, .restorationFailed)
+            XCTAssertEqual(homeserver.ends, ends)
+        }
+        homeserver.refusal = .Transport(reason: "offline")
+        let offline = try await service.restorePersistedSession(isAsked: true)
+        XCTAssertEqual(offline, .restorationDeferred)
+        XCTAssertEqual(homeserver.ends, 3, "Nothing was refused")
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "saved-secret")
+
+        (homeserver.refusal, homeserver.endFailure) = (Self.refused, nil)
+        let proven = try await service.restorePersistedSession(isAsked: true)
+        XCTAssertEqual(proven, .removedByRing(isNew: false), "Ring opens, so there is nothing to tell")
+        XCTAssertEqual(homeserver.signIns, 0)
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
     }
 
     func testAPubkyRingDoesNotManageSignsInAgainByItself() async throws {
