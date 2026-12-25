@@ -6529,10 +6529,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(onResume: ([paymentEntry("a1")], [outcome]))
         let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
 
-        let entries = try await host.resumePayments(wallet)
+        let resumed = try await host.resumePayments(wallet)
 
         await fulfillment(of: [told], timeout: 5)
-        XCTAssertEqual(entries.map(\.stage), [.finished])
+        XCTAssertEqual(resumed.entries.map(\.stage), [.finished])
+        XCTAssertFalse(resumed.isAnyUncertain)
         let applied = await effects.applied
         XCTAssertEqual(applied.map(\.outcome), [outcome])
         let acknowledged = await wallet.acknowledged
@@ -6561,9 +6562,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
         await wallet.set(changedDuringResume: [paymentEntry("a1"), paymentEntry("a2", stage: .paying)])
 
-        let entries = try await host().resumePayments(wallet)
+        let resumed = try await host().resumePayments(wallet)
 
-        XCTAssertEqual(entries.map(\.stage), [.finished, .paying])
+        XCTAssertEqual(resumed.entries.map(\.stage), [.finished, .paying])
+    }
+
+    /// It is no error, and Paykit is asked again after the next read. Its request says meanwhile that it may be paid.
+    func testAPaymentPaykitCantTellOfByItselfGetsNoMessage() async throws {
+        let outcomes: [PaymentOutcome] = [.uncertain(attemptId: "a1"), .failed(attemptId: "a2", reason: "expired")]
+        let entries = [paymentEntry("a1", stage: .paying), paymentEntry("a2", stage: .paying)]
+        for isResumed in [true, false] {
+            (ledger, effects) = (PaykitMemoryLedger(), FakeEffects())
+            await wallet.set(payments: entries, outcomes: isResumed ? [] : outcomes)
+            let host = host()
+            if isResumed {
+                await wallet.set(onResume: (entries, outcomes))
+                let resumed = try await host.resumePayments(wallet)
+                XCTAssertTrue(resumed.isAnyUncertain)
+            } else {
+                await host.afterReceive(wallet)
+            }
+
+            let applied = await effects.applied
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: applied.map { ($0.paymentAttemptId, $0.isShown) }), ["a1": true, "a2": false])
+            XCTAssertEqual(ledger.saved, ["a1": .needsCheck, "a2": .failed])
+        }
+        let acknowledged = await wallet.acknowledged
+        XCTAssertEqual(acknowledged.count, 4)
     }
 
     func testAResumeThatFailsIsToldAndHasTheListsReadAnew() async throws {
@@ -6614,7 +6639,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let asking = Task {
                 await resumes.run(isNodeRunning: { true }, payments: { [] }, resume: {
                     asked.withLock { $0 += 1 }
-                    return []
+                    return PaykitResumedPayments(entries: [], isAnyUncertain: false)
                 })
             }
             defer { asking.cancel() }

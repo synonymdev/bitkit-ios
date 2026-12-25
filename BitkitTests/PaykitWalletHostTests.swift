@@ -3935,6 +3935,22 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAPaymentPaykitCantTellOfIsAskedAboutAgainAfterTheNextReadToTheEndOfTheFeed() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet()
+        wallet.paymentEntries = [payment(.paying)]
+        wallet.afterResume = ([payment(.paying)], [.uncertain(attemptId: "a1")])
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            try await waitUntil { wallet.paymentResumes == 1 }
+            // What it learned is handled.
+            try await Task.sleep(for: .milliseconds(200))
+            wallet.afterResume = ([payment(.finished)], [])
+            wallet.endWait()
+            try await waitUntil { wallet.paymentResumes == 2 }
+            XCTAssertEqual(wallet.receives, 2)
+        }
+    }
+
     private func payment(_ stage: PaymentStage) -> PaymentEntry {
         PaymentEntry(
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: Data([2]), requestHash: nil, period: nil,
@@ -3960,7 +3976,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             let resuming = Task {
                 await PaykitPaymentResumes.shared.run(isNodeRunning: { true }, payments: { [] }, resume: {
                     asked.withLock { $0 = true }
-                    return []
+                    return PaykitResumedPayments(entries: [], isAnyUncertain: false)
                 })
             }
             try? await Task.sleep(for: .milliseconds(200))

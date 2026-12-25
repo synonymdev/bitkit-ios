@@ -128,6 +128,17 @@ extension PaykitFeedReadEnd {
     }
 }
 
+private extension PaymentOutcome {
+    /// Whether Paykit can't tell how the payment did.
+    var isUncertain: Bool {
+        if case .uncertain = self {
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// The orders this identity sent, kept by the host before Paykit sends them.
 protocol PaykitSentRequestStoring: Sendable {
     func load() throws -> [PaykitSentRequest]
@@ -1925,7 +1936,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Has Paykit ask the payment method how its payments ended, and acts on what it learned. Answers with the payments after that.
     /// Throws when Paykit couldn't ask.
-    func resumePayments(_ wallet: PaykitRequestsWallet) async throws -> [PaymentEntry] {
+    func resumePayments(_ wallet: PaykitRequestsWallet) async throws -> PaykitResumedPayments {
         let changes = reads.changes
         let before = try await reads.payments(of: wallet)
         let outcomes: [PaymentOutcome]
@@ -1941,7 +1952,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // With none open, nothing to tell and no other change meanwhile the payments are still as they were read.
         guard !outcomes.isEmpty || before.contains(where: \.isOpen) || reads.changes != changes else {
             reads.expireAllButPayments()
-            return before
+            return PaykitResumedPayments(entries: before, isAnyUncertain: false)
         }
         reads.expire()
         defer { notifyChanged() }
@@ -1950,7 +1961,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        return try await reads.payments(of: wallet)
+        return try await PaykitResumedPayments(entries: reads.payments(of: wallet), isAnyUncertain: outcomes.contains(where: \.isUncertain))
     }
 
     /// Has Paykit compare this wallet with what the identity's other apps did, and acts on what that settled.
@@ -2084,7 +2095,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// so all of it waits for the next read.
     func handleOutcomes(fromFeed outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
         guard lock.withLock({ paymentsOnScreen == 0 }) else { return }
-        try await handleOutcomes(outcomes, wallet: wallet)
+        try await handleOutcomes(outcomes.filter { !$0.isUncertain }, wallet: wallet)
+        // No error to tell of: the request says that it may be paid, and Paykit is asked again.
+        try await handleOutcomes(outcomes.filter(\.isUncertain), wallet: wallet, isShown: true)
     }
 
     /// `isShown` for the outcome of a payment whose own screen shows how it ended.

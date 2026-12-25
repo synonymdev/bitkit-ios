@@ -1485,6 +1485,7 @@ final class PaykitWalletService: Sendable {
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
                         if read.isWhole {
                             firstRead.continuation.finish()
+                            resumes.feedWasRead()
                         }
                     }
                     publications.ended(read)
