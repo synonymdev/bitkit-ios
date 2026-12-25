@@ -90,7 +90,8 @@ struct PaykitDestination {
 
 extension PaymentRefusal {
     /// The loss of the account, where the payment is in doubt only because of it: it may have been made, or the request canceled,
-    /// before that. Any other sign of an earlier payment leaves it blocked.
+    /// before that. Any other sign of an earlier payment leaves it blocked. `obligation` and `step` only name what Paykit checked, so
+    /// they say nothing against paying.
     var onlyLoss: ProviderLossBoundary? {
         guard case let .mayBePaid(doubt?) = kind(), let loss = doubt.beforeLoss else { return nil }
         let isOnly = doubt.restored.isEmpty && doubt.unknown.isEmpty && doubt.orphaned.isEmpty && doubt.pendingAtMethod.isEmpty
