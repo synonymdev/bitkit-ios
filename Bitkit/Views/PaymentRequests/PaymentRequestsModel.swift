@@ -207,7 +207,7 @@ final class PaymentRequestsModel {
         case .mayBePaid: return .mayBePaid
         case .paid: return .alreadyPaid
         case .expired:
-            reportedExpirations.insert(id)
+            noteReportedExpiry(of: id)
             return .expired
         case .declined, .cancelled, .blocked, .unavailable: return .unavailable
         }
@@ -216,10 +216,16 @@ final class PaymentRequestsModel {
     /// Why the review of `request`, which is over, closes. One the wallet no longer lists expired when its expiry passed.
     func obstacleClosingReview(of request: PaykitIncomingRequest) -> PaymentRequestObstacle {
         if !incoming.contains(where: { $0.id == request.id }), request.isExpired(at: now()) {
-            reportedExpirations.insert(request.id)
+            noteReportedExpiry(of: request.id)
             return .expired
         }
         return obstacle(toPaying: request.id) ?? .unavailable
+    }
+
+    /// The caller says that it expired, so a notice of it that still waits to be shown leaves it out.
+    private func noteReportedExpiry(of id: PaykitIncomingRequest.ID) {
+        reportedExpirations.insert(id)
+        expired.removeAll { $0 == id }
     }
 
     func open(_ request: PaykitIncomingRequest) {
