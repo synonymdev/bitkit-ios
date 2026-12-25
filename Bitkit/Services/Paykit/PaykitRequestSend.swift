@@ -66,13 +66,13 @@ final class PaykitRequestSend: @unchecked Sendable {
     }
 
     /// Whether the user is told how it ended: not once they left. After its order is saved, that ends with the wallet that keeps it, as
-    /// by a sign-out.
+    /// by a sign-out, which can come right before the save.
     var isTold: Bool {
         lock.withLock {
             switch state {
             case .preparing, .ended: true
             case .left: false
-            case .saved, .listed, .refused: openIdentity() == identity
+            case .saved, .listed, .refused: identity != nil && openIdentity() == identity
             }
         }
     }

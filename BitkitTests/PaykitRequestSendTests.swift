@@ -308,4 +308,12 @@ final class PaykitRequestSendTests: XCTestCase {
             XCTAssertFalse(send.isTold, "\(other ?? "signed out")")
         }
     }
+
+    func testNothingIsToldOfAnOrderThatIsSavedAsItsWalletCloses() throws {
+        let send = PaykitRequestSend(openIdentity: { nil })
+
+        try send.save(order) {}
+
+        XCTAssertFalse(send.isTold)
+    }
 }
