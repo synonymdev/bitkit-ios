@@ -99,6 +99,8 @@ final class PaymentRequestPresenter {
             // It waits in the list as well: only here does Paykit tell that a subscription's payment may already be made.
             guard request.warningKeys(payingAt: destinations).isEmpty else { continue }
             guard live.isReady() else { return }
+            // The answer can take long. A deletion of the contact leaves their requests in the list meanwhile.
+            guard !shown.load(identity).contains(request.id) else { continue }
             return live.present(request, destinations)
         }
     }

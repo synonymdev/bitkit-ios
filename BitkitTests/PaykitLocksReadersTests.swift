@@ -405,7 +405,7 @@ final class PaykitLocksReadersTests: XCTestCase {
         let (contact, blocked, removed) = try (key(3), key(4), key(5))
         contacts = FakeContacts([contact.publicKey])
         wallet = FakeWallet(seller: seller.bytes, blocked: [blocked.bytes])
-        deleted.add(removed.publicKey, of: seller.publicKey)
+        try deleted.add(removed.publicKey, of: seller.publicKey)
         let buyers: [Key] = [seller, contact, blocked, removed]
         for (index, buyer) in buyers.enumerated() {
             pay("bcrt1q\(index)")
@@ -436,7 +436,7 @@ final class PaykitLocksReadersTests: XCTestCase {
 
         await check([purchase(by: reader)], with: readers(readDeletions: { [deleted, reader, seller, world] in
             if !world.withLock({ $0.profileReads.isEmpty }) {
-                deleted!.add(reader!.publicKey, of: seller!.publicKey)
+                try? deleted!.add(reader!.publicKey, of: seller!.publicKey)
             }
         }))
 

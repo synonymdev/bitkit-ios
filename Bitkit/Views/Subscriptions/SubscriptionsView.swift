@@ -799,6 +799,17 @@ struct SubscriptionSheet: View {
         sheets.hideSheetIfActive(presentationID: config.presentationID, reason: reason)
     }
 
+    /// Says why a subscription wasn't accepted or canceled, and closes its sheet when it had ended, which leaves nothing to answer.
+    static func report(_ error: Error, app: AppViewModel, close: (_ reason: String) -> Void) {
+        // A wipe or sign-out that ended it has nothing to report.
+        if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
+            app.toast(error)
+        }
+        if let ended = error as? PaykitRequestsError, [.requestUnavailable, .requestExpired].contains(ended) {
+            close("Subscription is no longer available")
+        }
+    }
+
     private func review(_ subscription: PaykitSubscription) -> some View {
         SubscriptionReviewContent(
             subscription: subscription,
@@ -813,13 +824,7 @@ struct SubscriptionSheet: View {
                 do {
                     try await accept(subscription)
                 } catch {
-                    // A wipe or sign-out that ended it has nothing to report.
-                    if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
-                        app.toast(error)
-                    }
-                    if error as? PaykitRequestsError == .requestUnavailable {
-                        close(reason: "Subscription proposal is no longer available")
-                    }
+                    Self.report(error, app: app, close: close)
                     throw error
                 }
             }
@@ -931,10 +936,7 @@ struct SubscriptionSheet: View {
                     try await model.cancel(subscription)
                     sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Subscription canceled")
                 } catch {
-                    // A wipe or sign-out that ended it has nothing to report.
-                    if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
-                        app.toast(error)
-                    }
+                    Self.report(error, app: app, close: close)
                     throw error
                 }
             }

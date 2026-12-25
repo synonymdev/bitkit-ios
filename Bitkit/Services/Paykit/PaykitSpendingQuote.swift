@@ -91,7 +91,9 @@ enum PaykitSpendingQuote: Equatable {
             contacts: provider == nil ? PubkySwapsRouteService.savedContacts() : [],
             provider: provider
         )
-        guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address, quote.debitSat >= sats else {
+        guard case let .swap(quote) = route, quote.deliveredSat == sats, OnchainAddress.isSame(quote.endpoint.value, address),
+              quote.debitSat >= sats
+        else {
             // Only the route's kind: its payload names addresses and swap IDs.
             Logger.info("No Pubky Swaps route: \(String(describing: route).prefix { $0 != "(" })", context: "PaykitSpendingQuote")
             return nil

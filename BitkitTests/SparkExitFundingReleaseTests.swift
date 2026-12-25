@@ -6,10 +6,10 @@ final class SparkExitFundingReleaseTests: XCTestCase {
     private let candidate = String(repeating: "ab", count: 32)
 
     private func attempt(
-        to address: String? = nil, status: OnchainSendAttempt.Status = .unknown, walletId: String = "node:regtest:default:0"
+        id: UUID = UUID(), to address: String? = nil, status: OnchainSendAttempt.Status = .unknown, walletId: String = "node:regtest:default:0"
     ) -> OnchainSendAttempt {
         var attempt = OnchainSendAttempt(
-            id: UUID(), walletId: walletId, requestId: nil, orderId: nil, address: address ?? fundingAddress,
+            id: id, walletId: walletId, requestId: nil, orderId: nil, address: address ?? fundingAddress,
             amountSats: 5000, isMaxAmount: false, status: status, txid: candidate
         )
         attempt.recoveryContext = OnchainSendRecoveryContext(
@@ -40,6 +40,45 @@ final class SparkExitFundingReleaseTests: XCTestCase {
                       "An unresolved exit funding is never left without a way out")
         XCTAssertFalse(SendPendingScreen.offersRetry(send, isSparkExitFunding: true, releaseOffered: true), "The release takes its place")
         XCTAssertEqual(SendPendingScreen.abandonNoteKey(send), "wallet__onchain_abandon_exit_note")
+    }
+
+    func testTheFundingAddressIsComparedAsEverywhere() throws {
+        let sentTo = fundingAddress.uppercased()
+        let send = attempt(to: sentTo)
+        let asking = SparkExitFundingRelease.Exit(record: record(.awaitingFunding(requiredSats: 5000)), earlier: [])
+        XCTAssertTrue(SparkExitFundingRelease.isExitFunding(send, exit: asking))
+        XCTAssertTrue(SparkExitFundingRelease.mayPayAgain(send, exit: asking, utxos: []))
+        XCTAssertFalse(SparkExitFundingRelease.exitNoLongerNeeds(send, exit: asking))
+        let earlier = SparkExitEarlierAddress(
+            address: fundingAddress, path: "m/0", kind: .cancelledFunding, sats: nil, date: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertTrue(SparkExitFundingRelease.exitNoLongerNeeds(send, exit: .init(record: nil, earlier: [earlier])))
+
+        var awaiting = record(.awaitingFunding(requiredSats: 5000))
+        XCTAssertTrue(SparkExitManager.isSavingsPaymentRefused(awaiting, attempt: attempt(to: sentTo, status: .rejected)))
+        XCTAssertFalse(SparkExitManager.canCancel(awaiting, fundingSeenSats: 0, unresolvedSendAddress: sentTo))
+        XCTAssertTrue(SparkExitManager.hasSavingsSend(awaiting, isRefused: false, sendAddresses: [nil, sentTo]))
+        awaiting.fundingPaymentTxid = candidate
+        XCTAssertTrue(SparkExitManager.isSavingsSendLanding(awaiting, unresolvedSendAddress: sentTo))
+        XCTAssertNotNil(SparkExitManager.endedExitAddress(stored: record(.done), unresolvedSendAddress: sentTo, at: Date()))
+
+        var started = record(.awaitingFunding(requiredSats: 5000))
+        started.savingsSendStarted = .init(address: fundingAddress, atHeight: nil, earlierAttemptId: nil)
+        let kept = SparkExitManager.keepingSavingsSend(started, attempt: attempt(to: sentTo, status: .accepted))
+        XCTAssertEqual(kept?.fundingPaymentTxid, candidate)
+        let refused = attempt(status: .rejected)
+        XCTAssertTrue(SparkExitManager.isStillRefused(attempt(id: refused.id, to: sentTo, status: .rejected), refused: refused))
+        XCTAssertFalse(SparkExitManager.isStillRefused(attempt(id: refused.id, to: "bcrt1qother", status: .rejected), refused: refused))
+        XCTAssertFalse(SparkExitManager.isStillRefused(attempt(to: sentTo, status: .rejected), refused: refused))
+        XCTAssertFalse(SparkExitManager.isStillRefused(attempt(id: refused.id, to: sentTo), refused: refused))
+
+        let listed = SparkExitEarlierAddress(address: sentTo, path: "m/0", kind: .cancelledFunding, sats: nil, date: earlier.date)
+        XCTAssertEqual(SparkExitManager.shownEarlierAddresses([listed], record: asking.record), [])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SparkExitEarlierAddressStore(url: directory.appendingPathComponent("earlier.json"))
+        try store.add(earlier)
+        XCTAssertEqual(try store.add(listed), [earlier])
     }
 
     func testPayingAgainOnlyWhileTheExitStillAsks() {

@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import enum Paykit.StorageError
 
 @MainActor
 final class ShopContactImporter {
@@ -148,8 +149,9 @@ final class ShopContactImporter {
     }
 }
 
-/// The contacts each identity deleted, so the Shop import doesn't bring a deleted seller back. The metadata backup carries
-/// them to the wallet's other devices. Shared across actors: every read-modify-write holds `lock`.
+/// The contacts each identity deleted, so the Shop import doesn't bring a deleted seller back and no Allowance pays one who is
+/// still deleted. The metadata backup carries them to the wallet's other devices. Shared across actors: every read-modify-write
+/// holds `lock`.
 struct DeletedContacts {
     static let key = "deletedContacts"
     private static let lock = NSLock()
@@ -169,10 +171,19 @@ struct DeletedContacts {
         stored[Self.normalized(owner)]?.contains(Self.normalized(publicKey)) == true
     }
 
-    func add(_ publicKey: String, of owner: String) {
-        if update([owner], { _, keys in keys.insert(Self.normalized(publicKey)) }) {
-            Self.changed.send()
+    func contains(_ peer: Data, of owner: String) -> Bool {
+        (try? PaykitWalletContacts.publicKey(peer)).map { contains($0, of: owner) } ?? false
+    }
+
+    /// Throws when it can't be stored, and the contact mustn't be deleted then.
+    func add(_ publicKey: String, of owner: String) throws {
+        // A read answers from memory, so only `synchronize` tells.
+        if update([owner], { _, keys in keys.insert(Self.normalized(publicKey)) }), !defaults.synchronize() {
+            _ = update([owner]) { _, keys in keys.remove(Self.normalized(publicKey)) }
+            throw StorageError.Unavailable
         }
+        // Also for one listed before: the backup may not have them, as when another device added them back since.
+        Self.changed.send()
     }
 
     func remove(_ publicKey: String, of owner: String) {
@@ -181,8 +192,8 @@ struct DeletedContacts {
         }
     }
 
-    /// Adds the contacts a backup or another device has as deleted. One the user added back since stays a contact: the list
-    /// only keeps the import from saving it. Returns whether it added any.
+    /// Adds the contacts a backup or another device has as deleted. One the user added back since stays a contact: the list only
+    /// tells of those the wallet doesn't have. Returns whether it added any.
     @discardableResult
     func merge(_ others: [String: [String]]) -> Bool {
         update(Array(others.keys)) { owner, keys in keys.formUnion((others[owner] ?? []).map(Self.normalized)) }

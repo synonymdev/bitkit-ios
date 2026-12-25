@@ -116,7 +116,7 @@ struct SendConfirmationView: View {
 
         /// Whether the payment on screen is still the one this transaction was prepared for.
         func covers(address: String, amountSats: UInt64, feeRate: UInt32?, utxos: [SpendableUtxo]?) -> Bool {
-            self.address == address && recipientAmountSats == amountSats && self.feeRate == feeRate && self.utxos == utxos
+            OnchainAddress.isSame(self.address, address) && recipientAmountSats == amountSats && self.feeRate == feeRate && self.utxos == utxos
         }
     }
 
@@ -443,6 +443,11 @@ struct SendConfirmationView: View {
                         testIdPrefix: "ReviewAmount",
                         onTap: navigateToAmount
                     )
+                } else if app.selectedWalletToPayFrom == .lightning, app.paykitRoute != nil,
+                          let sats = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis
+                {
+                    // Spending has no way to pay the contact yet, or none.
+                    MoneyStack(sats: Int(sats), showSymbol: true, testIdPrefix: "ReviewAmount", onTap: navigateToAmount)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -460,6 +465,9 @@ struct SendConfirmationView: View {
                     onchainView(invoice)
                 } else if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
                     lightningView(invoice)
+                } else if app.selectedWalletToPayFrom == .lightning, let route = app.paykitRoute {
+                    // Another source can be picked while Spending has no way to pay, which has no fee either.
+                    paykitRouteView(route, totalFeeSat: nil, note: oneOffPaymentRequestNote)
                 }
             } else {
                 if let request = oneOffPaymentRequest {
@@ -543,9 +551,12 @@ struct SendConfirmationView: View {
                 isReviewPrepared = !isAwaitingRoute && isTopScreen
             }
             .onChange(of: isReviewSettled, initial: true) { _, isSettled in
-                guard isSettled, let firstPayment else { return }
+                // A payment to an LNURL goes out on that one's own screen.
+                guard isSettled, navigationPath.last != .lnurlPayConfirm, let firstPayment else { return }
                 // The PIN screen cancels this view's own tasks.
-                Task { await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped) }
+                Task {
+                    await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped)
+                }
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -895,7 +906,7 @@ struct SendConfirmationView: View {
         }
     }
 
-    func paykitRouteView(_ route: PaykitRouteUi, totalFeeSat: UInt64, note: String?) -> some View {
+    func paykitRouteView(_ route: PaykitRouteUi, totalFeeSat: UInt64?, note: String?) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 SendSectionView(t("wallet__send_from")) {
@@ -921,15 +932,17 @@ struct SendConfirmationView: View {
                 }
             }
 
-            SendSectionView(t("wallet__send_fee_and_speed")) {
-                HStack(spacing: 0) {
-                    Image("bolt-hollow")
-                        .foregroundColor(.purpleAccent)
-                        .frame(width: 16, height: 16)
-                        .padding(.trailing, 4)
-                    BodySSBText("\(t("fee__instant__title")) (")
-                    MoneyText(sats: Int(totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
-                    BodySSBText(")")
+            if let totalFeeSat {
+                SendSectionView(t("wallet__send_fee_and_speed")) {
+                    HStack(spacing: 0) {
+                        Image("bolt-hollow")
+                            .foregroundColor(.purpleAccent)
+                            .frame(width: 16, height: 16)
+                            .padding(.trailing, 4)
+                        BodySSBText("\(t("fee__instant__title")) (")
+                        MoneyText(sats: Int(totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
+                        BodySSBText(")")
+                    }
                 }
             }
 
@@ -1277,7 +1290,6 @@ struct SendConfirmationView: View {
                 error: error,
                 retryRoute: .confirm,
                 routingCacheResetAttempted: routingCacheResetAttempted,
-                paymentRequest: app.paykitPaymentMethod == .bolt11 ? app.scannedLightningInvoice?.bolt11 : nil,
                 contactPaymentContext: context
             )))
         }
@@ -1568,7 +1580,7 @@ struct SendConfirmationView: View {
     }
 
     private var isRouteRefused: Bool {
-        refusedRouteSource == app.selectedWalletToPayFrom
+        refusedRouteSource == app.selectedWalletToPayFrom && !hwSend.isActive
     }
 
     private var isTopScreen: Bool {
@@ -1738,6 +1750,8 @@ struct SendConfirmationView: View {
             amountSats = route.deliveredSat ?? wallet.sendAmountSats ?? 0
         }
         guard amountSats > 0 else { return }
+        // What can pay it shows while the router is asked.
+        app.paykitRoute = route
         let questionId = UUID()
         routeQuestion.ask(questionId, from: app.selectedWalletToPayFrom)
         defer { routeQuestion.end(questionId) }
@@ -1745,15 +1759,19 @@ struct SendConfirmationView: View {
             routedIncomingRequestId = request.id
             // A request has no amount screen to pick its source, so pick it as that screen would: Savings when it covers
             // the amount and fee, otherwise Spending, where the Spark leg can carry it.
-            if !hasSwitchedSource, app.selectedWalletToPayFrom == .onchain, app.scannedLightningInvoice == nil, app.lnurlPayData == nil,
-               await Self.requestStartsOnSpending(
-                   savingsSendableSats: savingsSendableSats(),
-                   amountSats: amountSats,
-                   offersSparkLeg: route.offersSparkLeg
-               )
-            {
-                skipNextSourceReroute = true
-                app.selectedWalletToPayFrom = .lightning
+            if !hasSwitchedSource, app.selectedWalletToPayFrom == .onchain, app.scannedLightningInvoice == nil, app.lnurlPayData == nil {
+                let startsOnSpending = await Self.requestStartsOnSpending(
+                    savingsSendableSats: savingsSendableSats(),
+                    amountSats: amountSats,
+                    offersSparkLeg: route.offersSparkLeg
+                )
+                // The user can have picked another source meanwhile. Spending asks for its own route then. A hardware wallet
+                // keeps paying, and Savings is asked for its route already, for when it is picked again.
+                guard app.selectedWalletToPayFrom == .onchain else { return }
+                if startsOnSpending, !hasSwitchedSource, !hwSend.isActive {
+                    skipNextSourceReroute = true
+                    app.selectedWalletToPayFrom = .lightning
+                }
             }
         }
         let walletType = app.selectedWalletToPayFrom
@@ -2029,7 +2047,8 @@ struct SendConfirmationView: View {
 
     /// A refusal that returns after its send was closed or replaced has no review to go back to.
     static func isFeeRefusalCurrent(presentationID: UUID?, activePresentationID: UUID?, address: String, currentAddress: String?) -> Bool {
-        presentationID != nil && presentationID == activePresentationID && address == currentAddress
+        presentationID != nil && presentationID == activePresentationID
+            && currentAddress.map { OnchainAddress.isSame($0, address) } == true
     }
 
     /// Shows the fee and amount of the prepared transaction in place of the estimate the refused swipe approved.
@@ -2066,7 +2085,8 @@ struct SendConfirmationView: View {
             amountSats: plan.amountSats,
             lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: .spending, maxSendLightningSats: wallet.maxSendLightningSats),
             savingsSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
-            contacts: contactsManager.contacts
+            contacts: contactsManager.contacts,
+            router: router
         )
         // A payment closed meanwhile has no review to go back to.
         guard app.ownsContactPaymentContext(context) else { return true }

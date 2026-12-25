@@ -220,7 +220,7 @@ final class ShopContactImporterTests: XCTestCase {
         let owner = "pubky\(buyer)"
         let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
         let host = RecordingContactsHost(saved: [], blocked: [])
-        await host.whenSaving(first) { deleted.add(second, of: owner) }
+        await host.whenSaving(first) { try? deleted.add(second, of: owner) }
 
         _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted, readDeletions: {})([first, second], owner) { true }
 
@@ -266,7 +266,7 @@ final class ShopContactImporterTests: XCTestCase {
     func testAnImportWithNothingNewReadsNoDeletions() async throws {
         let (sold, gone, owner) = ("pubky\(seller)", "pubky\(other)", "pubky\(buyer)")
         let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
-        deleted.add(gone, of: owner)
+        try deleted.add(gone, of: owner)
         let host = RecordingContactsHost(saved: [sold], blocked: [])
 
         let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted) {
@@ -280,7 +280,7 @@ final class ShopContactImporterTests: XCTestCase {
         let (owner, sold) = ("pubky\(buyer)", "pubky\(seller)")
         let defaults = try makeIsolatedDefaults()
         let host = RecordingContactsHost(saved: [], blocked: [])
-        DeletedContacts(defaults: defaults).add(seller, of: buyer)
+        try DeletedContacts(defaults: defaults).add(seller, of: buyer)
 
         // Every launch lists the buyer's markers from the start.
         func launch() async throws -> Bool {

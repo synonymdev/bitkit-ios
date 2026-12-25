@@ -80,7 +80,17 @@ final class PaymentRequestPresenterTests: XCTestCase {
             fromBeforeLoss = ids
         }
 
+        private var whileAsked: (@Sendable () async -> Void)?
+
+        /// `change` happens while a contact is asked where they are paid the next time.
+        func setWhileAsked(_ change: @escaping @Sendable () async -> Void) {
+            whileAsked = change
+        }
+
         func destinations(of id: RequestId, held _: PaymentRefusal?, hasRates _: Bool) async throws -> [PaykitDestination] {
+            let change = whileAsked
+            whileAsked = nil
+            await change?()
             guard !unpayable.contains(id) else { throw PaykitRequestsError.walletUnavailable }
             return [PaykitDestination(
                 appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1q", payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 1500),
@@ -366,6 +376,19 @@ final class PaymentRequestPresenterTests: XCTestCase {
         let host = FakeHost(answers: [[request, otherRequest]])
         await host.setFromBeforeLoss([request.requestId])
         let scene = readyScene()
+
+        await makePresenter(host).presentIfReady(scene.live)?.value
+
+        XCTAssertEqual(scene.shown, [otherRequest.id])
+    }
+
+    /// The deletion doesn't wait for the contact's answer, and holds up no request of another one.
+    func testARequestLeftInTheListWhileItsContactIsAskedDoesntOpen() async {
+        let host = FakeHost(answers: [[request, otherRequest]])
+        let scene = readyScene()
+        await host.setWhileAsked { [store, request, identity] in
+            store.requests.markShown([request.id], identity: identity)
+        }
 
         await makePresenter(host).presentIfReady(scene.live)?.value
 

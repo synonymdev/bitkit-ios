@@ -25,6 +25,9 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     private let denyListChanged: @Sendable () -> Void
     /// Notes that a contact is deleted or blocked, so the Allowances with them start anew once they are back.
     private let contactGone: @Sendable (_ peer: Data) throws -> Void
+    private let contactKept: @Sendable (_ peer: Data) -> Void
+    /// Runs before a contact is deleted, so none of their open requests opens on its own afterwards.
+    private let requestsLeft: @Sendable (_ publicKey: String) async -> Void
     /// Told who is being saved and who is being removed, so the first gets a payment list and the second's is taken back.
     private let lists: PaykitContactLists
     private let turns = Turns()
@@ -39,12 +42,18 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             PaykitWalletRequests.shared.notifyChanged()
         },
         contactGone: @escaping @Sendable (_ peer: Data) throws -> Void = { try PaykitAutomaticPayments.shared.noteGone($0) },
+        contactKept: @escaping @Sendable (_ peer: Data) -> Void = { PaykitAutomaticPayments.shared.noteKept($0) },
+        requestsLeft: @escaping @Sendable (_ publicKey: String) async -> Void = {
+            await PaykitWalletRequests.shared.leaveInList(from: $0)
+        },
         lists: PaykitContactLists = .shared
     ) {
         self.wallet = wallet
         self.subscriptionEnds = subscriptionEnds
         self.denyListChanged = denyListChanged
         self.contactGone = contactGone
+        self.contactKept = contactKept
+        self.requestsLeft = requestsLeft
         self.lists = lists
     }
 
@@ -82,6 +91,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                     defer { denyListChanged() }
                     try await wallet.unblock(peer: peer)
                 }
+                contactKept(peer)
             } catch {
                 await lists.contactNotSaved(publicKey)
                 throw error
@@ -102,6 +112,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             do {
                 try noteReturn(of: peer, in: list)
                 try await wallet.keepPeer(peer: peer)
+                contactKept(peer)
             } catch {
                 await lists.contactNotSaved(publicKey)
                 throw error
@@ -153,14 +164,17 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         try await turns.run {
             // Another may be open by its turn, and the lists kept here are then that one's.
             guard try await (openWallet() as AnyObject) === (wallet as AnyObject) else { throw PaykitContactsError.walletUnavailable }
+            await requestsLeft(publicKey)
             await lists.contactRemoved(publicKey, wallet: wallet)
             do {
                 let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
                 if allowed?.reply != nil {
                     try await wallet.removeReply(peer: peer)
                 }
-                if allowed?.kept == true {
-                    try await notingRemoval(of: peer) { try await wallet.removeKeptPeer(peer: peer) }
+                try await notingRemoval(of: peer) {
+                    if allowed?.kept == true {
+                        try await wallet.removeKeptPeer(peer: peer)
+                    }
                 }
                 await lists.removalEnded(publicKey)
             } catch {
@@ -170,10 +184,10 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         }
     }
 
-    /// Before `peer` is admitted again, unless `list` admits them already. When it can't be noted they stay gone: the Allowances
+    /// Before `peer` is saved, unless `list` has them as a contact already. When it can't be noted they stay gone: the Allowances
     /// with them would go on, and pay what was asked for meanwhile.
     private func noteReturn(of peer: Data, in list: AllowList) throws {
-        guard list.deny.contains(peer) || !list.peers.contains(where: { $0.pubky == peer }) else { return }
+        guard list.deny.contains(peer) || !list.peers.contains(where: { $0.pubky == peer && $0.kept }) else { return }
         try contactGone(peer)
     }
 
@@ -183,7 +197,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         do {
             try await remove()
         } catch {
-            if case WalletError.OutcomeUnknown = error {
+            if PaykitWalletService.mayTakeEffect(error) {
                 noteRemoval(of: peer)
             }
             throw error

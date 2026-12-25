@@ -12,7 +12,11 @@ enum SparkExitFundingRelease {
     /// Whether `attempt` pays the funding address of the exit in `record` or of an earlier exit.
     static func isExitFunding(_ attempt: OnchainSendAttempt, exit: Exit) -> Bool {
         guard attempt.mayFundSparkExit else { return false }
-        return exit.record?.funding.first?.address == attempt.address || exit.earlier.contains { $0.address == attempt.address }
+        return isFunding(of: exit.record, attempt) || exit.earlier.contains { OnchainAddress.isSame($0.address, attempt.address) }
+    }
+
+    private static func isFunding(of record: SparkExitRecord?, _ attempt: OnchainSendAttempt) -> Bool {
+        record?.funding.first.map { OnchainAddress.isSame($0.address, attempt.address) } == true
     }
 
     /// Whether the exit no longer needs `attempt`: it was cancelled or ended, or it holds all the funding it asked for
@@ -20,8 +24,8 @@ enum SparkExitFundingRelease {
     /// funding at its address, it needs it; one it adopted means the payment landed, so it is never released.
     static func exitNoLongerNeeds(_ attempt: OnchainSendAttempt, exit: Exit) -> Bool {
         guard attempt.mayFundSparkExit else { return false }
-        guard let record = exit.record, record.funding.first?.address == attempt.address else {
-            return exit.earlier.contains { $0.address == attempt.address }
+        guard let record = exit.record, isFunding(of: record, attempt) else {
+            return exit.earlier.contains { OnchainAddress.isSame($0.address, attempt.address) }
         }
         // A payment the exit still waits for; once other funding filled it, the txid stays behind unwatched.
         let awaited = record.isAwaitingOwnPayment || record.isEndedPaymentPending ? record.fundingPaymentTxid : nil
@@ -46,7 +50,7 @@ enum SparkExitFundingRelease {
         guard !(attempt.mayFundSparkExit && attempt.releaseApproved == true) else { return false }
         guard isExitFunding(attempt, exit: exit) else { return true }
         guard let record = exit.record, record.isActive,
-              record.funding.first?.address == attempt.address, let utxos
+              isFunding(of: record, attempt), let utxos
         else { return false }
         // Other wallets' coins alone cover the funding: nothing is left to ask, and its release takes care of it.
         let isOwnPaid = record.fundingPaymentTxid.map { attempt.containsCandidate($0) } ?? false

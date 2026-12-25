@@ -89,6 +89,11 @@ struct PaykitDestination {
 }
 
 extension PaymentRefusal {
+    /// Paykit gives a refusal's own code only at the start of its fixed text, as in "identity_unavailable: …".
+    var code: String {
+        String(reason().prefix { $0 != ":" })
+    }
+
     /// The loss of the account, where the payment is in doubt only because of it: it may have been made, or the request canceled,
     /// before that. Any other sign of an earlier payment leaves it blocked. `obligation` and `step` only name what Paykit checked, so
     /// they say nothing against paying.

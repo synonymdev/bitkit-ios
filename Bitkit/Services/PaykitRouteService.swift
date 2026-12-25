@@ -365,8 +365,8 @@ extension AppViewModel {
     }
 
     /// Asks the router for a payment that is on screen, and says that there is no way to pay only once the wallet has started
-    /// and still has none, or `isWaitOver`. A payment that `wasRefused` before is refused again without a second message.
-    /// The router has `timeout` for its answer, however often it is asked here.
+    /// and still has none, or once `isWaitOver`. A payment that `wasRefused` before is refused again without a second message.
+    /// The router has `timeout` for its answer, however often it is asked here. No caller waits on once that is over.
     func routeContactPaymentOnScreen(
         _ route: PaykitRouteUi,
         amountSats: UInt64,
@@ -411,21 +411,27 @@ extension AppViewModel {
         let started = wallet()
         let isStarting = started.isStarting(for: source) && !isWaitOver
         let second = await ask(started, holdsRefusal: isStarting || wasRefused)
-        return second == .waiting && !isStarting ? .refused : second
+        guard second == .waiting else { return second }
+        if isStarting {
+            guard deadline <= Date() else { return .waiting }
+            if !wasRefused {
+                showNoPaykitRouteToast(isBalanceShort: false)
+            }
+        }
+        return .refused
     }
 
     /// Picks how Spending pays the contact now, for a new review, after the way the user reviewed was gone or cost more:
     /// directly, through Spark, or by a Pubky Swap when the contact may be paid by one. False when Spending has no way
-    /// left, which keeps the review as it was.
+    /// left or the router gave no answer within `timeout`, which keeps the review as it was.
     func rerouteSpending(
         _ context: ContactPaymentContext,
         amountSats: UInt64,
         lightningSpendableSats: UInt64,
         savingsSats: UInt64,
         contacts: [PubkyContact],
-        router: (PaykitRouteUi, UInt64, PaykitRouteService.Source, UInt64, UInt64) async throws -> PaykitRoute = {
-            try await PaykitRouteService.route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
-        },
+        timeout: TimeInterval = PaykitRouteService.screenTimeout,
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         quoteSwap: (String, UInt64, UInt64) async throws -> PubkySwapRouteQuote? = {
             try await PaykitSpendingQuote.swap(address: $0, sats: $1, lightningSats: $2)
         }
@@ -436,7 +442,12 @@ extension AppViewModel {
         // A swap is asked for below, so the router leaves the refusal of its own ways to the caller.
         let outcome = await routeContactPayment(
             route, amountSats: amountSats, source: .spending, lightningSpendableSats: lightningSpendableSats, onchainSpendableSats: 0,
-            request: context.incomingPaymentRequest, hasSwapFallback: true, router: router
+            request: context.incomingPaymentRequest, hasSwapFallback: true,
+            router: { route, amountSats, source, lightningSats, onchainSats in
+                try await PaykitRouteService.answer(by: Date().addingTimeInterval(timeout)) {
+                    try await router(route, amountSats, source, lightningSats, onchainSats)
+                }
+            }
         )
         guard ownsContactPaymentContext(context) else { return false }
         if outcome == .direct || outcome == .leg {
@@ -470,7 +481,7 @@ extension AppViewModel {
     ) async -> Bool? {
         if endpoint.isOnchain {
             selectedWalletToPayFrom = .onchain
-            if scannedOnchainInvoice?.address != endpoint.value {
+            if scannedOnchainInvoice.map({ OnchainAddress.isSame($0.address, endpoint.value) }) != true {
                 scannedOnchainInvoice = OnChainInvoice(address: endpoint.value, amountSatoshis: 0, label: nil, message: nil, params: nil)
             }
             return true

@@ -3233,8 +3233,10 @@ class UtilityService {
             let used = try addresses.filter { try BitkitCore.isAddressUsed(address: $0) }
             guard used.count < addresses.count else { return used }
             // Batch outputs remain used after spending, even when the activity displays another address.
-            let paid = try BitkitCore.getAllTransactionDetails().flatMap { $0.outputs.compactMap(\.scriptpubkeyAddress) }
-            return used.union(addresses.intersection(paid))
+            let paid = try Set(BitkitCore.getAllTransactionDetails().flatMap {
+                $0.outputs.compactMap { $0.scriptpubkeyAddress.map(OnchainAddress.comparable) }
+            })
+            return used.union(addresses.filter { paid.contains(OnchainAddress.comparable($0)) })
         }
     }
 
