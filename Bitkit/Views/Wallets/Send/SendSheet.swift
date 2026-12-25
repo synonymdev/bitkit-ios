@@ -1377,9 +1377,7 @@ struct SendSheet: View {
             let speed = settings.defaultTransactionSpeed
             if app.selectedWalletToPayFrom == .lightning {
                 // Spending needs no fee rate, and its server can take half a minute to not answer
-                flow.setupFeeRateTask = Task {
-                    await loadSetupFeeRate(speed: speed) { canApplyFeeRate(defaultSpeed: speed) }
-                }
+                flow.setupFeeRateTask = Task { await loadSetupFeeRate(speed: speed) }
             } else {
                 await loadSetupFeeRate(speed: speed)
             }
@@ -1391,9 +1389,9 @@ struct SendSheet: View {
         }
     }
 
-    private func loadSetupFeeRate(speed: TransactionSpeed, isCurrentSend: @escaping () -> Bool = { true }) async {
+    private func loadSetupFeeRate(speed: TransactionSpeed) async {
         do {
-            try await wallet.loadFeeRateWithRetry(speed: speed, isCurrentSend: isCurrentSend)
+            try await wallet.loadFeeRateWithRetry(speed: speed, isCurrentSend: { canApplyFeeRate(defaultSpeed: speed) })
         } catch is CancellationError {
             return
         } catch {

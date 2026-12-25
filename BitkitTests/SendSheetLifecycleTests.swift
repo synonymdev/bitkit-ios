@@ -711,6 +711,28 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(flow.hwSend?.isActive, true, "The hardware wallet pays what Savings can't")
     }
 
+    func testFeeRatesThatComeLateLeaveTheSpeedThePayerPicked() async throws {
+        let rates = Gate()
+        let (app, sheets, _, window, wallet) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
+        defer {
+            rates.open()
+            close(sheets, window)
+        }
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        let flow = try await openRequest(on: [("btc-regtest-p2wpkh", "bcrt1qrequest")], app: app, sheets: sheets)
+        XCTAssertTrue(flow.isSetupPending)
+
+        wallet.selectedSpeed = .custom(satsPerVByte: 7)
+        wallet.selectedFeeRateSatsPerVByte = 7
+        rates.open()
+
+        try await waitUntil { !flow.isSetupPending }
+        XCTAssertFalse(flow.isSetupPending)
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 7)
+        XCTAssertEqual(flow.hwSend?.isActive, true, "The request is checked all the same")
+    }
+
     /// The hardware wallet is picked by what it can pay at the fee rate.
     func testARequestThatFallsBackToSavingsWaitsForTheFeeRates() async throws {
         let rates = Gate()

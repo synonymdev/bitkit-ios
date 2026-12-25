@@ -766,19 +766,24 @@ final class PaykitWalletService: Sendable {
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
             NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         },
-        drain: {
-            await PaykitContactLists.shared.passEnded()
-            await PaykitWalletRequests.shared.walletClosed()
-            await PaykitWalletAllowances.shared.changesSettled()
-            await PaykitAutomaticPayments.shared.ended()
-            PaykitPaymentWaits.setClosing(false)
-        },
+        drain: { await drain() },
         away: {
             unfinishedRestore.withLock { $0 = nil }
             feedReads.away()
             PaykitStoreBackups.shared.closed()
         }
     )
+
+    /// Returns once nothing the closed wallet started writes any more.
+    static func drain(contacts: PaykitWalletContacts = .shared) async {
+        // They note who is gone in the store, which a wipe removes next. The closed wallet refuses what they still ask of it.
+        await contacts.changesEnded()
+        await PaykitContactLists.shared.passEnded()
+        await PaykitWalletRequests.shared.walletClosed()
+        await PaykitWalletAllowances.shared.changesSettled()
+        await PaykitAutomaticPayments.shared.ended()
+        PaykitPaymentWaits.setClosing(false)
+    }
 
     private static func close(_ end: () async throws -> Void) async {
         let signingWallet = openSigningWallet.withLock { open in
