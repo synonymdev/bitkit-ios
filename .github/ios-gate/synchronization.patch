@@ -187,12 +187,13 @@ index cc15972..ff26aab 100644
 +  if (!driver.isIOS) await dismissKeyboardAndExpect();
    await continueGateRecipient();
  }
-@@ -113,7 +113,7 @@ export async function enterGateScanPrompt(address: string, { acceptCameraPermission = true } = {}) {
+@@ -113,7 +113,8 @@ export async function enterGateScanPrompt(address: string, { acceptCameraPermission = true } = {}) {
    if (acceptCameraPermission) await handleAndroidAlert('permission_allow_foreground_only_button');
    await tapAndExpect({ id: 'ScanPrompt' }, { anyVisible: [{ id: 'QRInput' }] });
    await typeAndExpect('QRInput', address, {}, { verifyClear: true });
 -  await dismissKeyboardAndExpect();
-+  if (!driver.isIOS) await dismissKeyboardAndExpect();
++  if (driver.isIOS) await elementById('QRInput').addValue('\n');
++  else await dismissKeyboardAndExpect();
    await tapAndExpect(
      { id: 'DialogConfirm' },
      {

@@ -29,12 +29,23 @@ stop_server() {
   rm -f "$pidfile"
   server=
 }
-trap stop_server EXIT
+finish() {
+  stop_server
+  if [[ -s "$dir/appium.log" ]]; then
+    python3 .ci/.github/ios-gate/latency.py "$dir/appium.log" > "$dir/latency.json" ||
+      echo "::warning::Could not summarize Appium latency"
+  fi
+}
+if [[ "$1" == --prepare || "$1" == --stop ]]; then
+  trap stop_server EXIT
+else
+  trap finish EXIT
+fi
 
 start_server() {
   local started=$SECONDS
   ./node_modules/.bin/appium --address 127.0.0.1 --port "$APPIUM_PORT" \
-    --use-drivers=xcuitest --log-level info --log-no-colors </dev/null >"$dir/appium.log" 2>&1 &
+    --use-drivers=xcuitest --log-level info --log-no-colors --log-timestamp </dev/null >"$dir/appium.log" 2>&1 &
   server=$!
   while kill -0 "$server" 2>/dev/null && (( SECONDS - started < 120 )); do
     if ready; then

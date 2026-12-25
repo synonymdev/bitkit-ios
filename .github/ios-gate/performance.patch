@@ -83,6 +83,55 @@ index 8b0f1e7..7c3fb7e 100644
          throw new Error(`Transient target ${label(target)} was already visible before action`);
        }
      }
+@@ -161,6 +210,48 @@ export async function actAndExpect(
+     }
+     await action();
++    const destinations = outcome.anyVisible;
++    if (
++      driver.isIOS && !stableTargets.length && !outcome.appeared?.length &&
++      destinations?.length && destinations.every((target) => 'id' in target) &&
++      (destinations.length > 1 || destinations.every(isScreen)) &&
++      (outcome.all ?? []).every((condition) => 'hidden' in condition && 'id' in condition.hidden)
++    ) {
++      const names = destinations.map((target) => JSON.stringify('id' in target ? target.id : target.text));
++      const selector = names.length === 1 ? `name == ${names[0]}` : `name IN {${names.join(',')}}`;
++      const interval = names.length > 1 ? 500 : pollInterval(outcome);
++      const deadline = performance.now() + (outcome.timeout ?? 30_000);
++      // Finish the read already in flight, but never start another poll after the deadline.
++      do {
++        const matches = await driver.findElements(
++          '-ios predicate string', `(${selector}) AND visible == 1`
++        );
++        observed = { visibleDestinations: matches.length };
++        let passed = matches.length > 0;
++        if (matches.length > 1) {
++          passed = false;
++          for (const target of destinations) {
++            if (await element(target).isDisplayed()) {
++              passed = true;
++              break;
++            }
++          }
++        }
++        for (const condition of outcome.all ?? []) {
++          if (!passed) break;
++          const result = await observe(condition);
++          observed[JSON.stringify(condition)] = result.actual;
++          passed = result.passed;
++        }
++        if (passed) {
++          record.status = 'passed';
++          return;
++        }
++        if (performance.now() + interval >= deadline) break;
++        await new Promise((resolve) => setTimeout(resolve, interval));
++      } while (performance.now() < deadline);
++      throw new Error(`${name}: expected ${JSON.stringify(record.expected)}`);
++    }
+     await withObservationIdleTimeout(
+       previousIdle,
+       () =>
+         browser.waitUntil(
 @@ -170,7 +217,7 @@ export async function actAndExpect(
              // expires while persistent input/button state is being read.
              for (const target of outcome.appeared ?? []) {
@@ -291,13 +340,14 @@ index e0c3636..ca129a6 100644
    //
    // ==================
    // Specify Test Files
-@@ -113,15 +114,20 @@ export const config: WebdriverIO.Config = {
+@@ -113,15 +114,21 @@ export const config: WebdriverIO.Config = {
        : {
            platformName: 'iOS',
            'appium:automationName': 'XCUITest',
 -          // Declare XCTest's defaults (seconds) so scoped transient steps can restore them.
 -          'appium:settings': { waitForIdleTimeout: 10, animationCoolOffTimeout: 2 },
 +          'appium:skipLogCapture': true,
++          'appium:reduceMotion': true,
 +          'appium:connectHardwareKeyboard': false,
 +          'appium:forceSimulatorSoftwareKeyboardPresence': true,
 +          'appium:disableAutomaticScreenshots': true,
