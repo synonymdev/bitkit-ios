@@ -1269,6 +1269,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// They can still answer what was sent to them.
+    func testAContactWhoseRemovalGoesOutWithALaterCallIsntPaid() async throws {
+        let contact = try peer()
+        for isRestarted in [false, true] {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            var service = try await service(paying: [allowance()])
+            await wallet.set(removalError: .RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1]))))
+            do {
+                try await delete(contact, by: service)
+                XCTFail("The removal failed")
+            } catch {}
+            if isRestarted {
+                service = self.service()
+            }
+            let request = try request()
+            await wallet.set(requests: [request])
+            await service.afterReceive(wallet, isReconciled: true, keepsBatches: true).value
+
+            await wallet.delete(peer: contact.bytes)
+            await wallet.grantReply(to: contact.bytes)
+            await read([request], by: service)
+
+            XCTAssertEqual(payer.payments, [], "restarted: \(isRestarted)")
+        }
+    }
+
     /// The app ended before the removal was sent, and the next wallet has them as a contact until it is.
     func testAContactWhoseRemovalWaitsToBeSentIsntPaidAfterARestart() async throws {
         let contact = try peer()

@@ -1866,13 +1866,17 @@ final class ContactsManagerTests: XCTestCase {
             let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
             try await manager.loadContacts(for: ownerKey)
             await host.failRemovals(of: [aliceKey], with: error)
+            var changes = 0
+            let backup = DeletedContacts.changedPublisher.sink { changes += 1 }
 
             do {
                 try await manager.removeContact(publicKey: aliceKey)
                 XCTFail("The removal failed")
             } catch {}
+            backup.cancel()
 
             XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]], "\(error)")
+            XCTAssertEqual(changes, 1, "It's backed up all the same: \(error)")
         }
     }
 
