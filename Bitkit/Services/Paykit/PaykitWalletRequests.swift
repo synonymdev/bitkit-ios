@@ -524,7 +524,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// The payments the user's subscriptions ask for, the one due longest first as in 3.2.
+    /// The payments the user's subscriptions ask for, the one due longest first as in 3.2. One the user dismissed stays away
+    /// also while it may be paid, as that can come from the account's loss alone, after which it would be offered again.
     private func periods(of recurring: [RecurringRequest], _ wallet: PaykitRequestsWallet) async throws -> [PaykitIncomingRequest] {
         guard !recurring.isEmpty else { return [] }
         let payments = try await reads.payments(of: wallet)
@@ -534,7 +535,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return recurring.flatMap { request -> [PaykitIncomingRequest] in
             guard let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return [] }
             return PaykitIncomingRequest.requests(request, payee: payee, payments: payments, now: date)
-                .filter { !$0.isPayable || dismissed[request.id.key]?.contains($0.period?.startsAt ?? 0) != true }
+                .filter { !$0.isPayable && $0.status != .mayBePaid || dismissed[request.id.key]?.contains($0.period?.startsAt ?? 0) != true }
         }
         .sorted { ($0.period?.startsAt ?? .max) < ($1.period?.startsAt ?? .max) }
     }
