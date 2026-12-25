@@ -1298,7 +1298,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         pass(minutes: 1)
         await read([], by: service)
         pass(minutes: 1)
-        whileAskedToPay.withLock { $0 = { try? Self.deletedContacts.add(contact.publicKey, of: Self.owner) } }
+        whileAskedToPay.withLock {
+            $0 = {
+                service.noteLeaving(contact.bytes, isUnderWay: true)
+                try? Self.deletedContacts.add(contact.publicKey, of: Self.owner)
+            }
+        }
 
         try await read([request()], by: service)
 
@@ -1330,8 +1335,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// The backup can have them as deleted long before the other phone's removal goes out, and this wallet has them until then.
     func testAContactSavedHereIsntPaidOnceAnotherPhoneDeletedThem() async throws {
         let contact = try peer()
+        let handBacks = OSAllocatedUnfairLock(initialState: 0)
+        let presenter = PaykitAutomaticPayments.handBacks.sink { handBacks.withLock { $0 += 1 } }
+        defer { presenter.cancel() }
         for isOnTheListBefore in [false, true] {
             startAfresh()
             let service = try await service(paying: [allowance()])
@@ -1348,13 +1357,41 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             XCTAssertEqual(payer.payments.map(\.request), [before.id], "on the list before: \(isOnTheListBefore)")
 
             await wallet.delete(peer: contact.bytes)
-            listFromBackup(contact)
+            if !isOnTheListBefore {
+                listFromBackup(contact)
+            }
             // An answer to them lets Paykit admit them again.
             await wallet.grantReply(to: contact.bytes)
-            try await read([before, request(2)], by: service)
+            handBacks.withLock { $0 = 0 }
+            let since = try request(2)
+            await read([before, since], by: service)
 
             XCTAssertEqual(payer.payments.map(\.request), [before.id], "on the list before: \(isOnTheListBefore)")
+            XCTAssertEqual(handBacks.withLock { $0 }, 1, "It may open now")
+            let covered = await service.covered(among: [since])
+            XCTAssertEqual(covered, .init(), "The user pays it")
+
+            let paid = payer.payments.count
+            pass(minutes: 1)
+            try await save(contact, by: service)
+            pass(minutes: 1)
+            await read([before, since], by: service)
+            XCTAssertEqual(payer.payments.count, paid, "It was asked for while they were deleted")
+            pass(minutes: 1)
+            let later = try request(3)
+            await read([before, since, later], by: service)
+            XCTAssertEqual(payer.payments.last?.request, later.id)
         }
+    }
+
+    func testNothingIsAskedOfTheWalletForAPaymentToAContactWhoWasNeverDeleted() async throws {
+        let service = try await service(paying: [allowance()])
+
+        try await read([request()], by: service)
+
+        XCTAssertEqual(payer.payments.count, 1)
+        let reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 0)
     }
 
     /// The wallet has them as a contact until Paykit sends the removal again.
@@ -1479,14 +1516,17 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await read([requests[0], requests[1]], by: service)
 
         XCTAssertEqual(payer.payments.map(\.request), [requests[0].id, requests[1].id])
+        for _ in 1 ... 2 {
+            await read([requests[0], requests[1]], by: service)
+        }
         var reads = await wallet.allowListReads
-        XCTAssertEqual(reads, 1, "Not for each payment")
+        XCTAssertEqual(reads, 3, "Once, and again before each payment")
 
         service.stop()
         await read(requests, by: service)
         XCTAssertEqual(payer.payments.map(\.request), requests.map(\.id))
         reads = await wallet.allowListReads
-        XCTAssertEqual(reads, 2, "Once more for the wallet that opened since")
+        XCTAssertEqual(reads, 5, "Once more for the wallet that opened since")
     }
 
     func testRequestsWaitUntilTheWalletTellsWhetherTheirContactIsDeleted() async throws {

@@ -156,17 +156,11 @@ struct DeletedContacts {
     static let key = "deletedContacts"
     private static let lock = NSLock()
     private nonisolated(unsafe) static let changed = PassthroughSubject<Void, Never>()
-    private nonisolated(unsafe) static var additionCount = 0
     var defaults: UserDefaults = .standard
 
     /// Fires when the user deletes a contact or adds one back.
     static var changedPublisher: AnyPublisher<Void, Never> {
         changed.eraseToAnyPublisher()
-    }
-
-    /// How often deletions were added since the app started, also of contacts who were on the list already.
-    static var additions: Int {
-        lock.withLock { additionCount }
     }
 
     var all: [String: [String]] {
@@ -183,7 +177,6 @@ struct DeletedContacts {
 
     /// Throws when it can't be stored, and the contact mustn't be deleted then.
     func add(_ publicKey: String, of owner: String) throws {
-        Self.countAddition()
         // A read answers from memory, so only `synchronize` tells.
         if update([owner], { _, keys in keys.insert(Self.normalized(publicKey)) }), !defaults.synchronize() {
             _ = update([owner]) { _, keys in keys.remove(Self.normalized(publicKey)) }
@@ -203,15 +196,7 @@ struct DeletedContacts {
     /// tells of those the wallet doesn't have. Returns whether it added any.
     @discardableResult
     func merge(_ others: [String: [String]]) -> Bool {
-        if !others.isEmpty {
-            Self.countAddition()
-        }
-        return update(Array(others.keys)) { owner, keys in keys.formUnion((others[owner] ?? []).map(Self.normalized)) }
-    }
-
-    /// Before the list has them, so whoever finds them on it has the new count.
-    private static func countAddition() {
-        lock.withLock { additionCount += 1 }
+        update(Array(others.keys)) { owner, keys in keys.formUnion((others[owner] ?? []).map(Self.normalized)) }
     }
 
     private var stored: [String: [String]] {
