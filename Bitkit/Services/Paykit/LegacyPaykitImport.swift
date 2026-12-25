@@ -247,9 +247,7 @@ final class LegacyPaykitImport {
         if old.isNew {
             try saved.update {
                 try $0.setLegacyState(old.state, of: identity)
-                if !receipts.isEmpty {
-                    $0.setLegacyReceipts(receipts, since: currentDate(), of: identity)
-                }
+                $0.addLegacyReceipts(receipts, of: identity)
             }
         }
         let isMissing = old.isOutdated || backup == nil
@@ -326,8 +324,8 @@ final class LegacyPaykitImport {
     private func findReceiptedPayments(
         of identity: Data, sent: [String: String] = [:], transfers: [String] = [], check: () throws -> Void
     ) async throws {
-        let left = try saved.current().legacyReceipts(of: identity)
-        let receipts = sent.merging(left?.occasions ?? [:]) { $1 }
+        let record = try saved.current()
+        let receipts = record.legacyReceipts(of: identity).merging(sent) { $1 }
         guard !receipts.isEmpty else { return }
         var received = Set(transfers)
         do {
@@ -339,9 +337,10 @@ final class LegacyPaykitImport {
         try check()
         sentReceipts.restore(Array(payments.values))
         let now = currentDate()
-        let isOver = left.map { now.timeIntervalSince($0.since) >= Self.waitLimit } ?? false
+        let isOver = record.legacyReceiptsSince(of: identity).map { now.timeIntervalSince($0) >= Self.waitLimit } ?? false
         try saved.update {
-            $0.setLegacyReceipts(isOver ? [:] : receipts.filter { payments[$0.key] == nil }, since: now, of: identity)
+            $0.addLegacyReceipts(sent, of: identity)
+            $0.endLookForLegacyReceipts(without: Set(isOver ? receipts.keys : payments.keys), at: now, of: identity)
         }
     }
 

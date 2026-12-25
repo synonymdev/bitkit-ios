@@ -310,15 +310,21 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertNil(waiting.legacyImportWaitingSince(of: other))
     }
 
-    func testTheFirstLookForTheReceiptsOf32IsWhatCountsUntilNoneIsLeft() {
+    func testReceiptsOf32AreAddedToThoseThereAndTheFirstLookForThemIsWhatCountsUntilNoneIsLeft() {
         var backup = PaykitWalletBackup()
-        backup.setLegacyReceipts(["a": "payer|r1|", "b": "payer|r2|"], since: Date(timeIntervalSince1970: 5), of: identity)
-        backup.setLegacyReceipts(["b": "payer|r2|"], since: Date(timeIntervalSince1970: 7), of: identity)
-        XCTAssertEqual(backup.legacyReceipts(of: identity)?.occasions, ["b": "payer|r2|"])
-        XCTAssertEqual(backup.legacyReceipts(of: identity)?.since, Date(timeIntervalSince1970: 5))
-        XCTAssertNil(backup.legacyReceipts(of: other))
+        backup.addLegacyReceipts([:], of: identity)
+        XCTAssertEqual(backup, PaykitWalletBackup())
+        backup.addLegacyReceipts(["a": "payer|r1|", "b": "payer|r2|"], of: identity)
+        XCTAssertNil(backup.legacyReceiptsSince(of: identity))
 
-        backup.setLegacyReceipts([:], since: Date(timeIntervalSince1970: 9), of: identity)
+        backup.endLookForLegacyReceipts(without: ["a"], at: Date(timeIntervalSince1970: 5), of: identity)
+        backup.addLegacyReceipts(["c": "payer|r3|"], of: identity)
+        backup.endLookForLegacyReceipts(without: [], at: Date(timeIntervalSince1970: 7), of: identity)
+        XCTAssertEqual(backup.legacyReceipts(of: identity), ["b": "payer|r2|", "c": "payer|r3|"])
+        XCTAssertEqual(backup.legacyReceiptsSince(of: identity), Date(timeIntervalSince1970: 5))
+        XCTAssertEqual(backup.legacyReceipts(of: other), [:])
+
+        backup.endLookForLegacyReceipts(without: ["b", "c"], at: Date(timeIntervalSince1970: 9), of: identity)
         XCTAssertEqual(backup, PaykitWalletBackup())
     }
 
