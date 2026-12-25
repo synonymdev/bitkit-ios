@@ -1581,7 +1581,7 @@ struct SendConfirmationView: View {
     }
 
     private var isRouteRefused: Bool {
-        refusedRouteSource == app.selectedWalletToPayFrom
+        refusedRouteSource == app.selectedWalletToPayFrom && !hwSend.isActive
     }
 
     private var isTopScreen: Bool {

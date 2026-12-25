@@ -1164,6 +1164,37 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(app.paykitRoute?.totalFeeSat, 300)
     }
 
+    func testASavingsRouteThatWasRefusedDoesNotCountWhileAHardwareWalletPays() async throws {
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.spendableOnchainBalanceSats = 0
+        let (app, setup, router) = (AppViewModel(), SendConfirmationTestSetup(), HeldRouter())
+        let hwSend = hardwareSend()
+        ToastWindowManager.shared.hideToast()
+        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: nil, hwSend: hwSend, router: router.route)
+        defer { close(window); wallet.resume(); ToastWindowManager.shared.hideToast() }
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: false)
+        setup.isPending = false
+        for asks in 1 ... 2 {
+            await waitUntil { router.asks == asks }
+            router.answer(.success(.none(reason: "")))
+        }
+        await waitUntil { ToastWindowManager.shared.currentToast?.accessibilityIdentifier == "PaykitRouteBalanceToast" }
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "PaykitRouteBalanceToast")
+
+        hwSend.selectWallet("trezor:test-wallet", initialAvailableSats: 1_000_000)
+        try await Task.sleep(for: .milliseconds(200))
+        wallet.spendableOnchainBalanceSats = 1_000_000
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(router.asks, 2)
+
+        // The balance that changed meanwhile counts once Savings pays again.
+        hwSend.selectWallet(nil)
+        await waitUntil { router.asks == 3 }
+        XCTAssertEqual(router.asks, 3)
+        router.answer(.success(.direct(endpoint: endpoint)))
+    }
+
     /// The first payment only stands in for the swipe, which a test can't make.
     func testAPaymentWhoseNewRouteNeverComesPaysNothingAndLeavesSendUsable() async throws {
         requirePinForPayments(false)
@@ -1807,6 +1838,15 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         settings.coinSelectionMethod = .autopilot
         // A link's payment gets a review only without it.
         settings.storeQuickpaySettings(enabled: false)
+    }
+
+    /// Of a hardware wallet whose fee is known without the device.
+    private func hardwareSend() -> HwSendCoordinator {
+        let (funding, connecting) = (MockHwFunding(), MockHwConnecting())
+        return HwSendCoordinator(signerFactory: { _, address, rate in
+            HwFundingSigner(funding: funding, connecting: connecting, feeRateProvider: { rate },
+                            addressProvider: { address }, timeouts: (5, 5, 5))
+        }, retainedSends: .inMemory())
     }
 
     /// Confirm of a contact's request for 2,500 sats that Savings pays.
