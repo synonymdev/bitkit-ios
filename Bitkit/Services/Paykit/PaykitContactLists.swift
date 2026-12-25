@@ -298,6 +298,10 @@ actor PaykitContactLists {
     private var removed: Set<String> = []
     /// Those of them whose removal ended. A pass under way may still go by contacts read before it.
     private var endedRemovals: Set<String> = []
+    /// Contacts whose removal failed here but may still arrive, each with `contactChanges` from then: Paykit kept it, or only
+    /// its answer was lost. Until a complete read of the feed that began after that, which sends what was kept, the server may
+    /// still have them.
+    private var unsettledRemovals: [String: Int] = [:]
     private var sending: [String: Task<PaykitContactListRecords.List, Error>] = [:]
     private var retries: [String: Retry] = [:]
     /// What the server last said about the addresses of the current lists. Kept while the wallet is closed, as it is whenever
@@ -315,11 +319,18 @@ actor PaykitContactLists {
 
     // MARK: - Events
 
-    /// After each complete read of the feed. Doesn't wait for the lists, so the feed goes on.
-    func afterReceive(_ wallet: PaykitListsWallet) {
+    /// After each complete read of the feed, which left nothing that Paykit kept unsent. `changes` is `contactChanges` from before
+    /// it. Doesn't wait for the lists, so the feed goes on.
+    func afterReceive(_ wallet: PaykitListsWallet, asOf changes: Int? = nil) {
         // The feed of a closing wallet is cancelled before its lists are withdrawn.
         guard !Task.isCancelled else { return }
         self.wallet = wallet
+        let unsettled = unsettledRemovals.filter { $0.value > changes ?? contactChanges }
+        if unsettled.count < unsettledRemovals.count {
+            unsettledRemovals = unsettled
+            // Those read before can still have a contact whose removal came with this read.
+            contactsChanged()
+        }
         startPass()
     }
 
@@ -371,16 +382,21 @@ actor PaykitContactLists {
             added[Self.key(publicKey)] = true
         }
         removed.remove(Self.key(publicKey))
+        unsettledRemovals[Self.key(publicKey)] = nil
         retries[Self.key(publicKey)] = nil
         contactsChanged()
         startPass()
     }
 
     /// They may still be a contact, which only a new read of the contacts tells, and get a new list then. A pass under way goes
-    /// by an earlier one, so they stay removed until the next.
-    func removalFailed(_ publicKey: String) {
+    /// by an earlier one, so they stay removed until the next. When the removal may still arrive they get none before that is
+    /// settled: Paykit sends what it kept right before a list, which would let them write to this identity again.
+    func removalFailed(_ publicKey: String, with error: Error) {
         retries[Self.key(publicKey)] = nil
         removalEnded(publicKey)
+        if PaykitWalletService.mayTakeEffect(error) {
+            unsettledRemovals[Self.key(publicKey)] = contactChanges
+        }
         startPass()
     }
 
@@ -433,6 +449,7 @@ actor PaykitContactLists {
         added = [:]
         removed = []
         endedRemovals = []
+        unsettledRemovals = [:]
         retries = [:]
         isUnreachable = false
         contactsChanged()
@@ -569,9 +586,11 @@ actor PaykitContactLists {
         sendQueued()
         removed.subtract(endedRemovals)
         endedRemovals = []
+        // From before the contacts are read, as the removal can arrive right after that.
+        let unsettled = Set(unsettledRemovals.keys)
         // The end of the save starts the pass that sends the list just made, so nothing else holds that one up.
         guard added.isEmpty else { return }
-        let contacts = try await readContacts(wallet)
+        let contacts = try await readContacts(wallet).filter { !unsettled.contains($0) }
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
         let outdated = try await renewLists(contacts, waiting: waiting, wallet, attempt)
