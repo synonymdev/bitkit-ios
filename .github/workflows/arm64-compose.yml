@@ -72,8 +72,6 @@ jobs:
 
   build-local:
     runs-on: macos-26
-    env:
-      SIMULATOR_OS_VERSION: "26.5"
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -90,7 +88,7 @@ jobs:
         run: |
           xcodebuild -workspace Bitkit.xcodeproj/project.xcworkspace \
             -scheme Bitkit -configuration Debug \
-            -destination "platform=iOS Simulator,name=$SIMULATOR_NAME,OS=$SIMULATOR_OS_VERSION" \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
             -derivedDataPath DerivedData.noindex \
             -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \

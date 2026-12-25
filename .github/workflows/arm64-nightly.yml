@@ -128,6 +128,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/spark-bin
           key: spark-darwin-${{ runner.arch }}-${{ hashFiles('gate.noindex/BITKIT_DOCKER_REVISION', 'gate.noindex/.ci/.github/ios-nightly/build-spark.sh') }}
+      - name: Install Go for the Spark operator and data sync
+        if: matrix.suite == 'spark' && steps.spark.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.0'
+          cache: false
       - name: Compile native ARM64 Spark services
         if: matrix.suite == 'spark' && steps.spark.outputs.cache-hit != 'true'
         timeout-minutes: 150
