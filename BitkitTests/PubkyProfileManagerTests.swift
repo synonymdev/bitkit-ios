@@ -2283,7 +2283,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
         func signIn(
             isManaged: Bool, isOpen: Bool = false, ending: PaykitRingSignIn.Ending = .signedIn,
-            refusal: Error = PubkyProfileManager.RingManagesIdentity()
+            refusal: Error = PubkyProfileManager.RingManagesIdentity(), staysRefused: Bool = false
         ) async -> ([String], Error?) {
             let manager = PubkyProfileManager()
             var steps: [String] = []
@@ -2298,7 +2298,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     adopt: { _ in
                         steps.append("adopt")
                         // Once Ring approved Bitkit, its wallet opens with that approval.
-                        guard !isManaged || steps.contains("ask") else { throw refusal }
+                        guard !isManaged || steps.contains("ask") && !staysRefused else { throw refusal }
                         return profile
                     }
                 )
@@ -2325,6 +2325,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
         let failed = await signIn(isManaged: true, ending: .failed)
         XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+        for refusal in [PubkyProfileManager.RingManagesIdentity(), PaykitRingRemoval.RemovedByRing()] as [Error] {
+            let refused = await signIn(isManaged: true, refusal: refusal, staysRefused: true)
+            XCTAssertEqual(refused.0, ["adopt", "ask", "adopt"])
+            XCTAssertTrue(refused.1 is PaykitRingSignIn.Failed, "The user reads why nothing happened: \(refusal)")
+        }
     }
 
     @MainActor

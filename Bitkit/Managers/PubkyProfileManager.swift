@@ -800,7 +800,7 @@ class PubkyProfileManager: ObservableObject {
         case .signedIn:
             do {
                 return try await adopt(pubky)
-            } catch is RingManagesIdentity {
+            } catch where error is RingManagesIdentity || error is PaykitRingRemoval.RemovedByRing {
                 throw PaykitRingSignIn.Failed()
             }
         case .cancelled: throw CancellationError()
