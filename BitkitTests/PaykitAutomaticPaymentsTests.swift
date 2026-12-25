@@ -75,7 +75,15 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             self.removalError = removalError
         }
 
+        private var whileRemoving: (@Sendable () async -> Void)?
+
+        /// `change` happens after the wallet is told to remove a contact and before it has.
+        func setWhileRemoving(_ change: @escaping @Sendable () async -> Void) {
+            whileRemoving = change
+        }
+
         func removeKeptPeer(peer: Data) async throws {
+            await whileRemoving?()
             if let removalError {
                 throw removalError
             }
@@ -1297,6 +1305,31 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
     }
 
+    func testAContactIsntPaidWhileTheirDeletionIsUnderWay() async throws {
+        let contact = try peer()
+        for error in [nil, WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_offline"))] {
+            startAfresh()
+            let (wallet, payer) = try (XCTUnwrap(wallet), XCTUnwrap(payer))
+            let service = try await service(paying: [allowance()])
+            let request = try request()
+            await wallet.set(removalError: error)
+            await wallet.setWhileRemoving {
+                await wallet.set(requests: [request])
+                for _ in 1 ... 2 {
+                    await service.afterReceive(wallet, isReconciled: true).value
+                }
+                XCTAssertEqual(payer.payments, [])
+                let covered = await service.covered(among: [request])
+                XCTAssertEqual(covered.waiting, [request.id], "It isn't the user's to pay yet")
+            }
+
+            try? await delete(contact, by: service)
+
+            await service.afterReceive(wallet, isReconciled: true).value
+            XCTAssertEqual(payer.payments.map(\.request), error == nil ? [] : [request.id], "Who stayed is paid on")
+        }
+    }
+
     func testAContactSavedHereIsntPaidOnceAnotherPhoneDeletedThem() async throws {
         let contact = try peer()
         for isOnTheListBefore in [false, true] {
@@ -1555,7 +1588,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private func contacts(_ service: PaykitAutomaticPayments) -> PaykitWalletContacts {
         PaykitWalletContacts(
             wallet: { [wallet] in wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
-            contactGone: { try service.noteGone($0) }, contactKept: { service.noteKept($0) }, requestsLeft: { _ in }
+            contactGone: { try service.noteGone($0) }, contactKept: { service.noteKept($0) },
+            contactLeaving: { service.noteLeaving($0, isUnderWay: $1) }, requestsLeft: { _ in }
         )
     }
 

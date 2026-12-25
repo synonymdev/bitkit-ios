@@ -164,6 +164,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var isKept: [Data: Bool] = [:]
     /// `DeletedContacts.additions` as `isKept` was last used.
     private var keptAsOf = 0
+    /// Whose deletion is under way here. The wallet has them until it ends.
+    private var leaving: Set<Data> = []
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
@@ -565,6 +567,18 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         withKept { $0[peer] = true }
     }
 
+    /// Before the user's deletion of a contact and after it, however it ended. Paykit would send the removal ahead of a payment
+    /// made meanwhile, so what they ask for waits.
+    func noteLeaving(_ peer: Data, isUnderWay: Bool) {
+        lock.withLock {
+            if isUnderWay {
+                leaving.insert(peer)
+            } else {
+                leaving.remove(peer)
+            }
+        }
+    }
+
     /// Who was known as a contact is asked for again once a deletion was added, here or by another phone, as it may be theirs.
     private func withKept<T>(_ body: (inout [Data: Bool]) -> T) -> T {
         let additions = DeletedContacts.additions
@@ -577,11 +591,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Whether the user deleted them, though Paykit admits them again once it sent them anything; nil while only a read of the wallet
-    /// can tell. The list of deleted contacts comes with the wallet backup, and an older one also has those who were saved again.
+    /// Whether the user deleted them, though Paykit admits them again once it sent them anything; nil while they are being deleted
+    /// or only a read of the wallet can tell. The list of deleted contacts comes with the wallet backup, and an older one also has
+    /// those who were saved again.
     private func isDeleted(_ peer: Data) -> Bool? {
         guard isListedDeleted(peer) else { return false }
-        return withKept { $0[peer].map { !$0 } }
+        return withKept { $0[peer].flatMap { isKept in isKept && leaving.contains(peer) ? nil : !isKept } }
     }
 
     /// Reads which of `peers` are contacts of the open wallet, and again only once a deletion was added. After a read that fails,

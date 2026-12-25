@@ -7375,6 +7375,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let contacts = PaykitWalletContacts(
                 wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
                 contactGone: { try automatic.noteGone($0) }, contactKept: { automatic.noteKept($0) },
+                contactLeaving: { automatic.noteLeaving($0, isUnderWay: $1) },
                 requestsLeft: { await host.leaveInList(from: $0, shown: shownRequests) }
             )
 
