@@ -353,6 +353,10 @@ final class PaykitWalletService: Sendable {
     static func returned() {
         PaykitPaymentResumes.shared.returned()
         sendPasses.ask()
+        // Pubky Ring may have started the account again, which only a read tells.
+        if PaykitAccountLoss.shared.state != .none {
+            retryWaker.wake()
+        }
     }
 
     /// Whether `failure` kept the wallet closed because another installation signs for the identity, or removed this app. Paykit

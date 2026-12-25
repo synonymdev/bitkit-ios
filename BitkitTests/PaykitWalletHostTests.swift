@@ -4034,6 +4034,22 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAnAccountThatRingStartedAgainIsReadOnTheReturnToBitkit() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet(isStopped: true)
+        wallet.loss = Self.loss
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { PaykitAccountLoss.shared.state == .lost(Self.loss) }
+            wallet.isStopped = false
+            wallet.loss = nil
+            wallet.generation = 2
+
+            PaykitWalletService.returned()
+
+            try await waitUntil { PaykitAccountLoss.shared.state == .none }
+        }
+    }
+
     /// Until then no payment is made by itself, and what was on its way when the loss came is settled, never sent again.
     func testAnAccountThatStartedAgainIsReadAtOnceAndReconcilesAnew() async throws {
         defer { PaykitAccountLoss.shared.reset() }
