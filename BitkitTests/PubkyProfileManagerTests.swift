@@ -2281,7 +2281,10 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     func testRingIsAskedOnlyForAPubkyItManages() async {
         let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
-        func signIn(isManaged: Bool, isOpen: Bool = false, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
+        func signIn(
+            isManaged: Bool, isOpen: Bool = false, ending: PaykitRingSignIn.Ending = .signedIn,
+            refusal: Error = PubkyProfileManager.RingManagesIdentity()
+        ) async -> ([String], Error?) {
             let manager = PubkyProfileManager()
             var steps: [String] = []
             do {
@@ -2295,7 +2298,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     adopt: { _ in
                         steps.append("adopt")
                         // Once Ring approved Bitkit, its wallet opens with that approval.
-                        guard !isManaged || steps.contains("ask") else { throw PubkyProfileManager.RingManagesIdentity() }
+                        guard !isManaged || steps.contains("ask") else { throw refusal }
                         return profile
                     }
                 )
@@ -2312,6 +2315,9 @@ final class PubkyProfileManagerTests: XCTestCase {
         let managed = await signIn(isManaged: true)
         XCTAssertEqual(managed.0, ["adopt", "ask", "adopt"])
         XCTAssertNil(managed.1)
+        let removed = await signIn(isManaged: true, refusal: PaykitRingRemoval.RemovedByRing())
+        XCTAssertEqual(removed.0, ["adopt", "ask", "adopt"], "The approval from before was taken back in Ring")
+        XCTAssertNil(removed.1)
         let open = await signIn(isManaged: true, isOpen: true)
         XCTAssertEqual(open.0, ["ask", "adopt"], "An open request goes on without another look")
         let cancelled = await signIn(isManaged: true, ending: .cancelled)

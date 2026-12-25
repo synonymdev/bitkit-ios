@@ -604,7 +604,11 @@ actor PubkySessionService {
     func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
         let epoch = try admit()
         return try await oneAtATime {
-            try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: startsPaykitWallet)
+            // The user asked for it, so it may ask again whether the session ended.
+            self.askedForEnd = nil
+            // The first one after Ring's approval can come long after that, as when the one before it failed.
+            try await self.checkRing(epoch: epoch)
+            return try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: startsPaykitWallet)
         }
     }
 
@@ -654,7 +658,7 @@ actor PubkySessionService {
         return reason.contains("(HTTP 401)")
     }
 
-    /// Called before Bitkit signs in by itself. With the key Pubky Ring shares that could undo what the user did in Ring. So once Ring
+    /// Called before Bitkit signs in with a key. With the one Pubky Ring shares that could undo what the user did in Ring. So once Ring
     /// manages the pubky, Bitkit may do it only while the session of the app the marker names still stands, as to gain a scope that one
     /// lacks. Throws `RemovedByRing` once Ring took back Bitkit's access.
     ///
@@ -671,6 +675,8 @@ actor PubkySessionService {
         else { return }
         let stored = try Keychain.loadString(key: .paykitSession).flatMap { $0.isEmpty ? nil : $0 }
         if let secret = stored ?? marker.ringSession {
+            try await configureClient()
+            try check(epoch)
             do {
                 if let refused, refused.secret == secret {
                     throw refused.error
@@ -681,7 +687,10 @@ actor PubkySessionService {
                     _ = try await backend.importSession(secret, nil)
                 }
                 askedForEnd = nil
-                return try check(epoch)
+                try check(epoch)
+                // Without its reference, Ring's key would be kept as Bitkit's own.
+                guard AdoptedPubkyReference.current?.pubky == pubky else { throw PubkyServiceError.identityChanged }
+                return
             } catch let refusal as PubkyError {
                 // A phone whose clock is wrong is refused as well, and Core doesn't tell why. Revoking answers it: of a grant that was
                 // just refused, it succeeds only when the homeserver says that the grant was revoked or has expired. It isn't a

@@ -446,6 +446,72 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    /// The first sign-in after the approval failed, or Bitkit was closed before it. The next one uses the key Ring shares again, and until
+    /// then the user can have taken the approval back.
+    func testTheFirstSignInAfterAnApprovalAsksOnceWhetherItStands() async throws {
+        try isolatePaykitStorage()
+        let unproven = PubkyError.Identity(reason: "restore Pubky grant before revocation (HTTP 401)")
+        for (name, refusal, endFailure, asks, isRemoved) in [
+            ("it stands", nil, nil, 1, false), ("no connection", .Transport(reason: "offline"), nil, 1, false),
+            ("a refusal without proof", Self.refused, unproven, 1, false), ("taken back", Self.refused, nil, 1, true),
+        ] as [(String, PubkyError?, PubkyError?, Int, Bool)] {
+            _ = try linkFromRing(session: nil) { $0.appId = Data([4]); $0.ringSession = "ring" }
+            let homeserver = Homeserver()
+            homeserver.stored = "ring"
+            (homeserver.refusal, homeserver.endFailure) = (refusal, endFailure)
+            var failure: Error?
+
+            do {
+                _ = try await homeserver.service().signIn(secretKeyHex: Self.ringSecret)
+            } catch {
+                failure = error
+            }
+
+            XCTAssertEqual(failure == nil, refusal == nil, name)
+            XCTAssertEqual(failure is PaykitRingRemoval.RemovedByRing, isRemoved, name)
+            XCTAssertEqual(homeserver.asks, asks, name)
+            XCTAssertEqual(homeserver.signIns, refusal == nil ? 1 : 0, name)
+            XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load()?.isRemoved, isRemoved, name)
+        }
+    }
+
+    /// Each tap may ask whether the session ended, as at a restore.
+    func testEverySignInMayFindOutThatTheApprovalWasTakenBack() async throws {
+        try isolatePaykitStorage()
+        _ = try linkFromRing(session: nil) { $0.appId = Data([4]); $0.ringSession = "ring" }
+        let homeserver = Homeserver()
+        homeserver.stored = "ring"
+        (homeserver.refusal, homeserver.endFailure) = (Self.refused, .Transport(reason: "offline"))
+        let service = homeserver.service()
+        for tap in 1 ... 2 {
+            let session = try? await service.signIn(secretKeyHex: Self.ringSecret)
+            XCTAssertNil(session)
+            XCTAssertEqual(homeserver.ends, tap)
+        }
+        homeserver.endFailure = nil
+
+        await assertRemoved { _ = try await service.signIn(secretKeyHex: Self.ringSecret) }
+    }
+
+    func testASignInAsksNothingAboutAPubkyThatRingDoesNotManageOrThatWasSignedOut() async throws {
+        for (name, isLinked, change) in [
+            ("made in Bitkit", false, { $0.appId = Data([4]); $0.isSignedElsewhere = true }), ("not managed", true, { $0.appId = Data([4]) }),
+            ("signed out before", true, { $0.appId = Data([4]); $0.ringSessionEnded = true }),
+        ] as [(String, Bool, (inout PaykitEnrollmentState) -> Void)] {
+            _ = try linkFromRing(session: nil, change)
+            if !isLinked {
+                AdoptedPubkyReference.current = nil
+            }
+            let homeserver = Homeserver()
+            homeserver.refusal = Self.refused
+
+            _ = try await homeserver.service().signIn(secretKeyHex: Self.ringSecret)
+
+            XCTAssertEqual(homeserver.asks, 0, name)
+            XCTAssertEqual(homeserver.signIns, 1, name)
+        }
+    }
+
     /// The removal was kept without a connection, or Ring approved Bitkit while the pubky was signed in.
     func testASessionFromBeforeAnApprovalSaysNothingAboutTheAppRingApproved() async throws {
         try isolatePaykitStorage()
@@ -503,8 +569,9 @@ final class PubkySessionServiceTests: XCTestCase {
                 try await service.signOut()
                 try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
             } else {
+                homeserver.refusal = nil
                 _ = try await service.signIn(secretKeyHex: Self.ringSecret)
-                homeserver.stored = "new-secret"
+                (homeserver.stored, homeserver.refusal) = ("new-secret", Self.refused)
             }
             homeserver.endFailure = nil
 
