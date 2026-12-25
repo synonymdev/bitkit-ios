@@ -786,8 +786,10 @@ struct SubscriptionSheet: View {
                     onBack: { route = .create },
                     onSent: { subscription in
                         // It is sent all the same once the user left.
-                        guard isOpen else { return }
-                        askAboutNotifications()
+                        guard isPresented else { return }
+                        if isOpen {
+                            askAboutNotifications()
+                        }
                         route = .proposalSent(subscription)
                     }
                 )
@@ -853,6 +855,11 @@ struct SubscriptionSheet: View {
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
+    }
+
+    /// Whether this sheet is still up. One that the user drags down can come back, so it has to show what was done meanwhile.
+    private var isPresented: Bool {
+        sheets.activeSheetConfiguration?.presentationID == config.presentationID
     }
 
     /// Whether the user is still in this sheet, which can be sliding out.
