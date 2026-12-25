@@ -1503,6 +1503,37 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(stateStore.state?.appId)
     }
 
+    /// Bitkit can be closed right after its marker forgot the app, and nothing else tells the next start.
+    func testWhatAReplacedAppSentIsNotedBeforeItsMarkerForgetsIt() {
+        let replaced = PaykitEnrollmentState.ReplacedApp(reference: Data([1]), appId: Data([4]))
+        let cases: [(name: String, appId: Data, removedAppId: Data?, replaced: PaykitEnrollmentState.ReplacedApp?, isNoted: Bool)] = [
+            ("the new app hasn't joined", Data([5]), nil, replaced, false), ("another app joined", Data([5]), nil, nil, true),
+            ("Pubky Ring has to approve one", Data([4]), Data([4]), nil, true), ("its backup brought it back", Data([4]), nil, nil, false),
+        ]
+        for (name, appId, removedAppId, stillReplaced, isNoted) in cases {
+            for hasEnded in [false, true] {
+                let base = MemoryStateStore()
+                var marker = PaykitEnrollmentState(reference: Data([2]), clientKey: Data([2]), authSecret: Data([3]), replaced: replaced)
+                base.state = marker
+                let attempt = PaykitOpenAttempt()
+                if hasEnded {
+                    attempt.end()
+                }
+                var noted: [PaykitEnrollmentState.ReplacedApp?] = []
+                let store = PaykitAttemptStateStore(base: base, attempt: attempt, onReplaced: {
+                    XCTAssertEqual($0, replaced)
+                    noted.append(base.state?.replaced)
+                })
+                (marker.appId, marker.removedAppId, marker.replaced) = (appId, removedAppId, stillReplaced)
+
+                try? store.save(marker)
+
+                XCTAssertEqual(noted, isNoted && !hasEnded ? [replaced] : [], "\(name), ended: \(hasEnded)")
+                XCTAssertEqual(base.state?.appId, hasEnded ? nil : appId, name)
+            }
+        }
+    }
+
     /// As when Bitkit is closed right then.
     func testAnAppThatJoinedBeforeItsMarkerSaidSoOpensAtTheNextStart() async throws {
         let steps = FakeSteps()
@@ -3978,6 +4009,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testANewAppReconcilesOnceInTheBackgroundAfterItsFirstWholeRead() async throws {
+        try isolateLoss()
         let store = KeychainPaykitEnrollmentStateStore()
         try store.save(markerThatAwaitsReconciliation())
         let (enrolled, openedLater) = (FeedWallet(), FeedWallet())
@@ -4022,6 +4054,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAReconciliationThatCantRunNowWaitsForALaterOpening() async throws {
+        try isolateLoss()
         defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
         let store = KeychainPaykitEnrollmentStateStore()
         let cases: [(name: String, stopped: Bool, paying: Bool, nodeRuns: Bool, error: Error?)] = [

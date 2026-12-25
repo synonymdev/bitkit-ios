@@ -448,6 +448,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     // MARK: Selection
 
     func selectEndpoints(candidates: [EndpointCandidate], requestedAmount amount: Amount?) throws -> SelectedEndpoints {
+        // Anyone may pay a public address or invoice, so its payee credits no request for that. A USDT payment names its payer.
+        let candidates = candidates.filter { $0.source != .public || $0.paidFor == .unrequested || $0.identifier == PaykitUsdt.identifier }
         if let preview = rails.preview() {
             return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), undecided: [])
         }
@@ -641,9 +643,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.tags = plan?.tags
         fresh.signedTransaction = plan?.signedTransaction
         fresh.isOnchainSendAsked = rail == .onchain ? false : nil
-        if plan != nil {
-            rails.began(attemptId: payment.attemptId)
-        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {
@@ -651,12 +650,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 endPaying(payment.attemptId)
             }
         }
-        let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
-        do {
-            begun = try journal.begin(fresh)
-        } catch {
-            throw MethodError.NotSubmitted(reason: "journal unavailable")
-        }
+        let begun = try begin(fresh, paysPlan: plan != nil)
         guard begun.isNew else {
             // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
             endPaying(payment.attemptId)
@@ -674,6 +668,23 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
             }
         }
+    }
+
+    /// Saves the attempt while the wallet is open. The staged plan counts as begun only from then on: a payment whose attempt
+    /// isn't saved sends nothing, so it mustn't read as one that may have gone out.
+    private func begin(_ fresh: PaykitMethodAttempt, paysPlan: Bool) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
+        let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
+        do {
+            begun = try journal.begin(fresh, isWalletOpen: isWalletOpen)
+        } catch {
+            throw MethodError.NotSubmitted(
+                reason: PaykitRailCancellation.stoppedBeforeDispatch(error) ? "cancelled" : "journal unavailable"
+            )
+        }
+        if paysPlan {
+            rails.began(attemptId: fresh.attemptId)
+        }
+        return begun
     }
 
     /// Runs a payment that is handed over only while `request` can be paid and the wallet is open.
@@ -835,7 +846,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         )
         if plan?.usdtUnits == units {
             fresh.paysFor = plan?.paysFor
-            rails.began(attemptId: payment.attemptId)
         }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
@@ -844,12 +854,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 endPaying(payment.attemptId)
             }
         }
-        let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
-        do {
-            begun = try journal.begin(fresh)
-        } catch {
-            throw MethodError.NotSubmitted(reason: "journal unavailable")
-        }
+        let begun = try begin(fresh, paysPlan: plan?.usdtUnits == units)
         guard begun.isNew else {
             // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
             endPaying(payment.attemptId)
@@ -1141,7 +1146,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             else { return nil }
             let receivedAtMs = try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
             if receivedAtMs != nil {
-                onVerified(proof.attemptId, [hash])
+                noteVerified(proof, [hash])
             }
             return receivedAtMs
         case let (.onchain, .onchain(script, _)):
@@ -1152,11 +1157,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 try await self.rails.receivedOnchain(address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             }
             guard let received else { return nil }
-            onVerified(proof.attemptId, received.txids)
+            noteVerified(proof, received.txids)
             return received.confirmedAtMs
         default:
             return nil
         }
+    }
+
+    /// For the receipt, which only a payment for a request gets.
+    private func noteVerified(_ proof: MethodProof, _ payments: [String]) {
+        guard proof.paidFor != .unrequested else { return }
+        onVerified(proof.attemptId, payments)
     }
 
     /// A read that fails is no answer, so it is thrown rather than read as a payment that isn't there. Paykit asks again.
@@ -1194,9 +1205,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as the
         // amount paid, so the transfer must be exactly that. No transfer shows that 0 was paid.
         guard units > 0, proof.paidFor == .unrequested ? verified.amount == units : verified.amount >= units else { return nil }
-        if let attemptId {
-            onVerified(attemptId, [transfer])
-        }
+        noteVerified(proof, [transfer])
         return receivedAtMs
     }
 

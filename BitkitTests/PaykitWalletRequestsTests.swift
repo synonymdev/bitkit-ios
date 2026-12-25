@@ -1927,7 +1927,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return request
         }
         let (sending, checked, failed, untouched) = (request(1), request(2), request(3), request(4))
-        let (unreported, reported) = (request(5), request(6))
+        let (unreported, reported, late) = (request(5), request(6), request(7))
         let period = recurring(status: .subscribed, payee: payee.bytes, startsAt: Date().paykitMs - dayMs / 2)
         func attempt(_ id: String, for request: PaykitIncomingRequest.ID, state: PaykitMethodAttempt.State) -> PaykitMethodAttempt {
             var attempt = PaykitMethodAttempt(
@@ -1937,18 +1937,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
             attempt.paysFor = request.journalKey
             return attempt
         }
-        let checks = PaykitPaymentChecks(url: storage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent))
+        let journal = PaykitMethodJournalFile(url: storage.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent))
+        let checks = PaykitPaymentChecks(
+            url: storage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent),
+            failedAttempts: { try Set(journal.load().filter { $0.state == .failed }.map(\.attemptId)) }
+        )
         try checks.save(PaykitPaymentCheck(attemptId: "checked", requestHash: checked.id.requestHash, activity: nil))
-        try PaykitMethodJournalFile(url: storage.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent)).save([
+        try journal.save([
             attempt("sending", for: .init(request: sending.id), state: .submitting),
             attempt("failed", for: .init(request: failed.id), state: .failed),
             // Paid, but the app was closed before Paykit heard of it.
             attempt("unreported", for: .init(request: unreported.id), state: .paid),
             attempt("reported", for: .init(request: reported.id), state: .paid),
+            attempt("late", for: .init(request: late.id), state: .paid),
             attempt("period", for: .init(request: period.id, periodStart: Date().paykitMs - dayMs / 2), state: .submitting),
         ])
         try PaykitOutcomeLedgerFile(url: storage.appendingPathComponent(PaykitOutcomeLedgerFile.live.url.lastPathComponent))
-            .save(["reported": .paid])
+            .save(["reported": .paid, "late": .failed])
         let marker = PaykitEnrollmentState(
             reference: Data([7]), clientKey: Data(), authSecret: Data(), identity: payee.publicKey, scopes: "pay",
             replaced: .init(reference: Data([1]), appId: Data([4]))
@@ -1956,17 +1961,44 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         try PaykitUnreadableStore.setAside(for: marker, storage: storage, ended: root.appendingPathComponent("ended"))
 
-        await wallet.set(requests: [sending, checked, failed, untouched, unreported])
+        await wallet.set(requests: [sending, checked, failed, untouched, unreported, late])
         let model = PaymentRequestsModel(host: host(), checks: checks)
         await model.load()
         for (request, obstacle) in [
-            (sending, .mayBePaid), (checked, .mayBePaid), (unreported, .mayBePaid), (failed, nil), (untouched, nil),
+            (sending, .mayBePaid), (checked, .mayBePaid), (unreported, .mayBePaid), (late, .mayBePaid), (failed, nil), (untouched, nil),
         ] as [(OneTimeRequest, PaymentRequestObstacle?)] {
             XCTAssertEqual(model.obstacle(toPaying: .init(request: request.id)), obstacle, request.id.requestHash.hex)
         }
         XCTAssertEqual(checks.all().first { $0.attemptId == "period" }?.requestHash, period.id.requestHash)
         XCTAssertNotNil(checks.all().first { $0.attemptId == "period" }?.periodStart)
-        XCTAssertNil(checks.all().first { $0.attemptId == "reported" }, "The user knows that one")
+        XCTAssertNil(checks.all().first { $0.attemptId == "reported" }?.activityId, "The user knows that one was paid")
+
+        // The payment method finds out that nothing went out, which the next app's Paykit never asks.
+        try journal.save(journal.load().map { attempt in
+            var attempt = attempt
+            attempt.state = attempt.attemptId == "sending" ? .failed : attempt.state
+            return attempt
+        })
+        await model.load()
+        for (request, obstacle) in [(sending, nil), (checked, .mayBePaid), (unreported, .mayBePaid)]
+            as [(OneTimeRequest, PaymentRequestObstacle?)]
+        {
+            XCTAssertEqual(model.obstacle(toPaying: .init(request: request.id)), obstacle, request.id.requestHash.hex)
+        }
+
+        // As a backup from before that payment lists it, and as its record does.
+        for (status, obstacle) in [(OneTimeRequestStatus.open, PaymentRequestObstacle.mayBePaid), (.paid, .alreadyPaid)] {
+            var request = reported
+            request.status = status
+            await wallet.set(requests: [request])
+            PaykitWalletReads.shared.expire()
+            await model.load()
+
+            let entry = try XCTUnwrap(model.entry(.incoming(.init(request: request.id))))
+            XCTAssertNil(model.actionable(entry), "\(status)")
+            XCTAssertEqual(model.active.map(\.id), status == .open ? [entry.id] : [], "\(status)")
+            XCTAssertEqual(model.obstacle(toPaying: .init(request: request.id)), obstacle, "\(status)")
+        }
     }
 
     func testARequestCanBePaidAgainOnlyOnceItsPaymentFailed() async throws {
@@ -3596,6 +3628,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(result, .refused(code: "destination_changed"))
     }
 
+    func testARequestThatEndedByTheLastCheckSaysHow() async throws {
+        let ends: [(RefusalKind, String, PaymentRequestObstacle)] = [
+            (.cancelled, "cancelled", .unavailable), (.rejected, "rejected", .unavailable), (.notFound, "not_found", .unavailable),
+            (.alreadyPaid, "already_paid", .alreadyPaid), (.deadlinePassed, "deadline_passed", .expired),
+        ]
+        for (kind, code, obstacle) in ends {
+            await wallet.set(payResult: refusing(
+                PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(kind, code: code)), code: "attempt_failed"
+            ))
+
+            let result = try await host().pay(requestId, plan: lightningPlan).result
+
+            XCTAssertEqual(result, .refused(code: code))
+            XCTAssertEqual(PaymentRequestObstacle(refusal: code), obstacle, code)
+        }
+    }
+
     @MainActor
     func testARateThatGivesAnotherAmountNowBringsTheReviewBackWithIt() async throws {
         let old = price(sats: 1500)
@@ -3711,7 +3760,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (PaykitFakeRefusal(.blocked(payee: Data([7]), request: requestId, period: nil, amount: PaykitBitcoin.amount(sats: 1500))), "blocked"),
             (PaykitFakeRefusal(.heldAfterRestore(record: Data([3]))), "held_after_restore"),
             (PaykitFakeRefusal(.attemptFailed), "attempt_failed"),
-            (PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.notFound)), "attempt_failed"),
             (
                 PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.identityUnavailable, code: "identity_unavailable")),
                 "attempt_failed"
@@ -3954,7 +4002,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         XCTAssertEqual(payment.result, .outcome(outcome))
         XCTAssertTrue(payment.result.mayHaveGoneOut)
-        for status in [OneTimeRequestStatus.open, .beingPaidHere, .mayBePaid, .divergent, .paid] {
+        for status in [OneTimeRequestStatus.open, .beingPaidHere, .mayBePaid, .divergent] {
             await wallet.set(requests: [oneTime(payee: payee, status: status)])
             PaykitWalletReads.shared.expire()
             // What a relaunched app reads.
@@ -4870,7 +4918,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(end(stopped: true, more: true), .stopped)
         XCTAssertEqual(end(stopped: true), .stopped)
         XCTAssertEqual(end(unlisted: "listing"), .incomplete)
-        XCTAssertEqual(end(events: [waiting]), .incomplete, "A request this wallet kept may still go out")
+        XCTAssertEqual(end(events: [waiting]), .incomplete, "A request this wallet kept may still go out, or the record of one received")
         XCTAssertEqual(end(refused: PaykitFakeRefusal(.notFound)), .incomplete)
         XCTAssertEqual(end(more: true, refused: PaykitFakeRefusal(.notFound)), .stopped)
         XCTAssertEqual(end(scopeKeysAwaited: true), .incomplete, "Records wait for the keys")
@@ -5057,7 +5105,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     /// The identity still lists an app that another one came in the place of here, as its store couldn't be read.
-    func testWhatAReplacedAppSentStaysOpenInTheNextAppAndWhatItWasStillSendingEnds() async throws {
+    func testWhatAReplacedAppSentStaysOpenInTheNextAppAndWhatNeverWentOutFails() async throws {
         let payer = try key(2)
         func order(_ hash: UInt8?, _ status: PaykitSentRequest.Status) -> PaykitSentRequest {
             var order = PaykitSentRequest(
@@ -5066,10 +5114,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             )
             order.requestHash = hash.map { Data([$0]) }
             order.status = status
+            order.msgId = hash.map { "message \($0)" }
             order.appId = Data([4])
             return order
         }
-        orders = PaykitMemorySentRequests([order(1, .requested), order(2, .sending), order(nil, .sending)])
+        // The app was closed before it heard that the second one went out. The fourth waited for the network.
+        orders = PaykitMemorySentRequests([order(1, .requested), order(2, .sending), order(nil, .sending), order(4, .sending)])
         wallet = FakeWallet(plans: plans, orders: orders)
         let draft = RequestDraft(
             amount: PaykitBitcoin.amount(sats: 1500),
@@ -5081,15 +5131,47 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(now: { [paidAt] in paidAt })
 
         host.appWasRemoved(Data([4]), endsSent: false)
+        host.noteRead(wallet, end: .incomplete)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.last?.status, .sending, "Its record may still come")
+        host.noteRead(wallet, end: .complete)
+        await wallet.set(deliveryDelay: .zero, closesAfterDeliveryReads: 0)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.last?.status, .sending, "Not known whether Paykit still sends it")
+        await wallet.set(deliveryDelay: .zero)
         await host.afterReceive(wallet)
         await host.afterReceive(wallet)
 
-        XCTAssertEqual(orders.saved.map(\.status), [.requested, .cancelled, .requested])
-        XCTAssertEqual(orders.saved.map(\.requestHash), [Data([1]), Data([2]), Data([3])])
+        XCTAssertEqual(orders.saved.map(\.status), [.requested, .requested, .requested, .failed])
+        XCTAssertEqual(orders.saved.map(\.requestHash), [Data([1]), Data([2]), Data([3]), Data([4])])
 
         // The open wallet's app is 7. Without the profile nobody can pay them.
         host.appWasRemoved(Data([7]), endsUnknown: true)
-        XCTAssertEqual(orders.saved.map(\.status), [.cancelled, .cancelled, .cancelled])
+        XCTAssertEqual(orders.saved.map(\.status), [.cancelled, .cancelled, .cancelled, .failed])
+    }
+
+    /// Any app of the identity can go on with one that the payer has.
+    func testASubscriptionFailsWithItsAppsStoreOnlyWhenItNeverWentOut() async {
+        for endsSent in [true, false] {
+            orders = PaykitMemorySentRequests([PaykitSentRequest.Status.requested, .sending, .sending].enumerated().map { index, status in
+                var order = sentOrder()
+                order.frequency = .monthly
+                order.requestHash = Data([UInt8(index)])
+                order.msgId = "message \(index)"
+                order.status = status
+                return order
+            })
+            wallet = FakeWallet(plans: plans, orders: orders)
+            await wallet.set(activity: [[payee(0, hash: Data([0]), status: .requested), payee(1, hash: Data([1]), status: .requested)]])
+            let host = host()
+
+            host.appWasRemoved(Data([4]), endsSent: endsSent)
+            XCTAssertEqual(orders.saved.map(\.status), [.requested, .sending, .sending], "ends sent: \(endsSent)")
+            host.noteRead(wallet, end: .complete)
+            await host.afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.map(\.status), [.requested, .requested, .failed], "ends sent: \(endsSent)")
+        }
     }
 
     /// Whether the app left isn't known when a profile is deleted without a connection. The wallet backup brings its requests back.
@@ -8041,6 +8123,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             isDeleted.withLock { $0 = false }
             date.withLock { $0 += 60 }
             await automatic.afterReceive(wallet, isReconciled: true).value
+            await automatic.afterReceive(wallet, isReconciled: true, awaitingRead: automatic.awaitingRead).value
             let next = request(first + 4)
             await wallet.set(requests: [old[1], since, next])
             await automatic.afterReceive(wallet, isReconciled: true).value

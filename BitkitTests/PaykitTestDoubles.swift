@@ -460,20 +460,22 @@ extension PaykitLnurlPay {
 enum PaykitPaymentEnd: CaseIterable {
     case requestExpires, walletCloses
 
-    func afterOneCheck<T>(_ pay: () async throws -> T) async rethrows -> T {
+    /// Saving a send that `isRecorded` asks once more whether the wallet is open, before that check.
+    func afterOneCheck<T>(isRecorded: Bool = false, _ pay: () async throws -> T) async rethrows -> T {
         let checks = OSAllocatedUnfairLock(initialState: 0)
-        let isFirst: @Sendable () -> Bool = {
+        let passes = self == .walletCloses && isRecorded ? 2 : 1
+        let isStillFine: @Sendable () -> Bool = {
             checks.withLock {
                 $0 += 1
-                return $0 == 1
+                return $0 <= passes
             }
         }
         switch self {
         case .requestExpires:
-            let request = PaykitReviewedRequest(expiresAtMs: 2000, now: { isFirst() ? 2000 : 2001 })
+            let request = PaykitReviewedRequest(expiresAtMs: 2000, now: { isStillFine() ? 2000 : 2001 })
             return try await PaykitRailCancellation.$request.withValue(request, operation: pay)
         case .walletCloses:
-            return try await PaykitRailCancellation.$isWalletOpen.withValue(isFirst, operation: pay)
+            return try await PaykitRailCancellation.$isWalletOpen.withValue(isStillFine, operation: pay)
         }
     }
 }

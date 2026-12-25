@@ -1426,9 +1426,9 @@ final class PubkySessionServiceTests: XCTestCase {
         // Nil for a wallet that never opened, so its app was never asked to leave.
         let leaves: [(name: String, answer: Result<LeaveOutcome, Error>?, sent: PaykitSentRequest.Status, sending: PaykitSentRequest.Status)] = [
             ("left", .success(.left), .cancelled, .cancelled),
-            ("pending", .success(.pending), .requested, .cancelled),
-            ("failed", .failure(WalletError.Closed), .requested, .cancelled),
-            ("never opened", nil, .requested, .cancelled),
+            ("pending", .success(.pending), .requested, .sending),
+            ("failed", .failure(WalletError.Closed), .requested, .sending),
+            ("never opened", nil, .requested, .sending),
             ("taken over", .success(.takenOver), .requested, .sending),
         ]
         for (name, answer, sent, sending) in leaves {

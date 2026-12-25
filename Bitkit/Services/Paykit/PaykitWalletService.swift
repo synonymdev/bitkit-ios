@@ -586,7 +586,7 @@ final class PaykitWalletService: Sendable {
         else { return }
         // Before the wallet backup keeps them, which doesn't say which app sent one. The phone that took over goes on with its own.
         if let appId = marker.appId, !PaykitWalletPause.shared.stands {
-            // What is still being sent goes with the store in any case.
+            // Else what went out can still be paid, maybe also what looked as if it was still being sent.
             let hasLeft = leaveAnswer.withLock { $0 } == .left
             PaykitWalletRequests.shared.appWasRemoved(appId, endsUnknown: true, endsSent: hasLeft)
         }
@@ -1287,7 +1287,6 @@ final class PaykitWalletService: Sendable {
             removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true), endedApp: $0, attempt: attempt) }
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
-            defer { keepSentRequests(of: state?.replaced, stateStore) }
             do {
                 return try await opening.open(
                     identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner
@@ -1339,15 +1338,7 @@ final class PaykitWalletService: Sendable {
               try SharedPubkyKeychain.readSecret(sourceApp: adopted.sourceApp, pubky: adopted.pubky) == nil
         else { return false }
         try setAside(for: state, attempt: attempt)
-        defer { keepSentRequests(of: state.replaced, stateStore) }
         return try stateStore.waitForRing()
-    }
-
-    /// Once `replaced` doesn't come back: the identity still lists it, so what it sent can be paid. What it was still sending never
-    /// goes out.
-    private static func keepSentRequests(of replaced: PaykitEnrollmentState.ReplacedApp?, _ stateStore: PaykitEnrollmentStateStore) {
-        guard let replaced, let state = try? stateStore.load(), state.hasReplaced(replaced) else { return }
-        PaykitWalletRequests.shared.appWasRemoved(replaced.appId, endsSent: false)
     }
 
     private static func setAside(for state: PaykitEnrollmentState?, attempt: PaykitOpenAttempt) throws {
@@ -1519,6 +1510,8 @@ final class PaykitWalletService: Sendable {
         let keepsBatches: Bool
         /// `PaykitAutomaticPayments.goneAtMs` before it.
         let gone: [String: UInt64]
+        /// `PaykitAutomaticPayments.awaitingRead` before it.
+        let awaitingRead: [String: Int]
     }
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
@@ -1536,7 +1529,7 @@ final class PaykitWalletService: Sendable {
                 // The account can be lost since that read, or have started again.
                 PaykitAutomaticPayments.shared.afterReceive(
                     wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, end: read.end,
-                    keepsBatches: read.keepsBatches, gone: read.gone
+                    keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
                 )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
@@ -1638,6 +1631,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// Has the feed read without waiting for something new.
+    static func readFeedNow() {
+        feedWaker.wake()
+    }
+
     /// After each call that can leave a message for a contact, which Paykit only queues: backs up its store and has the message sent.
     /// One that failed can have left one too. The next read of the feed finishes that before it can go out, and nothing makes the
     /// call again before.
@@ -1718,6 +1716,7 @@ final class PaykitWalletService: Sendable {
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             let lossVersion = PaykitAccountLoss.shared.version
             let gone = PaykitAutomaticPayments.shared.goneAtMs
+            let awaitingRead = PaykitAutomaticPayments.shared.awaitingRead
             let contactChanges = await PaykitContactLists.shared.contactChanges
             do {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
@@ -1780,7 +1779,7 @@ final class PaykitWalletService: Sendable {
                     wasRead(FeedRead(
                         end: end, generation: report.generation, isReconciled: isReconciled,
                         reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore,
-                        keepsBatches: report.keepsBatches, gone: gone
+                        keepsBatches: report.keepsBatches, gone: gone, awaitingRead: awaitingRead
                     ))
                 } else {
                     wasRead(nil)

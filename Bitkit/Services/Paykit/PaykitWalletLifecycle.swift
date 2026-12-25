@@ -546,12 +546,21 @@ final class PaykitOpenAttempt: @unchecked Sendable {
 struct PaykitAttemptStateStore: PaykitEnrollmentStateStore {
     let base: PaykitEnrollmentStateStore
     let attempt: PaykitOpenAttempt
+    /// Once an app doesn't come back: the identity still lists it, so what it sent can be paid.
+    var onReplaced: (PaykitEnrollmentState.ReplacedApp) -> Void = {
+        PaykitWalletRequests.shared.appWasRemoved($0.appId, endsSent: false)
+    }
 
     func load() throws -> PaykitEnrollmentState? {
         try base.load()
     }
 
     func save(_ state: PaykitEnrollmentState) throws {
+        // While the marker still names the app, as Bitkit can be closed in between.
+        if let replaced = try base.load()?.replaced, state.hasReplaced(replaced) {
+            try attempt.check()
+            onReplaced(replaced)
+        }
         try attempt.write { try base.save(state) }
     }
 }

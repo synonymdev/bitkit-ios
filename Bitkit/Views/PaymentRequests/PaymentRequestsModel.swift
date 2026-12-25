@@ -143,7 +143,7 @@ final class PaymentRequestsModel {
     }
 
     private func needsCheck(_ request: PaykitIncomingRequest) -> Bool {
-        checked.contains { $0.isFor(request) }
+        request.status != .paid && checked.contains { $0.isFor(request) }
     }
 
     /// The request of `entry` when the user can pay or dismiss it here, which they can't while the wallet stands still.
@@ -177,7 +177,7 @@ final class PaymentRequestsModel {
     func payments(of subscription: PaykitSubscription) -> [PeriodPayment] {
         let payments: [PeriodPayment] = switch subscription.id {
         case let .incoming(id):
-            incoming.filter { $0.requestId == id && $0.status == .paid && !needsCheck($0) }
+            incoming.filter { $0.requestId == id && $0.status == .paid }
                 .compactMap { request in request.period.map { ($0, .incoming(request, needsCheck: false), false) } }
         case let .sent(id):
             sent.first { $0.id == id }.map { order in
@@ -375,7 +375,7 @@ final class PaymentRequestsModel {
         // Read after them, so none is offered that one of these may have paid. A file read, so off the main actor, as
         // `PaykitPaymentCheckRefresh` reads it.
         let checks = checks
-        let checked = await Task.detached { try? checks.stored() }.value
+        let checked = await Task.detached { try? checks.open() }.value
         // Before the new list replaces the one that still had them payable.
         update()
         lists.checked.take(checked, of: load)

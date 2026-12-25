@@ -156,6 +156,8 @@ struct BitkitApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     init() {
+        // Before Paykit or the node opens anything.
+        OpenFileLimit.raise()
         UIWindow.appearance().overrideUserInterfaceStyle = .dark
         if Env.shouldResetTrezorEmulatorState {
             HwKnownDeviceStorage.removeAll()

@@ -26,8 +26,8 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     /// Since when this wallet pays under each Allowance, by record in hex, in Unix milliseconds: only what was asked for since
     /// then is paid.
     var startedAtMs: [String: UInt64] = [:]
-    /// Those that were accepted but paid nothing at the last read, as while they are paused or a message of their contact waits to
-    /// be judged: each starts anew once it pays again.
+    /// Those that were accepted but paid nothing at the last read, as while they are paused or what their contact sent isn't all read
+    /// and judged: each starts anew once it pays again.
     var stoppedAllowances: Set<String> = []
     /// When Allowances were last switched on, in Unix milliseconds: none pays for what was asked for before.
     var enabledAtMs: UInt64 = 0
@@ -125,14 +125,28 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var contacts: Set<Data> = []
         /// Those of whom only a read of the wallet can tell whether they are deleted.
         var unclear: Set<Data> = []
+        /// Those that were accepted and start once Paykit has checked their acceptance.
+        var checked: [AllowanceView] = []
         /// Whether Paykit can read all it holds.
         var isWhole = true
 
-        /// Those with these `records` don't start yet, so they count as stopped.
-        mutating func hold(_ records: Set<Data>) {
-            stopped.formUnion(allowances.map(\.record).filter(records.contains).map(\.hex))
-            allowances.removeAll { records.contains($0.record) }
+        /// Whether every Allowance is there, and it is known whether it may pay.
+        var isComplete: Bool {
+            isWhole && unclear.isEmpty
         }
+
+        /// Those with these records, in hex, don't start yet, so they count as stopped.
+        mutating func hold(_ records: Set<String>) {
+            stopped.formUnion(records)
+            allowances.removeAll { records.contains($0.record.hex) }
+        }
+    }
+
+    /// The looks for waiting messages, one before each read of the feed.
+    private struct Looks {
+        var readsUnderWay = 0
+        /// How many didn't count since the last one that did: a message judged meanwhile can be a request from before an Allowance.
+        var missed = 0
     }
 
     private let wallet: @Sendable () async -> PaykitAutomaticPaymentsWallet?
@@ -150,6 +164,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     /// Has what waits to be sent to contacts go out, without a wait for it.
     private let sendQueued: @Sendable () -> Void
+    /// Has the feed read without waiting for something new.
+    private let readFeed: @Sendable () -> Void
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async -> Void
     private let lock = NSLock()
@@ -179,14 +195,19 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Since when contacts were gone as the last read of the feed began, for the pass after it. Empty unless that read brought all there
     /// is, as Paykit can still lack an Allowance with one of them before.
     private var goneBeforeRead: [String: UInt64] = [:]
+    /// The Allowances that start anew once the feed was read, by record in hex, as they were last looked at, each with the number of
+    /// its wait. One that stopped again since it started waits anew.
+    private var heldForRead: [String: Int] = [:]
+    private var lastWait = 0
+    /// Those that were as the last read of the feed began, for the pass after it, which has them start.
+    private var heldBeforeRead: [String: Int] = [:]
     /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since. Another phone
     /// can have deleted them after that, so a payment asks the wallet again.
     private var isKept: [Data: Bool] = [:]
     /// Whose deletion is under way here, and how many of them are. The wallet has them until it ends.
     private var leaving: [Data: Int] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
-    /// The wallet whose contacts' messages were asked about since it opened.
-    private weak var askedWallet: AnyObject?
+    private var looks = Looks()
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
 
@@ -209,6 +230,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
         sendQueued: @escaping @Sendable () -> Void = { PaykitWalletService.sendPasses.ask() },
+        readFeed: @escaping @Sendable () -> Void = { PaykitWalletService.readFeedNow() },
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
@@ -224,6 +246,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.pay = pay
         self.tell = tell
         self.sendQueued = sendQueued
+        self.readFeed = readFeed
         self.now = now
         self.sleep = sleep
     }
@@ -232,11 +255,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
     /// would hold up. One pass at a time, and none once another phone took over. `version` is the `reconciliationVersion` that
-    /// `isReconciled` is from, unless that is from now, and `gone` is what `goneAtMs` was before the read.
+    /// `isReconciled` is from, unless that is from now, and `gone` and `awaitingRead` are what `goneAtMs` and `awaitingRead` were
+    /// before the read.
     @discardableResult
     func afterReceive(
         _ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, at version: Int? = nil, end: PaykitFeedReadEnd = .complete,
-        keepsBatches: Bool = false, gone: [String: UInt64] = [:]
+        keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: [String: Int] = [:]
     ) -> Task<Void, Never> {
         guard !PaykitWalletPause.shared.stands else { return Task {} }
         return lock.withLock {
@@ -245,6 +269,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnswerDeferred = end == .deferred
             self.keepsBatches = keepsBatches
             goneBeforeRead = end == .complete ? gone : [:]
+            // After any other end a request from before can still be missing, also while Paykit only has something left to write.
+            heldBeforeRead = end == .complete ? awaitingRead : [:]
             return startPass(wallet)
         }
     }
@@ -312,6 +338,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnotherPassDue = false
             reconciled = nil
             goneBeforeRead = [:]
+            heldForRead = [:]
+            heldBeforeRead = [:]
             isKept.removeAll()
         }
     }
@@ -373,9 +401,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
         let isReconciled = isReconciled(wallet)
-        let gone = lock.withLock {
-            defer { goneBeforeRead = [:] }
-            return goneBeforeRead
+        let (gone, startable) = lock.withLock {
+            defer { (goneBeforeRead, heldBeforeRead) = ([:], [:]) }
+            return (goneBeforeRead, heldBeforeRead)
         }
         // The requests first: one that arrives in between with its Allowance then waits for the next pass, instead of looking as if
         // no Allowance covered it.
@@ -386,9 +414,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             // What a deleted contact asks for is the user's to pay, and waited for the answer.
             Self.notifyHandedBack()
         }
-        var held: Set<Data> = []
+        var held: Set<String> = []
         var asked: Set<Data> = []
-        while case let new = try unstarted(paying).filter({ !asked.contains($0.record) }), !new.isEmpty {
+        while case let new = try unstarted(paying.allowances).filter({ !asked.contains($0.record) }), !new.isEmpty {
             asked.formUnion(new.map(\.record))
             let waiting = try await awaitingMessages(new, of: wallet)
             held.formUnion(waiting)
@@ -398,12 +426,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             requests = try await wallet.requests()
             paying = try await payingAllowances(wallet)
         }
-        paying.hold(held)
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
-        // An Allowance whose answer still waits may cover them.
-        if !lock.withLock({ isAnswerDeferred }) {
-            try noteStarts(paying, requests: requests, gone: gone)
-        }
+        try noteStarts(
+            &paying, requests: requests, gone: gone, startable: startable.filter { !held.contains($0.key) },
+            leavesOpen: lock.withLock { self.isAnswerDeferred }
+        )
         let isUserHere = await isUserHere()
         let openRequest = await openRequest()
         var payable: [Candidate] = []
@@ -714,21 +741,27 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// Before Paykit hears the user's yes to an Allowance, or to the payments of the one with this `record` going on: what is
-    /// open by then stays theirs to pay, whatever its contact's clock says and also if the app ends right after. When that
-    /// can't be kept it throws, and the yes isn't given.
+    /// open by then stays theirs to pay, whatever its contact's clock says and also if the app ends right after. When that can't be
+    /// kept it throws, and the yes isn't given.
     func leaveOpenRequests(resuming record: Data? = nil) async throws {
         if let record {
             try mutateState { $0.stoppedAllowances.insert(record.hex) }
         }
         guard let wallet = await wallet() else { return }
         var paying = try await payingAllowances(wallet)
-        try await paying.hold(awaitingMessages(unstarted(paying), of: wallet))
-        try await noteStarts(paying, requests: wallet.requests())
+        _ = try await awaitingMessages(unstarted(paying.allowances), of: wallet)
+        try await noteStarts(&paying, requests: wallet.requests())
     }
 
     /// Since when contacts are gone, for a read of the feed that begins now. `afterReceive` gets it back with what the read brought.
     var goneAtMs: [String: UInt64] {
         (try? lock.withLock { try file.load() })?.goneAtMs ?? [:]
+    }
+
+    /// The Allowances that start anew once the feed was read to its end, by record in hex, for a read that begins now. `afterReceive`
+    /// gets them back with what the read brought.
+    var awaitingRead: [String: Int] {
+        lock.withLock { heldForRead }
     }
 
     /// Before a switch that may turn Allowances on: they pay only what is asked for from then on, also where nothing was read
@@ -746,16 +779,38 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// a decision. While Paykit can't read every Allowance, a contact it lists none for that may pay can have one all the same,
     /// so its requests aren't decided yet. Of the contacts who were `gone` before a read that brought all there is, those without an
     /// Allowance are forgotten, as nothing starts anew with them. One gone again since stays.
-    private func noteStarts(_ paying: Paying, requests: OneTimeRequestList, gone: [String: UInt64] = [:]) throws {
+    ///
+    /// One that starts anew does only if it is `startable`: a read of the feed that began once it was there got to the end, so what the
+    /// contact asked for before is there and stays the user's, whatever their clock says. Any other waits for such a read, also one that
+    /// stopped again since: that read, which can be followed twice, says nothing of its new start. Those the contact accepted start anew
+    /// too once a look before a read didn't count. With `leavesOpen` nothing starts and nothing is decided yet, as an Allowance whose
+    /// answer still waits may cover the requests.
+    private func noteStarts(
+        _ paying: inout Paying, requests: OneTimeRequestList, gone: [String: UInt64] = [:], startable: [String: Int] = [:], leavesOpen: Bool = false
+    ) throws {
         let nowMs = now().paykitMs
-        let running = Set(paying.allowances.map(\.record.hex))
-        let isHeld = { !paying.isWhole || paying.listed.contains($0) }
-        let contacts = Set(paying.contacts.map(\.hex))
+        var isAnyStopped = false
+        var isAnyToRead = false
         try mutateState { state in
+            let new = Set(paying.allowances.filter { Self.isNew($0, in: state) }.map(\.record.hex))
+            if looks.missed > 0, !new.isSubset(of: state.stoppedAllowances) {
+                state.stoppedAllowances.formUnion(new)
+                isAnyStopped = true
+            }
+            let startingAnew = Set(paying.allowances.filter { Self.start(of: $0, in: state) == nil }.map(\.record.hex))
+            let held = leavesOpen ? startingAnew : startingAnew.filter { startable[$0] == nil || startable[$0] != heldForRead[$0] }
+            paying.hold(held)
+            isAnyToRead = !held.isSubset(of: heldForRead.keys)
+            lastWait += 1
+            heldForRead = held.reduce(into: [:]) { $0[$1] = heldForRead[$1] ?? lastWait }
+            guard !leavesOpen else { return }
+            let running = Set(paying.allowances.map(\.record.hex))
+            let isHeld = { [paying] in !paying.isWhole || paying.listed.contains($0) }
+            let contacts = Set(paying.contacts.map(\.hex))
             let last = state
-            // Those of a blocked contact are open again once it is unblocked.
+            // Those of a blocked contact are open again once it is unblocked, and one that isn't recorded yet once it is.
             let uncovered = requests.entries.filter { request in
-                [.open, .blocked].contains(request.status) && (paying.isWhole || paying.contacts.contains(request.id.payee))
+                [.open, .blocked, .unrecorded].contains(request.status) && (paying.isWhole || paying.contacts.contains(request.id.payee))
                     && !(paying.allowances + paying.leftOut).contains { Self.covers($0, request, in: last) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
@@ -771,43 +826,75 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
             state.goneAtMs = last.goneAtMs?.filter { !paying.isWhole || contacts.contains($0.key) || gone[$0.key] != $0.value }
         }
-    }
-
-    /// Before each read of the feed: it can judge a message that waited since the last one, and maybe no pass has looked meanwhile.
-    func noteWaiting(_ wallet: PaykitAutomaticPaymentsWallet) async {
-        guard isEnabled(), !PaykitWalletPause.shared.stands else { return }
-        do {
-            _ = try await awaitingMessages(unstarted(payingAllowances(wallet)), of: wallet)
-        } catch {
-            Logger.warn("Not known whether an Allowance has to wait: \(PaykitWalletService.describe(error))", context: Self.context)
+        if isAnyStopped {
+            Self.notifyHandedBack()
+        }
+        if isAnyToRead {
+            // Else the contact's first request would come with the next read, and be the user's.
+            readFeed()
         }
     }
 
-    /// Those whose start isn't noted yet.
-    private func unstarted(_ paying: Paying) throws -> [AllowanceView] {
-        let state = try lock.withLock { try file.load() }
-        return paying.allowances.filter { state.startedAtMs[$0.record.hex] == nil || Self.start(of: $0, in: state) == nil }
+    /// Before each read of the feed, which `endRead` ends: it can judge a message that waited since the last one, and maybe no pass
+    /// has looked meanwhile. This look counts only if every Allowance could be looked at and no other read was under way as it began or
+    /// before its own ended. After one that didn't count, the next one that does has each new Allowance start anew, unless a pass did
+    /// before.
+    func beginRead(of wallet: PaykitAutomaticPaymentsWallet) async {
+        let (isAlone, missed) = lock.withLock {
+            let isAlone = looks.readsUnderWay == 0
+            if !isAlone {
+                looks.missed += 1
+            }
+            looks.readsUnderWay += 1
+            return (isAlone, looks.missed)
+        }
+        var isComplete = false
+        do {
+            if isEnabled(), !PaykitWalletPause.shared.stands {
+                let paying = try await payingAllowances(wallet)
+                _ = try await awaitingMessages(
+                    unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0
+                )
+                isComplete = paying.isComplete
+            }
+        } catch {
+            Logger.warn("Not known whether an Allowance has to wait: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        lock.withLock {
+            if isAlone, isComplete {
+                // Not those missed meanwhile.
+                looks.missed -= missed
+            } else {
+                looks.missed += 1
+            }
+        }
     }
 
-    /// The records of those with a contact of whom a message waits to be judged, or may. It can be a request from before the start
-    /// that looks newer, as the contact's clock can be ahead. So each counts as stopped until none waits, also after a restart, and
-    /// what the contact asks for until then is the user's to pay. An Allowance that pays already isn't asked about: Paykit pays
+    func endRead() {
+        lock.withLock { looks.readsUnderWay -= 1 }
+    }
+
+    /// Those whose start isn't noted yet.
+    private func unstarted(_ allowances: [AllowanceView]) throws -> [AllowanceView] {
+        let state = try lock.withLock { try file.load() }
+        return allowances.filter { Self.isNew($0, in: state) }
+    }
+
+    private static func isNew(_ allowance: AllowanceView, in state: PaykitAutomaticPaymentState) -> Bool {
+        state.startedAtMs[allowance.record.hex] == nil || start(of: allowance, in: state) == nil
+    }
+
+    /// The records, in hex, of those with a contact of whom a message waits to be judged, or may. It can be a request from before the
+    /// start that looks newer, as the contact's clock can be ahead. So each counts as stopped until none waits, also after a restart,
+    /// and what the contact asks for until then is the user's to pay. An Allowance that pays already isn't asked about: Paykit pays
     /// nothing by itself while a message waits. Throws, deciding nothing, once the wallet closes or iOS took its store.
-    ///
-    /// One the user accepted before this wallet opened starts anew too: a push wake may have judged a message since, and this phone's
-    /// clock made the acceptance. One the contact accepted has the time of their own clock, as their requests do.
-    private func awaitingMessages(_ allowances: [AllowanceView], of wallet: PaykitAutomaticPaymentsWallet) async throws -> Set<Data> {
-        let isNewWallet = lock.withLock { askedWallet !== wallet as AnyObject }
-        var records: Set<Data> = []
+    private func awaitingMessages(
+        _ allowances: [AllowanceView], of wallet: PaykitAutomaticPaymentsWallet, startsAllAnew: Bool = false
+    ) async throws -> Set<String> {
+        var records: Set<String> = []
         for allowance in allowances {
-            var waits = true
-            do {
-                waits = try await wallet.hasUnjudgedMessageFrom(counterparty: allowance.counterparty)
-            } catch where !Task.isCancelled && !isStoreLost() {
-                let reason = PaykitWalletService.describe(error)
-                Logger.warn("Not known whether a contact's message waits: \(reason)", context: Self.context)
-            }
-            guard waits || (isNewWallet && !allowance.proposedHere) else { continue }
+            let waits = try await mayWait(from: allowance.counterparty, wallet)
+            guard waits || startsAllAnew else { continue }
             var isNew = false
             try mutateState { isNew = $0.stoppedAllowances.insert(allowance.record.hex).inserted }
             if isNew {
@@ -815,19 +902,32 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 Self.notifyHandedBack()
             }
             if waits {
-                records.insert(allowance.record)
+                records.insert(allowance.record.hex)
             }
         }
-        lock.withLock { askedWallet = wallet as AnyObject }
         return records
     }
 
-    /// Since when `allowance` pays, nil for one that starts only now. The first time that is its acceptance, as in 3.2, unless it had
-    /// to wait: with the app closed, a request made after it can arrive in the same read.
+    /// Whether a message of the contact with this identity waits to be judged, or that can't be told. Throws once the wallet closes or
+    /// iOS took its store.
+    private func mayWait(from peer: Data, _ wallet: PaykitAutomaticPaymentsWallet) async throws -> Bool {
+        do {
+            return try await wallet.hasUnjudgedMessageFrom(counterparty: peer)
+        } catch WalletError.Closed {
+            throw WalletError.Closed
+        } catch where !Task.isCancelled && !isStoreLost() {
+            Logger.warn("Not known whether a contact's message waits: \(PaykitWalletService.describe(error))", context: Self.context)
+            return true
+        }
+    }
+
+    /// Since when `allowance` pays, nil for one that can only start anew. For a new one the contact accepted that is its acceptance, as
+    /// in 3.2, unless it had to wait: with the app closed, a request made after it can arrive in the same read. One the user accepted has
+    /// the time of this phone's clock, so what its contact asked for before, by a clock that is ahead, could look newer.
     private static func start(of allowance: AllowanceView, in state: PaykitAutomaticPaymentState) -> UInt64? {
         let record = allowance.record.hex
-        guard !state.stoppedAllowances.contains(record), let start = state.startedAtMs[record] ?? allowance.acceptanceCreatedAtMs
-        else { return nil }
+        let acceptedAtMs = allowance.proposedHere ? allowance.acceptanceCreatedAtMs : nil
+        guard !state.stoppedAllowances.contains(record), let start = state.startedAtMs[record] ?? acceptedAtMs else { return nil }
         // The acceptance has the time of the contact's clock, also once it was noted as the start.
         let aheadMs = start == allowance.acceptanceCreatedAtMs ? clockToleranceMs : 0
         if let goneAtMs = state.goneAtMs?[allowance.counterparty.hex], start <= goneAtMs + aheadMs {
@@ -879,6 +979,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             guard mayPay, isDeleted != true, try await wallet.admits(peer: allowance.counterparty) else {
                 if Self.wasAccepted(allowance) {
                     paying.stopped.insert(allowance.record.hex)
+                } else if allowance.role == .allower, allowance.status == .awaitingConflictCheck, allowance.acceptanceCreatedAtMs != nil {
+                    paying.checked.append(allowance)
                 }
                 continue
             }
