@@ -104,7 +104,56 @@ jobs:
           path: Bitkit.tar
           retention-days: 1
 
+  native-regtest:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      ELECTRS_REV: 84c9a79cacc3cfb0131a75bd1d85f9bad27e6b45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/native-regtest
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.6"
+      - run: bash .github/native-regtest/install.sh
+      - uses: actions/cache@v5
+        id: electrs
+        with:
+          path: ${{ runner.temp }}/regtest/bin/electrs
+          key: electrs-macos26-arm64-v1-${{ env.ELECTRS_REV }}
+      - uses: actions/checkout@v7
+        if: steps.electrs.outputs.cache-hit != 'true'
+        with:
+          repository: romanz/electrs
+          ref: ${{ env.ELECTRS_REV }}
+          path: .electrs
+          persist-credentials: false
+      - name: Build native Electrs with bundled RocksDB
+        if: steps.electrs.outputs.cache-hit != 'true'
+        timeout-minutes: 45
+        working-directory: .electrs
+        run: |
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          cargo build --locked --release --bin electrs
+          install -m 755 target/release/electrs "$RUNNER_TEMP/regtest/bin/electrs"
+      - run: |
+          electrs --version
+          tar -cf regtest.tar -C "$RUNNER_TEMP/regtest" bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-regtest
+          path: regtest.tar
+          retention-days: 1
+
   regtest:
+    name: regtest-${{ matrix.shard }}
+    needs: native-regtest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [onchain, channels, payments]
     runs-on: macos-26
     timeout-minutes: 210
     permissions:
@@ -114,7 +163,7 @@ jobs:
       BITCOIN_FALLBACK_FEE: "0.00001"
       BACKEND: local
       LND_HOST: 127.0.0.1
-      ELECTRS_REV: 84c9a79cacc3cfb0131a75bd1d85f9bad27e6b45
+      SHARD: ${{ matrix.shard }}
     steps:
       - name: Check out the Bitkit E2E backend launcher
         uses: actions/checkout@v7
@@ -156,41 +205,20 @@ jobs:
           test -x "$app/WebDriverAgentRunner-Runner"
           echo "IOS_PREBUILT_WDA_PATH=$app" >> "$GITHUB_ENV"
 
-      - name: Install native Bitcoin Core, LND and LDK backup server
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-regtest
+      - name: Install native backend on this runner
         run: |
-          brew install uv sdl3 sdl3_image jpeg-turbo
-          bash .ci/.github/native-regtest/install.sh
+          brew install uv
+          if [[ "$SHARD" == channels ]]; then brew install sdl3 sdl3_image jpeg-turbo; fi
+          mkdir -p "$RUNNER_TEMP/regtest"
+          tar -xf regtest.tar -C "$RUNNER_TEMP/regtest"
+          echo "$RUNNER_TEMP/regtest/bin" >> "$GITHUB_PATH"
           npm ci --prefix .ldk/backup-server --omit=dev
           ./scripts/local-backend prepare
           ./scripts/local-backend github-env | grep -vE '^LND_(TLS|MACAROON)_PATH=' >> "$GITHUB_ENV"
           sed -i '' '/^        for container in /,/^            probe(f"{container}\.log"/d' scripts/collect-ios-diagnostics.py
-
-      - uses: actions/cache/restore@v5
-        id: electrs
-        with:
-          path: ${{ runner.temp }}/regtest/bin/electrs
-          key: electrs-macos26-arm64-v1-${{ env.ELECTRS_REV }}
-      - uses: actions/checkout@v7
-        if: steps.electrs.outputs.cache-hit != 'true'
-        with:
-          repository: romanz/electrs
-          ref: ${{ env.ELECTRS_REV }}
-          path: .electrs
-          persist-credentials: false
-      - name: Build native Electrs with bundled RocksDB
-        if: steps.electrs.outputs.cache-hit != 'true'
-        timeout-minutes: 45
-        working-directory: .electrs
-        run: |
-          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
-          cargo build --locked --release --bin electrs
-          install -m 755 target/release/electrs "$RUNNER_TEMP/regtest/bin/electrs"
-          electrs --version
-      - uses: actions/cache/save@v5
-        if: steps.electrs.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/regtest/bin/electrs
-          key: ${{ steps.electrs.outputs.cache-primary-key }}
 
       - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
         id: backend
@@ -219,7 +247,8 @@ jobs:
         with:
           retries: 3
           script: |
-            const builds = ['build-local', 'native-trezor']
+            const builds = ['build-local']
+            if (process.env.SHARD === 'channels') builds.push('native-trezor')
             for (;;) {
               const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
                 ...context.repo, run_id: context.runId
@@ -241,9 +270,11 @@ jobs:
           mkdir -p aut
           tar -xf Bitkit.tar -C aut
       - uses: actions/download-artifact@v8
+        if: matrix.shard == 'channels'
         with:
           name: native-trezor
       - name: Verify native Trezor startup, address and signing through Bridge
+        if: matrix.shard == 'channels'
         timeout-minutes: 5
         run: |
           native="$RUNNER_TEMP/native-trezor"
@@ -259,7 +290,7 @@ jobs:
           "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
           ./scripts/trezor-emulator send-json '{"type":"emulator-press-yes"}'
 
-      - name: Run E2E Tests 1 (e2e)
+      - name: Run E2E Tests (${{ matrix.shard }})
         id: gate
         timeout-minutes: 120
         env:
@@ -267,8 +298,16 @@ jobs:
           ATTEMPT: "1"
         shell: bash
         run: |
-          ./ci_run_ios.sh --mochaOpts.grep '@ios_gate' 2>&1 | tee "$RUNNER_TEMP/ios-gate.log"
-          grep -E '(^|[^0-9])13 passing ' "$RUNNER_TEMP/ios-gate.log"
+          gate=.ci/.github/ios-gate/shards.mjs
+          filter=$(node "$gate" grep "$SHARD")
+          ./ci_run_ios.sh --mochaOpts.grep "$filter" 2>&1 | tee "$RUNNER_TEMP/ios-gate.log"
+          node "$gate" check "$SHARD" "$RUNNER_TEMP/ios-gate.log" > "$RUNNER_TEMP/$SHARD.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gate-results-${{ matrix.shard }}
+          path: ${{ runner.temp }}/${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Capture macOS resources on failure
         if: failure()
@@ -289,7 +328,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: hosted-arm64-resources
+          name: hosted-arm64-resources-${{ matrix.shard }}
           path: ${{ runner.temp }}/resources/
           retention-days: 7
 
@@ -297,7 +336,7 @@ jobs:
         if: always() && steps.gate.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
-          name: hosted-arm64-e2e
+          name: hosted-arm64-e2e-${{ matrix.shard }}
           path: artifacts/
           retention-days: 7
 
@@ -309,7 +348,7 @@ jobs:
           tail -n 30 "$RUNNER_TEMP/regtest/logs/"*.log || true
 
       - name: Stop native Trezor
-        if: always() && steps.gate.outcome != 'skipped'
+        if: always() && matrix.shard == 'channels' && steps.gate.outcome != 'skipped'
         run: ./scripts/trezor-emulator stop
 
       - name: Stop native backend
@@ -320,52 +359,68 @@ jobs:
         if: always() && steps.backend.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
-          name: native-regtest-logs
+          name: native-regtest-logs-${{ matrix.shard }}
           path: ${{ runner.temp }}/regtest/logs/*.log
           retention-days: 7
 
   timings:
-    needs: [build-local, native-trezor, regtest]
+    needs: [build-local, native-trezor, native-regtest, regtest]
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      contents: read
     steps:
-      - uses: actions/github-script@v9
+      - uses: actions/checkout@v7
         with:
+          persist-credentials: false
+          sparse-checkout: .github/ios-gate
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        if: needs.regtest.result == 'success'
+        with:
+          pattern: gate-results-*
+          merge-multiple: true
+          path: results
+      - name: Require 13 unique passing tests
+        env:
+          SHARD_RESULT: ${{ needs.regtest.result }}
+        run: |
+          if [[ "$SHARD_RESULT" != success ]]; then
+            echo "::error::E2E shards: $SHARD_RESULT. Inspect the individual shard logs."
+            exit 1
+          fi
+          node .github/ios-gate/shards.mjs verify results
+      - uses: actions/github-script@v9
+        if: always() && !cancelled()
+        with:
+          retries: 3
           script: |
             const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
               ...context.repo, run_id: context.runId
             })
             const build = jobs.find(job => job.name === 'build-local')
             const native = jobs.find(job => job.name === 'native-trezor')
-            const test = jobs.find(job => job.name === 'regtest')
-            const firstStart = Math.min(...[native, build, test].map(job => Date.parse(job.started_at)))
-            const elapsed = test.conclusion === 'success' ? (Date.parse(test.completed_at) - firstStart) / 1000 : NaN
-            const step = prefix => test?.steps.find(s => s.name.startsWith(prefix))
-            const seconds = (item, from = 'started_at', to = 'completed_at') =>
-              item?.conclusion === 'success' ? (Date.parse(item[to]) - Date.parse(item[from])) / 1000 : NaN
+            const backend = jobs.find(job => job.name === 'native-regtest')
+            const tests = jobs.filter(job => job.name.startsWith('regtest-'))
+            const gates = tests.map(job => job.steps?.find(step => step.name.startsWith('Run E2E Tests')))
+            const span = items => {
+              if (!items.length || items.some(item => item?.conclusion !== 'success')) return NaN
+              const start = Math.min(...items.map(item => Date.parse(item.started_at)))
+              const end = Math.max(...items.map(item => Date.parse(item.completed_at)))
+              return (end - start) / 1000
+            }
             const time = s => Number.isFinite(s) ? `${Math.floor(s / 60)}m ${s % 60}s` : 'N/A'
-            const row = (label, current, previous) => [
-              label, time(current), time(previous),
-              Number.isFinite(current - previous) ? `${current > previous ? '+' : ''}${current - previous}s` : 'N/A'
-            ]
             await core.summary
-              .addHeading('Bitkit ARM64: first attempt')
-              .addLink('Reference: Dec 22, same 13 tests, iOS 27.2', 'https://github.com/synonymdev/bitkit-ios/actions/runs/51116263886')
+              .addHeading('Bitkit ARM64: parallel iOS gate')
+              .addLink('Single runner: 85m 43s E2E, 94m 09s workflow', 'https://github.com/synonymdev/bitkit-ios/actions/runs/51696533334')
               .addTable([
-                ['Stage', 'Hosted (iOS 26.5)', 'Existing pipeline', 'Difference'].map(data => ({data, header: true})),
-                row('Build job', seconds(build), 1239),
-                row('Native Trezor job', seconds(native), undefined),
-                row('Trezor smoke test', seconds(step('Verify native Trezor')), undefined),
-                row('E2E queue', seconds(test, 'created_at', 'started_at'), 3393),
-                row('Install native dependencies', seconds(step('Install native Bitcoin')), undefined),
-                row('Electrs cold build', seconds(step('Build native Electrs')), undefined),
-                row('Regtest startup', seconds(step('Start Bitkit regtest')), 4),
-                row('Appium test step', seconds(step('Run E2E Tests')), 3448),
-                row('Entire E2E job including setup and cleanup', seconds(test), 3518),
-                row('Wait for parallel builds', seconds(step('Wait for parallel builds')), undefined),
-                row('First runner start to E2E completion (includes subsequent queues)', elapsed, 8150)
+                ['Job', 'Job duration', 'E2E step'].map(data => ({data, header: true})),
+                ...[build, native, backend].map(job => [job.name, time(span([job])), 'N/A']),
+                ...tests.map((job, i) => [job.name, time(span([job])), time(span([gates[i]]))]),
+                ['Wall clock', time(span([build, native, backend, ...tests])), time(span(gates))]
               ])
-              .addRaw('Only successful stages are timed. Both pipelines build on GitHub; the reference runs E2E on a self-hosted Mac.')
+              .addRaw('Wall clock spans the first start to the last finish, excluding this summary job. Only successful stages are timed.')
               .write()
