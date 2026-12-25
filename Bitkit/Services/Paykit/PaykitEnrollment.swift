@@ -161,13 +161,8 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func open(
         identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
-        if var state = try savedState(), let appId = state.appId {
-            let wallet = try await PaykitUnreadableStore.opening { try await steps.load(appId: appId) }
-            if state.isReplacement == true {
-                state.isReplacement = nil
-                try await save(state, opened: wallet)
-            }
-            return wallet
+        if let appId = try savedState()?.appId {
+            return try await PaykitUnreadableStore.opening { try await steps.load(appId: appId) }
         }
         return try await enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
     }
@@ -311,7 +306,6 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         state.appId = backup.appId.hexaData
         state.isRestoring = true
         state.restoredSignerId = try signerIds.load()
-        state.isReplacement = try savedState()?.isReplacement
         let wallet: Steps.Wallet
         do {
             wallet = try await steps.restore(appId: backup.appId.hexaData, bytes: backup.data)

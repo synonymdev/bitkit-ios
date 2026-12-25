@@ -1873,7 +1873,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             .save(["reported": .paid])
         let marker = PaykitEnrollmentState(
             reference: Data([7]), clientKey: Data(), authSecret: Data(), identity: payee.publicKey, scopes: "pay",
-            replaced: .init(reference: Data([1]), appId: Data([4])), isReplacement: true
+            replaced: .init(reference: Data([1]), appId: Data([4]))
         )
 
         try PaykitUnreadableStore.setAside(for: marker, storage: storage, ended: root.appendingPathComponent("ended"))

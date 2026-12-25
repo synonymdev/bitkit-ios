@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Paykit
 
 /// A store of Paykit's that never opens again: its database is damaged, or another version of Paykit wrote it in a way this one
@@ -37,10 +38,16 @@ enum PaykitUnreadableStore {
         }
     }
 
+    /// Whether a store made way since the app started.
+    static let hasReplaced = OSAllocatedUnfairLock(initialState: false)
+
     /// Opens the wallet, and at once a second time when its store can't be read. When that says the same, `marker` names an app to
     /// come in its place, which `open` then opens. `leaving` gets the old marker.
+    ///
+    /// Only once in each start of the app: with a store that breaks every time, every opening would enroll one more app.
     static func replacing<Wallet>(
-        marker: PaykitEnrollmentStateStore, leaving: (PaykitEnrollmentState) -> Void = { _ in }, _ open: () async throws -> Wallet?
+        marker: PaykitEnrollmentStateStore, hasReplaced: OSAllocatedUnfairLock<Bool> = Self.hasReplaced,
+        leaving: (PaykitEnrollmentState) -> Void = { _ in }, _ open: () async throws -> Wallet?
     ) async throws -> Wallet? {
         do {
             do {
@@ -49,7 +56,7 @@ enum PaykitUnreadableStore {
                 return try await open()
             }
         } catch let unreadable as Unreadable {
-            guard let old = try replace(marker) else { throw unreadable.cause }
+            guard let old = try replace(marker, hasReplaced) else { throw unreadable.cause }
             Logger.warn(
                 "Paykit's store can't be read, tried twice, and is set aside: \(PaykitWalletService.describe(unreadable.cause))", context: context
             )
@@ -62,17 +69,18 @@ enum PaykitUnreadableStore {
         }
     }
 
-    /// Answers with the marker it replaced. Nil when it names no app, one that Pubky Ring removed, or one whose store took the place
-    /// of another and never opened since: a store that can't be read from the start would have every opening enroll one more app.
-    private static func replace(_ marker: PaykitEnrollmentStateStore) throws -> PaykitEnrollmentState? {
-        guard let old = try marker.load(), let appId = old.appId, !old.isRemoved, old.isReplacement != true,
+    /// Answers with the marker it replaced. Nil when it names no app or one that Pubky Ring removed, and when `hasReplaced`.
+    private static func replace(
+        _ marker: PaykitEnrollmentStateStore, _ hasReplaced: OSAllocatedUnfairLock<Bool>
+    ) throws -> PaykitEnrollmentState? {
+        guard let old = try marker.load(), let appId = old.appId, !old.isRemoved, !hasReplaced.withLock({ $0 }),
               let identity = old.identity, let scopes = old.scopes
         else { return nil }
         var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
         next.replaced = .init(reference: old.reference, appId: appId)
-        next.isReplacement = true
         // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
         try marker.save(next)
+        hasReplaced.withLock { $0 = true }
         return old
     }
 

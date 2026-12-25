@@ -1131,13 +1131,16 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
     // MARK: A store that can't be read
 
+    /// What this start of the app did.
+    private let hasReplaced = OSAllocatedUnfairLock(initialState: false)
+
     /// The wallet as Bitkit opens it, whose first app's store can't be read any more.
     private func openReplacing(
         _ steps: FakeSteps, _ stateStore: MemoryStateStore, _ backup: Backup = Backup(), signsItself: Bool = true,
         stored: @escaping () async throws -> PaykitStoreBackup.Store?
     ) async throws -> PaykitWalletOpening<FakeSteps>.Opened? {
-        try await PaykitUnreadableStore.replacing(marker: stateStore) {
-            if stateStore.state?.appId == Data([0xA1]), stateStore.state?.isReplacement == nil {
+        try await PaykitUnreadableStore.replacing(marker: stateStore, hasReplaced: hasReplaced) {
+            if stateStore.state?.appId == Data([0xA1]), !hasReplaced.withLock({ $0 }) {
                 steps.killAt = .load
                 steps.killWith = WalletError.Storage(failure: .Corrupt)
             }
@@ -1153,6 +1156,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let stateStore = MemoryStateStore()
         _ = try await open(flow(steps, stateStore))
         steps.calls = []
+        hasReplaced.withLock { $0 = false }
         return stateStore
     }
 
@@ -1179,12 +1183,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertEqual(steps.calls.filter { $0 != .read }, calls)
             XCTAssertEqual(stateStore.state?.appId, Data([isRestored ? 0xC1 : 0xA1]))
             XCTAssertNil(stateStore.state?.replaced)
-            XCTAssertEqual(stateStore.state?.isReplacement, true)
             XCTAssertEqual(steps.references.count, isRestored ? 1 : 2, "The app never enrolls by the old reference")
 
-            // Its own store opened once more, so it counts like any other.
-            _ = try await openReplacing(steps, stateStore) { throw URLError(.notConnectedToInternet) }
-            XCTAssertNil(stateStore.state?.isReplacement)
+            let next = try await openReplacing(steps, stateStore) { throw URLError(.notConnectedToInternet) }
+            XCTAssertEqual(next?.wallet, "wallet")
         }
     }
 

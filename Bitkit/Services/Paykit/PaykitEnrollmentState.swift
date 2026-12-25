@@ -30,8 +30,6 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var awaitsReconciliation: Bool?
     /// The app whose store can't be read any more, until another store has a wallet of the identity (`PaykitUnreadableStore`).
     var replaced: ReplacedApp?
-    /// Set with `replaced`, and until that other store opened once more.
-    var isReplacement: Bool?
     /// Set once a sign-out, or the app's removal, ended `ringSession`. The app stays the one Ring approved, and writes through the
     /// identity's own session.
     var ringSessionEnded: Bool?
