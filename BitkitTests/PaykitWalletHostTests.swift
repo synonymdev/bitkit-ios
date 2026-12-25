@@ -184,6 +184,10 @@ final class PaykitWalletStoreTests: XCTestCase {
         released = nil
 
         XCTAssertEqual(background.running, 0)
+
+        try Data(repeating: 1, count: 4096).write(to: PaykitWalletStore.databaseUrl(in: directory))
+        XCTAssertThrowsError(try PaykitWalletStore(directory: directory))
+        XCTAssertEqual(background.running, 0, "Nor one that can't be opened")
     }
 
     func testStaleReleaseLeavesTheNewerOwner() throws {
