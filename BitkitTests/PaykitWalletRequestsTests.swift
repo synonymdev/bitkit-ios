@@ -2556,6 +2556,88 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual([byHand, automatic], [0, 0])
     }
 
+    /// Sends every transfer, and tells nothing of it later.
+    private struct SendingUsdt: PaykitUsdtRail {
+        func isTurnedOn() -> Bool {
+            true
+        }
+
+        func spendableUnits() -> UInt64? {
+            10_000_000
+        }
+
+        func ownAddress() async throws -> String {
+            throw PaykitUsdtRailError.unavailable
+        }
+
+        func quote(recipient: String, units: UInt64) async throws -> UsdtQuote {
+            UsdtQuote(
+                bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum, amount: units, receivedAmount: units,
+                maximumFee: 20, expiresAt: UInt64.max
+            )
+        }
+
+        func quoted(_: String) async -> UsdtQuote? {
+            nil
+        }
+
+        func send(_: UsdtQuote) async throws {}
+
+        func transfer(id _: String) async throws -> UsdtTransfer? {
+            throw PaykitUsdtRailError.unavailable
+        }
+
+        func proof(transferId _: String, binding _: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
+            nil
+        }
+
+        func verify(binding _: UsdtPaymentProofBinding, proof _: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
+            nil
+        }
+    }
+
+    func testARequestOrPeriodPaidInUsdtHereBeforeTheLossIsNotOfferedAgain() async throws {
+        let contact = try key(3).bytes
+        let start = Date().paykitMs - dayMs / 2
+        let period = BillingPeriod(startsAt: start, endsAt: start + dayMs)
+        let address = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        let usdt = destination(PaykitUsdt.identifier, amount: PaykitUsdt.amount(units: 1_000_000), payload: address)
+        let destinations = FakeDestinations([usdt], plans: plans)
+        let host = host(destinations: destinations)
+        await wallet.set(requests: [oneTime(payee: contact, status: .open)])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: contact, startsAt: start)])
+        let method = PaykitWalletPaymentMethod(
+            rails: PaykitLivePaymentRails(plans: plans, isNodeOn: { true }), usdt: SendingUsdt(),
+            journal: PaykitMethodJournal(store: journalStore)
+        )
+        let sends = OSAllocatedUnfairLock(initialState: [MethodOutcome]())
+        await wallet.set(beforePaying: {
+            let attemptId = "a\(sends.withLock { $0.count })"
+            let sent = try? await method.pay(payment: MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: address, amount: usdt.amount, attemptId: attemptId, paymentReference: nil
+            ))
+            sends.withLock { $0.append(sent ?? .failed) }
+        })
+        for request in try await host.incomingRequests() {
+            var plan = PaykitPaymentPlan.usdt(units: 1_000_000, feeCap: 20)
+            plan.destination = usdt
+            _ = try await host.pay(request, plan: plan)
+        }
+        XCTAssertEqual(sends.withLock { $0 }, [.pending, .pending])
+
+        // What the old server kept of both payments is gone.
+        await wallet.set(requests: [oneTime(payee: contact, status: .mayBePaid)])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: contact, startsAt: start, unpaidPeriods: [period])])
+        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss())))
+        let requests = try await host.incomingRequestsNow()
+
+        XCTAssertEqual(requests.map(\.status), [.mayBePaid, .mayBePaid])
+        for request in requests {
+            let offered = try? await host.destinations(of: request)
+            XCTAssertNil(offered, "\(request.period == nil ? "request" : "period")")
+        }
+    }
+
     func testAPeriodOfASubscriptionFromBeforeTheLossIsPaidOverItsWarning() async throws {
         let start = Date().paykitMs - dayMs - dayMs / 2
         let first = BillingPeriod(startsAt: start, endsAt: start + dayMs)
