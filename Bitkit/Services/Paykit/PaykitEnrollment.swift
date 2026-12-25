@@ -381,6 +381,17 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         }
     }
 
+    /// Runs `restore` without using up the one of a launch, which the next app may need. The ID it goes by is kept since the wallet was
+    /// restored, so it takes signing from nobody. None runs once the opening ended, as its new ID couldn't be kept.
+    func restoringKeptSigner(_ restore: () async throws -> Data) async throws -> Data {
+        try stateStore.changing {
+            if let state = try savedState() {
+                try stateStore.save(state)
+            }
+        }
+        return try await restore()
+    }
+
     /// Whether the app of `wallet`, whose feed stopped, left its identity: that shows once the identity's signer did its work,
     /// which is this wallet's own to do.
     func hasLeft(
@@ -493,7 +504,7 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         if isRemoved, !signsItself {
             // Ring may only share the key, and another Bitkit have cut the app off. Then nobody else would approve the next one.
             do {
-                isSignerBack = try await flow.signsHere(identitySecret: identitySecret, restoringSigner: restoringSigner)
+                isSignerBack = try await flow.signsHere(identitySecret: identitySecret, restoringSigner: flow.restoringKeptSigner)
             } catch {
                 // Nothing changed, so the next opening asks again.
                 await flow.steps.close(wallet)
@@ -507,8 +518,9 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         }
         Logger.warn("The restored Paykit app is no longer one of its identity, enrolling a new one", context: "PaykitWalletService")
         try removeStore(endedApp)
-        // The signer this opening brought back went with the store, so bringing it back once more takes signing from nobody.
-        return try await enroll(isSignerBack ? { try await $0() } : restoringSigner)
+        // The signer this opening brought back went with the store. For an app that left, that was the one restore of the launch, and
+        // bringing it back once more takes signing from nobody.
+        return try await enroll(isSignerBack && !isRemoved ? { try await $0() } : restoringSigner)
     }
 
     /// Keeps Paykit's answer that Pubky Ring, or another app it approved, signs for the identity, so only its approval lets Bitkit in.
