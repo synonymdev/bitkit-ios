@@ -144,7 +144,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 try await notingRemoval(of: peer) { try await wallet.block(peer: peer) }
             } catch {
                 if isSaved {
-                    await lists.removalFailed(publicKey)
+                    await lists.removalFailed(publicKey, with: error)
                 }
                 throw error
             }
@@ -178,7 +178,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 }
                 await lists.removalEnded(publicKey)
             } catch {
-                await lists.removalFailed(publicKey)
+                await lists.removalFailed(publicKey, with: error)
                 throw error
             }
         }

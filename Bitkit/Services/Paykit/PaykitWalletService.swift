@@ -1713,6 +1713,7 @@ final class PaykitWalletService: Sendable {
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             let lossVersion = PaykitAccountLoss.shared.version
             let gone = PaykitAutomaticPayments.shared.goneAtMs
+            let contactChanges = await PaykitContactLists.shared.contactChanges
             do {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
@@ -1780,7 +1781,7 @@ final class PaykitWalletService: Sendable {
                     wasRead(nil)
                 }
                 if [.complete, .deferred].contains(end) {
-                    await PaykitContactLists.shared.afterReceive(wallet)
+                    await PaykitContactLists.shared.afterReceive(wallet, asOf: contactChanges)
                     guard !Task.isCancelled else { return }
                 }
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.

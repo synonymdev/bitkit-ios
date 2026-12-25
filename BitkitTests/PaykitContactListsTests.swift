@@ -41,6 +41,7 @@ final class PaykitContactListsTests: XCTestCase {
         private var heldPublish: CheckedContinuation<Void, Never>?
         private var duringKeep: (@Sendable () async throws -> Void)?
         private var afterRemoval: (@Sendable () throws -> Void)?
+        private var removalFailures: [Error] = []
         private var blockFailures: [Error] = []
         private(set) var allowListReads = 0
         private(set) var waitingListReads = 0
@@ -89,6 +90,11 @@ final class PaykitContactListsTests: XCTestCase {
         /// Runs once, after the next peer was removed.
         func afterNextRemoval(_ run: @escaping @Sendable () throws -> Void) {
             afterRemoval = run
+        }
+
+        /// The next peers aren't removed.
+        func failNextRemovals(_ failures: [Error]) {
+            removalFailures = failures
         }
 
         func failNextBlocks(_ failures: [Error]) {
@@ -187,10 +193,12 @@ final class PaykitContactListsTests: XCTestCase {
             let run = duringKeep
             duringKeep = nil
             try await run?()
+            guard !kept.contains(peer) else { return }
             kept.append(peer)
         }
 
         func removeKeptPeer(peer: Data) async throws {
+            guard removalFailures.isEmpty else { throw removalFailures.removeFirst() }
             kept.removeAll { $0 == peer }
             let run = afterRemoval
             afterRemoval = nil
@@ -1950,6 +1958,98 @@ final class PaykitContactListsTests: XCTestCase {
 
         let tries = await wallet.tries
         XCTAssertEqual(tries.count, 1, "Only the list from before")
+    }
+
+    /// Paykit sends the removal it kept right before a new list, which would then let them write to this identity again.
+    func testAContactWhoseRemovalMayStillArriveGetsNoListUntilAReadFindsThemKept() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let kept = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", keptBatch: Data([1])))
+        let failures: [(name: String, errors: [WalletError])] = [
+            ("kept", [kept]),
+            ("no answer", [.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))]),
+            ("kept by a stopped wallet", [.Recovery(failure: PaykitFakeFailure(code: "recovery_required", keptBatch: Data([1])))]),
+            ("kept, the next try not sent for it", [kept, .NotSent(failure: PaykitFakeFailure(code: "transport_no_answer"))]),
+        ]
+        for (failure, errors) in failures {
+            for (end, stays) in [("it arrived", false), ("it failed, or another phone saved them again", true)] {
+                let name = "\(failure), \(end)"
+                try? FileManager.default.removeItem(at: file)
+                let wallet = try makeWallet([alice, bob])
+                let lists = makeLists()
+                let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+                await receive(lists, wallet)
+
+                await wallet.failNextRemovals(errors)
+                for _ in errors {
+                    do {
+                        try await contacts.removeContact(publicKey: alice.publicKey)
+                        XCTFail("\(name): the removal must fail")
+                    } catch is WalletError {}
+                    await lists.passEnded()
+                }
+                // The server has them until the removal arrives.
+                _ = try await contacts.contacts()
+                await lists.railsChanged()
+                await lists.passEnded()
+                var recipients = await wallet.tries.map(\.recipient)
+                XCTAssertEqual(Set(recipients), [alice.bytes, bob.bytes], name)
+                XCTAssertEqual(recipients.count, 2, "\(name): only the lists from before")
+
+                if !stays {
+                    await wallet.set(contacts: [bob.bytes])
+                }
+                for _ in 0 ..< 2 {
+                    await receive(lists, wallet)
+                }
+                recipients = await Array(wallet.tries.map(\.recipient).dropFirst(2))
+                XCTAssertEqual(recipients, stays ? [alice.bytes] : [], name)
+            }
+        }
+    }
+
+    func testAReadThatBeganBeforeARemovalFailedDoesntTellWhetherItArrived() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        let before = await lists.contactChanges
+        await wallet.failNextRemovals([
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", keptBatch: Data([1]))),
+        ])
+        _ = try? await PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+            .removeContact(publicKey: alice.publicKey)
+        await lists.passEnded()
+        let after = await lists.contactChanges
+
+        for (changes, count) in [(before, 1), (after, 2)] {
+            await lists.afterReceive(wallet, asOf: changes)
+            await lists.passEnded()
+            let published = await wallet.published
+            XCTAssertEqual(published.count, count)
+        }
+    }
+
+    func testAContactSavedAgainWhileTheirRemovalMayStillArriveGetsAListAtOnce() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+        await receive(lists, wallet)
+        await wallet.failNextRemovals([
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", keptBatch: Data([1]))),
+        ])
+        _ = try? await contacts.removeContact(publicKey: alice.publicKey)
+        await lists.passEnded()
+
+        try await contacts.saveContact(publicKey: alice.publicKey)
+        await lists.passEnded()
+        // Another reason for a list, before the next read.
+        source.update { $0.paid = ["bcrt1qlist2"] }
+        await lists.railsChanged()
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2", "bcrt1qlist3"])
     }
 
     func testARemovedContactsListIsTakenBackAfterASendUnderWayAndNoneFollows() async throws {
