@@ -68,7 +68,11 @@ struct PaykitEnrollmentState: Codable, Equatable {
         scopes: String,
         random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
     ) throws -> Self {
-        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity, scopes: scopes)
+        try Self(
+            reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil,
+            // One from an app that Ring approved earlier can be without the prefix.
+            identity: PubkyPublicKeyFormat.normalized(identity) ?? identity, scopes: scopes
+        )
     }
 
     /// Whether another app came in the place of `old`, or can come only with Pubky Ring's approval.
@@ -120,6 +124,21 @@ extension PaykitEnrollmentStateStore {
         }
     }
 
+    /// The app `appId` of `identity`, which is linked from Pubky Ring, was removed. Ring may only share the key, and then another Bitkit
+    /// removed it. So the next opening asks Paykit who signs, as after a restore, by `signerId`, the one this wallet signed by last.
+    /// False for an app that Ring approved, without a signer ID, and when the marker names another app by now.
+    func asksWhoSigns(insteadOf appId: Data, of identity: String, signerId: @autoclosure () throws -> Data?) throws -> Bool {
+        try changing {
+            guard var state = try load(), state.appId == appId, PubkyPublicKeyFormat.matches(state.identity, identity),
+                  !state.isRemoved, !state.isRingApproved, let signerId = try state.restoredSignerId ?? signerId()
+            else { return false }
+            state.isRestoring = true
+            state.restoredSignerId = signerId
+            try save(state)
+            return true
+        }
+    }
+
     /// Pubky Ring signs for the identity, so without a backup nothing but its approval brings the app that is to come in the place of
     /// one whose store can't be read. Until then the marker is that of an app Ring removed. False when no app is to be replaced.
     func waitForRing() throws -> Bool {
@@ -142,10 +161,11 @@ extension PaykitEnrollmentStateStore {
         }
     }
 
-    /// Forgets the session Pubky Ring granted the app, and answers with it.
-    func endRingSession() throws -> String? {
+    /// Forgets the session Pubky Ring granted the app of `identity`, and answers with it.
+    func endRingSession(of identity: String?) throws -> String? {
         try changing {
-            guard var state = try load(), let session = state.ringSession else { return nil }
+            guard var state = try load(), PubkyPublicKeyFormat.matches(state.identity, identity), let session = state.ringSession
+            else { return nil }
             state.forgetRingSession()
             try save(state)
             return session

@@ -2395,31 +2395,42 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(left?.isRemoved, true)
     }
 
-    /// The opening that finds the removal has yet to say so, which is what makes Bitkit ask Ring.
-    func testTheRemovalOfARestoredAppDoesntEndTheOpeningThatFindsIt() async throws {
+    /// Where Ring may only share the key, another Bitkit can have removed the app, and Ring may have nothing to approve.
+    func testOnlyTheRemovalOfAnAppThatRingApprovedIsKeptAtOnce() async throws {
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
         let (marker, approved) = try ringMarker(of: identity)
-        var restored = approved
-        restored.ringSession = nil
-        restored.isRestoring = true
-        try marker.save(restored)
-        PaykitWalletPause.shared.set(true)
-        defer { PaykitWalletPause.shared.set(false) }
-
-        let goesOn = await PaykitWalletService.shared.lifecycle.whileClosed { attempt in
-            let isKept = try? await PaykitWalletService.keepRestoredRemoval(
-                of: Data([4]), adopted: (SharedPubkyKeychain.ringSourceApp, identity)
-            )
-            // A close beside it would come within that time.
-            for _ in 0 ..< 200 where attempt.isCurrent {
-                try? await Task.sleep(nanoseconds: 1_000_000)
+        try isolateKeychain(.paykitWalletBackup)
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: identity)
+        let cases: [(name: String, asks: Bool, signerId: Data?, change: (inout PaykitEnrollmentState) -> Void)] = [
+            ("Bitkit set the pubky up", true, Data([7]), { _ in }),
+            ("another installation signed once", true, Data([7]), { $0.isSignedElsewhere = true }),
+            ("Bitkit never signed", false, nil, { _ in }),
+            ("Ring approved it", false, Data([7]), { $0.ringSession = "ring" }),
+            ("Ring approved it, before a sign-out", false, Data([7]), { $0.ringSessionEnded = true }),
+        ]
+        for (name, asks, signerId, change) in cases {
+            try Keychain.delete(key: .paykitWalletBackup)
+            if let signerId {
+                try PaykitWalletBackupStore.keychain.update { try $0.setSignerId(signerId, of: PaykitWalletContacts.peer(identity)) }
             }
-            return isKept == true && attempt.isCurrent
-        }
+            var before = approved
+            before.ringSession = nil
+            change(&before)
+            try marker.save(before)
+            var openings = 0
 
-        XCTAssertEqual(goesOn, true)
-        XCTAssertEqual(try marker.load()?.isRemoved, true)
-        XCTAssertFalse(PaykitWalletPause.shared.stands, "What Bitkit kept in memory of its wallet goes with it")
+            let isAnotherOnes = try await PaykitWalletService.removalWasRead(of: Data([3]), adopted: ring) { openings += 1 }
+            XCTAssertFalse(isAnotherOnes, name)
+            XCTAssertEqual(try marker.load(), before, name)
+            let isKept = try await PaykitWalletService.removalWasRead(of: Data([4]), adopted: ring) { openings += 1 }
+
+            XCTAssertTrue(isKept, name)
+            XCTAssertEqual(openings, asks ? 1 : 0, name)
+            let after = try marker.load()
+            XCTAssertEqual(after?.isRemoved, !asks, name)
+            XCTAssertEqual(after?.isRestoring, asks ? true : nil, name)
+            XCTAssertEqual(after?.restoredSignerId, asks ? signerId : nil, name)
+        }
     }
 
     /// A slow sign-out can get to the session once another pubky signed in, and a sign-out leaves its marker here.

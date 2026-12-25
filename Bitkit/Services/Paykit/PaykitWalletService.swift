@@ -508,9 +508,7 @@ final class PaykitWalletService: Sendable {
     /// no approval in Ring. The server is told beside it, as nobody waits for that. One of an identity signed in since stays.
     private static func endRingSession(of identity: String?) {
         do {
-            let marker = KeychainPaykitEnrollmentStateStore()
-            guard try PubkyPublicKeyFormat.matches(marker.load()?.identity, identity), let session = try marker.endRingSession()
-            else { return }
+            guard let session = try KeychainPaykitEnrollmentStateStore().endRingSession(of: identity) else { return }
             let revoke = revokeRingSession
             Task.detached { await endOnServer(session, revoke) }
         } catch {
@@ -1311,7 +1309,7 @@ final class PaykitWalletService: Sendable {
         let signerIds = PaykitSignerIdStore.backedUp(attempt, identity: peer)
         var opensWith: (host: WalletHost, store: PaykitWalletStore, method: PaykitWalletPaymentMethod)?
         let opening = PaykitWalletOpening(
-            signsItself: adopted == nil,
+            adopted: adopted,
             flow: {
                 let store = try PaykitUnreadableStore.store(in: Env.paykitStorage)
                 let method = paymentMethod(isWalletOpen: { attempt.isCurrent })
@@ -1328,7 +1326,6 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
-            keepsRemoval: { try await keepRestoredRemoval(of: $0, adopted: adopted) },
             removeStore: { endedApp in
                 try clear(
                     StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true), of: stateStore.load(), endedApp: endedApp, attempt: attempt
@@ -1940,13 +1937,38 @@ final class PaykitWalletService: Sendable {
     /// A removed app has nothing more to read. False only while its removal couldn't be kept, which the next read tries again.
     private static func removalEndsFeed(of wallet: NativeWallet) async -> Bool {
         do {
-            if try await !keepRemoval(of: wallet.appId()) {
+            if try await !removalWasRead(of: wallet.appId()) {
                 Logger.warn("This app was removed from its identity, feed ended", context: context)
             }
             return true
         } catch {
             Logger.warn("The removal of this app not kept: \(describe(error))", context: context)
             return false
+        }
+    }
+
+    /// Closes the wallet of the app `appId`, whose feed told that it was removed. Where Pubky Ring may only share the key of the pubky, the
+    /// wallet opens again to ask who signs for it: a new app comes where Bitkit does, and else the removal is kept. False when the marker
+    /// names another app by now.
+    static func removalWasRead(
+        of appId: Data, adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        openAnew: () -> Void = PaykitWalletService.openAnew
+    ) async throws -> Bool {
+        guard let pubky = adopted?.pubky, try KeychainPaykitEnrollmentStateStore().asksWhoSigns(
+            insteadOf: appId, of: pubky,
+            signerId: PaykitWalletBackupStore.keychain.current().signerId(of: PaykitWalletContacts.peer(pubky))
+        ) else { return try await keepRemoval(of: appId, adopted: adopted) }
+        Logger.warn("This app was removed from its identity, asking who signs for that", context: context)
+        PaykitWalletRequests.shared.appWasRemoved(appId)
+        openAnew()
+        return true
+    }
+
+    /// Not awaited by the feed, as the close waits for that.
+    static func openAnew() {
+        Task.detached {
+            await shared.lifecycle.shutdown()
+            await shared.start()
         }
     }
 
@@ -1966,11 +1988,7 @@ final class PaykitWalletService: Sendable {
         if !mayBeListed, adopted == nil {
             guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
             Logger.warn("This app was removed from its identity, enrolling a new one", context: context)
-            // Not awaited: the close waits for the feed.
-            Task.detached {
-                await shared.lifecycle.shutdown()
-                await shared.start()
-            }
+            openAnew()
             return true
         }
         let store = KeychainPaykitEnrollmentStateStore()
@@ -1985,9 +2003,9 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Keeps that Pubky Ring removed the app of a restored wallet, which is closed already. No shutdown follows, as that would end the
-    /// opening that asks here, before it says why the wallet stays closed. False for a pubky made in Bitkit.
-    static func keepRestoredRemoval(of appId: Data, adopted: (sourceApp: String, pubky: String)?) async throws -> Bool {
-        guard let adopted, try await keepRemoval(of: appId, adopted: adopted, close: { _ in }) else { return false }
+    /// opening that asks here, before it says why the wallet stays closed.
+    static func keepRestoredRemoval(of appId: Data, adopted: (sourceApp: String, pubky: String)) async throws -> Bool {
+        guard try await keepRemoval(of: appId, adopted: adopted, close: { _ in }) else { return false }
         await forgetIdentityState()
         return true
     }
