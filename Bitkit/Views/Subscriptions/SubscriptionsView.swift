@@ -742,6 +742,7 @@ struct SubscriptionSheet: View {
     @State private var creationDraft = PaykitSubscriptionDraft.empty
     @State private var selectedCreationTarget: PaykitPaymentRequestTarget?
     @State private var proposalSend: PaykitRequestSend?
+    @State private var dismissalProbe = SheetDismissalProbe()
 
     init(
         config: SubscriptionSheetItem,
@@ -813,6 +814,11 @@ struct SubscriptionSheet: View {
                 AllowanceDetailView(model: allowances, entry: entry)
             }
         }
+        .background {
+            SheetPresentationObserver(controller: dismissalProbe)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .task(id: route) {
             guard case let .review(subscription) = route else { return }
             now = Date()
@@ -847,7 +853,7 @@ struct SubscriptionSheet: View {
 
     /// Whether the user is still in this sheet, which can be sliding out.
     private var isOpen: Bool {
-        sheets.activeSheetConfiguration?.presentationID == config.presentationID
+        dismissalProbe.canOpenPayment(in: sheets, presentationID: config.presentationID)
     }
 
     /// Whether `done` is what `route` asks the user for, also while they read its details.
@@ -913,10 +919,12 @@ struct SubscriptionSheet: View {
         }
         // The payment opens only while the app is in front.
         await PushNotificationManager.shared.decidePermission()
-        guard let due, await paymentRequests.openFirstPayment(due, from: config.presentationID, in: sheets) else {
+        guard let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen }) else {
             route = .success
             return
         }
+        // The payment took its place, or the user let go of a sheet they were swiping down.
+        close(reason: "Subscription accepted")
     }
 
     /// A proposal that is gone, as one the contact canceled, leaves nothing to review.

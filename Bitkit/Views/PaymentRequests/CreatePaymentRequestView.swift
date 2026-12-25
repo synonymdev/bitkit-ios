@@ -169,7 +169,7 @@ struct RequestOrPayView: View {
 
     private static let minIllustrationHeight: CGFloat = 72
 
-    @State private var dismissalProbe = RequestOrPayDismissalProbe()
+    @State private var dismissalProbe = SheetDismissalProbe()
     @State private var payTask: Task<Void, Never>?
 
     private var isPayLoading: Bool {
@@ -247,7 +247,7 @@ struct RequestOrPayView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("RequestOrPaySheet")
         .background {
-            RequestOrPayPresentationObserver(controller: dismissalProbe)
+            SheetPresentationObserver(controller: dismissalProbe)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -310,17 +310,17 @@ struct RequestOrPayView: View {
     }
 }
 
-private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
-    let controller: RequestOrPayDismissalProbe
+struct SheetPresentationObserver: UIViewControllerRepresentable {
+    let controller: SheetDismissalProbe
 
-    func makeUIViewController(context _: Context) -> RequestOrPayDismissalProbe {
+    func makeUIViewController(context _: Context) -> SheetDismissalProbe {
         controller
     }
 
-    func updateUIViewController(_: RequestOrPayDismissalProbe, context _: Context) {}
+    func updateUIViewController(_: SheetDismissalProbe, context _: Context) {}
 }
 
-final class RequestOrPayDismissalProbe: UIViewController {
+final class SheetDismissalProbe: UIViewController {
     /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
     func canOpenPayment(in sheets: SheetViewModel, presentationID: UUID) -> Bool {
         guard sheets.activeSheetConfiguration?.presentationID == presentationID, viewIfLoaded?.window != nil else { return false }

@@ -923,8 +923,8 @@ final class PaymentNavigationHelperTests: XCTestCase {
         }
     }
 
-    private func contactPayDismissalProbe(in controller: UIViewController) -> RequestOrPayDismissalProbe? {
-        if let probe = controller as? RequestOrPayDismissalProbe {
+    private func contactPayDismissalProbe(in controller: UIViewController) -> SheetDismissalProbe? {
+        if let probe = controller as? SheetDismissalProbe {
             return probe
         }
         return controller.children.lazy.compactMap { self.contactPayDismissalProbe(in: $0) }.first
