@@ -93,6 +93,7 @@ jobs:
             -derivedDataPath DerivedData.noindex \
             -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
             TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 \
             build
