@@ -7247,14 +7247,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     /// Nothing pays them on its own any more, so the ones an Allowance held back would open all at once.
-    func testTheOpenRequestsOfADeletedContactStayInTheListWithoutOpening() async throws {
+    func testTheRequestsOfADeletedContactStayInTheListWithoutOpening() async throws {
         let (contact, other, me) = try (key(5), key(6), key(9))
         func request(_ hash: UInt8, from payee: Key, status: OneTimeRequestStatus = .open) -> OneTimeRequest {
             var request = oneTime(payee: payee.bytes, status: status)
             request.id = RequestId(payee: payee.bytes, requestHash: Data(repeating: hash, count: 32))
             return request
         }
-        let requests = [request(1, from: contact), request(2, from: contact), request(3, from: contact, status: .paid), request(4, from: other)]
+        // They can still open once the payment fails, the contact is unblocked or the restore is over.
+        let waiting: [OneTimeRequestStatus] = [.beingPaidHere, .held, .mayBePaid, .blocked]
+        let unpaid = [request(1, from: contact), request(2, from: contact)]
+            + waiting.enumerated().map { request(UInt8(10 + $0), from: contact, status: $1) }
+        let requests = unpaid + [request(3, from: contact, status: .paid), request(4, from: other)]
         await wallet.set(requests: requests)
         let earlier = PaykitIncomingRequest.ID(request: request(5, from: other).id)
         let shown = OSAllocatedUnfairLock(initialState: [me.publicKey: Set([earlier])])
@@ -7269,11 +7273,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(openIdentity: me.publicKey)
         await host.leaveInList(from: contact.publicKey, shown: shownRequests)
         let ids = shown.withLock { $0 }
-        XCTAssertEqual(ids, [me.publicKey: Set([earlier] + requests.prefix(2).map { PaykitIncomingRequest.ID(request: $0.id) })])
+        XCTAssertEqual(ids, [me.publicKey: Set([earlier] + unpaid.map { PaykitIncomingRequest.ID(request: $0.id) })])
         let listed = try await host.incomingRequests()
         XCTAssertEqual(listed.filter { $0.status == .payable }.count, 3)
         let opening = await opening(of: listed, shown: ids[me.publicKey] ?? [])
-        XCTAssertEqual(opening, [requests[3].id])
+        XCTAssertEqual(opening, [requests.last?.id])
     }
 
     /// Those that open on their own.
