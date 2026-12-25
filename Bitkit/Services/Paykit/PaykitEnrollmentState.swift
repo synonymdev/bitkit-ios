@@ -77,7 +77,7 @@ struct PaykitEnrollmentState: Codable, Equatable {
     }
 
     func matches(identity: String, scopes: String) -> Bool {
-        self.identity == identity && self.scopes == scopes
+        PubkyPublicKeyFormat.matches(self.identity, identity) && self.scopes == scopes
     }
 
     mutating func forgetRingSession() {
@@ -97,67 +97,93 @@ struct PaykitEnrollmentState: Codable, Equatable {
 protocol PaykitEnrollmentStateStore {
     func load() throws -> PaykitEnrollmentState?
     func save(_ state: PaykitEnrollmentState) throws
+    /// Runs `change`, which loads the marker, checks it and saves it, while nothing else saves one. Else a newer approval that is saved
+    /// in between would be lost.
+    func changing<T>(_ change: () throws -> T) throws -> T
 }
 
 extension PaykitEnrollmentStateStore {
+    func changing<T>(_ change: () throws -> T) throws -> T {
+        try change()
+    }
+
     /// The app `appId` was removed from its identity, so the next opening enrolls a new one beside it in the store. False when
     /// the marker names another app by now.
     func enrollAnew(insteadOf appId: Data) throws -> Bool {
-        guard let state = try load(), state.appId == appId, let identity = state.identity, let scopes = state.scopes else { return false }
-        // Its reference would open the removed app again.
-        var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
-        next.removedAppId = appId
-        try save(next)
-        return true
+        try changing {
+            guard let state = try load(), state.appId == appId, let identity = state.identity, let scopes = state.scopes else { return false }
+            // Its reference would open the removed app again.
+            var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+            next.removedAppId = appId
+            try save(next)
+            return true
+        }
     }
 
     /// Pubky Ring signs for the identity, so without a backup nothing but its approval brings the app that is to come in the place of
     /// one whose store can't be read. Until then the marker is that of an app Ring removed. False when no app is to be replaced.
     func waitForRing() throws -> Bool {
-        guard var state = try load(), let replaced = state.replaced else { return false }
-        state.appId = replaced.appId
-        state.removedAppId = replaced.appId
-        state.replaced = nil
-        try save(state)
-        return true
+        try changing {
+            guard var state = try load(), let replaced = state.replaced else { return false }
+            state.appId = replaced.appId
+            state.removedAppId = replaced.appId
+            state.replaced = nil
+            try save(state)
+            return true
+        }
     }
 
     /// Keeps who signs for the identity, as Paykit answered last.
     func noteSigner(isElsewhere: Bool) throws {
-        guard var state = try load(), (state.isSignedElsewhere == true) != isElsewhere else { return }
-        state.isSignedElsewhere = isElsewhere ? true : nil
-        try save(state)
+        try changing {
+            guard var state = try load(), (state.isSignedElsewhere == true) != isElsewhere else { return }
+            state.isSignedElsewhere = isElsewhere ? true : nil
+            try save(state)
+        }
     }
 
     /// Forgets the session Pubky Ring granted the app, and answers with it.
     func endRingSession() throws -> String? {
-        guard var state = try load(), let session = state.ringSession else { return nil }
-        state.forgetRingSession()
-        try save(state)
-        return session
+        try changing {
+            guard var state = try load(), let session = state.ringSession else { return nil }
+            state.forgetRingSession()
+            try save(state)
+            return session
+        }
     }
 
     /// Paykit compared the new app with what the identity's other apps did.
     func wasReconciled() throws {
-        guard var state = try load(), state.awaitsReconciliation == true else { return }
-        state.awaitsReconciliation = nil
-        try save(state)
+        try changing {
+            guard var state = try load(), state.awaitsReconciliation == true else { return }
+            state.awaitsReconciliation = nil
+            try save(state)
+        }
     }
 
     /// The app read its feed to the end.
     func feedWasRead() throws {
-        guard var state = try load(), state.awaitsFirstRead == true else { return }
-        state.awaitsFirstRead = nil
-        try save(state)
+        try changing {
+            guard var state = try load(), state.awaitsFirstRead == true else { return }
+            state.awaitsFirstRead = nil
+            try save(state)
+        }
     }
 }
 
 struct KeychainPaykitEnrollmentStateStore: PaykitEnrollmentStateStore {
+    /// One for all, as there is one marker. Recursive, as one change can be part of another.
+    private static let lock = NSRecursiveLock()
+
     func load() throws -> PaykitEnrollmentState? {
         try Keychain.load(key: .paykitEnrollment).map { try JSONDecoder().decode(PaykitEnrollmentState.self, from: $0) }
     }
 
     func save(_ state: PaykitEnrollmentState) throws {
-        try Keychain.upsert(key: .paykitEnrollment, data: JSONEncoder().encode(state))
+        try Self.lock.withLock { try Keychain.upsert(key: .paykitEnrollment, data: JSONEncoder().encode(state)) }
+    }
+
+    func changing<T>(_ change: () throws -> T) throws -> T {
+        try Self.lock.withLock(change)
     }
 }

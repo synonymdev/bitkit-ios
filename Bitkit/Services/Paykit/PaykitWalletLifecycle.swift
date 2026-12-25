@@ -457,7 +457,8 @@ struct PaykitSignerRestoreUsed: Error {}
 /// in progress, so none lands after. The background ends it too, as does the sign-in of another identity, and then the next one goes on in
 /// its place.
 final class PaykitOpenAttempt: @unchecked Sendable {
-    private let lock = NSLock()
+    /// Recursive, as what a write does can save the enrollment marker, which is a write of its own.
+    private let lock = NSRecursiveLock()
     private var ended = false
     private var endedByLeaving = false
     private var endedByAppLeaving = false
@@ -556,6 +557,11 @@ final class PaykitOpenAttempt: @unchecked Sendable {
             try body()
         }
     }
+
+    /// Runs `body` while the attempt neither ends nor writes anything else.
+    func holding<T>(_ body: () throws -> T) rethrows -> T {
+        try lock.withLock(body)
+    }
 }
 
 /// The enrollment marker as one start sees it: saves stop once the start's attempt ended.
@@ -578,6 +584,11 @@ struct PaykitAttemptStateStore: PaykitEnrollmentStateStore {
             onReplaced(replaced)
         }
         try attempt.write { try base.save(state) }
+    }
+
+    /// The attempt's lock first, as in a write that changes the marker.
+    func changing<T>(_ change: () throws -> T) throws -> T {
+        try attempt.holding { try base.changing(change) }
     }
 }
 

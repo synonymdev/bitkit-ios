@@ -36,13 +36,15 @@ enum PaykitRingRemoval {
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) throws -> Bool {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
-              marker.appId == appId, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
-        else { return false }
-        marker.removedAppId = appId
-        marker.forgetRingSession()
-        try store.save(marker)
-        return true
+        try store.changing {
+            guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
+                  marker.appId == appId, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
+            else { return false }
+            marker.removedAppId = appId
+            marker.forgetRingSession()
+            try store.save(marker)
+            return true
+        }
     }
 
     /// Keeps that Ring took back Bitkit's access to a pubky it had approved no app of Bitkit for. False when the marker names one by now,
@@ -51,12 +53,14 @@ enum PaykitRingRemoval {
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) throws -> Bool {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
-              marker.appId == nil, marker.isManagedByRing, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
-        else { return false }
-        marker.wasRefusedWithoutApp = true
-        try store.save(marker)
-        return true
+        try store.changing {
+            guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
+                  marker.appId == nil, marker.isManagedByRing, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
+            else { return false }
+            marker.wasRefusedWithoutApp = true
+            try store.save(marker)
+            return true
+        }
     }
 
     /// Where the stores of ended approvals stay, each under its App ID, until the wallet is wiped.
@@ -74,6 +78,12 @@ enum PaykitRingRemoval {
         ].map(\.lastPathComponent)
     }
 
+    /// Whether the store of the app `marker` names was moved to where it stays, as for the next app of its pubky.
+    static func isSetAside(_ marker: PaykitEnrollmentState?) -> Bool {
+        guard let appId = marker?.appId else { return false }
+        return FileManager.default.fileExists(atPath: endedStorage.appendingPathComponent(appId.hex).path)
+    }
+
     /// Moves the store of the app `marker` names out of the way of the one in `next`. An app of the same pubky goes on with a copy of
     /// Bitkit's own files, whatever ended the one before it. For any other, only the store of a removed approval is kept.
     static func setStoreAside(
@@ -89,6 +99,10 @@ enum PaykitRingRemoval {
         // Copied before anything moves, so where that fails, as on a full disk, the app still has its store.
         let copy = next?.path == storage.path ? ended.appendingPathComponent("next") : next
         if let copy {
+            // One that a call cut short left can be another pubky's.
+            if copy != next, fileManager.fileExists(atPath: copy.path) {
+                try fileManager.removeItem(at: copy)
+            }
             // Of an app whose store can't be read, unless that is done.
             try PaykitUnreadableStore.setAside(for: marker, storage: storage, ended: ended)
             try PaykitUnreadableStore.handOn(from: isSetAside ? old : storage, to: copy, replacesCopies: true)

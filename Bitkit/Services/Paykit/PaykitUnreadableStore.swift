@@ -73,16 +73,24 @@ enum PaykitUnreadableStore {
     private static func replace(
         _ marker: PaykitEnrollmentStateStore, _ hasReplaced: OSAllocatedUnfairLock<Bool>
     ) throws -> PaykitEnrollmentState? {
-        guard let old = try marker.load(), let appId = old.appId, !old.isRemoved, !hasReplaced.withLock({ $0 }),
-              let identity = old.identity, let scopes = old.scopes
-        else { return nil }
-        var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
-        next.replaced = .init(reference: old.reference, appId: appId)
-        next.isSignedElsewhere = old.isManagedByRing ? true : nil
-        // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
-        try marker.save(next)
-        hasReplaced.withLock { $0 = true }
-        return old
+        try marker.changing {
+            guard let old = try marker.load(), let appId = old.appId, !old.isRemoved, !hasReplaced.withLock({ $0 }),
+                  let identity = old.identity, let scopes = old.scopes
+            else { return nil }
+            var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+            next.replaced = .init(reference: old.reference, appId: appId)
+            next.isSignedElsewhere = old.isManagedByRing ? true : nil
+            // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
+            try marker.save(next)
+            hasReplaced.withLock { $0 = true }
+            return old
+        }
+    }
+
+    /// Whether `setAside` began, so nothing opens the store any more.
+    static func isSetAside(for state: PaykitEnrollmentState) -> Bool {
+        guard let replaced = state.replaced else { return false }
+        return FileManager.default.fileExists(atPath: PaykitRingRemoval.endedStorage.appendingPathComponent(replaced.reference.hex).path)
     }
 
     /// Moves the store of the app that `state` replaces to where it is kept, and copies what Bitkit itself keeps beside it back.
@@ -101,17 +109,18 @@ enum PaykitUnreadableStore {
     }
 
     /// Copies what Bitkit itself keeps beside the store in `old` to that of the pubky's next app, so a payment made before is still known,
-    /// and one that wasn't finished stays one to check. A file that is there already stays, unless `replacesCopies`: where the new app
-    /// has not opened yet, it can only be one that a call cut short left.
+    /// and one that wasn't finished stays one to check. A file that is there already stays, unless `replacesCopies` and `old` has it too:
+    /// where the new app has not opened yet, it can only be one that a call cut short left.
     static func handOn(from old: URL, to next: URL, also files: [String] = [], replacesCopies: Bool = false) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: next, withIntermediateDirectories: true)
         for file in PaykitRingRemoval.ownFiles + files {
             let (source, copy) = (old.appendingPathComponent(file), next.appendingPathComponent(file))
-            if replacesCopies, fileManager.fileExists(atPath: copy.path) {
+            guard fileManager.fileExists(atPath: source.path) else { continue }
+            if fileManager.fileExists(atPath: copy.path) {
+                guard replacesCopies else { continue }
                 try fileManager.removeItem(at: copy)
             }
-            guard fileManager.fileExists(atPath: source.path), !fileManager.fileExists(atPath: copy.path) else { continue }
             try fileManager.copyItem(at: source, to: copy)
         }
         try keepUnfinishedPayments(in: next)

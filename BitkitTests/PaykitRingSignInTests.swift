@@ -337,6 +337,17 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.acknowledged.count, 1)
     }
 
+    /// Ring names its pubkys without the prefix, everything else of Bitkit with it.
+    func testTheEnrollmentNamesThePubkyAsBitkitDoes() async {
+        world.ring = { [world] url in world.approve(url) }
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: String(Self.pubky.dropFirst(5)))
+
+        XCTAssertEqual(ending, .signedIn)
+        XCTAssertEqual(world.enrollment?.identity, Self.pubky)
+        await waitForAcknowledgment()
+    }
+
     func testAFolderTheUserDeclinedInRingKeepsNobodyFromSigningIn() async {
         let (record, history, sales) = ("/pub/pubky-dispatch/v1/apps/a1.json:rw", "/pub/history/:rw", "/pub/sales/:rw")
         let cases = [
@@ -1309,6 +1320,68 @@ final class PaykitRingSignInTests: XCTestCase {
                 XCTAssertEqual(world.revoked, [])
             }
         }
+    }
+
+    /// The marker names the app already. The opening at the next launch goes on with it, whether or not the homeserver can be asked.
+    func testAStoreThatWaitsSinceAKillMovesInWithTheNextOpening() async throws {
+        let launch = Launch()
+        launch.killAt = .adoptStore
+        world.ring = { [world] url in world.approve(url) }
+        _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+        let marker = try XCTUnwrap(world.enrollment)
+        XCTAssertTrue(world.hasPendingStore)
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        func bring(of marker: PaykitEnrollmentState, _ attempt: PaykitOpenAttempt = PaykitOpenAttempt()) async throws -> Bool {
+            try await signIn.bringStore(of: marker, attempt: attempt)
+        }
+
+        let ended = PaykitOpenAttempt()
+        ended.end()
+        do {
+            _ = try await bring(of: marker, ended)
+            XCTFail("Nothing moves in after a sign-out")
+        } catch is CancellationError {}
+        var other = marker
+        other.reference = Data([9])
+        let isOtherIn = try await bring(of: other)
+        XCTAssertTrue(isOtherIn)
+        XCTAssertEqual(world.installs, 0, "Another app's marker")
+
+        let isIn = try await bring(of: marker)
+        XCTAssertTrue(isIn)
+        XCTAssertEqual(world.installs, 1)
+        XCTAssertFalse(world.hasPendingStore)
+
+        let resumed = await signIn.resume()
+        XCTAssertEqual(resumed?.ending, .signedIn)
+        await waitForAcknowledgment()
+        XCTAssertEqual(world.installs, 1)
+        XCTAssertEqual(world.walletCloses, 1, "Only before the kill")
+        XCTAssertEqual(world.askedSessions.count, 1, "Only before the kill")
+        XCTAssertEqual(world.enrollment, marker)
+        let isStillIn = try await bring(of: marker)
+        XCTAssertTrue(isStillIn)
+    }
+
+    func testAStoreThatASignInStillBringsIsLeftToIt() async throws {
+        let launch = Launch()
+        launch.killAt = .adoptStore
+        world.ring = { [world] url in world.approve(url) }
+        _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+        let marker = try XCTUnwrap(world.enrollment)
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        var isIn: Bool?
+        world.whileInstalling = {
+            isIn = try? await signIn.bringStore(of: marker, attempt: PaykitOpenAttempt())
+            XCTAssertEqual(self.world.installs, 0)
+        }
+
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(isIn, false, "The opening leaves the wallet closed until then")
+        XCTAssertEqual(resumed?.ending, .signedIn)
+        XCTAssertEqual(world.installs, 1)
+        await waitForAcknowledgment()
     }
 
     func testAKillWhileRingIsOpenFindsTheApprovalAtTheNextLaunch() async throws {
