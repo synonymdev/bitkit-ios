@@ -14,6 +14,13 @@ struct PaykitIncomingRequest: Identifiable {
         var journalKey: String {
             request.requestHash.hex + (periodStart.map { ":\($0)" } ?? "")
         }
+
+        /// The request and the period that a `journalKey` names.
+        static func paid(journalKey: String) -> (requestHash: Data, periodStart: UInt64?)? {
+            let parts = journalKey.split(separator: ":")
+            guard let hash = parts.first else { return nil }
+            return (String(hash).hexaData, parts.dropFirst().first.flatMap { UInt64($0) })
+        }
     }
 
     enum Status: Equatable {

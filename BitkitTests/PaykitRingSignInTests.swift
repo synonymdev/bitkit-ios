@@ -52,6 +52,10 @@ final class PaykitRingSignInTests: XCTestCase {
         var installFailures: [Error] = []
         /// What the next try of a step fails with. An error of the app as `Bitkit.`: the tests have a copy of some of its types.
         var failures: [Step: Error] = [:]
+        /// What the app asks the homeserver for, its own record first.
+        var capabilities = "/pub/pubky-dispatch/v1/apps/a1.json:rw"
+        /// What of it the user grants, nil for all.
+        var granted: String?
         var isRingInstalled = true
         var mayTakeWallet = true
         var ring: (URL) async -> Void = { _ in }
@@ -113,7 +117,7 @@ final class PaykitRingSignInTests: XCTestCase {
                 }
                 grants[secret] = PubkyGrantSession(
                     sessionSecret: "session-\(String(decoding: secret, as: UTF8.self))", publicKey: String(pubky.dropFirst(5)),
-                    clientId: PubkySessionService.clientID, capabilities: state.capabilities
+                    clientId: PubkySessionService.clientID, capabilities: granted ?? state.capabilities
                 )
             }
         }
@@ -155,13 +159,13 @@ final class PaykitRingSignInTests: XCTestCase {
                 begin: { _ in
                     try self.step(.begin, launch) {
                         self.hasPendingStore = true
-                        return (Data([0xA1]), "/pub/pubky-dispatch/v1/apps/a1.json")
+                        return (Data([0xA1]), self.capabilities)
                     }
                 },
                 prepare: { _, grant in
                     try self.step(.prepare, launch) {
                         self.hasPendingStore = true
-                        XCTAssertEqual(grant.capabilities, "/pub/pubky-dispatch/v1/apps/a1.json:rw")
+                        XCTAssertEqual(grant.capabilities, self.capabilities)
                         return Data([2])
                     }
                 },
@@ -317,6 +321,29 @@ final class PaykitRingSignInTests: XCTestCase {
         await waitForAcknowledgment()
         XCTAssertNil(world.saved, "The link and its secrets go once the relay is cleared")
         XCTAssertEqual(world.acknowledged.count, 1)
+    }
+
+    func testAFolderTheUserDeclinedInRingKeepsNobodyFromSigningIn() async {
+        let (record, history, sales) = ("/pub/pubky-dispatch/v1/apps/a1.json:rw", "/pub/history/:rw", "/pub/sales/:rw")
+        let cases = [
+            ([record, history, sales], true), ([sales, record], true), ([record], true), ([history, sales], false),
+            ([record, "/pub/other/:rw"], false), ([record, "/pub/history/:r"], false), ([], false),
+        ]
+        for (granted, isSignedIn) in cases {
+            let world = World()
+            world.capabilities = [record, history, sales].joined(separator: ",")
+            world.granted = granted.joined(separator: ",")
+            let signIn = PaykitRingSignIn(calls: world.calls())
+            world.ring = { url in
+                world.approve(url)
+                _ = try? await signIn.receive(world.returnLink(url, "x-success"))
+            }
+
+            let ending = await signIn.signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(ending, isSignedIn ? .signedIn : .failed, "\(granted)")
+            XCTAssertEqual(world.revoked, isSignedIn ? [] : ["session-s1"], "\(granted)")
+        }
     }
 
     func testAnApprovalCountsFromRingsGrantUntilTheAppIsInstalled() async throws {

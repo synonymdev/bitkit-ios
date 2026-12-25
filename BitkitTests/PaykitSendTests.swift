@@ -144,7 +144,8 @@ final class PaykitSendTests: XCTestCase {
 
         for (sats, destination) in [(1499, destination), (1500, nil)] as [(UInt64, PaykitDestination?)] {
             XCTAssertThrowsError(try send(request).plan(rail: .onchain, sats: sats, destination: destination)) {
-                XCTAssertTrue($0 is PaykitSendRefused)
+                let messageKey = destination == nil ? "wallet__payment_request_refused" : "wallet__payment_request_mismatch"
+                XCTAssertEqual(($0 as? PaykitSendRefused)?.message, t(messageKey))
             }
         }
     }
@@ -167,11 +168,13 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    /// Also for a request that ended meanwhile, whose review then closes and says so.
     func testAPaymentWhoseDestinationChangedAsksForANewReviewAndShowsNoFailure() async throws {
         let cases: [(context: ContactPaymentContext, code: String, asksForReview: Bool)] = [
             (request, "destination_changed", true), (contact, "destination_changed", true),
             (request, "public_endpoint_changed", true), (contact, "public_endpoint_changed", true),
             (request, "conflict", true), (contact, "conflict", true),
+            (request, "cancelled", true), (request, "rejected", true), (request, "not_found", true),
             (contact, "no_destination", true), (request, "no_destination", false), (contact, "no_private_lists", true),
             (request, "no_private_lists", false), (contact, "identity_unconfirmed", false), (request, "unsupported_endpoint", false),
         ]
@@ -199,17 +202,24 @@ final class PaykitSendTests: XCTestCase {
     }
 
     func testAHardwarePaymentWhoseDestinationChangedIsNotKeptForItsOldAddress() async {
-        host.answer = .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil))
         let transaction = PaykitSignedTransaction.paying([(address, 1500)])
         let signed = HwFundingSignedTx(serializedTx: transaction.bytes, miningFeeSats: 200, feeRate: 2, totalSpent: 1700)
-        do {
-            _ = try await HwSendSignView.pay(
-                signed, wasHandedOver: false, with: send(contact), walletId: "hw", sats: 1500, satsPerVbyte: 2,
-                destination: contact.destination(.onchain), tags: [], isShown: { true }, onOpen: { _ in XCTFail("Nothing is under way") }
-            )
-            XCTFail("Nothing was paid")
-        } catch {
-            XCTAssertTrue((error as? PreparedOnchainSendNotSubmitted)?.underlying is PaykitDestinationChanged)
+        let cases = [(contact, "destination_changed"), (request, "cancelled"), (request, "rejected"), (request, "not_found")]
+        for (context, code) in cases {
+            host.answer = .success(PaykitPayment(result: .refused(code: code), attempt: nil))
+            for isShown in [true, false] {
+                do {
+                    _ = try await HwSendSignView.pay(
+                        signed, wasHandedOver: false, with: send(context), walletId: "hw", sats: 1500, satsPerVbyte: 2,
+                        destination: context.destination(.onchain), tags: [], isShown: { isShown },
+                        onOpen: { XCTFail("\(code) opened \($0)") }
+                    )
+                    XCTFail("Nothing was paid: \(code)")
+                } catch {
+                    let underlying = (error as? PreparedOnchainSendNotSubmitted)?.underlying
+                    XCTAssertTrue(isShown ? underlying is PaykitDestinationChanged : underlying is CancellationError, "\(code): \(error)")
+                }
+            }
         }
     }
 
@@ -282,12 +292,12 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
-    /// As when another wallet of this identity paid it, or its payee canceled it. The review would call it submitted, or offer it
-    /// for another swipe.
+    /// As when it expired, or another wallet of this identity paid it. The review would call it submitted, or offer it for another
+    /// swipe.
     func testAUsdtPaymentOfARequestThatIsOverLeavesItsReview() async throws {
         let send = send(usdtRequest)
 
-        for (result, messageKey) in requestEnded + paidBefore {
+        for (result, messageKey) in expired + paidBefore {
             host.answer = .success(PaykitPayment(result: result, attempt: nil))
             for isShown in [true, false] {
                 var opened: [SendRoute] = []
@@ -318,9 +328,10 @@ final class PaykitSendTests: XCTestCase {
             (contact, answered(.refused(code: "blocked")), true),
             (contact, answered(.outcome(.failed(attemptId: "a1", reason: "no balance"))), true),
             (contact, answered(.refused(code: "destination_changed")), true),
+            (usdtRequest, answered(.refused(code: "cancelled")), true),
             (contact, .failure(PaykitRequestsError.walletUnavailable), true),
         ]
-        cases += requestEnded.map { (usdtRequest, answered($0.result), true) }
+        cases += expired.map { (usdtRequest, answered($0.result), true) }
         cases += paidBefore.map { (usdtRequest, answered($0.result), false) }
         for (context, answer, paysAgain) in cases {
             for isShown in [true, false] {
@@ -342,13 +353,18 @@ final class PaykitSendTests: XCTestCase {
 
     /// The next review would show the payment to the details before.
     func testAUsdtPaymentWhoseDetailsChangedIsNotKeptForTheNextReview() async throws {
-        let send = send(ContactPaymentContext(publicKey: "contact", destinations: [usdt]))
-        for (code, isKept) in [("destination_changed", false), ("blocked", true)] {
+        for (context, code, isKept) in [
+            (usdtContact, "destination_changed", false), (usdtContact, "blocked", true), (usdtRequest, "cancelled", false),
+            (usdtRequest, "rejected", false), (usdtRequest, "not_found", false),
+        ] {
+            let send = send(context)
             let session = UsdtSendSession()
             session.payment = UsdtSendPayment()
             host.answer = .success(PaykitPayment(result: .refused(code: code), attempt: nil))
             do {
-                _ = try await send.pay(usdt: usdtQuote, for: session, isShown: { true }, onOpen: { _ in })
+                _ = try await send.pay(
+                    usdt: usdtQuote, for: session, isShown: { true }, onOpen: { XCTFail("\(code) opened \($0)") }
+                )
                 XCTFail("Expected \(code) to be refused")
             } catch {
                 XCTAssertEqual(error is PaykitDestinationChanged, !isKept)
@@ -362,7 +378,6 @@ final class PaykitSendTests: XCTestCase {
         let doubt = PaykitFakeRefusal(.mayBePaid(doubt: nil))
         let ends: [(failure: PaykitFakeFailure, result: PaykitPayResult, messageKey: String?, paysAgain: Bool)] = [
             (PaykitFakeFailure(code: "deadline_passed"), .refused(code: "deadline_passed"), "wallet__payment_request_expired", true),
-            (PaykitFakeFailure(code: "cancelled"), .refused(code: "cancelled"), "wallet__payment_request_unavailable", true),
             (
                 PaykitFakeFailure(code: "already_paid"), .refused(code: "already_paid"), "subscriptions__allowance_request_already_paid",
                 false
@@ -411,6 +426,7 @@ final class PaykitSendTests: XCTestCase {
         let withdrawn = PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.destination))
         for failure in [
             PaykitFakeFailure(code: "destination_changed"), PaykitFakeFailure(code: "attempt_failed", refusal: withdrawn),
+            PaykitFakeFailure(code: "cancelled"),
         ] {
             for error in refusals(failure) {
                 let session = UsdtSendSession()
@@ -446,8 +462,8 @@ final class PaykitSendTests: XCTestCase {
         for error in refusals(PaykitFakeFailure(code: "cancelled")) {
             let listed = await usdtEnd(of: error, listed: ["quote"])
             XCTAssertTrue(listed is WalletError, String(describing: listed))
-            let other = await usdtEnd(of: error, listed: ["another"]) { _ in }
-            XCTAssertTrue(other is CancellationError, String(describing: other))
+            let other = await usdtEnd(of: error, listed: ["another"])
+            XCTAssertTrue(other is PaykitDestinationChanged, String(describing: other))
         }
     }
 
@@ -624,7 +640,7 @@ final class PaykitSendTests: XCTestCase {
                 }
             }
 
-            for (result, messageKey) in requestEnded + paidBefore {
+            for (result, messageKey) in expired + paidBefore {
                 let refused = await pay(result, isShown: isShown)
                 try checkEnd(XCTUnwrap(refused.open, "\(result) shown: \(isShown)"), of: result, messageKey: messageKey)
                 XCTAssertThrowsError(try refused.result.get()) {
@@ -956,13 +972,11 @@ final class PaykitSendTests: XCTestCase {
             ),
             (["deadline_passed", "payment_time_outside"], "wallet__payment_request_expired", refused),
             (
-                [
-                    "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found", "blocked",
-                    "counterparty_blocked",
-                ],
+                ["transfer", "destination", "cancelled", "rejected", "not_found", "blocked", "counterparty_blocked"],
                 "wallet__payment_request_unavailable", refused
             ),
-            (["transport", "anything_else"], "wallet__payment_request_refused", refused),
+            // The request stays open.
+            (["no_destination", "unsupported_endpoint", "transport", "anything_else"], "wallet__payment_request_refused", refused),
         ]
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
 
@@ -1366,12 +1380,9 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Helpers
 
-    /// What Paykit answers for a request that ended unpaid, and the text its failure screen has for it.
-    private let requestEnded: [(result: PaykitPayResult, messageKey: String?)] = [
+    /// What Paykit answers for a request that expired unpaid, and the text its failure screen has for it.
+    private let expired: [(result: PaykitPayResult, messageKey: String?)] = [
         (.refused(code: "deadline_passed"), "wallet__payment_request_expired"),
-        (.refused(code: "cancelled"), "wallet__payment_request_unavailable"),
-        (.refused(code: "rejected"), "wallet__payment_request_unavailable"),
-        (.refused(code: "not_found"), "wallet__payment_request_unavailable"),
     ]
 
     /// The same for one that was paid before or may have been.

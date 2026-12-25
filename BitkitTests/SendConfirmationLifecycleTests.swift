@@ -1740,25 +1740,30 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     /// Send closes for a request that is over once no payment is submitted, and only the new details tell why this one isn't paid.
     func testAPaymentToChangedDetailsIsSubmittedUntilTheNewOnesWereAskedFor() async throws {
         requirePinForPayments(false)
-        let wallet = savingsWallet()
-        let (setup, payment, paykit) = try (SendConfirmationTestSetup(), firstPayment(), AnsweringHost())
-        paykit.answer = .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil))
-        var isSubmitting = false
-        var submittedWhileAsking: [Bool] = []
-        let window = hostSavingsRequest(
-            wallet: wallet, setup: setup, isSubmittingPayment: Binding(get: { isSubmitting }, set: { isSubmitting = $0 }),
-            firstPayment: payment, paykit: paykit, onDestinationChanged: { _ in submittedWhileAsking.append(isSubmitting) }
-        )
-        defer { close(window) }
+        for code in ["destination_changed", "cancelled"] {
+            let wallet = savingsWallet()
+            let (setup, payment, paykit) = try (SendConfirmationTestSetup(), firstPayment(), AnsweringHost())
+            paykit.answer = .success(PaykitPayment(result: .refused(code: code), attempt: nil))
+            var path: [SendRoute] = []
+            var isSubmitting = false
+            var submittedWhileAsking: [Bool] = []
+            let window = hostSavingsRequest(
+                wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup,
+                isSubmittingPayment: Binding(get: { isSubmitting }, set: { isSubmitting = $0 }),
+                firstPayment: payment, paykit: paykit, onDestinationChanged: { _ in submittedWhileAsking.append(isSubmitting) }
+            )
+            defer { close(window) }
 
-        setup.isPending = false
-        await fulfillment(of: [wallet.started], timeout: 3)
-        wallet.resume()
-        await waitUntil { !payment.isAutomatic }
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await waitUntil { !payment.isAutomatic || !path.isEmpty }
 
-        XCTAssertEqual(paykit.paid.count, 1)
-        XCTAssertEqual(submittedWhileAsking, [true])
-        XCTAssertFalse(isSubmitting)
+            XCTAssertEqual(paykit.paid.count, 1, code)
+            XCTAssertEqual(submittedWhileAsking, [true], code)
+            XCTAssertFalse(isSubmitting, code)
+            XCTAssertEqual(path, [], "\(code): no screen offers another try")
+        }
     }
 
     /// A contact who gets the whole balance is asked for a new amount once the fee turned out higher.

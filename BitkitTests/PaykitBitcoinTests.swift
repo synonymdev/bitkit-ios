@@ -178,6 +178,7 @@ final class PaykitBitcoinTests: XCTestCase {
         let bodies = [
             "{\"type\":\"bitcoin-bolt12-preimage\",\"data\":\"\(hex)\"}",
             "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"\(hex.dropLast())\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"\(hex.uppercased())\"}",
             "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"\(String(repeating: "zz", count: 32))\"}",
             "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"\(String(repeating: "+a", count: 32))\"}",
             "{\"type\":\"bitcoin-bolt11-preimage\"}",

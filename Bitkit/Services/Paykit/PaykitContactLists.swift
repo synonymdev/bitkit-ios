@@ -13,8 +13,8 @@ protocol PaykitListsWallet: PaykitContactsWallet {
     /// From the wallet's own copy, as Paykit knows it after a read of the feed. `used` is what the contact says and doesn't
     /// show that money arrived.
     func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints]
-    /// Sends a part of what waits, as the calls above only queue it. True while more is left.
-    func flush() async throws -> Bool
+    /// Sends what waits, as the calls above only queue it.
+    func flush() async throws
 }
 
 extension NativeWallet: PaykitListsWallet {}
@@ -457,8 +457,8 @@ actor PaykitContactLists {
 
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires. The feed
     /// that has them sent ended, so that is done here, with what a payment, a request or a removed contact left to send. `partSent`
-    /// runs each time some of it went out and more is left.
-    func withdrawAll(_ wallet: PaykitListsWallet, partSent: @Sendable () async -> Void = {}) async {
+    /// runs meanwhile, as some of it can be out long before the rest.
+    func withdrawAll(_ wallet: PaykitListsWallet, partSent: @escaping @Sendable () async -> Void = {}) async {
         walletClosed()
         let enrollment = try? sources.enrollment()
         try? file.update {
@@ -479,13 +479,7 @@ actor PaykitContactLists {
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         hasQueued = false
         do {
-            try await PaykitSendPasses.sendAll {
-                let isMoreLeft = try await wallet.flush()
-                if isMoreLeft {
-                    await partSent()
-                }
-                return isMoreLeft
-            }
+            try await PaykitSendPasses.sendAll(partSent: partSent) { try await wallet.flush() }
         } catch {
             Logger.warn("What waits for contacts not sent before the wallet closes: \(PaykitWalletService.describe(error))", context: Self.context)
         }

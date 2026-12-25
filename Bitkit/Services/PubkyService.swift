@@ -302,8 +302,10 @@ actor PubkySessionService {
     nonisolated static let restoreCapabilities = "/pub/paykit/:rw"
     /// The identity-signed Noise key authorization, which Bitkit as the identity's own authorizer may publish.
     nonisolated static let authorityCapabilities = "/pub/paykit-authority/v0/current-key.json:rw"
-    /// What Paykit v0.2 self-enrollment needs: the Dispatch paths of the identity's own session (Dispatch spec 3.4).
-    nonisolated static let dispatchCapabilities = "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw"
+    /// What Paykit v0.2 needs of the identity's own session: the Dispatch paths (Dispatch spec 3.4) and the folders of
+    /// Bitkit's roles in Paykit (Paykit spec 3.4), which Pubky Ring grants with the app.
+    nonisolated static let dispatchCapabilities = "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw,"
+        + "/priv/paykit/v1/payer/:rw,/priv/paykit/v1/payee/:rw,/priv/paykit/v1/settlements/:rw"
 
     /// Scope for sessions Bitkit creates: the restore scope, the key authorization, the shared pubky.app profile and the
     /// Dispatch paths.

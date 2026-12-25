@@ -186,7 +186,7 @@ enum PaykitBitcoin {
             switch try fields.decode(String.self, forKey: .type) {
             case Self.lightningType:
                 let preimage = try fields.decode(String.self, forKey: .data)
-                guard preimage.count == 64, Data(hex: preimage) != nil else {
+                guard preimage.count == 64, preimage == preimage.lowercased(), Data(hex: preimage) != nil else {
                     throw Swift.DecodingError.dataCorruptedError(forKey: .data, in: fields, debugDescription: "not a preimage")
                 }
                 self = .lightning(preimage: preimage)

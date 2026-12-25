@@ -173,26 +173,15 @@ final class PaykitContactListsTests: XCTestCase {
             self.unreachable = unreachable
         }
 
-        /// Whether more is left after each of the next flushes.
-        private var leavesMore: [Bool] = []
-
-        func set(leavesMore: [Bool]) {
-            self.leavesMore = leavesMore
-        }
-
-        func flush() async throws -> Bool {
+        func flush() async throws {
             flushes.append(withdrawn.count)
             if let flushError {
                 throw flushError
-            }
-            if !leavesMore.isEmpty, leavesMore.removeFirst() {
-                return true
             }
             sent.formUnion(withdrawn.filter { $0 != unreachable })
             if let unreachable, withdrawn.contains(unreachable) {
                 try await Task.sleep(for: .seconds(60))
             }
-            return false
         }
 
         func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints] {
@@ -2408,19 +2397,17 @@ final class PaykitContactListsTests: XCTestCase {
             if let error {
                 await wallet.failFlushes(with: error)
             }
-            await wallet.set(leavesMore: [true, false])
-            let expected = error == nil ? [2, 2] : [2]
 
             await lists.withdrawAll(wallet)
 
             var flushes = await wallet.flushes
-            XCTAssertEqual(flushes, expected)
+            XCTAssertEqual(flushes, [2])
             let kept = try PaykitContactListFile(url: file).load()
             XCTAssertFalse(try kept.hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])), "Paykit keeps them")
 
             await lists.withdrawAll(wallet)
             flushes = await wallet.flushes
-            XCTAssertEqual(flushes, expected + [2], "Nothing to withdraw, but a payment or a request can have left something to send")
+            XCTAssertEqual(flushes, [2, 2], "Nothing to withdraw, but a payment or a request can have left something to send")
         }
     }
 
@@ -2447,7 +2434,6 @@ final class PaykitContactListsTests: XCTestCase {
             let lists = makeLists()
             await receive(lists, wallet)
             await wallet.set(unreachable: unreachable.bytes)
-            await wallet.set(leavesMore: [true])
 
             let ended: Void? = await withDeadline(.milliseconds(300)) { await lists.withdrawAll(wallet) }
 

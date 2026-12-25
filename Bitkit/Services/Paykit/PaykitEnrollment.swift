@@ -48,13 +48,13 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     let host: WalletHost
 
     /// Every scope the Paykit flows use, asked for at the first enrollment: a different set enrolls anew and drops the
-    /// store, so no later flow adds one. No extensions, so `paykit_prune` is never requested.
+    /// store, so no later flow adds one.
     static let scopes = WalletScopes(
         pay: true, request: true, allowance: true, allowanceExecute: true, contacts: true, manageContacts: true, recovery: true
     )
 
     func begin(reference: Data) async throws -> EnrollmentInfo {
-        try await enrollment.beginEnrollment(reference: reference)
+        try await enrollment.beginEnrollment(reference: reference, scopes: Self.scopes)
     }
 
     func prepare(reference: Data, clientId: String, clientKey: Data, capabilities: String, authSecret: Data) async throws -> EnrollmentRequest {
@@ -162,7 +162,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
         if let appId = try savedState()?.appId {
-            return try await steps.load(appId: appId)
+            return try await PaykitUnreadableStore.opening { try await steps.load(appId: appId) }
         }
         return try await enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
     }
@@ -182,7 +182,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try stateStore.save(state)
 
         let info = try await steps.begin(reference: state.reference)
-        let capabilities = info.appRecordPath + ":rw"
+        let capabilities = info.capabilities
         let (clientKey, authSecret) = (state.clientKey, state.authSecret)
         let request: EnrollmentRequest
         do {
@@ -220,7 +220,9 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         let wallet = try await steps.complete(reference: state.reference)
         var state = state
         state.appId = appId
+        state.replaced = nil
         state.awaitsFirstRead = true
+        state.awaitsReconciliation = true
         do {
             try stateStore.save(state)
         } catch is CancellationError {
@@ -433,6 +435,9 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             // The app was closed in the middle of a profile deletion, before the store was deleted.
             try removeStore(flow.stateStore.load()?.appId)
             return try await enroll(restoringSigner)
+        } catch where !signsItself && PaykitWalletService.isManagedElsewhere(error) {
+            guard try flow.stateStore.waitForRing() else { throw error }
+            throw PaykitRingRemoval.RemovedByRing()
         }
         do {
             guard try restored != nil || flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }

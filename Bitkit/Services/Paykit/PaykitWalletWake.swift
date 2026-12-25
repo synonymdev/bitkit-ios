@@ -2,10 +2,12 @@ import BitkitCore
 import Foundation
 import Paykit
 
-/// What a push wake does with the wallet: one receive and the request list. No payment resumes and no Allowance pays.
+/// What a push wake does with the wallet: it reads the feed and lists the requests. No payment resumes and no Allowance pays.
 protocol PaykitWakeWallet: Sendable {
     /// One bounded receive.
     func receive() async throws -> PaykitWakeRead
+    /// Returns once the contacts whose messages wait were looked up, or after a limit. It also sends what waits.
+    func lookUpContacts() async
     func requests() async throws -> [OneTimeRequest]
     func shutdown() async
 }
@@ -13,6 +15,8 @@ protocol PaykitWakeWallet: Sendable {
 struct PaykitWakeRead {
     /// More waits to be read at once.
     let more: Bool
+    /// A contact's message waits until Paykit has looked them up.
+    let awaitsContacts: Bool
     let isKeyRotated: Bool
 }
 
@@ -87,6 +91,7 @@ struct PaykitWalletWake {
             return nil
         }
         do {
+            var hasLookedUp = false
             for _ in 0 ..< Self.maxReceives {
                 guard isCurrent(), !Task.isCancelled else { break }
                 let read = try await wallet.receive()
@@ -94,7 +99,11 @@ struct PaykitWalletWake {
                     // The app may not run now, so its next opening finds the store not backed up.
                     try? FileManager.default.removeItem(at: PaykitWalletStore.backedUpUrl(in: directory))
                 }
-                guard read.more else { break }
+                guard !read.more else { continue }
+                // The message the wake is for can be one that waits.
+                guard read.awaitsContacts, !hasLookedUp else { break }
+                hasLookedUp = true
+                await wallet.lookUpContacts()
             }
             guard isCurrent(), !Task.isCancelled else {
                 await wallet.shutdown()
@@ -153,11 +162,26 @@ extension WalletReceiveReport {
 }
 
 private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
+    /// iOS gives a wake about 30 seconds, and a contact who never answers takes longer.
+    private static let lookUpLimit: Duration = .seconds(10)
+
     let wallet: NativeWallet
 
     func receive() async throws -> PaykitWakeRead {
         let report = try await wallet.receive()
-        return PaykitWakeRead(more: report.more && !report.stopped, isKeyRotated: report.isKeyRotated)
+        return PaykitWakeRead(
+            more: report.more && !report.stopped, awaitsContacts: report.sendersAwaited > 0, isKeyRotated: report.isKeyRotated
+        )
+    }
+
+    func lookUpContacts() async {
+        _ = await withDeadline(Self.lookUpLimit) {
+            do {
+                try await wallet.flush()
+            } catch {
+                Logger.warn("Paykit wake looked up no contacts", context: "PaykitWalletWake")
+            }
+        }
     }
 
     func requests() async throws -> [OneTimeRequest] {

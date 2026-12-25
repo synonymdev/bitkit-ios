@@ -55,6 +55,70 @@ final class PaykitSendPassesTests: XCTestCase {
         XCTAssertEqual(flushCount, 2, "The wallet closed")
     }
 
+    /// A contact who can't be reached holds up the end of a pass, but not the list another contact waits for.
+    func testAPassThatTakesLongHoldsUpNoOther() async throws {
+        let passes = PaykitSendPasses(screenReads: PaykitScreenReads(), patience: .milliseconds(100))
+        let holds = AsyncStream<Void>.makeStream()
+        let ended = OSAllocatedUnfairLock(initialState: 0)
+        let asks = passes.start()
+        let running = Task { [flushes] in
+            await passes.run(asks) {
+                let isFirst = flushes.withLock { count in
+                    count += 1
+                    return count == 1
+                }
+                if isFirst {
+                    // Like a Paykit call, this goes on when its task is cancelled.
+                    await Task { for await _ in holds.stream {} }.value
+                }
+                ended.withLock { $0 += 1 }
+            }
+        }
+
+        passes.ask()
+        try await waitUntil { flushCount == 1 }
+        passes.ask()
+        try await waitUntil { flushCount == 2 && ended.withLock { $0 } == 1 }
+
+        running.cancel()
+        let closed: Void? = await withDeadline(.seconds(3)) { await running.value }
+        XCTAssertNotNil(closed, "The close of the wallet waits for no contact")
+        XCTAssertEqual(ended.withLock { $0 }, 1)
+        XCTAssertEqual(flushCount, 2)
+        holds.continuation.finish()
+    }
+
+    /// While contacts can't be reached, each pass takes long, and one is asked for again and again.
+    func testAPassIsGivenUpAfterItsLimitSoThatPassesDontPileUp() async throws {
+        let passes = PaykitSendPasses(screenReads: PaykitScreenReads(), patience: .milliseconds(20), limit: .milliseconds(300))
+        let holds = AsyncStream<Void>.makeStream()
+        let givenUp = OSAllocatedUnfairLock(initialState: 0)
+        let asks = passes.start()
+        let running = Task { [flushes] in
+            await passes.run(asks) {
+                flushes.withLock { $0 += 1 }
+                await withTaskCancellationHandler {
+                    // Like a Paykit call, this goes on when its task is cancelled.
+                    await Task { for await _ in holds.stream {} }.value
+                } onCancel: {
+                    givenUp.withLock { $0 += 1 }
+                }
+            }
+        }
+
+        for count in 1 ... 3 {
+            passes.ask()
+            try await waitUntil { flushCount == count }
+        }
+        try await waitUntil { givenUp.withLock { $0 } == 3 }
+
+        passes.ask()
+        try await waitUntil { flushCount == 4 }
+        holds.continuation.finish()
+        running.cancel()
+        await running.value
+    }
+
     func testOnlyAReadWithNewsOrOneThatIsWaitedForStartsAPass() async throws {
         let passes = PaykitSendPasses(screenReads: PaykitScreenReads())
         let asks = passes.start()
@@ -121,50 +185,51 @@ final class PaykitSendPassesTests: XCTestCase {
         await running.value
     }
 
-    /// Paykit tries a few messages at a time. What they changed shows before the next ones hold the wallet.
-    func testAPassGoesOnUntilAllIsTriedAndLetsTheListsReadInBetween() async throws {
-        let screens = PaykitScreenReads()
-        screens.start()
-        var (events, left) = ([String](), [true, true, false])
-
-        try await PaykitSendPasses.sendAll(screenReads: screens) {
-            events.append("flush")
-            guard left.removeFirst() else { return false }
-            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
-            Task {
-                try? await Task.sleep(for: .milliseconds(20))
-                events.append("read")
-                screens.readEnded(screens.change)
+    /// A contact who can't be reached holds up the end of a pass, but not what shows of the messages to the others.
+    func testWhatAPassSentIsFollowedWhileItWaitsForTheRest() async throws {
+        let follows = OSAllocatedUnfairLock(initialState: 0)
+        let holds = AsyncStream<Void>.makeStream()
+        let pass = Task { [flushes] in
+            try await PaykitSendPasses.sendAll(every: .milliseconds(20), partSent: { follows.withLock { $0 += 1 } }) {
+                flushes.withLock { $0 += 1 }
+                for await _ in holds.stream {}
             }
-            return true
         }
 
-        XCTAssertEqual(events, ["flush", "read", "flush", "read", "flush"])
+        try await waitUntil { follows.withLock { $0 } >= 3 }
+        XCTAssertEqual(flushCount, 1)
+        holds.continuation.finish()
+        try await pass.value
+
+        let ended = follows.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(follows.withLock { $0 }, ended, "Nothing goes on after the pass")
+        XCTAssertEqual(flushCount, 1)
     }
 
     func testAPassEndsWithAFailureOrOnceTheWalletCloses() async {
         for closes in [false, true] {
-            flushes.withLock { $0 = 0 }
-            let pass = await Task { [flushes] in
-                try await PaykitSendPasses.sendAll(screenReads: PaykitScreenReads()) {
-                    let count = flushes.withLock { count in
-                        count += 1
-                        return count
-                    }
-                    if closes {
-                        withUnsafeCurrentTask { $0?.cancel() }
-                    } else if count == 2 {
-                        throw URLError(.notConnectedToInternet)
-                    }
-                    return true
+            let follows = OSAllocatedUnfairLock(initialState: 0)
+            let pass = Task {
+                try await PaykitSendPasses.sendAll(every: .milliseconds(20), partSent: { follows.withLock { $0 += 1 } }) {
+                    guard closes else { throw URLError(.notConnectedToInternet) }
+                    try await Task.sleep(for: .seconds(60))
                 }
-            }.result
-            XCTAssertThrowsError(try pass.get()) { XCTAssertEqual($0 is CancellationError, closes) }
-            XCTAssertEqual(flushCount, closes ? 1 : 2)
+            }
+            if closes {
+                pass.cancel()
+            }
+
+            let result = await pass.result
+
+            XCTAssertThrowsError(try result.get()) { XCTAssertEqual($0 is CancellationError, closes) }
+            let ended = follows.withLock { $0 }
+            try? await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(follows.withLock { $0 }, ended)
         }
     }
 
-    /// A list on the screen reads first what changed, as a flush holds the wallet. One that never ends its read holds up nothing.
+    /// A list on the screen reads first what changed. One that never ends its read holds up nothing.
     func testAPassWaitsForAListThatReadsWhatChangedButNotForLong() async throws {
         let screens = PaykitScreenReads(limit: .milliseconds(500))
         let passes = PaykitSendPasses(screenReads: screens)

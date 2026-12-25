@@ -236,8 +236,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let notAdmittedCode = "dispatch_not_admitted"
     private static let cancelledCode = "cancelled"
     private static let expiredCode = "deadline_passed"
-    /// Refusals of a request that has ended, as on another device or at its payee, or that Paykit has no more.
-    private static let endedCodes: Set = [cancelledCode, "rejected", "already_paid", expiredCode, "not_found"]
+    /// Refusals of a request that is no longer available: canceled or declined, as on another device or at its payee, or one that
+    /// Paykit has no more.
+    static let unavailableCodes: Set = [cancelledCode, "rejected", "not_found"]
+    /// Those of a request that has ended, which also one does that was paid or expired.
+    private static let endedCodes = unavailableCodes.union(["already_paid", expiredCode])
     /// Paykit's codes for a credit it can't tell to be safe, which only a shop operator should confirm.
     private static let unconfirmedCreditCodes: Set = ["maybe_credited", "settlement_bucket_full"]
 
@@ -1737,15 +1740,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Ends the open requests of an app that was removed from its identity, as nobody can pay them any more. Paykit's record of
     /// one reads requested to the identity's next app too. One paid before still shows it, and one whose send is unclear stays
     /// for the feed to decide. `endsUnknown` also ends those whose app isn't known here, once the whole profile goes. Without
-    /// `endsSent`, while its identity may still list the app, a request that went out can be paid and stays open.
+    /// `endsSent`, while its identity may still list the app, one that went out, or may have, can be paid and stays open, also for
+    /// the next app, which ends those of an app before it.
     func appWasRemoved(_ appId: Data, endsUnknown: Bool = false, endsSent: Bool = true) {
         let senders: [Data?] = endsUnknown ? [appId, nil] : [appId]
         let date = now()
         do {
             try mutateOrders { orders in
-                for index in orders.indices where senders.contains(orders[index].appId) && !orders[index].isSendUnclear {
-                    guard endsSent || orders[index].status == .sending else { continue }
-                    orders[index].endWithItsApp(at: date)
+                for index in orders.indices where senders.contains(orders[index].appId) {
+                    let isUnclear = orders[index].isSendUnclear
+                    if !endsSent, isUnclear || orders[index].status != .sending {
+                        orders[index].appId = nil
+                    } else if !isUnclear {
+                        orders[index].endWithItsApp(at: date)
+                    }
                 }
             }
             notifyChanged()
@@ -1894,6 +1902,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             notifyChanged()
         }
         let report = try await wallet.reconcile()
+        walletReconciled()
         Logger.info("Reconciled a Paykit wallet, resolved=\(report.resolved.count) doubtful=\(report.doubtful.count)", context: Self.context)
         reads.expire()
         do {
