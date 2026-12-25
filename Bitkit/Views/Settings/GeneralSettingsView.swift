@@ -71,6 +71,8 @@ struct GeneralSettingsView: View {
                 SettingsSectionHeader(t("settings__general__section_payments"))
                     .padding(.top, 16)
 
+                ContactRestartSettingsRow()
+
                 NavigationLink(value: Route.transactionSpeedSettings) {
                     SettingsRow(
                         title: t("settings__general__speed"),

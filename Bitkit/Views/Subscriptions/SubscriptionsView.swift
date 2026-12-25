@@ -817,6 +817,9 @@ struct SubscriptionSheet: View {
                     if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
                         app.toast(error)
                     }
+                    if error as? PaykitRequestsError == .requestUnavailable {
+                        close(reason: "Subscription proposal is no longer available")
+                    }
                     throw error
                 }
             }

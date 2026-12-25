@@ -549,6 +549,13 @@ struct AppScene: View {
             .onReceive(BackupService.shared.backupFailurePublisher) { intervalMinutes in
                 handleBackupFailure(intervalMinutes: intervalMinutes)
             }
+            .onReceive(PaykitAccountLoss.changedPublisher) {
+                if PaykitAccountLoss.shared.state == .none {
+                    sheets.hideSheetIfActive(.contactRestart, reason: "Contact payments work again")
+                } else if PaykitAccountLoss.shared.asksUser {
+                    TimedSheetManager.shared.reevaluate()
+                }
+            }
             .onChange(of: updates.availableUpdate) { _, update in
                 if update == .optional {
                     TimedSheetManager.shared.reevaluate()
@@ -1362,7 +1369,7 @@ struct AppScene: View {
             contactsManager.reset()
             paymentRequestPresenter.reset()
             paykitShutdown = Task {
-                await PaykitWalletService.shared.shutdown(identityLeaves: true)
+                await PaykitWalletService.shared.shutdown(identityLeaves: true, keepsPause: true)
                 // Without its wallet the list is empty, so nothing more expires.
                 await paymentRequests.load()
             }

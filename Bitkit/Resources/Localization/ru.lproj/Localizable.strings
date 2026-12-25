@@ -647,6 +647,13 @@
 "other__connection_reconnect_msg" = "Соединение с Electrum потеряно, пытаемся переподключиться...";
 "other__connection_back_title" = "Интернет-Соединение Восстановлено";
 "other__connection_back_msg" = "Bitkit успешно переподключился к Интернету.";
+"other__contact_restart__nav_title" = "Перезапустить платежи контактам";
+"other__contact_restart__title" = "Платежи контактам\n<accent>остановлены</accent>";
+"other__contact_restart__text" = "Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Перезапустите платежи, чтобы снова платить контактам и получать запросы. Автоматические платежи останутся выключенными, пока вы их не возобновите.";
+"other__contact_restart__text_ring" = "Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Вашим pubky управляет Pubky Ring: откройте его там и нажмите «Set up again».";
+"other__contact_restart__continue" = "Перезапустить";
+"other__contact_restart__open_ring" = "Открыть Pubky Ring";
+"other__contact_restart__success" = "Платежи контактам снова работают";
 "other__high_balance__nav_title" = "Высокий Баланс";
 "other__high_balance__title" = "Высокий\n<accent>Баланс</accent>";
 "other__high_balance__text" = "<accent>Баланс вашего кошелька превышает $500.</accent>\nДля вашей безопасности рассмотрите возможность перемещения части ваших сбережений в офлайн-кошелёк.";
@@ -1802,6 +1809,7 @@
 "wallet__payment_request_status_paid" = "Оплачен";
 "wallet__payment_request_contact" = "Контакт";
 "wallet__payment_request_held_after_restore" = "Возможно, этот запрос отменили после создания вашей резервной копии.";
+"wallet__payment_request_before_loss" = "Возможно, этот запрос уже оплачен или отменён. Проверьте это перед оплатой.";
 "wallet__payment_request_refused" = "Этот запрос сейчас нельзя оплатить. Ничего не отправлено.";
 "wallet__payment_request_identity_unconfirmed" = "Сейчас невозможно проверить данные этого контакта. Ничего не отправлено. Попробуйте позже.";
 "wallet__payment_request_needs_check" = "Возможно, этот платёж уже оплачен.";
@@ -1871,6 +1879,7 @@
 "subscriptions__retry_payment" = "Повторить Платёж";
 "subscriptions__renews_date" = "Продление {date}";
 "subscriptions__payment_methods" = "Способы оплаты";
+"subscriptions__payment_before_loss" = "Возможно, этот платёж уже был сделан или подписка отменена. Более поздние платежи тоже могли быть уже сделаны. Если вы заплатите, подписка продолжится как прежде.";
 "subscriptions__review_and_subscribe" = "Проверить и Подписаться";
 "subscriptions__status" = "Статус";
 "subscriptions__subscribed" = "Подписка оформлена";
@@ -2164,7 +2173,7 @@
 "subscriptions__allowances_empty_headline" = "Настройте\n<accent>лимиты автооплаты</accent>";
 "subscriptions__allowances_paused_description" = "Данные ваших бюджетов старше тех, что этот кошелёк уже использовал. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";
 "subscriptions__allowances_paused_ended_description" = "Возможно, вы завершили некоторые бюджеты после создания этой резервной копии. Проверьте список, прежде чем возобновить платежи.";
-"subscriptions__allowances_paused_restore_description" = "Этот кошелёк был восстановлен из резервной копии. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";
+"subscriptions__allowances_paused_restore_description" = "Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";
 "subscriptions__allowances_paused_resume" = "Возобновить";
 "subscriptions__allowances_paused_title" = "Автоматические платежи приостановлены";
 "subscriptions__phone_paused_title" = "Платежи на этом телефоне приостановлены";
@@ -2194,6 +2203,7 @@
 "subscriptions__allowance_status_expired" = "Истёк";
 "subscriptions__allowance_status_declined" = "Отклонён";
 "subscriptions__allowance_status_conflicted" = "Требует внимания";
+"subscriptions__allowance_needs_new_one" = "Bitkit больше не может платить в рамках этого лимита автооплаты. Завершите его и настройте новый. До тех пор каждый запрос сначала потребует вашего подтверждения.";
 "subscriptions__allowance_status_ended" = "Завершён";
 "subscriptions__allowance_paid_automatically" = "{amount} оплачено автоматически";
 "subscriptions__allowance_paid_so_far" = "Оплачено автоматически";

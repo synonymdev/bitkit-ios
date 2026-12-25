@@ -834,6 +834,29 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(resumed.map(\.outcome), [.completed])
     }
 
+    // MARK: - Starting the account again
+
+    func testAnAccountStartsAgainOnceTheSignerIsFree() async throws {
+        let host = FakeAppHost()
+        host.isStartBusyOnce = true
+        let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 3, reason: .dataContradicts)
+
+        try await approval(host).startAccountAgain(loss)
+
+        XCTAssertEqual(host.calls, ["startAgain", "startAgain"])
+        XCTAssertEqual(host.startedLosses, [loss, loss])
+    }
+
+    func testWhereRingSignsNoAccountStartsAgain() async throws {
+        let wallet = PaykitSigningWallet(
+            host: FakeAppHost(), publicKey: FakeAppHost.publicKey, sign: { _, _ in throw WalletError.Closed }, revokeStore: {}
+        )
+        do {
+            try await wallet.startAccountAgain(identitySecret: Data([9]), nil)
+            XCTFail("expected a refusal")
+        } catch WalletError.NotSigner {}
+    }
+
     // MARK: - Damaged signer records
 
     func testAReviewGoesOnAfterItsSignerWasRepaired() async throws {
@@ -1113,6 +1136,8 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     /// What restoring the signer answers.
     var signerRestore: Result<Void, Error> = .success(())
     var isRestoreBusyOnce = false
+    var isStartBusyOnce = false
+    private(set) var startedLosses: [AccountLoss?] = []
     private(set) var keptSignerIds: [Data] = []
     var resumed: [ResumedAppApproval] = []
     var apps: [AppSummaryView] = []
@@ -1162,7 +1187,16 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
                         }
                         try self.signerRestore.get()
                     },
-                    keepId: { self.keptSignerIds.append($0) }
+                    keepId: { self.keptSignerIds.append($0) },
+                    startAccountAgain: { identitySecret, loss in
+                        XCTAssertEqual(identitySecret, secretKeyHex?.hexaData)
+                        self.record("startAgain")
+                        self.startedLosses.append(loss)
+                        if self.isStartBusyOnce {
+                            self.isStartBusyOnce = false
+                            throw WalletError.Storage(failure: .InUse)
+                        }
+                    }
                 ),
                 sign: { try await self.sign($0, $1) }, revokeStore: {}
             )

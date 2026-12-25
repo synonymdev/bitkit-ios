@@ -592,6 +592,13 @@
 "other__connection_issue_explain" = "Φαίνεται ότι είστε αποσυνδεδεμένοι, προσπάθεια επανασύνδεσης...";
 "other__connection_back_title" = "Η σύνδεση στο διαδίκτυο αποκαταστάθηκε";
 "other__connection_back_msg" = "Το Bitkit επανασυνδέθηκε επιτυχώς στο διαδίκτυο.";
+"other__contact_restart__nav_title" = "Επανεκκίνηση πληρωμών σε επαφές";
+"other__contact_restart__title" = "Οι πληρωμές σε επαφές\n<accent>σταμάτησαν</accent>";
+"other__contact_restart__text" = "Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση για να πληρώνετε ξανά επαφές και να λαμβάνετε αιτήματα. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε.";
+"other__contact_restart__text_ring" = "Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Set up again».";
+"other__contact_restart__continue" = "Επανεκκίνηση";
+"other__contact_restart__open_ring" = "Άνοιγμα Pubky Ring";
+"other__contact_restart__success" = "Οι πληρωμές σε επαφές λειτουργούν ξανά";
 "other__high_balance__nav_title" = "Υψηλό Υπόλοιπο";
 "other__high_balance__title" = "Υψηλό\n<accent>Υπόλοιπο</accent>";
 "other__high_balance__text" = "<accent>Το υπόλοιπο του πορτοφολιού σας υπερβαίνει τα $500.</accent>\nΓια την ασφάλειά σας, σκεφτείτε να μεταφέρετε μέρος των αποταμιεύσεών σας σε πορτοφόλι εκτός σύνδεσης.";
@@ -1557,6 +1564,7 @@
 "wallet__payment_request_status_paid" = "Πληρώθηκε";
 "wallet__payment_request_contact" = "Επαφή";
 "wallet__payment_request_held_after_restore" = "Μπορεί να έχει ακυρωθεί μετά το αντίγραφο ασφαλείας σας.";
+"wallet__payment_request_before_loss" = "Μπορεί να έχει ήδη πληρωθεί ή ακυρωθεί. Ελέγξτε το πριν πληρώσετε.";
 "wallet__payment_request_refused" = "Αυτό το αίτημα δεν μπορεί να πληρωθεί αυτή τη στιγμή. Δεν στάλθηκε τίποτα.";
 "wallet__payment_request_identity_unconfirmed" = "Τα στοιχεία αυτής της επαφής δεν μπορούν να ελεγχθούν αυτή τη στιγμή. Δεν στάλθηκε τίποτα. Δοκιμάστε ξανά αργότερα.";
 "wallet__payment_request_needs_check" = "Αυτή η πληρωμή μπορεί να έχει ήδη γίνει.";
@@ -1626,6 +1634,7 @@
 "subscriptions__retry_payment" = "Επανάληψη πληρωμής";
 "subscriptions__renews_date" = "Ανανεώνεται {date}";
 "subscriptions__payment_methods" = "Τρόποι πληρωμής";
+"subscriptions__payment_before_loss" = "Αυτή η πληρωμή μπορεί να έχει ήδη γίνει ή η συνδρομή να έχει ακυρωθεί. Μπορεί να έχουν γίνει και μεταγενέστερες πληρωμές. Αν πληρώσετε, η συνδρομή συνεχίζεται όπως πριν.";
 "subscriptions__review_and_subscribe" = "Έλεγχος και εγγραφή";
 "subscriptions__status" = "Κατάσταση";
 "subscriptions__subscribed" = "Εγγεγραμμένος";
@@ -1905,7 +1914,7 @@
 "subscriptions__allowances_empty_headline" = "Ρύθμισε\n<accent>προεγκρίσεις</accent>";
 "subscriptions__allowances_paused_description" = "Τα αρχεία των προϋπολογισμών σου είναι παλαιότερα από αρχεία που έχει ήδη χρησιμοποιήσει αυτό το πορτοφόλι. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.";
 "subscriptions__allowances_paused_ended_description" = "Ίσως τερμάτισες κάποιους προϋπολογισμούς μετά από αυτό το αντίγραφο ασφαλείας. Έλεγξε τη λίστα πριν συνεχίσεις.";
-"subscriptions__allowances_paused_restore_description" = "Αυτό το πορτοφόλι επαναφέρθηκε από αντίγραφο ασφαλείας. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.";
+"subscriptions__allowances_paused_restore_description" = "Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.";
 "subscriptions__allowances_paused_resume" = "Συνέχεια";
 "subscriptions__allowances_paused_title" = "Οι αυτόματες πληρωμές έχουν παυθεί";
 "subscriptions__phone_paused_title" = "Οι πληρωμές έχουν παυθεί σε αυτό το τηλέφωνο";
@@ -1935,6 +1944,7 @@
 "subscriptions__allowance_status_expired" = "Έληξε";
 "subscriptions__allowance_status_declined" = "Απορρίφθηκε";
 "subscriptions__allowance_status_conflicted" = "Χρειάζεται προσοχή";
+"subscriptions__allowance_needs_new_one" = "Το Bitkit δεν μπορεί πλέον να πληρώνει με αυτή την προέγκριση. Τερματίστε την και ορίστε μια νέα. Μέχρι τότε, κάθε αίτημα θα ζητά πρώτα την έγκρισή σας.";
 "subscriptions__allowance_status_ended" = "Τερματίστηκε";
 "subscriptions__allowance_paid_automatically" = "{amount} πληρώθηκαν αυτόματα";
 "subscriptions__allowance_paid_so_far" = "Πληρώθηκαν αυτόματα";

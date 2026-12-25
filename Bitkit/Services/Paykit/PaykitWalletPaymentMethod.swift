@@ -828,12 +828,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return await lookUpAfterPay(payment.attemptId)
         }
         let plan = rails.stagedPlan()
-        let fresh = PaykitMethodAttempt(
+        var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil,
             reviewedUsdtQuoteId: plan?.usdtQuoteId, usdtPayer: payer, usdtPayee: payee
         )
         if plan?.usdtUnits == units {
+            fresh.paysFor = plan?.paysFor
             rails.began(attemptId: payment.attemptId)
         }
         beginPaying(payment.attemptId)

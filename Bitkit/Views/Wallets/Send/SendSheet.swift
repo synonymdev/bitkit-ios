@@ -72,7 +72,8 @@ enum SendRoute: Hashable {
     /// A payment that may have gone out, with nothing to follow it by. It is never paid again from here.
     case unclearPending
     case success(paymentId: String, walletId: String = WalletScope.default)
-    case recoveredSuccess(paymentId: String, walletId: String)
+    /// `paysFor` names the request or Billing Period the payment is for, when it has one.
+    case recoveredSuccess(paymentId: String, walletId: String, paysFor: String? = nil)
     case failure(SendFailureContext)
     case lnurlPayAmount
     case lnurlPayConfirm
@@ -1027,8 +1028,8 @@ struct SendSheet: View {
             isEnabled: !isPreparingRequest && !flow.isResumingAcceptedOrdinarySend
         )
         .onChange(of: shouldDismissUnavailableRequest) { _, shouldDismiss in
-            guard shouldDismiss else { return }
-            sheets.hideSheetIfActive(.send, reason: "Incoming payment request is no longer available")
+            guard shouldDismiss, let request = flow.incomingPaymentRequest else { return }
+            closeReview(of: request)
         }
         .onChange(of: isMissingLnurlPayData, initial: true) { _, isMissing in
             guard isMissing, isCurrentPresentation else { return }
@@ -1313,7 +1314,7 @@ struct SendSheet: View {
             }
             guard !paymentRequests.isOver(request.id) else {
                 app.resetSendState(ownerID: config.presentationID)
-                sheets.hideSheetIfActive(.send, reason: "Incoming payment request is no longer available")
+                closeReview(of: request)
                 return
             }
             if let identity = PaykitWalletService.openWalletIdentity {
@@ -1490,6 +1491,14 @@ struct SendSheet: View {
         }
     }
 
+    /// Closes the review of a request that can't be paid any more, and says why. Once the user closed Send there is nothing
+    /// to close or say.
+    private func closeReview(of request: PaykitIncomingRequest) {
+        guard isCurrentPresentation else { return }
+        paymentRequests.obstacleClosingReview(of: request).toast(in: app)
+        sheets.hideSheetIfActive(.send, reason: "Incoming payment request is no longer available")
+    }
+
     private func showHeldPayment(at route: SendRoute) {
         if config.preparation?.resolvedRoute != nil {
             _ = config.preparation?.complete(route: route, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
@@ -1507,8 +1516,8 @@ struct SendSheet: View {
         if context.incomingPaymentRequest != nil {
             if let error = error as? PaykitAmountError {
                 app.toast(error)
-            } else if !app.didRejectScannedPayment {
-                PaymentRequestObstacle.unavailable.toast(in: app)
+            } else if !app.didRejectScannedPayment, let request = context.incomingPaymentRequest {
+                paymentRequests.obstacleClosingReview(of: request).toast(in: app)
             }
         } else if error != nil {
             app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t("slashtags__error_pay_not_opened_msg"))
@@ -2205,12 +2214,13 @@ struct SendSheet: View {
             )
         case let .success(paymentId, walletId):
             SendSuccess(paymentId: paymentId, walletId: walletId, isFirstPayment: config.preparation?.firstPayment != nil)
-        case let .recoveredSuccess(paymentId, walletId):
+        case let .recoveredSuccess(paymentId, walletId, paysFor):
             SendSuccess(
                 paymentId: paymentId,
                 walletId: walletId,
                 isRecoveredPayment: true,
-                isFirstPayment: config.preparation?.firstPayment != nil
+                // An earlier payment that blocked the first one can end on this screen too.
+                isFirstPayment: config.preparation?.firstPayment?.isPaid(by: paysFor) == true
             )
         case let .failure(context):
             SendFailure(

@@ -1,5 +1,6 @@
 import BitkitCore
 import LDKNode
+import os
 import SwiftUI
 
 struct HourglassLoadingView: View {
@@ -51,6 +52,8 @@ struct SendPendingScreen: View {
     var requestPinCheck: () async -> Bool = { false }
     /// False once another send took over, whose amount this payment must not change.
     var ownsSend: () -> Bool = { true }
+    /// Whether a retry the user made on this screen went to the node, which the node's queue notes right before it does.
+    @State var retrySubmission = OSAllocatedUnfairLock(initialState: false)
     @Binding var navigationPath: [SendRoute]
 
     @EnvironmentObject private var activityList: ActivityListViewModel
@@ -333,7 +336,7 @@ struct SendPendingScreen: View {
     static func hardwareRoute(for attempt: PaykitMethodAttempt?, payment: HardwarePayment, context: ContactPaymentContext?) -> SendRoute? {
         switch attempt?.state {
         case .paid:
-            .recoveredSuccess(paymentId: payment.transactionId, walletId: payment.walletId)
+            .recoveredSuccess(paymentId: payment.transactionId, walletId: payment.walletId, paysFor: attempt?.paysFor)
         case .failed:
             .failure(SendFailureContext(error: AppError(paymentFailureReason: nil), retryRoute: .confirm, contactPaymentContext: context))
         case .submitting, nil:
@@ -407,9 +410,13 @@ struct SendPendingScreen: View {
                 app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
                 return
             }
-            let beforeSubmission = try await paykitRetry.submissionCheck(original)
+            let check = try await paykitRetry.submissionCheck(original)
             _ = try await attemptService.retrySamePayment(
-                using: LightningService.shared, context: context, satsPerVbyte: feeRate, beforeSubmission: beforeSubmission,
+                using: LightningService.shared, context: context, satsPerVbyte: feeRate,
+                beforeSubmission: { [retrySubmission] in
+                    try check()
+                    retrySubmission.withLock { $0 = true }
+                },
                 approvePrepared: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                     let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
@@ -613,8 +620,11 @@ struct SendPendingScreen: View {
         onchainAttempt?.status = .accepted
         onchainAttempt?.localFollowupComplete = true
         app.showedPaymentEnd(isPaid: true)
-        if let attempt = onchainAttempt, paykitRetry.paysRequest(attempt) {
-            navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default))
+        // A payment the user's retry sent ends like any other; "restored, nothing new sent" is for one only found again.
+        let isSentByRetry = retrySubmission.withLock { $0 } && !resolution.isSparkFunding
+        if isSentByRetry || onchainAttempt.flatMap(paykitRetry.paysFor) != nil {
+            let paysFor = onchainAttempt.flatMap(paykitRetry.paysFor)
+            navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default, paysFor: paysFor))
             return
         }
         if resolution.isSparkFunding {

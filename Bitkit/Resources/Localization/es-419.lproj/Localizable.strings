@@ -652,6 +652,13 @@
 "other__connection_reconnect_msg" = "Conexión con Electrum perdida, intentando reconectar";
 "other__connection_back_title" = "Conexión a Internet restablecida ";
 "other__connection_back_msg" = "Bitkit se ha reconectado con éxito a Internet.";
+"other__contact_restart__nav_title" = "Reiniciar pagos a contactos";
+"other__contact_restart__title" = "Pagos a contactos\n<accent>detenidos</accent>";
+"other__contact_restart__text" = "El servidor de sus solicitudes de pago perdió datos. Su dinero, sus contactos y su historial están a salvo. Reinicie para volver a pagar a sus contactos y recibir solicitudes. Los pagos automáticos seguirán desactivados hasta que los reanude.";
+"other__contact_restart__text_ring" = "El servidor de sus solicitudes de pago perdió datos. Su dinero, sus contactos y su historial están a salvo. Pubky Ring administra su pubky: ábralo allí y toque «Configurar de nuevo».";
+"other__contact_restart__continue" = "Reiniciar";
+"other__contact_restart__open_ring" = "Abrir Pubky Ring";
+"other__contact_restart__success" = "Los pagos a contactos vuelven a funcionar";
 "other__high_balance__nav_title" = "Saldo Elevado";
 "other__high_balance__title" = "Saldo\n<accent>Elevado</accent>";
 "other__high_balance__text" = "<accent>Su saldo supera los 500 dólares.</accent>\nPor su seguridad, considere trasladar parte de sus fondos a una billetera offline.";
@@ -1810,6 +1817,7 @@
 "wallet__payment_request_status_paid" = "Pagada";
 "wallet__payment_request_contact" = "Contacto";
 "wallet__payment_request_held_after_restore" = "Es posible que se haya cancelado después de tu copia de seguridad.";
+"wallet__payment_request_before_loss" = "Es posible que ya se haya pagado o cancelado. Verifique antes de pagar.";
 "wallet__payment_request_refused" = "Esta solicitud no se puede pagar en este momento. No se envió nada.";
 "wallet__payment_request_identity_unconfirmed" = "No se pueden comprobar los datos de este contacto en este momento. No se envió nada. Inténtelo más tarde.";
 "wallet__payment_request_needs_check" = "Es posible que este pago ya se haya realizado.";
@@ -1879,6 +1887,7 @@
 "subscriptions__retry_payment" = "Reintentar pago";
 "subscriptions__renews_date" = "Se renueva el {date}";
 "subscriptions__payment_methods" = "Métodos de pago";
+"subscriptions__payment_before_loss" = "Es posible que este pago ya se haya realizado o que la suscripción se haya cancelado. También es posible que ya se hayan realizado pagos posteriores. Si paga, la suscripción continúa como antes.";
 "subscriptions__review_and_subscribe" = "Revisar y suscribirse";
 "subscriptions__status" = "Estatus";
 "subscriptions__subscribed" = "Suscrito";
@@ -2175,7 +2184,7 @@
 "subscriptions__allowances_empty_headline" = "Configure\n<accent>asignaciones</accent>";
 "subscriptions__allowances_paused_description" = "Sus registros de asignaciones son más antiguos que otros que esta billetera ya usó. Las solicitudes pedirán su aprobación hasta que reanude.";
 "subscriptions__allowances_paused_ended_description" = "Es posible que haya finalizado algunas asignaciones después de esta copia de seguridad. Revise la lista antes de reanudar.";
-"subscriptions__allowances_paused_restore_description" = "Esta billetera se restauró desde una copia de seguridad. Las solicitudes pedirán su aprobación hasta que reanude.";
+"subscriptions__allowances_paused_restore_description" = "Las solicitudes pedirán su aprobación hasta que reanude.";
 "subscriptions__allowances_paused_resume" = "Reanudar";
 "subscriptions__allowances_paused_title" = "Pagos automáticos en pausa";
 "subscriptions__phone_paused_title" = "Pagos en pausa en este teléfono";
@@ -2205,6 +2214,7 @@
 "subscriptions__allowance_status_expired" = "Vencida";
 "subscriptions__allowance_status_declined" = "Rechazada";
 "subscriptions__allowance_status_conflicted" = "Requiere atención";
+"subscriptions__allowance_needs_new_one" = "Bitkit ya no puede pagar con esta asignación. Finalícela y configure una nueva. Hasta entonces, cada solicitud requerirá antes su confirmación.";
 "subscriptions__allowance_status_ended" = "Finalizada";
 "subscriptions__allowance_paid_automatically" = "{amount} pagado automáticamente";
 "subscriptions__allowance_paid_so_far" = "Pagado automáticamente";

@@ -978,6 +978,24 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    func testAUsdtPaymentKeepsWhatItPaysForOnlyWhereThePlanIsItsOwn() async throws {
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+        var plan = PaykitPaymentPlan.usdt(units: 1_000_000, feeCap: 20)
+        plan.paysFor = "request"
+        rails.plan = plan
+
+        for (attemptId, units, outcome) in [("own", 1_000_000, MethodOutcome.pending), ("another", 2_000_000, .failed)] {
+            let paid = try await subject.pay(payment: MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: PaykitUsdt.amount(units: UInt64(units)), attemptId: attemptId,
+                paymentReference: nil
+            ))
+            XCTAssertEqual(paid, outcome, attemptId)
+        }
+
+        XCTAssertEqual(try journal.attempt("own")?.paysFor, "request")
+        XCTAssertNil(try XCTUnwrap(journal.attempt("another")).paysFor)
+    }
+
     func testARunningPreviewPaysNothing() async throws {
         rails.plan = nil
         rails.previewed = PaykitPreview()
