@@ -1547,7 +1547,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             }
             XCTAssertEqual(payer.payments.map(\.request), isRemoved ? [] : [request.id], "removed: \(isRemoved)")
             reads = await wallet.allowListReads
-            XCTAssertEqual(reads, 1)
+            XCTAssertEqual(reads, isRemoved ? 1 : 2, "Once more before the payment")
         }
     }
 
@@ -2691,7 +2691,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testAnyOtherRefusalOrErrorLeavesTheRequestToTheUserUntilARestart() async throws {
-        payer.answer(.success(.refused(code: "dispatch_unavailable")), .failure(PaykitRequestsError.unknownRequest))
+        payer.answer(.success(.refused(code: "identity_unconfirmed")), .failure(PaykitRequestsError.unknownRequest))
         let service = try await service(paying: [allowance()])
         let requests = try [request(1), request(2)]
 
@@ -2707,7 +2707,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testARefusedRequestIsTriedOnceMoreWhenTheAllowancesChange() async throws {
-        let refused = Result<PaykitPayResult?, Error>.success(.refused(code: "dispatch_unavailable"))
+        let refused = Result<PaykitPayResult?, Error>.success(.refused(code: "identity_unconfirmed"))
         payer.answer(refused, refused)
         let service = try await service(paying: [allowance(1)])
         let request = try request()
@@ -2771,8 +2771,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// rather than that the wallet is closed.
     func testAPaymentTheCloseStopsBeforeItBeganIsMadeAfterTheReturn() async throws {
         let answers: [Result<PaykitPayResult?, Error>] = [
-            .success(.refused(code: "destination_changed")), .success(.refused(code: "dispatch_unavailable")),
-            .failure(PaykitRequestsError.walletUnavailable), .failure(WalletError.Closed),
+            .success(.refused(code: "destination_changed")), .success(.refused(code: "identity_unconfirmed")),
+            .success(.refused(code: "dispatch_unavailable")), .failure(PaykitRequestsError.walletUnavailable), .failure(WalletError.Closed),
         ]
         for (answer, isRestarted) in answers.flatMap({ [($0, false), ($0, true)] }) {
             startAfresh()
@@ -2789,7 +2789,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             await pass.value
             let after = isRestarted ? self.service() : service
             let covered = await after.covered(among: [request])
-            XCTAssertEqual(covered, .init(waiting: [request.id]), "\(answer): it doesn't open for the user")
+            XCTAssertEqual(covered.hidden.union(covered.waiting), [request.id], "\(answer): it doesn't open for the user")
             await read([request], by: after)
 
             XCTAssertEqual(payer.payments.map(\.request), [request.id, request.id], "\(answer), restarted \(isRestarted)")
