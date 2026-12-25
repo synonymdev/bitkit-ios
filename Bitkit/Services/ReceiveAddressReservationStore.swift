@@ -213,13 +213,14 @@ actor ReceiveAddressReservationStore {
     private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32], orAmong addresses: [String]) {
         guard let unsent = ledger.unsentAddresses, !unsent.isEmpty else { return }
         let isGivenUp = { (entry: PaykitGivenAddress) in
-            guard let address = entry.address, unsent.contains(address) else { return false }
-            return addresses.contains(address) || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
+            guard let address = entry.address, unsent.contains(where: { OnchainAddress.isSame($0, address) }) else { return false }
+            return addresses.contains { OnchainAddress.isSame($0, address) } || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
         }
         let history = ledger.contactAssignmentHistory
         let givenUp = history.values.joined().filter(isGivenUp).compactMap(\.address)
-        ledger.unsentAddresses = unsent.subtracting(givenUp)
-        ledger.unsentRequestAddresses?.subtract(givenUp)
+        let isKept = { (address: String) in !givenUp.contains { OnchainAddress.isSame($0, address) } }
+        ledger.unsentAddresses = unsent.filter(isKept)
+        ledger.unsentRequestAddresses = ledger.unsentRequestAddresses?.filter(isKept)
         givenUp.forEach { requestAddressBackups.removeValue(forKey: $0)?.cancel() }
         ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
     }
@@ -585,7 +586,8 @@ actor ReceiveAddressReservationStore {
     /// as they may have got it whatever becomes of the send.
     func startSending(_ address: String, to contact: String, isBackedUp: Bool) -> Bool {
         guard isHeld(address, onlyBy: contact, isBackedUp: isBackedUp) else { return false }
-        if ledger.unsentAddresses?.remove(address) != nil {
+        if let unsent = ledger.unsentAddresses?.first(where: { OnchainAddress.isSame($0, address) }) {
+            ledger.unsentAddresses?.remove(unsent)
             persist()
         }
         return true
