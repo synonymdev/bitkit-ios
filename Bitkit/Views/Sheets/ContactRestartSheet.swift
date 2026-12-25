@@ -21,6 +21,12 @@ struct ContactRestartSheet: View {
             )
         }
         .onReceive(PaykitAccountLoss.changedPublisher) { loss = PaykitAccountLoss.shared.state }
+        .onAppear {
+            // They can work again since the sheet was asked for.
+            if PaykitAccountLoss.shared.state == .none {
+                sheets.hideSheetIfActive(.contactRestart, reason: "Contact payments work again")
+            }
+        }
     }
 
     /// Goes on when the sheet closes.

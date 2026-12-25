@@ -656,11 +656,13 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Starts the account again at its server, which lost it. Only the user's tap calls it. Paykit goes on with a start that had
-    /// begun when it is asked for the same loss again. False without one to begin, as while another one runs.
+    /// begun when it is asked for the same loss again. False without one to begin, as while another one runs, and when a sign-out or
+    /// wipe cut it short.
     @discardableResult
     static func startAccountAgain(
         _ lost: PaykitAccountLoss = .shared,
-        start: (AccountLoss?) async throws -> Void = { try await PaykitAppApproval().startAccountAgain($0) }
+        start: (AccountLoss?) async throws -> Void = { try await PaykitAppApproval().startAccountAgain($0) },
+        isLeaving: () async -> Bool = { await !allowsOpen() }
     ) async throws -> Bool {
         guard let begun = lost.begin() else { return false }
         // Either way the next read tells how the account stands, also after a start whose answer was lost.
@@ -670,6 +672,7 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("The Paykit account not started again: \(describe(error))", context: context)
             lost.ended(isManagedElsewhere(error) ? .inRing(begun.loss) : .lost(begun.loss), at: begun.version)
+            guard lost.state != .none, await !isLeaving() else { return false }
             throw error
         }
         lost.ended(.none, at: begun.version)
