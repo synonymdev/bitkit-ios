@@ -137,13 +137,17 @@ final class PaykitAccountLoss: Sendable {
 
     /// The last generation at which this app reconciled the account; 0 before that, also when that can't be read.
     var reconciledGeneration: UInt64 {
-        guard let appId = appId(), let reconciled = try? reconciledFile.load(), reconciled.appId == appId else { return 0 }
+        appId().map { reconciledGeneration(of: $0) } ?? 0
+    }
+
+    private func reconciledGeneration(of appId: Data) -> UInt64 {
+        guard let reconciled = try? reconciledFile.load(), reconciled.appId == appId else { return 0 }
         return reconciled.generation
     }
 
     /// All records of the account were listed at `generation`, and reconciled after that.
     func accountWasReconciled(at generation: UInt64) {
-        guard generation > max(Self.firstGeneration, reconciledGeneration), let appId = appId() else { return }
+        guard generation > Self.firstGeneration, let appId = appId(), generation > reconciledGeneration(of: appId) else { return }
         do {
             try reconciledFile.save(Reconciled(generation: generation, appId: appId))
         } catch {
