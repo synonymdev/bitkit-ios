@@ -963,6 +963,22 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertFalse(isOutdated(nil, state: .submitting), "It may still go out")
     }
 
+    /// A contact can take both, and what was found for bitcoin stays set once the payer picks USDT.
+    func testAFailedUsdtPaymentTellsSupportItsOwnDestination() {
+        let app = AppViewModel()
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "lnbcrt1", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "contact", destinations: destinations + [usdt])
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "lnbcrt1")
+
+        app.paykitUsesUsdt = true
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), usdt.payload)
+        app.contactPaymentContext = nil
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "Unavailable")
+    }
+
     // MARK: Warnings
 
     /// 3.2.1's warnings: over half of the balance, over $100 when that is on, and a fee over $10 or over half of the amount.
