@@ -7,6 +7,7 @@ import UIKit
 protocol PaykitAutomaticPaymentsWallet: PaykitRequestReading {
     func allowances() async throws -> AllowanceList
     func admits(peer: Data) async throws -> Bool
+    func allowList() async throws -> AllowList
     func appId() async throws -> Data
 }
 
@@ -101,7 +102,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The Allowances this wallet pays under, as Paykit lists them.
     private struct Paying {
         var allowances: [AllowanceView] = []
-        /// Those Paykit holds and can't read for now, as it listed them last. None counts as ended, and none is paid under.
+        /// Those Paykit holds and can't read for now, as it listed them last, and those with the `unclear`. None counts as ended, and
+        /// none is paid under.
         var leftOut: [AllowanceView] = []
         /// Those that were accepted and pay nothing now, by record in hex.
         var stopped: Set<String> = []
@@ -109,6 +111,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var listed: Set<String> = []
         /// The contacts with one among them that this wallet pays under or still may.
         var contacts: Set<Data> = []
+        /// Those of whom only a read of the wallet can tell whether they are deleted.
+        var unclear: Set<Data> = []
         /// Whether Paykit can read all it holds.
         var isWhole = true
     }
@@ -122,6 +126,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isSignedIn: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
     private let isStoreLost: @Sendable () -> Bool
+    /// Whether they are on the list of contacts the user deleted.
+    private let isListedDeleted: @Sendable (_ peer: Data) -> Bool
     private let pay: Pay
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     /// Has what waits to be sent to contacts go out, without a wait for it.
@@ -148,6 +154,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private weak var reconciled: AnyObject?
     /// Whether a message waits in the feed that may be the answer to an Allowance.
     private var isAnswerDeferred = false
+    /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since.
+    private var isKept: [Data: Bool] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
@@ -161,6 +169,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isSignedIn: @escaping @Sendable () async -> Bool = { @MainActor in PaykitAutomaticPayments.isSignedIn },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         isStoreLost: @escaping @Sendable () -> Bool = { PaykitWalletService.isStoreLost },
+        isListedDeleted: @escaping @Sendable (_ peer: Data) -> Bool = { peer in
+            guard let owner = PaykitWalletService.openWalletIdentity else { return false }
+            return DeletedContacts().contains(peer, of: owner)
+        },
         pay: @escaping Pay = {
             try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2, isDue: $3)
         },
@@ -177,6 +189,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isSignedIn = isSignedIn
         self.canPay = canPay
         self.isStoreLost = isStoreLost
+        self.isListedDeleted = isListedDeleted
         self.pay = pay
         self.tell = tell
         self.sendQueued = sendQueued
@@ -241,6 +254,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             pass?.cancel()
             isAnotherPassDue = false
             reconciled = nil
+            isKept.removeAll()
         }
     }
 
@@ -303,6 +317,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         // no Allowance covered it.
         var requests = try await reads.requests(of: wallet)
         var paying = try await payingAllowances(wallet)
+        if !paying.unclear.isEmpty, await readKept(paying.unclear, wallet) {
+            paying = try await payingAllowances(wallet)
+        }
         if try startsAny(of: paying) {
             // What is there as an Allowance starts stays the user's, also what a read still under way has brought by now.
             requests = try await wallet.requests()
@@ -481,7 +498,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                   await openRequest() != id
             else { return false }
             // Last, as the user can delete the contact while the rest waits for the wallet.
-            return try await wallet.admits(peer: id.payee)
+            return try await wallet.admits(peer: id.payee) && isDeleted(id.payee) == false
         } catch {
             let reason = PaykitWalletService.describe(error)
             Logger.warn("A covered request not checked again: \(reason)", context: Self.context)
@@ -504,13 +521,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         tell(.limitReached(counterparty: counterparty, sats: candidate.sats))
     }
 
-    /// Whether the contact is deleted or blocked, or that can't be told now. That is noted, since they can be back before the
-    /// next pass.
+    /// Whether the contact is deleted or blocked, or that can't be told now. One Paykit doesn't admit is noted, since they can be
+    /// back before the next pass.
     @discardableResult
     private func noteRemoval(of peer: Data) async -> Bool {
         guard let wallet = await wallet() else { return true }
         do {
-            guard try await !wallet.admits(peer: peer) else { return false }
+            guard try await !wallet.admits(peer: peer) else { return isDeleted(peer) != false }
             try noteGone(peer)
         } catch {
             Logger.warn("A contact not checked again: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -522,7 +539,38 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// throws when it can't be kept: they mustn't come back then.
     func noteGone(_ peer: Data) throws {
         let nowMs = now().paykitMs
+        lock.withLock { isKept[peer] = false }
         try mutateState { $0.goneAtMs = ($0.goneAtMs ?? [:]).merging([peer.hex: nowMs]) { $1 } }
+    }
+
+    /// The wallet saved them as a contact.
+    func noteKept(_ peer: Data) {
+        lock.withLock { isKept[peer] = true }
+    }
+
+    /// Whether the user deleted them, though Paykit admits them again once it sent them anything; nil while only a read of the wallet
+    /// can tell. The list of deleted contacts comes with the wallet backup, and an older one also has those who were saved again.
+    private func isDeleted(_ peer: Data) -> Bool? {
+        guard isListedDeleted(peer) else { return false }
+        return lock.withLock { isKept[peer].map { !$0 } }
+    }
+
+    /// Reads once for each open wallet which of `peers` are its contacts. After a read that fails, their requests wait for the next
+    /// pass.
+    private func readKept(_ peers: Set<Data>, _ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
+        do {
+            let kept = try await Set(wallet.allowList().peers.filter(\.kept).map(\.pubky))
+            lock.withLock {
+                // The wallet closed meanwhile.
+                guard !Task.isCancelled else { return }
+                // What changed here meanwhile is newer than the answer.
+                isKept.merge(peers.map { ($0, kept.contains($0)) }) { changed, _ in changed }
+            }
+            return true
+        } catch {
+            Logger.warn("Not read who is a contact still: \(PaykitWalletService.describe(error))", context: Self.context)
+            return false
+        }
     }
 
     // MARK: What is paid
@@ -663,13 +711,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let known = lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
         for allowance in known {
             let mayPay = isEnabled && Self.pays(allowance) && !isNotResumed(allowance.record) && allowance.isExecuted(by: appId)
-            guard mayPay, try await wallet.admits(peer: allowance.counterparty) else {
+            let isDeleted = mayPay ? isDeleted(allowance.counterparty) : nil
+            guard mayPay, isDeleted != true, try await wallet.admits(peer: allowance.counterparty) else {
                 if Self.wasAccepted(allowance) {
                     paying.stopped.insert(allowance.record.hex)
                 }
                 continue
             }
-            if paying.listed.contains(allowance.record.hex) {
+            if isDeleted == nil {
+                paying.unclear.insert(allowance.counterparty)
+                paying.leftOut.append(allowance)
+            } else if paying.listed.contains(allowance.record.hex) {
                 paying.allowances.append(allowance)
             } else {
                 paying.leftOut.append(allowance)

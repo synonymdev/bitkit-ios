@@ -184,6 +184,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult {
             await beforePaying?()
             payCalls.append(PayCall(id: id, options: options, stagedPlan: plans.current))
+            replied.insert(id.payee)
             return try await pay()
         }
 
@@ -292,8 +293,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
             AllowanceList(entries: allowanceViews, leftOut: 0)
         }
 
-        func admits(peer _: Data) async throws -> Bool {
-            true
+        /// Everyone is admitted until the contacts are set.
+        private var kept: Set<Data>?
+        private var replied: Set<Data> = []
+
+        func set(kept: Set<Data>) {
+            self.kept = kept
+        }
+
+        func admits(peer: Data) async throws -> Bool {
+            guard let kept else { return true }
+            return kept.union(replied).contains(peer) && !blocked.contains(peer)
         }
 
         private var cancelError: WalletError?
@@ -326,6 +336,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 throw WalletError.NotSent(failure: PaykitFakeFailure(code: "subscribed"))
             }
             rejectedRequests.append(id)
+            replied.insert(id.payee)
             for index in oneTimeRequests.indices where oneTimeRequests[index].id == id {
                 oneTimeRequests[index].status = .rejected
             }
@@ -574,14 +585,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         func allowList() async throws -> AllowList {
-            AllowList(peers: [], deny: Array(blocked), flagged: [], inviteCodes: [])
+            let kept = kept ?? []
+            let reply = ReplyGrant(origin: .app(appId: Data([7])), atMs: 1, lastUsedMs: nil)
+            return AllowList(
+                peers: kept.union(replied).map {
+                    AllowedPeer(pubky: $0, kept: kept.contains($0), reply: replied.contains($0) ? reply : nil)
+                },
+                deny: Array(blocked), flagged: [], inviteCodes: []
+            )
         }
 
-        func keepPeer(peer _: Data) async throws {}
+        func keepPeer(peer: Data) async throws {
+            kept?.insert(peer)
+        }
 
-        func removeKeptPeer(peer _: Data) async throws {}
+        func removeKeptPeer(peer: Data) async throws {
+            kept?.remove(peer)
+        }
 
-        func removeReply(peer _: Data) async throws {}
+        func removeReply(peer: Data) async throws {
+            replied.remove(peer)
+        }
 
         func block(peer: Data) async throws {
             blocked.insert(peer)
@@ -7292,20 +7316,94 @@ final class PaykitWalletRequestsTests: XCTestCase {
         isAppActive: @escaping @Sendable () -> Bool = { true },
         isSignedIn: @escaping @Sendable () -> Bool = { true },
         canPay: @escaping @Sendable () -> Bool = { true },
+        isListedDeleted: @escaping @Sendable (Data) -> Bool = { _ in false },
+        openIdentity: String? = nil,
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { _ in }
     ) -> (host: PaykitWalletRequests, automatic: PaykitAutomaticPayments) {
         let (wallet, paying) = (wallet, OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil))
         let automatic = PaykitAutomaticPayments(
             wallet: { wallet }, file: automaticFile, journal: PaykitMethodJournal(store: journalStore),
             isEnabled: isEnabled, isAppActive: { isAppActive() }, isSignedIn: { isSignedIn() }, canPay: { _ in canPay() },
+            isListedDeleted: isListedDeleted,
             pay: { try await paying.withLock { $0 }?.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) },
             tell: tell, sleep: { _ in }
         )
         let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
-        let host = host(destinations: destinations, automaticPayments: automatic)
+        let host = host(destinations: destinations, openIdentity: openIdentity, automaticPayments: automatic)
         paying.withLock { $0 = host }
         addTeardownBlock { paying.withLock { $0 = nil } }
         return (host, automatic)
+    }
+
+    /// Whatever is sent to a deleted contact lets Paykit admit them again.
+    func testADeletedContactIsntPaidAutomaticallyAfterAnAnswerToTheirOldRequest() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (contact, me) = try (key(5), key(9))
+        func request(_ hash: UInt8) -> OneTimeRequest {
+            var request = oneTime(payee: contact.bytes)
+            request.id = RequestId(payee: contact.bytes, requestHash: Data(repeating: hash, count: 32))
+            request.manualOnly = false
+            return request
+        }
+        for (index, name) in ["paid", "declined"].enumerated() {
+            let first = UInt8(index * 10)
+            let isDeleted = OSAllocatedUnfairLock(initialState: false)
+            let shown = OSAllocatedUnfairLock(initialState: Set<PaykitIncomingRequest.ID>())
+            let shownRequests = PaykitShownRequests(
+                load: { _ in shown.withLock { $0 } }, save: { ids, _ in shown.withLock { $0 = ids } }
+            )
+            try? FileManager.default.removeItem(at: automaticFile.url)
+            await wallet.set(kept: [contact.bytes])
+            await wallet.set(allowances: [allowance(from: contact.bytes)])
+            let old = [request(first + 1), request(first + 2)]
+            await wallet.set(requests: old)
+            let canPay = OSAllocatedUnfairLock(initialState: false)
+            let (host, automatic) = app(
+                canPay: { canPay.withLock { $0 } }, isListedDeleted: { _ in isDeleted.withLock { $0 } }, openIdentity: me.publicKey
+            )
+            await automatic.afterReceive(wallet, isReconciled: true).value
+            var listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [true, true], "\(name): they wait until the wallet can pay them")
+            let contacts = PaykitWalletContacts(
+                wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
+                contactGone: { try automatic.noteGone($0) }, contactKept: { automatic.noteKept($0) },
+                requestsLeft: { await host.leaveInList(from: $0, shown: shownRequests) }
+            )
+
+            isDeleted.withLock { $0 = true }
+            try await contacts.removeContact(publicKey: contact.publicKey)
+            canPay.withLock { $0 = true }
+            listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable, .payable], "\(name): they can be paid by hand")
+            var opening = await opening(of: listed, shown: shown.withLock { $0 })
+            XCTAssertEqual(opening, [], "\(name): none opens on its own")
+            if name == "paid" {
+                _ = try await host.pay(old[0].id, plan: lightningPlan)
+            } else {
+                try await host.decline(old[0].id)
+            }
+            let isAdmitted = try await wallet.admits(peer: contact.bytes)
+            XCTAssertTrue(isAdmitted, name)
+
+            let since = request(first + 3)
+            await wallet.set(requests: [old[1], since])
+            await automatic.afterReceive(wallet, isReconciled: true).value
+            var paid = await wallet.allowancePayCalls.map(\.id).filter { $0.requestHash[0] > first }
+            XCTAssertEqual(paid, [], name)
+            listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false, false], name)
+            opening = await self.opening(of: listed, shown: shown.withLock { $0 })
+            XCTAssertEqual(opening, [since.id], "\(name): the user is asked")
+
+            try await contacts.saveContact(publicKey: contact.publicKey)
+            isDeleted.withLock { $0 = false }
+            await automatic.afterReceive(wallet, isReconciled: true).value
+            let next = request(first + 4)
+            await wallet.set(requests: [old[1], since, next])
+            await automatic.afterReceive(wallet, isReconciled: true).value
+            paid = await wallet.allowancePayCalls.map(\.id).filter { $0.requestHash[0] > first }
+            XCTAssertEqual(paid, [next.id], "\(name): only what was asked for since")
+        }
     }
 
     func testARequestWhosePaymentByHandFailedIsNeverPaidAutomatically() async throws {

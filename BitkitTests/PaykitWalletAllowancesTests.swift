@@ -1367,6 +1367,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             true
         }
 
+        func allowList() async throws -> AllowList {
+            AllowList(peers: [AllowedPeer(pubky: payee, kept: true, reply: nil)], deny: [], flagged: [], inviteCodes: [])
+        }
+
         func requests() async throws -> OneTimeRequestList {
             if failsReads.withLock({ $0 }) {
                 throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))

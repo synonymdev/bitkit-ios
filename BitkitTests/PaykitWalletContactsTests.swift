@@ -171,8 +171,45 @@ final class PaykitWalletContactsTests: XCTestCase {
         await removeBoth(failing: .RetryLater(failure: PaykitFakeFailure(code: "transport_offline")))
         XCTAssertEqual(gone.withLock { $0 }, [])
 
-        await removeBoth(failing: .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
-        XCTAssertEqual(gone.withLock { $0 }, [removed.bytes, blocked.bytes])
+        for error in [
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
+            .RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1]))),
+        ] {
+            gone.withLock { $0 = [] }
+            await removeBoth(failing: error)
+            XCTAssertEqual(gone.withLock { $0 }, [removed.bytes, blocked.bytes], "\(error)")
+        }
+    }
+
+    func testTheAutomaticPaymentsAreToldOfWhoIsRemovedAndSaved() async throws {
+        let (contact, answered) = try (key(1), key(2))
+        // Nothing is left of the second but the grant to answer what was sent to them.
+        let wallet = FakeWallet(peers: [
+            AllowedPeer(pubky: contact.bytes, kept: true, reply: nil), AllowedPeer(pubky: answered.bytes, kept: false, reply: reply),
+        ])
+        let told = OSAllocatedUnfairLock(initialState: [String]())
+        let contacts = PaykitWalletContacts(
+            wallet: { wallet }, subscriptionEnds: { _ in [] },
+            contactGone: { peer in told.withLock { $0.append("gone \(peer.hex)") } },
+            contactKept: { peer in told.withLock { $0.append("kept \(peer.hex)") } },
+            requestsLeft: { publicKey in
+                let calls = await wallet.calls
+                XCTAssertFalse(calls.contains { $0 != .allowList }, "Before anything is removed")
+                told.withLock { $0.append("left \(publicKey)") }
+            }
+        )
+
+        try await contacts.removeContact(publicKey: answered.publicKey)
+        XCTAssertEqual(told.withLock { $0 }, ["left \(answered.publicKey)", "gone \(answered.bytes.hex)"])
+
+        told.withLock { $0 = [] }
+        try await contacts.saveContact(publicKey: answered.publicKey)
+        XCTAssertEqual(told.withLock { $0 }, ["gone \(answered.bytes.hex)", "kept \(answered.bytes.hex)"], "They weren't a contact")
+
+        told.withLock { $0 = [] }
+        try await contacts.saveContact(publicKey: contact.publicKey)
+        _ = try await contacts.saveContactUnlessBlocked(publicKey: contact.publicKey, isDeleted: { false }, isStillCurrent: { true })
+        XCTAssertEqual(told.withLock { $0 }, ["kept \(contact.bytes.hex)", "kept \(contact.bytes.hex)"], "They were one all along")
     }
 
     func testSaveKeepsThePeerThenUnblocksOnlyADeniedOne() async throws {
@@ -461,6 +498,16 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         try await host.saveContact(publicKey: peer.publicKey)
         try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "saved again")
+    }
+
+    func testTheDeletedContactsAreKnownByThePeerPaykitListsToo() throws {
+        let (contact, other, owner) = try (key(1), key(2), key(3))
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        try deleted.add(contact.publicKey, of: owner.publicKey)
+
+        XCTAssertTrue(deleted.contains(contact.bytes, of: owner.publicKey))
+        XCTAssertFalse(deleted.contains(other.bytes, of: owner.publicKey))
+        XCTAssertFalse(deleted.contains(contact.bytes, of: other.publicKey), "Another identity's")
     }
 
     func testASellerDeletedWhileTheShopImportSavesItIsRemovedByThatDelete() async throws {
