@@ -9,7 +9,7 @@ import requests
 from mnemonic import Mnemonic
 from trezorlib import btc, debuglink, messages
 from trezorlib.tools import parse_path
-from trezorlib.transport.bridge import BridgeTransport
+from trezorlib.transport.bridge import BridgeException, BridgeTransport
 from trezorlib.transport.udp import UdpTransport
 
 
@@ -95,7 +95,17 @@ if sys.argv[1] == "approve-send":
     approve_send()
 elif sys.argv[1] in ("start", "status"):
     signal.alarm(45)
-    fixture(sys.argv[1] == "start")
+    try:
+        fixture(sys.argv[1] == "start")
+    except BridgeException as error:
+        # A failed release can mask the original read error during context teardown.
+        cause = error
+        while sys.argv[1] == "start" and isinstance(cause, BridgeException):
+            if cause.status == 400 and cause.message == "A transfer error has occurred.":
+                print(f"Bridge startup transfer failed: {cause.path}", file=sys.stderr)
+                sys.exit(os.EX_TEMPFAIL)
+            cause = cause.__context__
+        raise
     if sys.argv[1] == "start":
         check_app_transport()
 else:

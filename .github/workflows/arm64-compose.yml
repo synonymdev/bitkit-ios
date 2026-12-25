@@ -214,6 +214,35 @@ jobs:
           uv run --no-project --python 3.13 --with pyyaml==6.0.3 python \
             .ci/.github/native-regtest/backend.py start "$BITKIT_LOCAL_BACKEND_ROOT" .ldk/backup-server
 
+      - name: Wait for the Trezor fixture
+        if: matrix.shard == 'channels'
+        timeout-minutes: 50
+        uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            await require('./gate.noindex/.ci/.github/ios-gate/wait.cjs')(github, context, 'native-trezor')
+      - uses: actions/download-artifact@v8
+        if: matrix.shard == 'channels'
+        with:
+          name: native-trezor
+          path: gate.noindex
+      - name: Verify native Trezor startup, address and signing through Bridge
+        id: trezor
+        if: matrix.shard == 'channels'
+        timeout-minutes: 5
+        run: |
+          native="$RUNNER_TEMP/native-trezor"
+          mkdir "$native"
+          tar -xf native.tar -C "$native"
+          uv venv --python 3.13 "$native/venv"
+          uv pip install --python "$native/venv/bin/python" "$native"/*.whl
+          install -m 755 "$native/launcher" scripts/trezor-emulator
+          trap './scripts/trezor-emulator stop' EXIT
+          TREZOR_SIGNING_SMOKE_TEST=1 ./scripts/trezor-emulator start --json
+          ./scripts/trezor-emulator status --json
+          "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
+
       - name: Prepare Appium and WebdriverIO before simulator boot
         timeout-minutes: 7
         run: |
@@ -241,34 +270,6 @@ jobs:
             xcrun simctl get_app_container "$SIMULATOR_UDID" "$bundle" app >/dev/null; then
             echo "IOS_WDA_INSTALLED=true" >> "$GITHUB_ENV"
           fi
-
-      - name: Wait for the Trezor fixture
-        if: matrix.shard == 'channels'
-        timeout-minutes: 50
-        uses: actions/github-script@v9
-        with:
-          retries: 3
-          script: |
-            await require('./gate.noindex/.ci/.github/ios-gate/wait.cjs')(github, context, 'native-trezor')
-      - uses: actions/download-artifact@v8
-        if: matrix.shard == 'channels'
-        with:
-          name: native-trezor
-          path: gate.noindex
-      - name: Verify native Trezor startup, address and signing through Bridge
-        if: matrix.shard == 'channels'
-        timeout-minutes: 5
-        run: |
-          native="$RUNNER_TEMP/native-trezor"
-          mkdir "$native"
-          tar -xf native.tar -C "$native"
-          uv venv --python 3.13 "$native/venv"
-          uv pip install --python "$native/venv/bin/python" "$native"/*.whl
-          install -m 755 "$native/launcher" scripts/trezor-emulator
-          trap './scripts/trezor-emulator stop' EXIT
-          TREZOR_SIGNING_SMOKE_TEST=1 ./scripts/trezor-emulator start --json
-          ./scripts/trezor-emulator status --json
-          "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
 
       - name: Wait for the shared simulator app
         timeout-minutes: 65
@@ -361,7 +362,7 @@ jobs:
             vm_stat
             ps -axo pid,pcpu,rss,comm
           } | tee "$RUNNER_TEMP/resources/host.log"
-          top -l 2 -s 1 -n 15 -o cpu -stats pid,command,cpu,mem > "$RUNNER_TEMP/resources/top.log"
+          ps -axo pid,pcpu,rss,comm | sort -k2,2nr | head -15 > "$RUNNER_TEMP/resources/top.log" || true
 
       - name: Upload failure snapshot
         if: failure()
@@ -372,7 +373,7 @@ jobs:
           retention-days: 7
 
       - name: Upload E2E artifacts
-        if: always() && steps.gate.outcome != 'skipped'
+        if: always() && (steps.gate.outcome != 'skipped' || steps.trezor.outcome == 'failure')
         uses: actions/upload-artifact@v7
         with:
           name: hosted-arm64-e2e-${{ matrix.shard }}
