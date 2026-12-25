@@ -224,13 +224,18 @@ struct SendFailure: View {
         Payment method: \(Self.paymentMethod(in: app))
         Routing cache reset attempted: \(context.routingCacheResetAttempted ? "Yes" : "No")
 
-        Payment request: \(context.paymentRequest ?? supportPaymentRequest())
+        Payment request: \(context.paymentRequest ?? Self.supportPaymentRequest(in: app))
 
         Please investigate this payment failure.
         """
     }
 
-    private func supportPaymentRequest() -> String {
+    /// The Bitcoin invoice or LNURL found before USDT was picked stays set.
+    static func supportPaymentRequest(in app: AppViewModel) -> String {
+        if app.paykitUsesUsdt {
+            return app.contactPaymentContext?.destination(.usdt)?.value ?? "Unavailable"
+        }
+
         if let invoice = app.scannedLightningInvoice {
             return invoice.bolt11
         }

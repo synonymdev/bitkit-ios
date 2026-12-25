@@ -2497,6 +2497,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed, 4, "Only the reviews that offered it")
     }
 
+    /// A read of the feed that fails can tell of another loss, and then nothing else changes.
+    func testARequestFromBeforeTheLossIsOfferedNoMoreOnceTheServerLostTheAccountAgain() async throws {
+        try await wallet.set(requests: [oneTime(payee: key(1).bytes, status: .mayBePaid)])
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss(generation: 2))))
+        let accountLoss = reconciledSinceLoss()
+        let host = host(accountLoss: accountLoss, destinations: destinations)
+        PaykitWalletReads.shared.expire()
+        let offered = try await host.incomingRequests()
+        XCTAssertEqual(offered.map(\.isPayable), [true])
+
+        accountLoss.found(.lost(AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 3, reason: .dataLost)), at: accountLoss.version)
+        let lostAgain = try await host.incomingRequests()
+        XCTAssertEqual(lostAgain.map(\.isPayable), [false])
+
+        let start = try XCTUnwrap(accountLoss.begin())
+        accountLoss.ended(.none, at: start.version)
+        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss(generation: 3))))
+        let startedAgain = try await host.incomingRequests()
+        XCTAssertEqual(startedAgain.map(\.isPayable), [false], "Not reconciled since")
+    }
+
     func testOnlyARequestInDoubtForTheLossAloneIsOffered() async throws {
         let contact = try key(1)
         await wallet.set(requests: [oneTime(payee: contact.bytes, status: .mayBePaid)])

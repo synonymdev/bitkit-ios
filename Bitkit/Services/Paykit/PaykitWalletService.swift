@@ -1316,7 +1316,9 @@ final class PaykitWalletService: Sendable {
             await PaykitWalletRequests.shared.afterReceive(wallet)
             guard !Task.isCancelled else { return }
             let isReconciled = PaykitAccountLoss.shared.isReconciled(since: read.generation)
-            await PaykitWalletAllowances.shared.afterReceive(wallet, reconciledAt: isReconciled ? read.generation : nil)
+            await PaykitWalletAllowances.shared.afterReceive(
+                wallet, isComplete: [.complete, .deferred].contains(read.end), reconciledAt: isReconciled ? read.generation : nil
+            )
             guard !Task.isCancelled else { return }
             if read.isWhole {
                 PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: read.isReconciled, isDeferred: read.end == .deferred)
@@ -1384,6 +1386,10 @@ final class PaykitWalletService: Sendable {
             loss.accountWasReconciled(at: read.generation)
             PaykitStoreBackups.shared.changed()
             PaykitWalletRequests.shared.notifyChanged()
+            // The next read asks which Allowances still pay. Where it couldn't be kept, that one would reconcile again at once.
+            if loss.isReconciled(since: read.generation) {
+                feedWaker.wake()
+            }
         } catch {
             Logger.warn("A Paykit account that started again not reconciled: \(describe(error))", context: context)
         }
