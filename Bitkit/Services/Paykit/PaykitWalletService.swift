@@ -1428,7 +1428,7 @@ final class PaykitWalletService: Sendable {
     /// would have the feed read without a pause.
     static func callEnded(_ error: Error? = nil, isRepeated: Bool = false) {
         if let error {
-            guard leavesMessage(error) else { return }
+            guard mayTakeEffect(error) else { return }
             sendPasses.askAfterRead()
             if !isRepeated {
                 feedWaker.wake()
@@ -1439,7 +1439,8 @@ final class PaykitWalletService: Sendable {
         PaykitStoreBackups.shared.changed()
     }
 
-    private static func leavesMessage(_ error: Error) -> Bool {
+    /// Whether the call that failed may have done what it was to do, or still does.
+    static func mayTakeEffect(_ error: Error) -> Bool {
         if case WalletError.OutcomeUnknown = error {
             return true
         }

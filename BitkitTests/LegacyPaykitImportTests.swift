@@ -1049,7 +1049,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         state = .success(old([contact(Self.alex, "Alex"), contact(Self.seller, "Sal")], blocked: [Self.robin, Self.blocked]))
         try await contacts.saveContact(publicKey: Self.robin)
         try await contacts.saveContact(publicKey: Self.seller)
-        DeletedContacts(defaults: defaults).add(Self.alex, of: Self.owner)
+        try DeletedContacts(defaults: defaults).add(Self.alex, of: Self.owner)
         await wallet.forgetWrites()
 
         try await run(start())

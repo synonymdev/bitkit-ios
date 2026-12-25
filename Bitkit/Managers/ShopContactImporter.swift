@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import enum Paykit.StorageError
 
 @MainActor
 final class ShopContactImporter {
@@ -169,10 +170,15 @@ struct DeletedContacts {
         stored[Self.normalized(owner)]?.contains(Self.normalized(publicKey)) == true
     }
 
-    func add(_ publicKey: String, of owner: String) {
-        if update([owner], { _, keys in keys.insert(Self.normalized(publicKey)) }) {
-            Self.changed.send()
+    /// Throws when it can't be stored, and the contact mustn't be deleted then.
+    func add(_ publicKey: String, of owner: String) throws {
+        guard update([owner], { _, keys in keys.insert(Self.normalized(publicKey)) }) else { return }
+        // A read answers from memory, so only this tells.
+        guard defaults.synchronize() else {
+            _ = update([owner]) { _, keys in keys.remove(Self.normalized(publicKey)) }
+            throw StorageError.Unavailable
         }
+        Self.changed.send()
     }
 
     func remove(_ publicKey: String, of owner: String) {

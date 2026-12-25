@@ -476,7 +476,7 @@ final class PaykitWalletContactsTests: XCTestCase {
             await fulfillment(of: [saving], timeout: 5)
 
             // The user added the seller meanwhile and deletes it.
-            deleted.add(seller.publicKey, of: owner.publicKey)
+            try deleted.add(seller.publicKey, of: owner.publicKey)
             let removal = Task { try await host.removeContact(publicKey: seller.publicKey) }
             try await Task.sleep(for: .milliseconds(100))
             if failsRemoval {
