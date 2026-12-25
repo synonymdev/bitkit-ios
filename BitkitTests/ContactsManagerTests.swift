@@ -1796,6 +1796,18 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.deleteAllContacts()
         XCTAssertTrue(deleted.contains(bobKey, of: ownerKey))
 
+        await host.failSaves(of: [aliceKey, bobKey])
+        do {
+            try await manager.addContact(publicKey: aliceKey, existingProfile: makeContact(publicKey: aliceKey).profile)
+            XCTFail("The wallet didn't save Alice")
+        } catch {}
+        do {
+            try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
+            XCTFail("The wallet didn't save Bob")
+        } catch {}
+        XCTAssertEqual(deleted.all, [ownerKey: [aliceKey, bobKey].sorted()])
+
+        await host.failSaves(of: [])
         try await manager.addContact(publicKey: aliceKey, existingProfile: makeContact(publicKey: aliceKey).profile)
         try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
         XCTAssertFalse(deleted.contains(aliceKey, of: ownerKey))
@@ -1805,7 +1817,7 @@ final class ContactsManagerTests: XCTestCase {
     func testADeletionIsNotedBeforeTheWalletRemovesTheContactAndNoLongerOnceThatFails() async throws {
         let deleted = DeletedContacts()
         // Another phone deleted Carol; this wallet still has her.
-        deleted.add(carolKey, of: ownerKey)
+        try deleted.add(carolKey, of: ownerKey)
         let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey])
         await host.failRemovals(of: [aliceKey, carolKey])
         await host.holdRemovals()
@@ -1842,6 +1854,61 @@ final class ContactsManagerTests: XCTestCase {
         } catch {}
 
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]])
+    }
+
+    func testARemovalPaykitMaySendAgainStaysNotedThoughTheWalletHasTheContact() async throws {
+        for error in [
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
+            .RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1]))),
+            .Recovery(failure: PaykitFakeFailure(code: "recovery_required", keptBatch: Data([1]))),
+        ] {
+            UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+            let host = FakeContactsHost(saved: [aliceKey])
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            try await manager.loadContacts(for: ownerKey)
+            await host.failRemovals(of: [aliceKey], with: error)
+            var changes = 0
+            let backup = DeletedContacts.changedPublisher.sink { changes += 1 }
+
+            do {
+                try await manager.removeContact(publicKey: aliceKey)
+                XCTFail("The removal failed")
+            } catch {}
+            backup.cancel()
+
+            XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]], "\(error)")
+            XCTAssertEqual(changes, 1, "It's backed up all the same: \(error)")
+        }
+    }
+
+    func testNobodyIsDeletedWhileThatCantBeNoted() async throws {
+        let suite = "unwritable-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UnwritableDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let deleted = DeletedContacts(defaults: defaults)
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let manager = makeManager(host: host, fetch: { _ in nil }, deletedContacts: deleted)
+        try await manager.loadContacts(for: ownerKey)
+
+        for delete in [{ try await manager.removeContact(publicKey: aliceKey) }, { try await manager.deleteAllContacts() }] {
+            do {
+                try await delete()
+                XCTFail("Deleted")
+            } catch {
+                XCTAssertEqual(LocalizationHelper.inEnglish { AppViewModel.toastDescription(for: error) }, "Please try again.")
+            }
+        }
+
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved, [aliceKey, bobKey])
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey, bobKey])
+        XCTAssertEqual(deleted.all, [:])
+    }
+
+    private final class UnwritableDefaults: UserDefaults {
+        override func synchronize() -> Bool {
+            false
+        }
     }
 
     func testDeletingAllContactsAlsoRemembersThoseWithOnlyAnEditHere() async throws {
@@ -2339,12 +2406,14 @@ final class ContactsManagerTests: XCTestCase {
         openWalletIdentity: @escaping () -> String? = { nil },
         signIn: TestSignIn? = nil,
         isPaykitUIEnabled: @escaping () -> Bool = { false },
-        contactPhotos: ContactPhotos = .shared
+        contactPhotos: ContactPhotos = .shared,
+        deletedContacts: DeletedContacts = DeletedContacts()
     ) -> ContactsManager {
         let signIn = signIn ?? TestSignIn()
         return ContactsManager(
             contactsHost: host,
             contactPhotos: contactPhotos,
+            deletedContacts: deletedContacts,
             fetchFollows: { _ in [] },
             fetchRemoteProfile: fetch,
             hasDispatchApp: hasDispatchApp,

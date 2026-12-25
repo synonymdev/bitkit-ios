@@ -1316,11 +1316,11 @@ class ContactsManager: ObservableObject {
     }
 
     /// Notes the contact as deleted before the wallet removes it, so a deletion the app doesn't see end is known all the
-    /// same. Once it fails, a contact the wallet still has is no longer noted.
+    /// same. Once it fails, a contact the wallet still has is no longer noted, unless Paykit may remove them later.
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
         guard let owner else { return try await contactsHost.removeContact(publicKey: key) { await isCurrent() } }
         let wasNoted = deletedContacts.contains(key, of: owner)
-        deletedContacts.add(key, of: owner)
+        try deletedContacts.add(key, of: owner)
         do {
             try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
         } catch {
@@ -1331,7 +1331,7 @@ class ContactsManager: ObservableObject {
             } else {
                 await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
             }
-            if !wasNoted, isKept, isCurrent() {
+            if !wasNoted, isKept, !PaykitWalletService.mayTakeEffect(error), isCurrent() {
                 deletedContacts.remove(key, of: owner)
             }
             throw error
@@ -1391,7 +1391,7 @@ class ContactsManager: ObservableObject {
         // Every saved contact is gone, so clear any local-only state too. An edit merged from another device for a contact
         // not saved here would come back with the next merge otherwise.
         if let owner {
-            contactEdits.edits(of: owner).keys.forEach { deletedContacts.add($0, of: owner) }
+            try contactEdits.edits(of: owner).keys.forEach { try deletedContacts.add($0, of: owner) }
             contactEdits.removeAll(of: owner)
         }
         contacts.removeAll()

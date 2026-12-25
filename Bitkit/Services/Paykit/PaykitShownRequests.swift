@@ -9,9 +9,13 @@ struct PaykitShownRequests: Sendable {
     var save: @Sendable (Set<PaykitIncomingRequest.ID>, String) -> Void
 
     func markShown(_ id: PaykitIncomingRequest.ID, identity: String) {
-        var ids = load(identity)
-        guard ids.insert(id).inserted else { return }
-        save(ids, identity)
+        markShown([id], identity: identity)
+    }
+
+    func markShown(_ ids: Set<PaykitIncomingRequest.ID>, identity: String) {
+        let shown = load(identity)
+        guard !ids.isSubset(of: shown) else { return }
+        save(shown.union(ids), identity)
     }
 
     static let keychain = PaykitShownRequests(

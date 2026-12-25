@@ -1420,6 +1420,9 @@ final class PaykitWalletService: Sendable {
         let reconciliationVersion: Int
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
+        let keepsBatches: Bool
+        /// `PaykitAutomaticPayments.goneAtMs` before it.
+        let gone: [String: UInt64]
     }
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
@@ -1436,7 +1439,8 @@ final class PaykitWalletService: Sendable {
             if read.isWhole {
                 // The account can be lost since that read, or have started again.
                 PaykitAutomaticPayments.shared.afterReceive(
-                    wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, isDeferred: read.end == .deferred
+                    wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, end: read.end,
+                    keepsBatches: read.keepsBatches, gone: read.gone
                 )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
@@ -1542,7 +1546,7 @@ final class PaykitWalletService: Sendable {
     /// would have the feed read without a pause.
     static func callEnded(_ error: Error? = nil, isRepeated: Bool = false) {
         if let error {
-            guard leavesMessage(error) else { return }
+            guard mayTakeEffect(error) else { return }
             sendPasses.askAfterRead()
             if !isRepeated {
                 feedWaker.wake()
@@ -1553,7 +1557,8 @@ final class PaykitWalletService: Sendable {
         PaykitStoreBackups.shared.changed()
     }
 
-    private static func leavesMessage(_ error: Error) -> Bool {
+    /// Whether the call that failed may have done what it was to do, or still does.
+    static func mayTakeEffect(_ error: Error) -> Bool {
         if case WalletError.OutcomeUnknown = error {
             return true
         }
@@ -1563,7 +1568,8 @@ final class PaykitWalletService: Sendable {
     /// Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed.
     static func isKept(_ error: Error) -> Bool {
         switch error as? WalletError {
-        case let .OutcomeUnknown(failure), let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure):
+        case let .OutcomeUnknown(failure), let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure),
+             let .Recovery(failure):
             failure.keptBatch() != nil
         default:
             false
@@ -1611,6 +1617,7 @@ final class PaykitWalletService: Sendable {
         var listingPauses = ReadPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             let lossVersion = PaykitAccountLoss.shared.version
+            let gone = PaykitAutomaticPayments.shared.goneAtMs
             do {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
@@ -1671,7 +1678,8 @@ final class PaykitWalletService: Sendable {
                     let isReconciled = reconciledGeneration == report.generation
                     wasRead(FeedRead(
                         end: end, generation: report.generation, isReconciled: isReconciled,
-                        reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore
+                        reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore,
+                        keepsBatches: report.keepsBatches, gone: gone
                     ))
                 } else {
                     wasRead(nil)

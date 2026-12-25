@@ -4007,6 +4007,8 @@ final class PaykitWalletServiceTests: XCTestCase {
             ("no answer", WalletError.OutcomeUnknown(failure: failure("transport_no_answer")), ["receive", "flush"]),
             ("kept", WalletError.OutcomeUnknown(failure: failure("outcome_unknown", isKept: true)), ["receive", "flush"]),
             ("warning", WalletError.NeedsUser(failure: failure("settlement_warning_unsaved", isKept: true)), ["receive", "flush"]),
+            ("stopped, kept", WalletError.Recovery(failure: failure("recovery_required", isKept: true)), ["receive", "flush"]),
+            ("stopped", WalletError.Recovery(failure: failure("recovery_required")), []),
             ("not sent", WalletError.NotSent(failure: failure("conflict")), []),
             ("later", WalletError.RetryLater(failure: failure("transport_no_connection")), []),
             ("user", WalletError.NeedsUser(failure: failure("blocked")), []),

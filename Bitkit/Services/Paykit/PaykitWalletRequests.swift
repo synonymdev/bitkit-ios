@@ -78,15 +78,21 @@ extension NativeWallet: PaykitRequestsWallet {
     }
 }
 
-extension PaykitFeedReadEnd {
-    init(_ report: WalletReceiveReport) {
-        let keepsBatches = report.events.contains {
+extension WalletReceiveReport {
+    /// Whether the read couldn't send all that Paykit kept from earlier calls, so what they were to change may still change.
+    var keepsBatches: Bool {
+        events.contains {
             if case .delivery(.keptBatchesWaiting) = $0.data {
                 true
             } else {
                 false
             }
         }
+    }
+}
+
+extension PaykitFeedReadEnd {
+    init(_ report: WalletReceiveReport) {
         let isDeferred = report.events.contains {
             if case .inbox(.protocolDeferred) = $0.data {
                 true
@@ -103,7 +109,7 @@ extension PaykitFeedReadEnd {
             .stopped
         } else if report.more {
             .more
-        } else if report.recordsUnlisted != nil || keepsBatches || report.scopeKeysAwaited || isHeldBack {
+        } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited || isHeldBack {
             .incomplete
         } else {
             isDeferred ? .deferred : .complete
@@ -540,6 +546,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let recurring = try await reads.recurringRequests(of: wallet)
         guard oneTime.leftOut == 0, recurring.leftOut == 0 else { return nil }
         return Set(oneTime.entries.map(\.id) + recurring.entries.map(\.id))
+    }
+
+    /// Before the contact `publicKey` is deleted, after which no Allowance pays their requests: those stay in the list, for the user to
+    /// pay on purpose, and don't open on their own. Also one whose payment under way fails, and what a block or a restore holds until
+    /// it ends.
+    func leaveInList(from publicKey: String, shown: PaykitShownRequests = .keychain) async {
+        guard let identity = openIdentity() else { return }
+        do {
+            let payee = try PaykitWalletContacts.peer(publicKey)
+            let requests = try await reads.requests(of: openWallet()).entries.filter { $0.id.payee == payee }
+                .map { PaykitIncomingRequest($0, payee: publicKey) }.filter { !$0.isOver || $0.status == .blocked }
+            // The sheets note there what they show, too.
+            await MainActor.run {
+                shown.markShown(Set(requests.map(\.id)), identity: identity)
+            }
+        } catch {
+            Logger.warn("The requests of a deleted contact may open: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     /// The subscriptions the user pays or is offered, as the screens show them.

@@ -1214,7 +1214,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
-        let automaticPayments = PaykitAutomaticPayments(wallet: { other }, file: file, journal: PaykitMethodJournal(store: journalStore))
+        let automaticPayments = PaykitAutomaticPayments(
+            wallet: { other }, file: file, journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
+        )
         let host = PaykitWalletAllowances(
             wallet: { [wallet] in wallet }, state: stateFile,
             automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}
@@ -1272,7 +1274,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let paid = expectation(description: name)
             let automaticPayments = PaykitAutomaticPayments(
                 wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isEnabled: { true },
-                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } },
+                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } }, isListedDeleted: { _ in false },
                 pay: { _, _, _, _ in
                     paid.fulfill()
                     return .refused(code: "payment_refused")
@@ -1297,7 +1299,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             wallet: { [wallet] in wallet }, state: stateFile,
             automaticPayments: PaykitAutomaticPayments(
                 wallet: { [wallet = wallet!] in await wallet.calls.isEmpty ? nil : OneTimeWallet() }, file: file,
-                journal: PaykitMethodJournal(store: journalStore)
+                journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
             ),
             tell: { _ in }, storeChanged: {}
         )
@@ -1315,7 +1317,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try file.mutate { $0.startedAtMs = [Data([1]).hex: 1, Data([2]).hex: 1] }
         let host = PaykitWalletAllowances(
             wallet: { [wallet] in wallet }, state: stateFile,
-            automaticPayments: PaykitAutomaticPayments(wallet: { resumed }, file: file, journal: PaykitMethodJournal(store: journalStore)),
+            automaticPayments: PaykitAutomaticPayments(
+                wallet: { resumed }, file: file, journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
+            ),
             tell: { _ in }, storeChanged: {}
         )
         try await wallet.set(views: [view(1, confirmationNeeded: true), view(2)])
@@ -1335,7 +1339,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let paying = try OneTimeWallet(views: [view(1)], payee: counterparty().bytes)
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
         try file.mutate { $0.startedAtMs = [Data([1]).hex: 1] }
-        let automaticPayments = PaykitAutomaticPayments(wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore))
+        let automaticPayments = PaykitAutomaticPayments(
+            wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
+        )
         let host = PaykitWalletAllowances(
             wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}
         )
@@ -1372,6 +1378,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func admits(peer _: Data) async throws -> Bool {
             true
+        }
+
+        func allowList() async throws -> AllowList {
+            AllowList(peers: [AllowedPeer(pubky: payee, kept: true, reply: nil)], deny: [], flagged: [], inviteCodes: [])
         }
 
         func requests() async throws -> OneTimeRequestList {
