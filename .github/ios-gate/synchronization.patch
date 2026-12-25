@@ -1,8 +1,64 @@
 diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
-index ba2bdba..6637a34 100644
+index ba2bdba..e9fa3cf 100644
 --- a/test/helpers/actions.ts
 +++ b/test/helpers/actions.ts
-@@ -1323,9 +1323,9 @@ export async function switchAndFundEachAddressType({
+@@ -1010,8 +1010,34 @@ async function tapIntroButton(
+     }
+   );
+ }
+
++async function typeRecoveryWords(seed: string) {
++  const words = seed.trim().split(/\s+/);
++  for (const [index, word] of words.entries()) {
++    const id = `Word-${index}`;
++    await elementById(id).waitForDisplayed();
++    for (let attempt = 0; attempt < 2; attempt++) {
++      const field = elementById(id);
++      await field.click();
++      await field.setValue(word);
++      if ((await elementById(id).getAttribute('value')) === word) break;
++      if (attempt === 1) throw new Error(`Recovery input did not match at ${id}`);
++    }
++  }
++  if (await driver.isKeyboardShown()) {
++    const done = $(
++      '-ios class chain:**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`label ==[c] "done"`]'
++    );
++    await done.waitForDisplayed();
++    await done.click();
++    await browser.waitUntil(async () => !(await driver.isKeyboardShown()), {
++      timeout: 30_000,
++      timeoutMsg: 'Recovery keyboard did not close',
++    });
++  }
++}
++
+ export async function restoreWallet(
+   seed: string,
+   {
+     passphrase,
+@@ -1050,19 +1076,9 @@ export async function restoreWallet(
+   await tap('MultipleDevices-button');
+
+   // Seed
+   if (driver.isIOS) {
+-    await pasteIOSText('Word-0', seed, async () => {
+-      // Typing the entire phrase into Word-0 fills the fields and dismisses the keyboard as
+-      // soon as the first character of the final word arrives.
+-      const words = seed.trim().split(/\s+/);
+-      for (const [index, word] of words.entries()) {
+-        const field = await elementById(`Word-${index}`);
+-        await field.waitForDisplayed();
+-        await field.setValue(word);
+-      }
+-      await confirmInputOnKeyboard();
+-    });
++    await pasteIOSText('Word-0', seed, () => typeRecoveryWords(seed));
+   } else {
+     await typeText('Word-0', seed);
+   }
+   await sleep(1500); // wait for the app to settle
+@@ -1323,9 +1339,9 @@ export async function switchAndFundEachAddressType({
      const addressType = addressTypes[i];
      await switchPrimaryAddressType(addressType);
      const address = await getReceiveAddress();
@@ -13,7 +69,7 @@ index ba2bdba..6637a34 100644
      await deposit(address, satsPerAddressType);
      const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
      await mineBlocks(1);
-@@ -1455,8 +1455,23 @@ export async function getReceiveAddress(which: addressType = 'bitcoin'): Promise
+@@ -1455,8 +1471,23 @@ export async function getReceiveAddress(which: addressType = 'bitcoin'): Promise
    await sleep(500);
    return getAddressFromQRCode(which);
  }
@@ -37,7 +93,7 @@ index ba2bdba..6637a34 100644
  export async function getUriFromQRCode({
    testId = 'QRCode',
  }: { testId?: string } = {}): Promise<string> {
-@@ -1541,9 +1556,9 @@ export async function fundOnchainWallet({
+@@ -1541,9 +1572,9 @@ export async function fundOnchainWallet({
    sats?: number;
    blocksToMine?: number;
  } = {}) {
@@ -48,7 +104,7 @@ index ba2bdba..6637a34 100644
    if (blocksToMine > 0) {
      await mineBlocks(blocksToMine);
    }
-@@ -1569,9 +1584,9 @@ export async function receiveOnchainFunds({
+@@ -1569,9 +1600,9 @@ export async function receiveOnchainFunds({
    verifyBalances?: boolean;
  } = {}) {
    // receive some first
@@ -59,7 +115,7 @@ index ba2bdba..6637a34 100644
 
    const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
 
-@@ -1818,28 +1833,26 @@ async function isTestIdDisplayed(testId: string): Promise<boolean> {
+@@ -1818,28 +1849,26 @@ async function isTestIdDisplayed(testId: string): Promise<boolean> {
      .isDisplayed()
      .catch(() => false);
  }
@@ -160,6 +216,20 @@ index cc15972..ff26aab 100644
    await withIosTransientFeedback(() => tapAndExpect(target, outcome));
  }
 
+diff --git a/test/helpers/send-validation.ts b/test/helpers/send-validation.ts
+index ea96e41..0d09f93 100644
+--- a/test/helpers/send-validation.ts
++++ b/test/helpers/send-validation.ts
+@@ -63,8 +63,9 @@ export async function runSendValidation({ negativeControl = false } = {}) {
+   const expired =
+     'lnbcrt1pn3zpqpdqqnp4qfh2x8nyvvzq4kf8j9wcaau2chr580l93pnyrh5027l8f7qtm48h6pp5lmwkulnpze4ek4zqwfepguahcr2ma3vfhwa6uepxfd378xlldprssp5wnq34d553g50suuvfy387csx5hx6mdv8zezem6f4tky7rhezycas9qyysgqcqpcxqrrssrzjqtr7pzpunxgwjddwdqucegdphm6776xcarz60gw9gxva0rhal5ntmapyqqqqqqqqpqqqqqlgqqqqqqgq2ql9zpeakxvff9cz5rd6ssc3cngl256u8htm860qv3r28vqkwy9xe3wp0l9ms3zcqvys95yf3r34ytmegz6zynuthh5s0kh7cueunm3mspg3uwpt';
+   await rejectedRecipient(expired, 'ExpiredLightningToast');
+
++  if (driver.isIOS) await dismissKeyboardAndExpect();
+   await swipeAndExpect('down', {
+     all: [{ visible: { id: 'Send' } }, { hidden: { id: 'RecipientInput' } }],
+   });
+   const amount = 15000;
 diff --git a/test/helpers/setup.ts b/test/helpers/setup.ts
 index d746c46..610020f 100644
 --- a/test/helpers/setup.ts
