@@ -335,11 +335,7 @@ struct SubscriptionRecipientView: View {
         guard let selectedTarget, proposalSend == nil else { return }
         let send = PaykitRequestSend()
         proposalSend = send
-        defer {
-            if proposalSend === send {
-                proposalSend = nil
-            }
-        }
+        defer { $proposalSend.end(send) }
         let tell: @MainActor (Error) -> Void = { [app] error in
             // A wipe or sign-out ended the send, or the user left before it was saved: nothing to report.
             guard !PaykitRequestsError.isQuietEnd(error, isShown: send.isTold) else { return }

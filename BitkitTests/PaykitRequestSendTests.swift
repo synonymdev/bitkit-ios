@@ -137,6 +137,70 @@ final class PaykitRequestSendTests: XCTestCase {
         XCTAssertNil(send, "The button is free again")
     }
 
+    /// The message comes a moment after the failure.
+    func testAUserWhoLeavesRightAfterItFailedReadsNothing() async throws {
+        var send: PaykitRequestSend? = PaykitRequestSend()
+        let shown = Binding(get: { send }, set: { send = $0 })
+        let running = try XCTUnwrap(send)
+
+        let result = await Task { try await run(running) { throw Refused() } }.result
+
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is Refused, "\($0)") }
+        XCTAssertTrue(running.isTold)
+        XCTAssertTrue(shown.leave())
+        XCTAssertFalse(running.isTold)
+        XCTAssertThrowsError(try running.save(order) { XCTFail("Saved") })
+    }
+
+    func testAUserWhoLeavesAtTheMomentOfAnotherEndReadsNothing() async {
+        for _ in 0 ..< 200 {
+            let send = PaykitRequestSend()
+            async let hasLeft = Task.detached { send.leave() }.value
+            async let hasEnded = Task.detached { send.end(PaykitRequestSendError.tooSlow) }.value
+            let (left, ended) = await (hasLeft, hasEnded)
+            XCTAssertTrue(left && ended)
+            XCTAssertFalse(send.isTold)
+        }
+    }
+
+    func testOnlyTheFirstEndIsTold() async {
+        await assertNotSent("hardware__send_broadcast_failed_text") {
+            let send = PaykitRequestSend()
+            return try await run(send) { [offline] in
+                offline.value = true
+                send.end(PaykitRequestSendError.tooSlow)
+                throw Refused()
+            }
+        }
+    }
+
+    /// The button stays taken, so one more tap sends nothing twice.
+    func testALateEndOfTheFirstSendLeavesTheSecondAlone() async throws {
+        let (first, second) = (PaykitRequestSend(), PaykitRequestSend())
+        var send: PaykitRequestSend? = first
+        let shown = Binding(get: { send }, set: { send = $0 })
+        let ended = expectation(description: "The first one's work goes on")
+
+        let result = await Task {
+            try await run(first) {
+                defer { ended.fulfill() }
+                XCTAssertTrue(shown.leave())
+                shown.wrappedValue = second
+                _ = await Self.late(0.3)
+                throw Refused()
+            }
+        }.result
+        shown.end(first)
+
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue(PaykitRequestsError.isQuietEnd($0, isShown: first.isTold), "\($0)") }
+        XCTAssertTrue(send === second)
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertTrue(send === second)
+        XCTAssertTrue(second.isTold)
+        shown.end(second)
+        XCTAssertNil(send)
+    }
+
     func testLeavingAndSavingAtTheSameTimeNeverBothHappen() async {
         for _ in 0 ..< 200 {
             let (send, order) = (PaykitRequestSend(), order)

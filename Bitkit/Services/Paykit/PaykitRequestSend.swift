@@ -20,14 +20,25 @@ enum PaykitRequestSendError: LocalizedError {
 final class PaykitRequestSend: @unchecked Sendable {
     private enum State {
         case preparing
-        /// Nothing goes out.
+        /// Nothing goes out, which its screen tells.
         case ended(Error)
+        /// The user left before its order was saved. Nothing goes out, and nothing is told.
+        case left
         /// Its screen waits for Paykit's answer.
         case saved(PaykitSentRequest)
         /// Its screen went on without the answer, so the order stays listed whatever that is.
         case listed(PaykitSentRequest)
         /// Paykit recorded nothing of it, which its screen tells.
         case refused
+
+        /// Why nothing goes out.
+        var reason: Error? {
+            switch self {
+            case let .ended(reason): reason
+            case .left: CancellationError()
+            case .preparing, .saved, .listed, .refused: nil
+            }
+        }
     }
 
     /// For the wallet, the invoice, the addresses and an icon together. Without a network the node waits for its remote store.
@@ -54,17 +65,19 @@ final class PaykitRequestSend: @unchecked Sendable {
         self.openIdentity = openIdentity
     }
 
-    /// Whether the user is told how it ended. Once its order is saved, that ends with the wallet that keeps it, as by a sign-out.
+    /// Whether the user is told how it ended: not once they left. After its order is saved, that ends with the wallet that keeps it, as
+    /// by a sign-out.
     var isTold: Bool {
         lock.withLock {
             switch state {
             case .preparing, .ended: true
+            case .left: false
             case .saved, .listed, .refused: openIdentity() == identity
             }
         }
     }
 
-    /// Ends it unless its order is saved, and returns whether nothing goes out.
+    /// Ends it unless its order is saved, and returns whether nothing goes out. Of several ends the first one counts.
     @discardableResult
     func end(_ reason: Error = CancellationError()) -> Bool {
         lock.withLock {
@@ -73,28 +86,35 @@ final class PaykitRequestSend: @unchecked Sendable {
                 state = .ended(reason)
                 letGo.finish()
                 return true
-            case .ended: return true
+            case .ended, .left: return true
             case .saved, .listed, .refused: return false
             }
         }
     }
 
-    /// The user leaves its screen. Returns whether nothing goes out. Else its screen goes on at once, without Paykit's answer.
+    /// The user leaves its screen. Returns whether nothing goes out, and nothing of it is told then, whatever ended it. Else its screen
+    /// goes on at once, without Paykit's answer.
     @discardableResult
     func leave() -> Bool {
-        guard !end() else { return true }
         lock.withLock {
-            guard case let .saved(order) = state else { return }
-            state = .listed(order)
-            letGo.finish()
+            switch state {
+            case .preparing, .ended, .left:
+                state = .left
+                letGo.finish()
+                return true
+            case let .saved(order):
+                state = .listed(order)
+                letGo.finish()
+                return false
+            case .listed, .refused: return false
+            }
         }
-        return false
     }
 
     /// Saves `order` with `write`, or throws why it ended. Both are one step, so nothing goes out that the user believes stopped.
     func save(_ order: PaykitSentRequest, _ write: () throws -> Void) throws {
         try lock.withLock {
-            if case let .ended(reason) = state {
+            if let reason = state.reason {
                 throw reason
             }
             try write()
@@ -133,28 +153,34 @@ final class PaykitRequestSend: @unchecked Sendable {
             connection.cancel()
             timer.cancel()
         }
-        if case let .ended(reason) = lock.withLock({ state }) {
+        if let reason = lock.withLock({ state.reason }) {
             throw reason
         }
         // Not cancelled with the wait for it.
         let running = Task { try await work() }
         let answer = await withDeadline(until: { [untilLetGo] in for await _ in untilLetGo {} }) { await running.result }
-        if answer == nil {
-            leave()
+        switch answer {
+        case .success: break
+        case let .failure(error): end(error)
+        case nil:
+            // Also when the wait for it was cancelled.
+            if !end() {
+                leave()
+            }
         }
-        switch lock.withLock({ state }) {
-        case let .ended(reason):
+        let state = lock.withLock { self.state }
+        if let reason = state.reason {
             running.cancel()
             throw reason
-        case let .listed(order):
-            Task { @MainActor in
-                if case let .failure(error) = await running.result {
-                    lateError(error)
-                }
-            }
-            return order
-        case .preparing, .saved, .refused:
+        }
+        guard case let .listed(order) = state else {
             return try await running.value
         }
+        Task { @MainActor in
+            if case let .failure(error) = await running.result {
+                lateError(error)
+            }
+        }
+        return order
     }
 }

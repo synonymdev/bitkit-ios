@@ -145,6 +145,12 @@ extension Binding where Value == PaykitRequestSend? {
         wrappedValue = nil
         return true
     }
+
+    /// `send` is over. The user can have left it and sent again since, which goes on.
+    func end(_ send: PaykitRequestSend) {
+        guard wrappedValue === send else { return }
+        wrappedValue = nil
+    }
 }
 
 struct RequestOrPayView: View {
@@ -915,11 +921,7 @@ struct PaymentRequestDetailsView: View {
         guard requestSend == nil else { return }
         let send = PaykitRequestSend()
         requestSend = send
-        defer {
-            if requestSend === send {
-                requestSend = nil
-            }
-        }
+        defer { $requestSend.end(send) }
         let tell: @MainActor (Error) -> Void = { [app] error in
             // A wipe or sign-out ended the send, or the user left before it was saved: nothing to report. Any other end is told, also
             // once the sheet is closed.
@@ -960,6 +962,7 @@ struct PaymentRequestDetailsView: View {
                 )
             }
             guard let request else {
+                guard send.isTold else { return }
                 app.toast(type: .error, title: t("common__error"))
                 return
             }
