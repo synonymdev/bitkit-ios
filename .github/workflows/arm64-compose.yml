@@ -243,7 +243,7 @@ jobs:
             --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
-          open -a Simulator --args -CurrentDeviceUDID "$udid"
+          open "$(xcode-select -p)/Applications/Simulator.app" --args -CurrentDeviceUDID "$udid"
 
       - name: Wait for the iOS simulator
         timeout-minutes: 10
