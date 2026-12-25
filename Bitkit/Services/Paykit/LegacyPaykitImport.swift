@@ -189,12 +189,14 @@ final class LegacyPaykitImport {
             return true
         }
         let identity = try PaykitWalletContacts.peer(publicKey)
-        if try saved.current().isLegacyImportDone(of: identity) {
-            finished.insert(publicKey)
-            return true
-        }
         let isCurrent: @MainActor @Sendable () -> Bool = { [openIdentity] in
             isStillCurrent() && PubkyPublicKeyFormat.matches(publicKey, openIdentity())
+        }
+        if try saved.current().isLegacyImportDone(of: identity) {
+            guard isCurrent() else { return true }
+            try await findReceiptedPayments(of: identity, check: { try Self.check(isCurrent) })
+            finished.insert(publicKey)
+            return true
         }
         guard isCurrent() else { return false }
         guard retryAt[publicKey].map({ $0 <= currentDate() }) ?? true else { return blocksIn.contains(publicKey) }
@@ -213,13 +215,17 @@ final class LegacyPaykitImport {
         }
     }
 
+    private static func check(_ isCurrent: @MainActor () -> Bool) throws {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw PubkyServiceError.identityChanged }
+    }
+
     /// Returns whether another try in this start can't bring more.
     private func takeOver(
         _ publicKey: String, identity: Data, contactsSaved: () async -> Void, isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Bool {
         func check() throws {
-            try Task.checkCancellation()
-            guard isCurrent() else { throw PubkyServiceError.identityChanged }
+            try Self.check(isCurrent)
         }
         let backup = await walletBackup()
         try check()
@@ -237,8 +243,14 @@ final class LegacyPaykitImport {
             throw error
         }
         try check()
+        let receipts = Self.sentReceipts(old.receipts, in: paymentState, of: publicKey)
         if old.isNew {
-            try saved.update { try $0.setLegacyState(old.state, of: identity) }
+            try saved.update {
+                try $0.setLegacyState(old.state, of: identity)
+                if !receipts.isEmpty {
+                    $0.setLegacyReceipts(receipts, since: currentDate(), of: identity)
+                }
+            }
         }
         let isMissing = old.isOutdated || backup == nil
         if isMissing, !isOver {
@@ -295,30 +307,42 @@ final class LegacyPaykitImport {
         }
         try check()
 
-        let sent = Self.sentReceiptIds(in: paymentState, of: publicKey)
-        let receipts = old.receipts.filter { $0.preparedLocally && sent.contains($0.receiptId) }
-        var isAll = old.isAll
-        if !receipts.isEmpty {
-            let received = try await Set(source.receivedPayments() + usdtPayments.keys)
-            let payments = await Task.detached { LegacyPaykitPayment.payments(in: received, with: receipts) }.value
-            try check()
-            sentReceipts.restore(Array(payments.values))
-            // After a restore the activity can still be empty, so the next start looks for the rest.
-            if !isOver, receipts.contains(where: { payments[$0.receiptId] == nil }) {
-                isAll = false
-                try saved.update { $0.setLegacyImportWaiting(since: currentDate(), of: identity) }
-            }
-        }
+        try await findReceiptedPayments(of: identity, sent: receipts, transfers: Array(usdtPayments.keys), check: check)
 
         let hadPlans = Self.hadAllowance(in: paymentState, of: publicKey)
             || Self.hasAcceptedSubscription(in: paymentState, of: publicKey) || old.state.hadSubscription
         if try hadPlans && !saved.current().isLegacyNoticeShown(of: identity) {
-            dueNotice = (publicKey, identity, isAll)
-        } else if isAll {
+            dueNotice = (publicKey, identity, old.isAll)
+        } else if old.isAll {
             try saved.update { $0.setLegacyImportDone(of: identity) }
         }
-        Logger.info("Took over what Paykit v0.1 left, all: \(isAll)", context: Self.context)
+        Logger.info("Took over what Paykit v0.1 left, all: \(old.isAll)", context: Self.context)
         return isOver || !isMissing
+    }
+
+    /// Shows that a receipt was sent at the payments `identity` sent one for on 3.2: those in the activity and the USDT
+    /// `transfers`. After a restore the activity can still be empty, so each start looks for the rest, `sent` and those left,
+    /// until `waitLimit` after the first look. This needs nothing else of 3.2, and no import waits for it.
+    private func findReceiptedPayments(
+        of identity: Data, sent: [String: String] = [:], transfers: [String] = [], check: () throws -> Void
+    ) async throws {
+        let left = try saved.current().legacyReceipts(of: identity)
+        let receipts = sent.merging(left?.occasions ?? [:]) { $1 }
+        guard !receipts.isEmpty else { return }
+        var received = Set(transfers)
+        do {
+            try await received.formUnion(source.receivedPayments())
+        } catch {
+            Logger.warn("The payments with a receipt of 3.2 not read: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        let payments = await Task.detached { [received] in LegacyPaykitPayment.payments(in: received, with: receipts) }.value
+        try check()
+        sentReceipts.restore(Array(payments.values))
+        let now = currentDate()
+        let isOver = left.map { now.timeIntervalSince($0.since) >= Self.waitLimit } ?? false
+        try saved.update {
+            $0.setLegacyReceipts(isOver ? [:] : receipts.filter { payments[$0.key] == nil }, since: now, of: identity)
+        }
     }
 
     /// Whether `publicKey` had granted an allowance that hadn't ended. 3.2 kept those the user proposed in groups and named one
@@ -450,6 +474,16 @@ final class LegacyPaykitImport {
     private static func name(of contact: LegacyPaykitContact) -> String {
         [contact.label, contact.displayName].compactMap(\.self)
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+    }
+
+    /// Those of `receipts` that `publicKey` sent on 3.2, each with its `LegacyPaykitPayment.occasionKey` by its ID.
+    private static func sentReceipts(
+        _ receipts: [LegacyPaykitReceipt], in state: [String: JSONValue], of publicKey: String
+    ) -> [String: String] {
+        let sent = sentReceiptIds(in: state, of: publicKey)
+        return Dictionary(receipts.filter { $0.preparedLocally && sent.contains($0.receiptId) }.map {
+            ($0.receiptId, LegacyPaykitPayment.occasionKey(of: $0))
+        }) { first, _ in first }
     }
 
     /// The receipts 3.2 saw sent for `publicKey`.

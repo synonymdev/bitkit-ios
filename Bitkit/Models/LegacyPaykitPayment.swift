@@ -78,21 +78,24 @@ extension LegacyPaykitPayment {
         } + failed.compactMap { payment($0, .failed) }
     }
 
-    /// Those of `received`, each a payment hash, transaction ID or USDT transfer ID, that one of `receipts` is for, by the
-    /// receipt's ID. 3.2 didn't keep the payment with a receipt it made, but made the receipt's ID from it.
-    static func payments(in received: Set<String>, with receipts: [LegacyPaykitReceipt]) -> [String: String] {
-        let found = received.compactMap { payment in
-            receipts.first { $0.receiptId == receiptId(of: $0, for: payment) }.map { ($0.receiptId, payment) }
-        }
-        return Dictionary(found) { first, _ in first }
+    /// What 3.2 made the ID of a receipt it sent from, but for the payment, which it kept nowhere: the payer, the request and
+    /// the start of the subscription's period.
+    static func occasionKey(of receipt: LegacyPaykitReceipt) -> String {
+        [PubkyPublicKeyFormat.normalized(receipt.counterparty) ?? "", receipt.paymentRequestId ?? "", receipt.periodStartsAt ?? ""]
+            .joined(separator: "|")
     }
 
-    private static func receiptId(of receipt: LegacyPaykitReceipt, for payment: String) -> String {
-        let seed = [
-            "bitkit-receipt", PubkyPublicKeyFormat.normalized(receipt.counterparty) ?? "", receipt.paymentRequestId ?? "",
-            receipt.periodStartsAt ?? "", payment.lowercased(),
-        ]
-        var bytes = Array(SHA256.hash(data: Data(seed.joined(separator: "|").utf8)).prefix(16))
+    /// Those of `received`, each a payment hash, transaction ID or USDT transfer ID, that `receipts` are for, by the receipt's
+    /// ID. `receipts` has each one's `occasionKey` by its ID.
+    static func payments(in received: Set<String>, with receipts: [String: String]) -> [String: String] {
+        receipts.reduce(into: [:]) { found, receipt in
+            found[receipt.key] = received.first { receiptId(of: receipt.value, for: $0) == receipt.key }
+        }
+    }
+
+    private static func receiptId(of occasionKey: String, for payment: String) -> String {
+        let seed = "bitkit-receipt|\(occasionKey)|\(payment.lowercased())"
+        var bytes = Array(SHA256.hash(data: Data(seed.utf8)).prefix(16))
         bytes[6] = bytes[6] & 0x0F | 0x40
         bytes[8] = bytes[8] & 0x3F | 0x80
         return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }.uuidString.lowercased()

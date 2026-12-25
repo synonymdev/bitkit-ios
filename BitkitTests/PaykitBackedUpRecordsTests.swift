@@ -98,16 +98,24 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
                 kind: .received
             ),
         ]
+        let receipts = [
+            "6f54dde8-aa4d-4f14-8f52-4bf3f0f19b67": "\(alice)|4f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c|",
+            "ddddaabb-1111-4222-8333-000000000005": "\(nameless)|aaaabbbb-1111-4222-8333-000000000005|2026-06-22T12:00:00Z",
+        ]
+        let since = Date(timeIntervalSince1970: 1_782_324_309)
         XCTAssertFalse(backup.isLegacyNoticeShown(of: identity))
 
         backup.addLegacyContacts([alice: "Alice", nameless: ""], except: [], of: identity)
         backup.addLegacyPayments(payments, of: identity)
+        backup.setLegacyReceipts(receipts, since: since, of: identity)
         backup.setLegacyNoticeShown(of: identity)
         backup.setLegacyImportDone(of: identity)
 
         XCTAssertEqual(backup.parts["legacyImport"]?.object?[identity.hex], sample.parts["legacyImport"]?.object?[identity.hex])
         XCTAssertEqual(sample.legacyContactNames(of: identity), [alice: "Alice", nameless: ""])
         XCTAssertEqual(sample.legacyPayments(of: identity).sorted { $0.at < $1.at }, payments.filter { $0.kind != .failed })
+        XCTAssertEqual(sample.legacyReceipts(of: identity)?.occasions, receipts)
+        XCTAssertEqual(sample.legacyReceipts(of: identity)?.since, since)
         XCTAssertTrue(sample.isLegacyNoticeShown(of: identity))
         XCTAssertTrue(sample.isLegacyImportDone(of: identity))
         XCTAssertEqual(sample.legacyContactNames(of: otherIdentity), [alice: "Bob"], "Each identity has its own")

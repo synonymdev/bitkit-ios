@@ -213,6 +213,24 @@ struct PaykitWalletBackup: Codable, Equatable {
         try setLegacyImport("state", to: .string(String(decoding: encoder.encode(state), as: UTF8.self)), of: identity)
     }
 
+    /// The receipts sent on Bitkit 3.2 whose payment wasn't found yet, each with its `LegacyPaykitPayment.occasionKey` by its
+    /// ID, and when the first of them was looked for. Nil when none is left.
+    func legacyReceipts(of identity: Data) -> (occasions: [String: String], since: Date)? {
+        let receipts = legacyImport(of: identity)["receipts"]?.object
+        guard let occasions = receipts?["occasions"]?.object?.compactMapValues(\.string), case let .int(since) = receipts?["since"]
+        else { return nil }
+        return (occasions, Date(timeIntervalSince1970: Double(since) / 1000))
+    }
+
+    /// Leaves `occasions` to be looked for. The first look for any of them is what counts.
+    mutating func setLegacyReceipts(_ occasions: [String: String], since now: Date, of identity: Data) {
+        let since = legacyReceipts(of: identity)?.since ?? now
+        let receipts: [String: JSONValue] = [
+            "since": .int(Int64((since.timeIntervalSince1970 * 1000).rounded())), "occasions": .object(occasions.mapValues { .string($0) }),
+        ]
+        setLegacyImport("receipts", to: occasions.isEmpty ? nil : .object(receipts), of: identity)
+    }
+
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
     func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
         (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
