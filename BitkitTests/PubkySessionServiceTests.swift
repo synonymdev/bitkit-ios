@@ -2385,6 +2385,9 @@ final class PubkySessionServiceTests: XCTestCase {
         defer { underWay.reset() }
         let removals: [(name: String, marker: PaykitEnrollmentState, call: () async throws -> Void)] = [
             ("removed", approved, { _ = try await PaykitWalletService.keepRemoval(of: Data([4])) { _ in } }),
+            ("found removed after a restore", approved, {
+                _ = try await PaykitWalletService.keepRestoredRemoval(of: Data([4]), adopted: (SharedPubkyKeychain.ringSourceApp, identity))
+            }),
             ("session ended", approved, { try await PaykitWalletService.keepEndedSession(of: approved) { _ in } }),
             ("session ended without an app", unapproved, { try await PaykitWalletService.keepEndedSession(of: unapproved) { _ in } }),
         ]
