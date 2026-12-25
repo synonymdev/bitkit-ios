@@ -250,13 +250,25 @@ struct PaykitPaymentCheck: Codable, Equatable {
 /// The payments to check, in a file next to the Paykit store so it goes with the store.
 struct PaykitPaymentChecks: Sendable {
     let url: URL
+    /// The attempts that the payment method knows to have paid nothing.
+    var failedAttempts: @Sendable () throws -> Set<String> = { [] }
 
     static var live: PaykitPaymentChecks {
-        PaykitPaymentChecks(url: Env.paykitStorage.appendingPathComponent("payment-checks.json"))
+        PaykitPaymentChecks(url: Env.paykitStorage.appendingPathComponent("payment-checks.json"), failedAttempts: {
+            try Set(PaykitMethodJournal.live.attempts().filter { $0.state == .failed }.map(\.attemptId))
+        })
     }
 
     func all() -> [PaykitPaymentCheck] {
-        (try? stored()) ?? []
+        (try? open()) ?? []
+    }
+
+    /// Those that still count. Paykit never tells the end of an attempt that only an app before this one knew, but the payment method
+    /// can. While that can't be read, each one counts.
+    func open() throws -> [PaykitPaymentCheck] {
+        let checks = try stored()
+        guard !checks.isEmpty, let failed = try? failedAttempts() else { return checks }
+        return checks.filter { !failed.contains($0.attemptId) }
     }
 
     /// The saved checks; none when no file was written yet. A file that can't be read throws, so a write never replaces

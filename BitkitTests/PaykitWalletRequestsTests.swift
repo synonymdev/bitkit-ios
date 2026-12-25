@@ -1937,9 +1937,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             attempt.paysFor = request.journalKey
             return attempt
         }
-        let checks = PaykitPaymentChecks(url: storage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent))
+        let journal = PaykitMethodJournalFile(url: storage.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent))
+        let checks = PaykitPaymentChecks(
+            url: storage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent),
+            failedAttempts: { try Set(journal.load().filter { $0.state == .failed }.map(\.attemptId)) }
+        )
         try checks.save(PaykitPaymentCheck(attemptId: "checked", requestHash: checked.id.requestHash, activity: nil))
-        try PaykitMethodJournalFile(url: storage.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent)).save([
+        try journal.save([
             attempt("sending", for: .init(request: sending.id), state: .submitting),
             attempt("failed", for: .init(request: failed.id), state: .failed),
             // Paid, but the app was closed before Paykit heard of it.
@@ -1967,6 +1971,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(checks.all().first { $0.attemptId == "period" }?.requestHash, period.id.requestHash)
         XCTAssertNotNil(checks.all().first { $0.attemptId == "period" }?.periodStart)
         XCTAssertNil(checks.all().first { $0.attemptId == "reported" }?.activityId, "The user knows that one was paid")
+
+        // The payment method finds out that nothing went out, which the next app's Paykit never asks.
+        try journal.save(journal.load().map { attempt in
+            var attempt = attempt
+            attempt.state = attempt.attemptId == "sending" ? .failed : attempt.state
+            return attempt
+        })
+        await model.load()
+        for (request, obstacle) in [(sending, nil), (checked, .mayBePaid), (unreported, .mayBePaid)]
+            as [(OneTimeRequest, PaymentRequestObstacle?)]
+        {
+            XCTAssertEqual(model.obstacle(toPaying: .init(request: request.id)), obstacle, request.id.requestHash.hex)
+        }
 
         // As a backup from before that payment lists it, and as its record does.
         for (status, obstacle) in [(OneTimeRequestStatus.open, PaymentRequestObstacle.mayBePaid), (.paid, .alreadyPaid)] {

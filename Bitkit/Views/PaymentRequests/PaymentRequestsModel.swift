@@ -375,7 +375,7 @@ final class PaymentRequestsModel {
         // Read after them, so none is offered that one of these may have paid. A file read, so off the main actor, as
         // `PaykitPaymentCheckRefresh` reads it.
         let checks = checks
-        let checked = await Task.detached { try? checks.stored() }.value
+        let checked = await Task.detached { try? checks.open() }.value
         // Before the new list replaces the one that still had them payable.
         update()
         lists.checked.take(checked, of: load)
