@@ -300,19 +300,37 @@ jobs:
         shell: bash
         run: |
           gate=.ci/.github/ios-gate/shards.mjs
+          mkdir -p artifacts
+          (
+            while true; do
+              date -u
+              sysctl vm.swapusage kern.memorystatus_vm_pressure_level || true
+              vm_stat
+              ps -axo pid,pcpu,rss,comm | sort -k2,2nr | head -15 || true
+              sleep 60
+            done
+          ) > artifacts/host-resources.log 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
           logs=()
           for attempt in 1 2 3; do
             filter=$(node "$gate" grep "$SHARD" "${logs[@]}")
             log="$RUNNER_TEMP/ios-gate-$attempt.log"
             logs+=("$log")
             echo "$SHARD attempt $attempt: $filter"
-            if [[ "$attempt" == 2 ]]; then
+            if [[ "$attempt" == 2 ]] && ! command -v ffmpeg >/dev/null; then
               brew install ffmpeg
+            fi
+            if [[ "$attempt" == 2 ]]; then
               ffmpeg -hide_banner -encoders | grep -w libx264
             fi
             if ATTEMPT="$attempt" bash .ci/.github/ios-gate/run-attempt.sh "$filter" 2>&1 | tee "$log"; then
               node "$gate" check "$SHARD" "${logs[@]}" | tee "$RUNNER_TEMP/$SHARD.json"
               exit 0
+            fi
+            if ! grep -q '🧪 Start:' "$log"; then
+              echo "::error::No tests started; stopping after infrastructure failure"
+              exit 1
             fi
             if [[ "$attempt" == 3 ]]; then exit 1; fi
             echo "::warning::$SHARD attempt $attempt failed; retrying only outstanding tests"

@@ -15,7 +15,7 @@ stop() {
           echo "$service stopped"
         fi
       done
-      grep -Eo 'ButtonRequest (sent|acked): confirm_[a-z_]+' emulator.log || true
+      grep -Eo 'ButtonRequest (sent|acked): [a-z_]+' emulator.log || true
       grep -Eo 'messageType: [0-9]+|transfer error|session not found' bridge.log || true
     } >> "$artifacts/trezor-events.log"
   fi

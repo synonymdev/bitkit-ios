@@ -43,7 +43,7 @@ def approve_send():
             title = layout.title()
             if (
                 "ButtonPage" in layout.all_components()
-                and title in ("Recipient #1", "Amount #1", "Summary")
+                and title in ("Recipient #1", "Amount #1", "Confirm Locktime", "Summary")
                 and title != previous
             ):
                 print(f"Approving emulator prompt: {title}", flush=True)
