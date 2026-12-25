@@ -74,9 +74,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private static let context = "PaykitAutomaticPayments"
 
-    /// Refusals the next read can lift: the contact's private list, a record or its key hasn't arrived yet, or Paykit waits for
-    /// one.
-    private static let waitingCodes: Set<String> = ["waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key"]
+    /// Refusals a later read can lift: the contact's private list, a record or its key hasn't arrived yet, or Paykit waits for one.
+    /// Also while the server lost the account, and until all records are listed after it started again. What was asked for before
+    /// the loss Paykit never pays by itself then.
+    private static let waitingCodes: Set<String> = [
+        "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
+        "recovery_required", "own_recovery_required", "dispatch_recovery_required",
+    ]
     /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
 
@@ -219,6 +223,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
     }
 
+    /// Whether anything may be paid from `wallet`: Paykit accounted for all that was paid before it opened, or before its account
+    /// started again.
+    func isReconciled(_ wallet: PaykitAutomaticPaymentsWallet) -> Bool {
+        lock.withLock { reconciled === wallet as AnyObject }
+    }
+
+    /// The server lost the account, or it started again: nothing is tried before a read finds it reconciled.
+    func awaitReconciliation() {
+        lock.withLock { reconciled = nil }
+    }
+
     /// The payment sheet of a request opened or closed. While it is open the request is the user's, as in 3.2, and once it
     /// closes it is paid if an Allowance still covers it.
     @MainActor
@@ -296,7 +311,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
-        let isReconciled = lock.withLock { reconciled === wallet as AnyObject }
+        let isReconciled = isReconciled(wallet)
         // The requests first: one that arrives in between with its Allowance then waits for the next pass, instead of looking as if
         // no Allowance covered it.
         var requests = try await reads.requests(of: wallet)
@@ -439,6 +454,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 case nil, .mayBePaid:
                     break
                 }
+            } catch let WalletError.Recovery(failure) where Self.waitingCodes.contains(failure.code()) {
+                return .deferred
             } catch {
                 let isPaused = PaykitWalletPause.shared.isTold(by: error, at: pauseVersion)
                 guard !isStoppedBeforeItBegan(request.id, isPaused: isPaused) else { return .notPaid }

@@ -1502,6 +1502,9 @@ final class PaykitWalletService: Sendable {
                 } else {
                     PaykitAccountLoss.shared.found(.none, at: lossVersion)
                 }
+                if reconciledGeneration != report.generation {
+                    PaykitAutomaticPayments.shared.awaitReconciliation()
+                }
                 let end = PaykitFeedReadEnd(report)
                 if report.recordsUnlisted == nil {
                     listingPauses.reset()
@@ -1616,6 +1619,9 @@ final class PaykitWalletService: Sendable {
             }
         } catch {
             Logger.warn("Not read whether the Paykit account is lost: \(describe(error))", context: context)
+        }
+        if PaykitAccountLoss.shared.state != .none {
+            PaykitAutomaticPayments.shared.awaitReconciliation()
         }
     }
 

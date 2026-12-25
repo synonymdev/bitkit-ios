@@ -4087,6 +4087,39 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Paykit would refuse it, and a request that is paid by itself a moment later would be the user's.
+    func testNothingIsTriedByItselfFromALossUntilTheAccountIsReconciledAnew() async throws {
+        try isolateLoss()
+        let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil("opened") { automatic.isReconciled(wallet) }
+
+            wallet.isStopped = true
+            wallet.loss = Self.loss
+            wallet.endWait()
+            try await waitUntil("lost") { !automatic.isReconciled(wallet) }
+
+            try await PaykitWalletService.startAccountAgain { _ in
+                wallet.isStopped = false
+                wallet.loss = nil
+                wallet.generation = 2
+            }
+            try await waitUntil("started again") { automatic.isReconciled(wallet) }
+
+            // As after Pubky Ring started it again, with no read in between.
+            wallet.generation = 3
+            wallet.recordsUnlisted = "records_unlisted"
+            wallet.endWait()
+            try await waitUntil("records unlisted") { !automatic.isReconciled(wallet) }
+            wallet.recordsUnlisted = nil
+            try await waitUntil("records listed") { automatic.isReconciled(wallet) }
+
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil("unknown to the server") { !automatic.isReconciled(wallet) }
+        }
+    }
+
     private func requestFromBeforeTheLoss() -> OneTimeRequest {
         OneTimeRequest(
             id: RequestId(payee: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, requestHash: Data(repeating: 2, count: 32)),
