@@ -118,7 +118,7 @@ enum PaykitUnreadableStore {
             let checked = try Set(checks.stored().map(\.attemptId))
             for attempt in try PaykitMethodJournalFile(url: url(PaykitMethodJournalFile.live.url)).load() {
                 let outcome = told[attempt.attemptId] ?? .open
-                guard attempt.state != .failed, [.open, .paid].contains(outcome), !checked.contains(attempt.attemptId),
+                guard attempt.state != .failed, attempt.state == .paid || [.open, .paid].contains(outcome), !checked.contains(attempt.attemptId),
                       let paid = attempt.paysFor.flatMap(PaykitIncomingRequest.ID.paid(journalKey:))
                 else { continue }
                 try checks.save(PaykitPaymentCheck(

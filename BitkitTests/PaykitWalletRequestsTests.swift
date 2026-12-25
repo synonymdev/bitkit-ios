@@ -1927,7 +1927,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return request
         }
         let (sending, checked, failed, untouched) = (request(1), request(2), request(3), request(4))
-        let (unreported, reported) = (request(5), request(6))
+        let (unreported, reported, late) = (request(5), request(6), request(7))
         let period = recurring(status: .subscribed, payee: payee.bytes, startsAt: Date().paykitMs - dayMs / 2)
         func attempt(_ id: String, for request: PaykitIncomingRequest.ID, state: PaykitMethodAttempt.State) -> PaykitMethodAttempt {
             var attempt = PaykitMethodAttempt(
@@ -1949,10 +1949,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
             // Paid, but the app was closed before Paykit heard of it.
             attempt("unreported", for: .init(request: unreported.id), state: .paid),
             attempt("reported", for: .init(request: reported.id), state: .paid),
+            attempt("late", for: .init(request: late.id), state: .paid),
             attempt("period", for: .init(request: period.id, periodStart: Date().paykitMs - dayMs / 2), state: .submitting),
         ])
         try PaykitOutcomeLedgerFile(url: storage.appendingPathComponent(PaykitOutcomeLedgerFile.live.url.lastPathComponent))
-            .save(["reported": .paid])
+            .save(["reported": .paid, "late": .failed])
         let marker = PaykitEnrollmentState(
             reference: Data([7]), clientKey: Data(), authSecret: Data(), identity: payee.publicKey, scopes: "pay",
             replaced: .init(reference: Data([1]), appId: Data([4]))
@@ -1960,11 +1961,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         try PaykitUnreadableStore.setAside(for: marker, storage: storage, ended: root.appendingPathComponent("ended"))
 
-        await wallet.set(requests: [sending, checked, failed, untouched, unreported])
+        await wallet.set(requests: [sending, checked, failed, untouched, unreported, late])
         let model = PaymentRequestsModel(host: host(), checks: checks)
         await model.load()
         for (request, obstacle) in [
-            (sending, .mayBePaid), (checked, .mayBePaid), (unreported, .mayBePaid), (failed, nil), (untouched, nil),
+            (sending, .mayBePaid), (checked, .mayBePaid), (unreported, .mayBePaid), (late, .mayBePaid), (failed, nil), (untouched, nil),
         ] as [(OneTimeRequest, PaymentRequestObstacle?)] {
             XCTAssertEqual(model.obstacle(toPaying: .init(request: request.id)), obstacle, request.id.requestHash.hex)
         }
