@@ -5122,6 +5122,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map(\.status), [.cancelled, .cancelled, .cancelled])
     }
 
+    /// Any app of the identity can go on with one that the payer has.
+    func testASubscriptionEndsWithItsAppOnlyWhenItNeverWentOutAndTheAppsStoreIsLost() {
+        orders = PaykitMemorySentRequests([PaykitSentRequest.Status.requested, .sending, .sending].enumerated().map { index, status in
+            var order = sentOrder()
+            order.frequency = .monthly
+            order.requestHash = index == 2 ? nil : Data([UInt8(index)])
+            order.status = status
+            return order
+        })
+
+        host().appWasRemoved(Data([4]))
+        XCTAssertEqual(orders.saved.map(\.status), [.requested, .sending, .sending])
+
+        host().appWasRemoved(Data([4]), endsSent: false)
+        XCTAssertEqual(orders.saved.map(\.status), [.requested, .cancelled, .sending], "Not known whether the last one went out")
+    }
+
     /// Whether the app left isn't known when a profile is deleted without a connection. The wallet backup brings its requests back.
     func testWhatAnAppSentStaysOpenAfterTheNextSignInUnlessItLeft() async throws {
         for hasLeft in [false, true] {

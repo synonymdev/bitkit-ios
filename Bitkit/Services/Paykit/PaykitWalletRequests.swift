@@ -1747,9 +1747,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// one reads requested to the identity's next app too. One paid before still shows it, and one whose send is unclear stays
     /// for the feed to decide. `endsUnknown` also ends those whose app isn't known here, once the whole profile goes. Without
     /// `endsSent`, while its identity may still list the app, one that went out, or may have, can be paid and stays open, also for
-    /// the next app, which ends those of an app before it.
+    /// the next app, which ends those of an app before it. A subscription ends then too if it was still being sent, as that goes with
+    /// the app's store.
     func appWasRemoved(_ appId: Data, endsUnknown: Bool = false, endsSent: Bool = true) {
-        let senders: [Data?] = endsUnknown ? [appId, nil] : [appId]
+        let senders: [Data?] = endsUnknown || !endsSent ? [appId, nil] : [appId]
         let date = now()
         do {
             try mutateOrders { orders in
