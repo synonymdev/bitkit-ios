@@ -681,8 +681,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     @discardableResult
-    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitApprovedPeriod? {
-        let approved: PaykitApprovedPeriod? = try await orderWork {
+    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
+        let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = try await orderWork {
             let wallet = try await openWallet()
             let proposal = try? await wallet.recurringRequestNow(id)
             let held = isHoldShown ? proposal?.held : nil
@@ -693,9 +693,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                         id: id, options: held.map { AcceptOptions(possiblyCancelledConfirmed: $0, blockedConfirmed: nil) }
                     )
                 }
-                // Paykit pays no period while the acceptance hasn't left this device.
                 if case .kept = sent.delivery {
-                    return nil
+                    return .kept
                 }
             } catch let error as WalletError {
                 switch Self.failure(of: error)?.code() {
@@ -709,12 +708,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 default: throw error
                 }
             }
-            return due
+            return .sent(due)
         }
         notifyChanged()
         // Not awaited: they ask the wallet, which can be sending.
         Task { await refreshReminders() }
-        return approved
+        return acceptance
     }
 
     /// The period that accepting `proposal` makes due, asked for before the acceptance so that this approves its payment too:
@@ -1477,7 +1476,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     // MARK: Payee
 
-    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest {
+    func sendRequest(
+        to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?, as send: PaykitRequestSend = PaykitRequestSend()
+    ) async throws -> PaykitSentRequest {
         let price = offer.price
         guard price.atomic > 0, !offer.endpoints.isEmpty, offer.hasEveryRate else { throw PaykitRequestsError.requestUnavailable }
         if let expiresAt, expiresAt <= now() {
@@ -1492,14 +1493,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.usdtUnits = offer.usdtUnits
         let wallet = try await openWallet()
         order.appId = try? await wallet.appId()
-        return try await send(
-            order, from: wallet, amount: price.wire, endpoints: offer.endpoints,
+        return try await sendOrder(
+            order, as: send, from: wallet, amount: price.wire, endpoints: offer.endpoints,
             conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
         )
     }
 
     /// Its terms name no address: the payer pays each period to what this wallet's private list for it has then.
-    func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String) async throws -> PaykitSentRequest {
+    func sendSubscription(
+        _ draft: PaykitSubscriptionDraft, to payer: String, as send: PaykitRequestSend = PaykitRequestSend()
+    ) async throws -> PaykitSentRequest {
         guard draft.amount.atomic > 0, !draft.trimmedName.isEmpty,
               let endpoints = draft.acceptedPaymentEndpointIdentifiers, !endpoints.isEmpty
         else { throw PaykitRequestsError.requestUnavailable }
@@ -1512,6 +1515,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The wallet itself refuses only the proposal, when the icon is public already.
             guard !PaykitWalletPause.shared.stands else { throw PaykitRequestsError.walletPaused }
             let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
+            // It can have ended while the wallet opened.
+            try send.checkGoesOn()
             metadata = try await draft.metadataJson(iconURI: uploadIcon(icon, identity))
             guard draft.expiresAt > now() else { throw PaykitRequestsError.requestExpired }
         }
@@ -1523,8 +1528,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.frequency = draft.frequency
         order.metadataJson = metadata
         do {
-            return try await send(
-                order, from: wallet, amount: order.price.wire, endpoints: nil, acceptedEndpointIdentifiers: endpoints,
+            return try await sendOrder(
+                order, as: send, from: wallet, amount: order.price.wire, endpoints: nil, acceptedEndpointIdentifiers: endpoints,
                 conversion: rates.isEmpty ? nil : .fixed(rates: rates),
                 recurrence: draft.frequency.recurrence(startingAt: order.createdAt)
             )
@@ -1535,8 +1540,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func send(
+    private func sendOrder(
         _ order: PaykitSentRequest,
+        as send: PaykitRequestSend,
         from wallet: PaykitRequestsWallet,
         amount: Amount,
         endpoints: [ListEndpoint]?,
@@ -1559,10 +1565,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             metadataJson: order.metadataJson,
             inviteCode: nil
         )
-        return try await orderWork { try await sendNow(order, from: wallet, draft: draft) }
+        return try await orderWork { try await sendNow(order, as: send, from: wallet, draft: draft) }
     }
 
-    private func sendNow(_ order: PaykitSentRequest, from wallet: PaykitRequestsWallet, draft: RequestDraft) async throws -> PaykitSentRequest {
+    private func sendNow(
+        _ order: PaykitSentRequest, as send: PaykitRequestSend, from wallet: PaykitRequestsWallet, draft: RequestDraft
+    ) async throws -> PaykitSentRequest {
         var order = order
         let peer: Data
         do {
@@ -1574,23 +1582,27 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard try await openWallet() as AnyObject === wallet as AnyObject else { throw PaykitRequestsError.walletUnavailable }
         // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
         // "Selling with a request").
-        try mutateOrders {
-            $0.append(order)
-            sendsInFlight.insert(order.id)
+        try send.save(order) {
+            try mutateOrders {
+                $0.append(order)
+                sendsInFlight.insert(order.id)
+            }
         }
         defer { lock.withLock { _ = sendsInFlight.remove(order.id) } }
+        // The user can have left the screen, so the lists show it from now on.
+        notifyChanged()
         let sent: SentRequest
         do {
             sent = try await sending { try await wallet.sendRequest(to: peer, draft: draft) }
         } catch {
             switch error as? WalletError {
-            // The call was cut short, and the next wallet's feed decides.
-            case .Closed: throw error
+            // The call was cut short. The request may be out, so it stays listed, and the next wallet's feed decides.
+            case .Closed: return order
             case let refusal? where !Self.leavesRequestOpen(refusal):
-                try? dropOrder(order.id)
+                try? endRefused(order.id, as: send)
                 throw Self.failure(of: refusal)?.code() == Self.notAdmittedCode ? PaykitRequestsError.contactCantReceive : error
             default:
-                return try await lookedUp(order, after: error, wallet: wallet)
+                return try await lookedUp(order, as: send, after: error, wallet: wallet)
             }
         }
         // Only the hash, the message and the sending status change: the feed may have matched the order to its record
@@ -1622,9 +1634,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// What became of `order`, whose send ended in `error` without saying whether the request went out. Asking again would
     /// send the payer a second one, so this throws only once the wallet's records show that there is no first one. While
     /// they can't, the order stays sending, and the feed decides it later.
-    private func lookedUp(_ order: PaykitSentRequest, after error: Error, wallet: PaykitRequestsWallet) async throws -> PaykitSentRequest {
+    private func lookedUp(
+        _ order: PaykitSentRequest, as send: PaykitRequestSend, after error: Error, wallet: PaykitRequestsWallet
+    ) async throws -> PaykitSentRequest {
         if error is CancellationError {
-            throw error
+            return order
         }
         Logger.warn("A Paykit request's send ended unclear: \(PaykitWalletService.describe(error))", context: Self.context)
         let activity: Activity
@@ -1639,7 +1653,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         guard let record = Self.record(of: order, in: activity.records, orders: saved) else {
             guard activity.isWhole else { return order }
-            try? dropOrder(order.id)
+            try? endRefused(order.id, as: send)
             throw error
         }
         var order = order
@@ -1676,10 +1690,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return .more
     }
 
-    private func dropOrder(_ id: UUID) throws {
+    /// Paykit recorded nothing of the order. It goes while the screen that sent it still waits and tells so, as the user sends it again
+    /// from there. Else they may have seen it listed, so it stays as one that failed.
+    private func endRefused(_ id: UUID, as send: PaykitRequestSend) throws {
+        let isAwaited = send.refuse()
         try mutateOrders { orders in
-            orders.removeAll { $0.id == id }
+            if isAwaited {
+                orders.removeAll { $0.id == id }
+            } else if let index = orders.firstIndex(where: { $0.id == id }) {
+                orders[index].status = .failed
+            }
         }
+        notifyChanged()
     }
 
     func sentRequests() async throws -> [PaykitSentRequest] {

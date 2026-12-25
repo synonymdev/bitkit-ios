@@ -200,6 +200,35 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.needsCheck, .needsCheck, .paid])
     }
 
+    /// Paykit can't write how a payment ended while its service is away, though the app saw the payment settle.
+    @MainActor
+    func testAPaymentTheAppKnowsAsPaidKeepsItsCheckWithoutTheNotice() async throws {
+        let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+        for isPaid in [true, false, nil] as [Bool?] {
+            let end = isPaid.map { SendSheetPendingResolution(paymentHash: "abcd", success: $0) }
+            let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+            let (app, notices) = (AppViewModel(), NoticeRecorder())
+            app.contactPaymentContext = context
+            let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+            await app.followPendingPayment("abcd", attemptId: "a1", context: context) { end }
+
+            try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
+
+            XCTAssertEqual(notices.notices, isPaid == true ? [] : [.needsCheck], "\(String(describing: isPaid))")
+            XCTAssertEqual(checks.all().map(\.attemptId), ["a1"])
+            XCTAssertEqual(app.consumeSendSheetPendingResolution(paymentHash: "abcd"), end, "The pending screen still finds what it had")
+        }
+
+        let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+        let (app, notices) = (AppViewModel(), NoticeRecorder())
+        app.contactPaymentContext = context
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+        app.followPayment(attemptId: "a1", context: context)
+        try await effects.apply(paid, payment: nil, attempt: nil, isShown: false)
+        try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
+        XCTAssertEqual(notices.notices, [], "Its screen still has to show that it was paid")
+    }
+
     func testAFailedPaymentEndsItsCheck() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

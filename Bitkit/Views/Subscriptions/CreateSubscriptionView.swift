@@ -270,13 +270,14 @@ struct SubscriptionAmountView: View {
 
 struct SubscriptionRecipientView: View {
     @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var network: NetworkMonitor
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var wallet: WalletViewModel
 
     @Binding var draft: PaykitSubscriptionDraft
     @Binding var selectedTarget: PaykitPaymentRequestTarget?
     /// The sheet's, so going back while the proposal goes out can't send it twice.
-    @Binding var isProposing: Bool
+    @Binding var proposalSend: PaykitRequestSend?
     let onBack: () -> Void
     let onSent: (PaykitSubscription) -> Void
 
@@ -285,26 +286,31 @@ struct SubscriptionRecipientView: View {
             selectedTarget: selectedTarget,
             onSelect: { selectedTarget = $0 },
             accessibilityIdentifier: "SubscriptionRecipient",
-            testIdentifierPrefix: "Subscription"
+            testIdentifierPrefix: "Subscription",
+            isLocked: proposalSend != nil
         ) {
             SheetHeader(
                 title: t("subscriptions__choose_recipient"),
                 showBackButton: true,
-                action: AnyView(expirationMenu),
-                onBack: onBack
+                action: AnyView(expirationMenu.disabled(proposalSend != nil)),
+                onBack: {
+                    if $proposalSend.leave() {
+                        onBack()
+                    }
+                }
             )
         } footer: {
             CustomButton(
                 title: t("subscriptions__propose_subscription"),
                 isDisabled: selectedTarget == nil,
-                isLoading: isProposing
+                isLoading: proposalSend != nil
             ) {
                 await propose()
             }
             .padding(.bottom, 16)
             .accessibilityIdentifier("SubscriptionPropose")
         }
-        .interactiveDismissDisabled(isProposing)
+        .onDisappear { $proposalSend.leave() }
     }
 
     private var expirationMenu: some View {
@@ -326,9 +332,16 @@ struct SubscriptionRecipientView: View {
     }
 
     private func propose() async {
-        guard let selectedTarget, !isProposing else { return }
-        isProposing = true
-        defer { isProposing = false }
+        guard let selectedTarget, proposalSend == nil else { return }
+        let send = PaykitRequestSend()
+        proposalSend = send
+        defer { $proposalSend.end(send) }
+        let tell: @MainActor (Error) -> Void = { [app] error in
+            // A wipe or sign-out ended the send, or the user left before it was saved: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: send.isTold) else { return }
+            Logger.error("Subscription not proposed: \(PaykitWalletService.describe(error))", context: "SubscriptionRecipientView")
+            app.toast(error)
+        }
         var draft = draft
         draft.acceptedPaymentEndpointIdentifiers = PaykitRequestPricing.subscriptionEndpoints(
             requested: draft.amount.asset,
@@ -338,15 +351,14 @@ struct SubscriptionRecipientView: View {
             selected: draft.acceptedPaymentEndpointIdentifiers
         )
         do {
-            let order = try await PaykitWalletRequests.shared.sendSubscription(draft, to: selectedTarget.publicKey)
-            guard let subscription = PaykitSubscription(order) else { return }
+            let order = try await send.run(offline: network.offline, lateError: tell) { [draft] in
+                try await PaykitWalletRequests.shared.sendSubscription(draft, to: selectedTarget.publicKey, as: send)
+            }
+            guard let order, let subscription = PaykitSubscription(order) else { return }
             PushNotificationManager.shared.requestPermissionIfUndecided()
             onSent(subscription)
         } catch {
-            // A wipe or sign-out ended the send: nothing to report.
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
-            Logger.error("Subscription not proposed: \(PaykitWalletService.describe(error))", context: "SubscriptionRecipientView")
-            app.toast(error)
+            tell(error)
         }
     }
 }

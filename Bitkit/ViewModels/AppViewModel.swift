@@ -1008,6 +1008,12 @@ extension AppViewModel {
         return shown == true || shown == isPaid
     }
 
+    /// Whether a followed attempt was shown as paid, or its screen still has to show that.
+    func isPaid(attempt attemptId: String) -> Bool {
+        guard let followed = followedPayments[attemptId] else { return false }
+        return followed.isPaid == true || followed.unshownEnd == true
+    }
+
     /// Tells the ends left to a screen of Send that is gone without having shown them.
     private func tellUnshownEnds() {
         for (attemptId, followed) in followedPayments where !isOnScreen(attemptId, followed.context) {

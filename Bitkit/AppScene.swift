@@ -285,7 +285,7 @@ struct AppScene: View {
                 guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
                 await PubkyForegroundUpkeep(publicKey: pubkyForUpkeep, importContacts: startContactImport).run()
             }
-            // The allow list is local, so contacts load offline too; going online again reads pubky.app.
+            // Offline the contacts listed last show. Going online again loads them from the Dispatch and reads pubky.app.
             .task(id: [localContactSession, foregroundContactSession]) {
                 contactImport?.task.cancel()
                 contactImport = nil
@@ -491,17 +491,14 @@ struct AppScene: View {
             .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }
             // A reminder tapped before the wallet opened waits for it.
             .onReceive(PaykitWalletService.walletOpenedPublisher) { Task { await openDueSubscriptionPayment() } }
-            // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
-            // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
                 resumeAppChanges()
-                guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
-                      let check = pubkyProfile.sessionCheck(), check.session == session
-                else { return }
-                startContactImport()
-                // Tied to the sign-in alone: a read the app's going to the background interrupts still applies.
-                contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
-                    check.isCurrent() && pubkyProfile.automaticPaykitSession == session
+                reloadContacts()
+            }
+            // The Dispatch answers again, so contacts it couldn't give before load now.
+            .onReceive(PaykitWalletService.feedReadPublisher) {
+                if contactsManager.isLoadMissing {
+                    reloadContacts()
                 }
             }
             // In the background nothing shows them, and the return to the foreground reads them again.
@@ -1382,8 +1379,8 @@ struct AppScene: View {
         }
     }
 
-    /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
-    /// is local, so this needs no network, and nothing reads while a wipe runs.
+    /// The signed-in session whose saved contacts the foreground reads, while contacts are on. Offline it is there too, for the
+    /// contacts listed last. Nothing reads while a wipe runs.
     private var localContactSession: PubkyProfileManager.SignedInSession? {
         guard isContactRefreshForeground, PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
               pubkyProfile.authState == .authenticated
@@ -1405,6 +1402,19 @@ struct AppScene: View {
                     await PaykitAuthorizedApps().finishDisconnects()
                 }
             }
+        }
+    }
+
+    /// The one reload an opened wallet starts, or a read of the messages while the contacts are missing, under the foreground
+    /// refresh's guards; every screen reads its contacts from the manager it fills.
+    private func reloadContacts() {
+        guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
+              let check = pubkyProfile.sessionCheck(), check.session == session
+        else { return }
+        startContactImport()
+        // Tied to the sign-in alone: a read the app's going to the background interrupts still applies.
+        contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
+            check.isCurrent() && pubkyProfile.automaticPaykitSession == session
         }
     }
 

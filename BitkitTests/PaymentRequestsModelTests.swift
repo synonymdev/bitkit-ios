@@ -97,7 +97,9 @@ final class PaymentRequestsModelTests: XCTestCase {
             throw PaykitRequestsError.unknownRequest
         }
 
-        func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
+        func sendRequest(
+            to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
+        ) async throws -> PaykitSentRequest {
             throw PaykitRequestsError.unknownRequest
         }
 
@@ -309,6 +311,14 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertNil(PaymentRequestEntry.sent(sent(0, status: .proofReceived)).paymentDirection, "A proof alone is no payment")
         XCTAssertNotNil(PaymentRequestEntry.sent(sent(0, status: .proofReceived)).amountStatus)
         XCTAssertEqual(PaymentRequestEntry.sent(sent(0, status: .paid)).paymentDirection, .outgoing)
+    }
+
+    func testARowSaysOfASentRequestThatItDidntGoOut() {
+        let failed = PaymentRequestEntry.sent(sent(0, status: .failed))
+        XCTAssertEqual(failed.amountStatus, t("wallet__payment_request_status_unavailable").localizedLowercase)
+        for status in [.declined, .cancelled, .expired, .paid] as [PaykitSentRequest.Status] {
+            XCTAssertNil(PaymentRequestEntry.sent(sent(0, status: status)).amountStatus, "\(status)")
+        }
     }
 
     func testARequestThatExpiresWhileTheListIsOpenLeavesItByItself() async throws {

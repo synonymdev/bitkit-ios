@@ -72,19 +72,19 @@ final class SubscriptionsModel {
     }
 
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription
-    /// runs then. The acceptance approves a payment of the amount its review showed, and no other.
-    func accept(_ proposal: PaykitSubscription) async throws -> PaykitFirstPayment? {
+    /// runs then or Paykit kept the acceptance. It approves a payment of the amount its review showed, and no other.
+    func accept(_ proposal: PaykitSubscription) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
         guard case let .incoming(request) = proposal.id else { throw PaykitRequestsError.unknownRequest }
-        let approved = try await host.acceptSubscription(request, isHoldShown: proposal.isHeld)
+        guard case let .sent(approved) = try await host.acceptSubscription(request, isHoldShown: proposal.isHeld) else { return .kept }
         let accepted = try await host.subscriptions()
         guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
-        guard let due = try? await host.incomingRequests().first(where: { $0.requestId == request && $0.isPayable }) else { return nil }
+        guard let due = try? await host.incomingRequests().first(where: { $0.requestId == request && $0.isPayable }) else { return .sent(nil) }
         let isApproved = approved.map { approved in
             approved.period == due.period && !approved.destinations.isEmpty && approved.destinations.allSatisfy { $0.costs(proposal.price) }
         }
-        return PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil)
+        return .sent(PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil))
     }
 
     /// Ends a subscription the user pays, or deletes one the user created. The other side is told and no later period is due.
@@ -706,7 +706,7 @@ struct SubscriptionSheet: View {
     @State private var isAccepting = false
     @State private var creationDraft = PaykitSubscriptionDraft.empty
     @State private var selectedCreationTarget: PaykitPaymentRequestTarget?
-    @State private var isProposing = false
+    @State private var proposalSend: PaykitRequestSend?
 
     init(config: SubscriptionSheetItem) {
         self.config = config
@@ -739,7 +739,7 @@ struct SubscriptionSheet: View {
                 SubscriptionRecipientView(
                     draft: $creationDraft,
                     selectedTarget: $selectedCreationTarget,
-                    isProposing: $isProposing,
+                    proposalSend: $proposalSend,
                     onBack: { route = .create },
                     onSent: { route = .proposalSent($0) }
                 )
@@ -788,7 +788,7 @@ struct SubscriptionSheet: View {
         .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await closeEndedReview() }
         }
-        .interactiveDismissDisabled(isCanceling || isProposing || isAccepting || allowances.isWorking)
+        .interactiveDismissDisabled(isCanceling || isAccepting || allowances.isWorking)
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
@@ -835,7 +835,11 @@ struct SubscriptionSheet: View {
         guard !isAccepting else { throw CancellationError() }
         isAccepting = true
         defer { isAccepting = false }
-        let due = try await model.accept(subscription)
+        guard case let .sent(due) = try await model.accept(subscription) else {
+            // Nothing says yet that the subscription runs, so its proposal stays in the list.
+            close(reason: "Subscription acceptance kept")
+            return
+        }
         // The payment opens only while the app is in front.
         await PushNotificationManager.shared.decidePermission()
         guard let due, await paymentRequests.openFirstPayment(due, from: config.presentationID, in: sheets) else {
