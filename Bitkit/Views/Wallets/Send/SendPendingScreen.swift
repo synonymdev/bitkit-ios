@@ -279,8 +279,8 @@ struct SendPendingScreen: View {
         }
         .task {
             // The request can end, or a failed check recover, while this screen stays open.
-            while readsNodeOnchainAttempts, !ordinarySendResolved, !Task.isCancelled {
-                guard await loadAbandonableAttempt() else { return }
+            while readsNodeOnchainAttempts, abandonableAttempt == nil, !Task.isCancelled {
+                guard await loadAbandonableAttempt(), abandonableAttempt == nil else { return }
                 do { try await Task.sleep(for: .seconds(30)) }
                 catch { return }
             }
@@ -450,18 +450,13 @@ struct SendPendingScreen: View {
     }
 
     /// Returns whether to check again later. Transfers do not come back once unavailable, so one check decides a
-    /// Blocktank funding. The request of a Paykit payment can still be listed after a cancel was offered without it.
+    /// Blocktank funding.
     @MainActor
     private func loadAbandonableAttempt() async -> Bool {
         guard let attempt = try? await attemptService.blockingAttempt(), attempt.canBeAbandoned else { return true }
-        var isOffered = await releaseService.fundingHasEnded(attempt)
-        if isOffered {
-            isOffered = await paykitRetry.isCancelOffered(attempt)
-        }
-        // A cancel the user has begun goes on.
-        guard !Task.isCancelled, !showingAbandonConfirmation, !abandoningOnchain else { return true }
-        abandonableAttempt = isOffered ? attempt : nil
-        return attempt.paykitAttemptId != nil || !isOffered && !attempt.isBlocktankFunding
+        let hasEnded = await releaseService.fundingHasEnded(attempt)
+        abandonableAttempt = hasEnded ? attempt : nil
+        return !attempt.isBlocktankFunding
     }
 
     private func abandonExpiredPayment() async {
