@@ -416,9 +416,9 @@ actor PubkySessionService {
     private var firstRestore: (hasBegun: Bool, isRunning: Bool) = (false, false)
     /// The last restore got no answer, as without a connection, so the next one asks again.
     private var isRestoreDeferred = false
-    /// Whether `checkRing` asked the homeserver if it ended the session, in this start of the app or since the last sign-in or tap of
-    /// the user.
-    private var hasAskedForEnd = false
+    /// The app, by its reference, whose session `checkRing` asked the homeserver to end after a refusal, in this start of the app or since
+    /// that session was accepted, a sign-in or a tap of the user.
+    private var askedForEnd: Data?
     private var isWalletWipeRunning = false
     /// Sign-outs, discards and local resets in progress. While one runs nothing signs in, persists a session or opens the
     /// Paykit wallet, so a start that races the teardown cannot bring the identity back.
@@ -517,7 +517,7 @@ actor PubkySessionService {
         return try await oneAtATime {
             try self.check(epoch)
             if isAsked {
-                self.hasAskedForEnd = false
+                self.askedForEnd = nil
             }
             try await self.configureClient()
             try self.check(epoch)
@@ -667,16 +667,18 @@ actor PubkySessionService {
                 } else {
                     _ = try await backend.importSession(secret, nil)
                 }
+                askedForEnd = nil
                 return try check(epoch)
             } catch let refusal as PubkyError {
                 // A phone whose clock is wrong is refused as well, and Core doesn't tell why. Revoking answers it: of a grant that was
                 // just refused, it succeeds only when the homeserver says that the grant was revoked or has expired. It isn't a
                 // question, though: it would end a good grant that is accepted again by that moment, and the user would have to
-                // approve once more in Ring. So it comes only right after the homeserver itself refused this session, and once in each
-                // start of the app and for each tap of the user. When it fails, nothing is proven: the session stays, and nothing signs in.
-                guard Self.isUnauthorized(refusal), !hasAskedForEnd else { throw refusal }
+                // approve once more in Ring. So it comes only right after the homeserver itself refused this session, and once until that is
+                // accepted again, the user taps or the app starts anew. When it fails, nothing is proven: the session stays, and nothing
+                // signs in.
+                guard Self.isUnauthorized(refusal), askedForEnd != marker.reference else { throw refusal }
                 try check(epoch)
-                hasAskedForEnd = true
+                askedForEnd = marker.reference
                 try await backend.revoke(secret)
             }
         } else if marker.hasApp {
@@ -807,7 +809,7 @@ actor PubkySessionService {
     private func forgetSessionAccessNow() throws {
         voidPendingWork()
         session = nil
-        hasAskedForEnd = false
+        askedForEnd = nil
         try PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
     }
 
@@ -822,7 +824,7 @@ actor PubkySessionService {
         voidPendingWork()
         isWalletWipeRunning = isWiping
         session = nil
-        hasAskedForEnd = false
+        askedForEnd = nil
     }
 
     /// Runs `change` after every sign-in change asked before it has ended, or at `deadline`.
@@ -931,7 +933,7 @@ actor PubkySessionService {
             }
         }
         session = newSession
-        hasAskedForEnd = false
+        askedForEnd = nil
         lastActivatedSecret = newSession.sessionSecret
         if let publicKey {
             await backend.activateCachedIdentity(publicKey, previousPublicKey)

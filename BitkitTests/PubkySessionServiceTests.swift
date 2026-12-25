@@ -141,6 +141,8 @@ final class PubkySessionServiceTests: XCTestCase {
         var refusal: PubkyError?
         /// Why ending that session fails, if it does.
         var endFailure: PubkyError?
+        /// Why signing in fails, if it does.
+        var signInFailure: PubkyError?
         /// Runs while it ends that session.
         var onEnd: () throws -> Void = {}
         private(set) var ends = 0
@@ -156,6 +158,9 @@ final class PubkySessionServiceTests: XCTestCase {
                     return PubkySessionServiceTests.ringSession(secret)
                 },
                 signIn: { _ in
+                    if let signInFailure = self.signInFailure {
+                        throw signInFailure
+                    }
                     self.signIns += 1
                     return PubkySessionServiceTests.ringSession("new-secret")
                 },
@@ -508,6 +513,45 @@ final class PubkySessionServiceTests: XCTestCase {
                 _ = try await service.reauthenticate(expectedIdentity: identity)
             }
             XCTAssertEqual(homeserver.ends, 2)
+        }
+    }
+
+    /// The pubky stays signed in after a refusal nobody could prove. Then its session is accepted once more, or Ring approves a new app.
+    func testARefusalWithoutProofHidesNoLaterRevoke() async throws {
+        try isolatePaykitStorage()
+        for isApprovedAnew in [false, true] {
+            let identity = try linkFromRing { $0.appId = Data([4]); $0.ringSession = "ring" }
+            let homeserver = Homeserver()
+            let service = homeserver.service()
+            _ = try await service.restorePersistedSession()
+            func assertNotSignedIn(ends: Int, _ line: UInt = #line) async {
+                do {
+                    _ = try await service.reauthenticate(expectedIdentity: identity)
+                    XCTFail("Nothing is proven", line: line)
+                } catch {
+                    XCTAssertTrue(error is PubkyError, "\(error)", line: line)
+                }
+                XCTAssertEqual(homeserver.ends, ends, line: line)
+            }
+            (homeserver.refusal, homeserver.endFailure) = (Self.refused, .Identity(reason: "restore Pubky grant before revocation (HTTP 401)"))
+            await assertNotSignedIn(ends: 1)
+            await assertNotSignedIn(ends: 1)
+
+            if isApprovedAnew {
+                var approved = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+                approved.appId = Data([5])
+                approved.ringSession = "next-ring"
+                try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(approved)
+                homeserver.stored = "next-ring"
+            } else {
+                (homeserver.refusal, homeserver.signInFailure) = (nil, .Transport(reason: "offline"))
+                await assertNotSignedIn(ends: 1)
+            }
+
+            (homeserver.refusal, homeserver.endFailure) = (Self.refused, nil)
+            await assertRemoved { _ = try await service.reauthenticate(expectedIdentity: identity) }
+            XCTAssertEqual(homeserver.ends, 2)
+            XCTAssertEqual(homeserver.signIns, 0)
         }
     }
 
