@@ -1322,17 +1322,30 @@ class ContactsManager: ObservableObject {
         Logger.info("Removed contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
     }
 
+    /// The wallet's removals of each contact of an identity that run at once, as from two screens, and whether the contact stays
+    /// noted as deleted when the last of them fails.
+    private var walletRemovals: [[String]: (running: Int, staysNoted: Bool)] = [:]
+
     /// Notes the contact as deleted before the wallet removes it, so a deletion the app doesn't see end is known all the
-    /// same. Once it fails, a contact the wallet still has is no longer noted, unless Paykit may remove them later.
+    /// same. Once it and every other one under way failed, a contact the wallet still has is no longer noted, unless Paykit may
+    /// remove them later.
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
         guard let owner else { return try await contactsHost.removeContact(publicKey: key) { await isCurrent() } }
-        let wasNoted = deletedContacts.contains(key, of: owner)
+        let id = [owner, key]
+        walletRemovals[id, default: (0, deletedContacts.contains(key, of: owner))].running += 1
         // Before the list has them: with the wallet having them still, they would count as saved again.
         contactLeaving(key, true)
-        defer { contactLeaving(key, false) }
+        defer {
+            contactLeaving(key, false)
+            walletRemovals[id]?.running -= 1
+            if walletRemovals[id]?.running == 0 {
+                walletRemovals[id] = nil
+            }
+        }
         try deletedContacts.add(key, of: owner)
         do {
             try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
+            walletRemovals[id]?.staysNoted = true
         } catch {
             // A paused wallet removes nobody, and lists nobody either. After a sign-out or switch the wallet open is another
             // one, which tells nothing.
@@ -1341,7 +1354,10 @@ class ContactsManager: ObservableObject {
             } else {
                 await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
             }
-            if !wasNoted, isKept, !PaykitWalletService.mayTakeEffect(error), isCurrent() {
+            if !isKept || PaykitWalletService.mayTakeEffect(error) {
+                walletRemovals[id]?.staysNoted = true
+            }
+            if let removals = walletRemovals[id], removals.running == 1, !removals.staysNoted, isCurrent() {
                 deletedContacts.remove(key, of: owner)
             }
             throw error
