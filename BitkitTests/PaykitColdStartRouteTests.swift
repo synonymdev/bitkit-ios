@@ -83,6 +83,38 @@ final class PaykitColdStartRouteTests: XCTestCase {
         XCTAssertNotNil(ToastWindowManager.shared.currentToast)
     }
 
+    func testARouterThatNeverAnswersIsNotWaitedForForever() async {
+        let app = sendingApp()
+        let wallet = wallet()
+        let router = HeldRouter()
+
+        let outcome = await SparkManager.firstOf(timeout: 3) {
+            await self.route(app, wallet: { wallet }, timeout: 0.05, router: router.route)
+        }
+
+        XCTAssertEqual(outcome, .refused)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "PaykitRouteNoneToast")
+        XCTAssertEqual(router.asks, 1, "The time is for the whole answer, however often the router is asked")
+
+        router.answer(.success(.service(leg: sparkLeg)))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(app.paykitRoute?.serviceLeg, "A late answer changes nothing")
+    }
+
+    func testARouterThatFailsIsAskedOnceMoreAndThenThePaymentIsRefused() async {
+        let app = sendingApp()
+        var asks = 0
+
+        let outcome = await route(app, wallet: { self.wallet() }, router: { _, _, _, _, _ in
+            asks += 1
+            throw URLError(.notConnectedToInternet)
+        })
+
+        XCTAssertEqual(outcome, .refused)
+        XCTAssertEqual(asks, 2)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "PaykitRouteNoneToast")
+    }
+
     func testAPaymentClosedWhileTheBalanceIsReadIsLeftAlone() async {
         let app = sendingApp()
 
@@ -158,7 +190,9 @@ final class PaykitColdStartRouteTests: XCTestCase {
         wallet: () -> PaykitRouteWallet,
         refreshBalances: () async -> Void = {},
         isWaitOver: Bool = false,
-        wasRefused: Bool = false
+        wasRefused: Bool = false,
+        timeout: TimeInterval = PaykitRouteService.screenTimeout,
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router
     ) async -> PaykitRouteOutcome {
         await app.routeContactPaymentOnScreen(
             PaykitRouteUi(endpoints: [lnurl, onchain], offersSparkLeg: false),
@@ -168,7 +202,16 @@ final class PaykitColdStartRouteTests: XCTestCase {
             wallet: wallet,
             refreshBalances: refreshBalances,
             isWaitOver: isWaitOver,
-            wasRefused: wasRefused
+            wasRefused: wasRefused,
+            timeout: timeout,
+            router: router
+        )
+    }
+
+    private var sparkLeg: ServiceRouteLeg {
+        ServiceRouteLeg(
+            service: SparkManager.routeService, endpoint: onchain, delivered: .sats(13000), debit: .sats(13300), atomicity: "trusted",
+            validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
         )
     }
 
@@ -247,5 +290,28 @@ final class PaykitColdStartRouteTests: XCTestCase {
         PaykitDestination(
             appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 0)
         )
+    }
+}
+
+/// A router that answers when the test says so.
+@MainActor
+final class HeldRouter {
+    private(set) var asks = 0
+    private var waiting: [CheckedContinuation<PaykitRoute, Error>] = []
+
+    var route: PaykitRouteService.Router {
+        { [self] _, _, _, _, _ in try await hold() }
+    }
+
+    func answer(_ result: Result<PaykitRoute, Error>) {
+        for continuation in waiting {
+            continuation.resume(with: result)
+        }
+        waiting = []
+    }
+
+    private func hold() async throws -> PaykitRoute {
+        asks += 1
+        return try await withCheckedThrowingContinuation { waiting.append($0) }
     }
 }
