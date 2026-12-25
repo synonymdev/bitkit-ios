@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Combine
 import Foundation
+import Paykit
 import SwiftUI
 import XCTest
 
@@ -141,20 +142,36 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         )
         created.frequency = .monthly
         let subscription = try XCTUnwrap(PaykitSubscription(created))
-        let shown: [(SubscriptionSheetItem.Route, Subject)] = [
-            (.allowanceSet(contact), .contact(contact.publicKey)), (.cancel(subscription), .subscription(subscription.id)),
+        let allowance = try allowance()
+        let (contactSubject, asked) = (Subject.contact(contact.publicKey), Subject.allowance(allowance.record))
+        let shown: [(SubscriptionSheetItem.Route, PaykitActionsUnderWay.Action, Subject, others: [PaykitActionsUnderWay.Action])] = [
+            (.allowanceSet(contact), .propose, contactSubject, []),
+            (.cancel(subscription), .end, .subscription(subscription.id), [.accept]),
+            (.allowanceReview(allowance), .accept, asked, [.end]),
+            (.allowanceReview(allowance), .decline, asked, []),
+            (.allowanceDetail(allowance), .end, asked, [.accept, .decline]),
         ]
-        for (route, subject) in shown {
+        for (route, action, subject, others) in shown {
             let (sheets, window) = try showSheet(route)
             defer { hide(window) }
 
-            try await PaykitActionsUnderWay.shared.run(.propose, on: .contact("another")) {}
+            try await PaykitActionsUnderWay.shared.run(action, on: .contact("another")) {}
+            for other in others {
+                try await PaykitActionsUnderWay.shared.run(other, on: subject) {}
+            }
             try await Task.sleep(for: .milliseconds(100))
-            XCTAssertTrue(sheets.isAnySheetOpen, "It asks about something else")
+            XCTAssertTrue(sheets.isAnySheetOpen, "\(action) on \(subject): something else went through")
 
-            try await PaykitActionsUnderWay.shared.run(.propose, on: subject) {}
+            try await PaykitActionsUnderWay.shared.run(action, on: subject) {}
             try await waitUntil { !sheets.isAnySheetOpen }
         }
+    }
+
+    private func allowance() throws -> PaykitAllowance {
+        try XCTUnwrap(PaykitAllowance(AllowanceView(
+            record: Data([1]), counterparty: PaykitTestIdentity.payee, role: .allower, proposedHere: false,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 1000, monthlySats: 10000), status: .proposed, consented: false
+        )))
     }
 
     private func showSheet(_ route: SubscriptionSheetItem.Route) throws -> (SheetViewModel, UIWindow) {

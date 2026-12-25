@@ -823,7 +823,7 @@ struct SubscriptionSheet: View {
         }
         .onReceive(model.underWay.wentThrough) { done in
             // Its own acceptance goes on to say so.
-            guard done.subject == subject(of: route), !isAccepting, !isAnswered else { return }
+            guard asks(route, for: done), !isAccepting, !isAnswered else { return }
             isAnswered = true
             if case .allowance = done.subject, done.action == .accept {
                 PushNotificationManager.shared.requestPermissionIfUndecided()
@@ -835,14 +835,18 @@ struct SubscriptionSheet: View {
         }
     }
 
-    /// What `route` asks the user about, also while they read its details.
-    private func subject(of route: SubscriptionSheetItem.Route) -> PaykitActionsUnderWay.Subject? {
+    /// Whether `done` is what `route` asks the user for, also while they read its details.
+    private func asks(
+        _ route: SubscriptionSheetItem.Route, for done: (action: PaykitActionsUnderWay.Action, subject: PaykitActionsUnderWay.Subject)
+    ) -> Bool {
         switch route {
-        case let .review(subscription), let .cancel(subscription): .subscription(subscription.id)
-        case let .allowanceSet(contact): .contact(contact.publicKey)
-        case let .allowanceReview(entry), let .allowanceDetail(entry): .allowance(entry.record)
-        case .details: previousRoute.flatMap(subject)
-        case .create, .createAmount, .createRecipient, .proposalSent, .success, .allowanceContact: nil
+        case let .review(subscription): done == (.accept, .subscription(subscription.id))
+        case let .cancel(subscription): done == (.end, .subscription(subscription.id))
+        case let .allowanceSet(contact): done == (.propose, .contact(contact.publicKey))
+        case let .allowanceReview(entry): done == (.accept, .allowance(entry.record)) || done == (.decline, .allowance(entry.record))
+        case let .allowanceDetail(entry): done == (.end, .allowance(entry.record))
+        case .details: previousRoute.map { asks($0, for: done) } ?? false
+        case .create, .createAmount, .createRecipient, .proposalSent, .success, .allowanceContact: false
         }
     }
 
