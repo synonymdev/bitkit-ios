@@ -59,11 +59,11 @@ struct PaykitRingSignInCalls {
     var install: (PaykitRingSignInState, _ session: String) async throws -> Void
     /// Closes the wallet, then calls `then` before anything can open it again.
     var closeWallet: (_ then: @escaping @Sendable () throws -> Void) async throws -> Void
-    /// Makes the sign-in's store the wallet's, and fails when that one is gone.
+    /// Makes the store of the app the marker names the wallet's, if that is still to come.
     var adoptStore: () throws -> Void
-    /// Deletes what the sign-in of `reference` left in its own store. Once the marker names its app, that store moves in instead, and
-    /// stays where it is when that fails.
-    var discardStore: (_ reference: Data?) throws -> Void
+    /// Deletes what a sign-in that didn't enroll left in its own store. One the marker's app still waits for moves in instead, and stays
+    /// where it is when that fails.
+    var discardStore: () throws -> Void
     var startGrant: (_ capabilities: String, _ clientSecretKey: String?, _ authSecret: Data?) async throws -> PubkyGrantAuthRequest
     var awaitGrant: (_ requestId: String, _ seconds: UInt64) async throws -> PubkyGrantSession
     var cancelGrant: (_ requestId: String) async -> Void
@@ -191,12 +191,10 @@ actor PaykitRingSignIn {
         return (state.pubky, ending)
     }
 
-    /// Moves in the store of the app `marker` names, where Bitkit was closed after it saved that one and before the store moved. False
-    /// while a sign-in under way does it, which then starts the wallet too.
+    /// Moves in the store of the app `marker` names, where that is still to come, as after Bitkit was closed in between. False while a
+    /// sign-in under way does it, which then starts the wallet too.
     func bringStore(of marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws -> Bool {
-        guard let state = loadState(), state.reference == marker.reference, case let .accepted(session, _) = state.step,
-              try !calls.isInstalled(state, session)
-        else { return true }
+        guard marker.awaitsStore == true else { return true }
         guard run == nil, left == nil else { return false }
         try attempt.write { try calls.adoptStore() }
         return true
@@ -239,15 +237,14 @@ actor PaykitRingSignIn {
     /// doesn't use is signed out, for at most `signOutDeadline`.
     func stop() async {
         turns += 1
-        await end(isForGood: true)
+        await end()
     }
 
     /// Ends a sign-in that still names `appId`, which Ring removed since: going on with it would count as a new approval and
     /// open the removed app again.
     func end(appId: Data) async {
         guard loadState()?.appId == appId else { return }
-        turns += 1
-        await end()
+        await stop()
     }
 
     // MARK: - Run
@@ -272,8 +269,8 @@ actor PaykitRingSignIn {
         left != nil && state.step == .waiting
     }
 
-    /// What `stop` does, also for a new sign-in. Unless it is `isForGood`, a sign-in whose store can't move in yet stays saved.
-    private func end(isForGood: Bool = false) async {
+    /// What `stop` does, also for a new sign-in.
+    private func end() async {
         endAttempt()
         let starts = starts
         let (run, left, acknowledging, requestId, state) = (run, left, acknowledging, requestId, loadState())
@@ -301,7 +298,7 @@ actor PaykitRingSignIn {
             }
         }
         if self.starts == starts {
-            try? discard(state, staysSaved: !isForGood)
+            discardStore()
         }
     }
 
@@ -340,7 +337,7 @@ actor PaykitRingSignIn {
     /// Bitkit while Ring is in front. Paykit names what the app asks the homeserver for. Nil when Ring didn't open.
     private func request(pubky: String, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
         try attempt.check()
-        try discard(loadState())
+        try calls.discardStore()
         let reference = try calls.random(16)
         let app = try await calls.begin(reference)
         try attempt.check()
@@ -468,7 +465,8 @@ actor PaykitRingSignIn {
                 Logger.warn("Grant not saved: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
-        try? discard(state)
+        deleteState()
+        discardStore()
         return false
     }
 
@@ -495,7 +493,7 @@ actor PaykitRingSignIn {
                 try calls.saveEnrollment(PaykitEnrollmentState(
                     reference: state.reference, clientKey: state.clientKey, authSecret: state.authSecret,
                     appId: state.appId, identity: PubkyPublicKeyFormat.normalized(state.pubky), scopes: PaykitSdkEnrollmentSteps.scopes.recordKey,
-                    ringSession: session, awaitsFirstRead: true, awaitsReconciliation: true
+                    ringSession: session, awaitsFirstRead: true, awaitsReconciliation: true, awaitsStore: true
                 ))
                 try calls.adoptStore()
                 try calls.saveState(state)
@@ -535,21 +533,17 @@ actor PaykitRingSignIn {
 
     private func discard(_ attempt: PaykitOpenAttempt) {
         guard attempt.isCurrent else { return }
-        try? discard(loadState())
+        deleteState()
+        discardStore()
     }
 
-    /// Forgets the sign-in `state` with its store. While that one can't move in, both stay for the next start or sign-in to try again.
-    private func discard(_ state: PaykitRingSignInState?, staysSaved: Bool = true) throws {
+    /// One that can't move in now does with the next start or sign-in.
+    private func discardStore() {
         do {
-            try calls.discardStore(state?.reference)
+            try calls.discardStore()
         } catch {
             Logger.warn("Store of a sign-in that ended not moved: \(PaykitWalletService.describe(error))", context: Self.context)
-            if staysSaved, let state {
-                try? calls.saveState(state)
-            }
-            throw error
         }
-        deleteState()
     }
 
     /// Core would go on listening and take a grant nobody waits for. It ends a request only once a delivery under way is

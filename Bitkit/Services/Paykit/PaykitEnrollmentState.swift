@@ -38,6 +38,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var isSignedElsewhere: Bool?
     /// Set instead of `removedAppId` where Pubky Ring took back Bitkit's access to a pubky it had approved no app of Bitkit for.
     var wasRefusedWithoutApp: Bool?
+    /// Set with an app Pubky Ring approved until its store, which has what Bitkit itself keeps too, took the place of the one before.
+    var awaitsStore: Bool?
 
     struct ReplacedApp: Codable, Equatable {
         let reference: Data
