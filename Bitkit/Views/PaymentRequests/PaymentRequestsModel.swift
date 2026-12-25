@@ -234,7 +234,14 @@ final class PaymentRequestsModel {
             if let approved = firstPayment?.destinations {
                 return approved
             }
-            return try await host.destinations(of: request)
+            do {
+                return try await host.destinations(of: request)
+            } catch {
+                if !(error is CancellationError) {
+                    Logger.warn("Payment request not opened: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
+                }
+                throw error
+            }
         })
     }
 
