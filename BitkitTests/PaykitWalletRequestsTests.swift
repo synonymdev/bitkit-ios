@@ -3268,7 +3268,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAFeedNotReadToItsEndIsReadBeforeAPayment() async throws {
         let wallet = try XCTUnwrap(wallet)
-        for end in [PaykitFeedReadEnd.incomplete, .unsent, .deferred, .more, .stopped] {
+        for end in [PaykitFeedReadEnd.incomplete, .deferred, .more, .stopped] {
             let host = host()
             host.noteRead(wallet, end: .complete)
             host.noteRead(wallet, end: end)
@@ -5108,10 +5108,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(end(stopped: true, more: true), .stopped)
         XCTAssertEqual(end(stopped: true), .stopped)
         XCTAssertEqual(end(unlisted: "listing"), .incomplete)
-        XCTAssertEqual(end(events: [waiting]), .unsent, "A request this wallet kept may still go out")
-        XCTAssertEqual(end(unlisted: "listing", events: [waiting]), .incomplete)
-        XCTAssertEqual(end(events: [waiting], refused: PaykitFakeRefusal(.notFound)), .incomplete)
-        XCTAssertEqual(end(events: [waiting], scopeKeysAwaited: true), .incomplete)
+        XCTAssertEqual(end(events: [waiting]), .incomplete, "A request this wallet kept may still go out, or the record of one received")
         XCTAssertEqual(end(refused: PaykitFakeRefusal(.notFound)), .incomplete)
         XCTAssertEqual(end(more: true, refused: PaykitFakeRefusal(.notFound)), .stopped)
         XCTAssertEqual(end(scopeKeysAwaited: true), .incomplete, "Records wait for the keys")
@@ -7367,13 +7364,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAProfileStaysWhileItsFeedIsntReadToTheEnd() async throws {
         await wallet.set(activity: [[]])
-        for end in [PaykitFeedReadEnd.more, .deferred, .stopped, .incomplete, .unsent] {
+        for end in [PaykitFeedReadEnd.more, .deferred, .stopped, .incomplete] {
             await wallet.set(readEnds: [end])
             let refusal = try await refusedDeletion(host(), "\(end)")
             XCTAssertEqual(refusal as? PaykitRequestsError, .walletUnavailable, "\(end)")
         }
         let reads = await wallet.calls.count
-        XCTAssertEqual(reads, 24, "A feed that keeps growing is read twenty times")
+        XCTAssertEqual(reads, 23, "A feed that keeps growing is read twenty times")
 
         await wallet.set(readEnds: [.complete])
         let new = host(awaitsFirstRead: { true }, feedWasRead: { _ in throw PaykitRequestsError.walletUnavailable })
