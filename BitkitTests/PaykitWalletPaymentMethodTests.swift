@@ -814,6 +814,36 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     private let usdtAddress = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
 
+    func testAPublicEndpointPaysNoRequestAndNoPeriod() throws {
+        rails.balances = (1500, 0)
+        let ways: [(name: String, plan: PaykitPaymentPlan?, preview: PaykitPreview?, nodeRuns: Bool)] = [
+            ("preview", nil, PaykitPreview(), true), ("payment", PaykitPaymentPlan(rail: .lightning, amountSats: 1500), nil, true),
+            ("node off", nil, nil, false),
+        ]
+        for (name, plan, preview, nodeRuns) in ways {
+            (rails.plan, rails.previewed, rails.nodeRuns) = (plan, preview, nodeRuns)
+            for (paidFor, sources) in [
+                (.request, [.request]), (.billingPeriod, [.periodDetails, .privatePaymentList]), (.unrequested, [.privatePaymentList, .public]),
+            ] as [(PaidFor, [EndpointSource])] {
+                let offered: [EndpointSource] = [.request, .periodDetails, .privatePaymentList, .public].filter {
+                    $0 == .public || sources.contains($0)
+                }
+                let selected = try method().selectEndpoints(
+                    candidates: offered.enumerated().map {
+                        EndpointCandidate(
+                            id: UInt32($0.offset), identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", source: $0.element,
+                            paidFor: paidFor
+                        )
+                    },
+                    requestedAmount: PaykitBitcoin.amount(sats: 1500)
+                )
+
+                let ids = selected.payable + selected.undecided.map(\.id)
+                XCTAssertEqual(ids.map { offered[Int($0)] }, sources, "\(name), \(paidFor)")
+            }
+        }
+    }
+
     func testAPreviewOffersEveryEndpointThisWalletPaysAlsoWithoutTheBalance() throws {
         rails.plan = nil
         rails.previewed = PaykitPreview()

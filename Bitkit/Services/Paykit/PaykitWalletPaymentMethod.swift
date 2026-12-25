@@ -448,6 +448,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     // MARK: Selection
 
     func selectEndpoints(candidates: [EndpointCandidate], requestedAmount amount: Amount?) throws -> SelectedEndpoints {
+        // Anyone may pay a public address or invoice, so its payee credits no request for that.
+        let candidates = candidates.filter { $0.source != .public || $0.paidFor == .unrequested }
         if let preview = rails.preview() {
             return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), undecided: [])
         }
