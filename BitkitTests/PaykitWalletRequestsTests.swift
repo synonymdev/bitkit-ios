@@ -6360,6 +6360,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAProposalThatWasCanceledOrDeclinedElsewhereCantBeSubscribedToAnyMore() async throws {
+        let payee = try key(3).bytes
+        await wallet.set(recurring: [recurring(status: .open, payee: payee)])
+        for code in ["cancelled", "rejected"] {
+            await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: code)))
+            // The screens read their lists again, so none shows it open any more.
+            let changed = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+            changed.assertForOverFulfill = false
+
+            do {
+                try await host().acceptSubscription(RequestId(payee: payee, requestHash: requestId.requestHash), isHoldShown: false)
+                XCTFail("\(code): a proposal that ended is never subscribed to")
+            } catch {
+                XCTAssertEqual(error as? PaykitRequestsError, .requestUnavailable, code)
+            }
+            await fulfillment(of: [changed], timeout: 1)
+        }
+    }
+
     func testAnAcceptanceApprovesThePeriodDueNowWhereItCouldBePaidBefore() async throws {
         let payee = try key(3).bytes
         let id = RequestId(payee: payee, requestHash: requestId.requestHash)

@@ -607,8 +607,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 if case .kept = sent.delivery {
                     return nil
                 }
-            } catch let error as WalletError where Self.failure(of: error)?.code() == "subscribed" {
-                // An acceptance that landed earlier.
+            } catch let error as WalletError {
+                switch Self.failure(of: error)?.code() {
+                case "subscribed":
+                    // An acceptance that landed earlier.
+                    break
+                case "cancelled", "rejected":
+                    // The payee canceled it, or the user declined it on another device. The screens can still show it open.
+                    notifyChanged()
+                    throw PaykitRequestsError.requestUnavailable
+                default: throw error
+                }
             }
             return due
         }
