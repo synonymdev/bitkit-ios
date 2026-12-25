@@ -928,6 +928,38 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// What the contact asked for before can come with a later read then. A contact who can't be reached keeps only what is sent to
+    /// them waiting.
+    func testAnAllowanceTheUserAcceptsStartsOnlyAfterAReadThatBroughtAllThatWasSentToThem() async throws {
+        for (end, reads) in [(.incomplete, 2), (.deferred, 2), (.unsent, 1)] as [(PaykitFeedReadEnd, Int)] {
+            feedReads.withLock { $0 = 0 }
+            let service = service()
+            var accepted = try allowance()
+            accepted.proposedHere = false
+            accepted.acceptanceCreatedAtMs = nowMs
+            await wallet.set(allowances: [accepted])
+            await read([], by: service)
+            for _ in 0 ..< reads {
+                let awaitingRead = service.awaitingRead
+                XCTAssertEqual(awaitingRead, [accepted.record.hex], "\(end)")
+                await service.afterReceive(
+                    wallet, isReconciled: true, end: end, keepsBatches: end == .unsent, awaitingRead: awaitingRead
+                ).value
+            }
+            // As far ahead as a clock may be.
+            let late = try request(1, madeAt: nowMs + 5 * 60000)
+            await read([late], by: service)
+            XCTAssertEqual(payer.payments.map(\.request), end == .unsent ? [late.id] : [], "\(end)")
+
+            pass(minutes: 6)
+            let newer = try request(2)
+            await read([late, newer], by: service)
+            XCTAssertEqual(payer.payments.map(\.request), end == .unsent ? [late.id, newer.id] : [newer.id], "\(end)")
+            XCTAssertEqual(feedReads.withLock { $0 }, 1, "\(end): asked for once")
+            startOver()
+        }
+    }
+
     /// Its date alone doesn't tell, as the contact's clock can be ahead.
     func testAnAllowanceGoesOnAfterAPauseOnlyOnceNoMessageOfItsContactWaitsToBeJudged() async throws {
         let running = try allowance()
@@ -1702,7 +1734,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// As one whose proposal got no answer, or that another phone or the contact sent.
     func testAnAllowanceThatIsListedLateStartsAnewUnlessTheReadsBeforeBroughtAllThereIs() async throws {
         let ends: [(name: String, end: PaykitFeedReadEnd, keepsBatches: Bool)] = [
-            ("something is still to be sent", .incomplete, true), ("entries are held back", .incomplete, false),
+            ("something is still to be sent", .unsent, true), ("entries are held back", .incomplete, false),
             ("a message waits for another", .deferred, false),
         ]
         for (name, end, keepsBatches) in ends {
