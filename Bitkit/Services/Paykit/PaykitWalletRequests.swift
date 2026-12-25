@@ -515,6 +515,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return Set(oneTime.entries.map(\.id) + recurring.entries.map(\.id))
     }
 
+    /// Before the contact `publicKey` is deleted, after which no Allowance pays their open requests: those stay in the list, for the
+    /// user to pay on purpose, and don't open on their own.
+    func leaveInList(from publicKey: String, shown: PaykitShownRequests = .keychain) async {
+        guard let identity = openIdentity() else { return }
+        do {
+            let payee = try PaykitWalletContacts.peer(publicKey)
+            let open = try await reads.requests(of: openWallet()).entries.filter { $0.id.payee == payee && $0.status == .open }
+            // The sheets note there what they show, too.
+            await MainActor.run {
+                shown.markShown(Set(open.map { PaykitIncomingRequest.ID(request: $0.id) }), identity: identity)
+            }
+        } catch {
+            Logger.warn("The requests of a deleted contact may open: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
     /// The subscriptions the user pays or is offered, as the screens show them.
     private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> [RecurringRequest] {
         let list = try await reads.recurringRequests(of: wallet)

@@ -25,6 +25,8 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     private let denyListChanged: @Sendable () -> Void
     /// Notes that a contact is deleted or blocked, so the Allowances with them start anew once they are back.
     private let contactGone: @Sendable (_ peer: Data) throws -> Void
+    /// Runs before a contact is deleted, so none of their open requests opens on its own afterwards.
+    private let requestsLeft: @Sendable (_ publicKey: String) async -> Void
     /// Told who is being saved and who is being removed, so the first gets a payment list and the second's is taken back.
     private let lists: PaykitContactLists
     private let turns = Turns()
@@ -39,12 +41,16 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             PaykitWalletRequests.shared.notifyChanged()
         },
         contactGone: @escaping @Sendable (_ peer: Data) throws -> Void = { try PaykitAutomaticPayments.shared.noteGone($0) },
+        requestsLeft: @escaping @Sendable (_ publicKey: String) async -> Void = {
+            await PaykitWalletRequests.shared.leaveInList(from: $0)
+        },
         lists: PaykitContactLists = .shared
     ) {
         self.wallet = wallet
         self.subscriptionEnds = subscriptionEnds
         self.denyListChanged = denyListChanged
         self.contactGone = contactGone
+        self.requestsLeft = requestsLeft
         self.lists = lists
     }
 
@@ -153,6 +159,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         try await turns.run {
             // Another may be open by its turn, and the lists kept here are then that one's.
             guard try await (openWallet() as AnyObject) === (wallet as AnyObject) else { throw PaykitContactsError.walletUnavailable }
+            await requestsLeft(publicKey)
             await lists.contactRemoved(publicKey, wallet: wallet)
             do {
                 let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
