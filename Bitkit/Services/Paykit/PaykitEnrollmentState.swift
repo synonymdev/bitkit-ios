@@ -77,7 +77,7 @@ struct PaykitEnrollmentState: Codable, Equatable {
     }
 
     func matches(identity: String, scopes: String) -> Bool {
-        self.identity == identity && self.scopes == scopes
+        PubkyPublicKeyFormat.matches(self.identity, identity) && self.scopes == scopes
     }
 
     mutating func forgetRingSession() {

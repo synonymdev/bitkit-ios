@@ -72,9 +72,11 @@ final class PaykitWalletWakeTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func wake(_ load: @escaping (URL, Data) async throws -> PaykitWakeWallet) -> PaykitWalletWake {
+    private func wake(
+        enrolledAs name: String? = nil, _ load: @escaping (URL, Data) async throws -> PaykitWakeWallet
+    ) -> PaykitWalletWake {
         let state = PaykitEnrollmentState(
-            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: identity, scopes: "s"
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: name ?? identity, scopes: "s"
         )
         return PaykitWalletWake(
             isEnabled: { true }, identity: { [identity] in identity }, directory: directory, enrollment: MemoryStateStore(state: state),
@@ -117,6 +119,12 @@ final class PaykitWalletWakeTests: XCTestCase {
 
     /// Paykit looks a contact up again before it takes their message, which the wake was for. One who can't be reached holds up the
     /// others' requests only once.
+    func testAWakeFindsTheWalletAlsoWhereTheMarkerNamesItsPubkyWithoutThePrefix() {
+        for (name, appId) in [(String(identity.dropFirst(5)), Data([4])), (String(repeating: "b", count: 52), nil)] {
+            XCTAssertEqual(wake(enrolledAs: name) { _, _ in throw CancellationError() }.installedAppId(), appId)
+        }
+    }
+
     func testAWakeReadsOnceMoreAfterTheLookUpOfAContactWhoseMessageWaits() async throws {
         let payee = try key(1)
         let wallet = FakeWallet(

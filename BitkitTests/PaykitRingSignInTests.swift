@@ -337,6 +337,17 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.acknowledged.count, 1)
     }
 
+    /// Ring names its pubkys without the prefix, everything else of Bitkit with it.
+    func testTheEnrollmentNamesThePubkyAsBitkitDoes() async {
+        world.ring = { [world] url in world.approve(url) }
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: String(Self.pubky.dropFirst(5)))
+
+        XCTAssertEqual(ending, .signedIn)
+        XCTAssertEqual(world.enrollment?.identity, Self.pubky)
+        await waitForAcknowledgment()
+    }
+
     func testAFolderTheUserDeclinedInRingKeepsNobodyFromSigningIn() async {
         let (record, history, sales) = ("/pub/pubky-dispatch/v1/apps/a1.json:rw", "/pub/history/:rw", "/pub/sales/:rw")
         let cases = [

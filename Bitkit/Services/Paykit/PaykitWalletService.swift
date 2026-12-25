@@ -1054,7 +1054,7 @@ final class PaykitWalletService: Sendable {
         }
         if !state.matches(identity: identity, scopes: scopes) {
             // Another identity's wallet, one enrolled with other scopes, or a marker saved before either was recorded.
-            return StoreReset(removeStore: storeExists, dropMarker: true, enrollsAnew: state.identity == identity)
+            return StoreReset(removeStore: storeExists, dropMarker: true, enrollsAnew: PubkyPublicKeyFormat.matches(state.identity, identity))
         }
         if state.appId != nil, !databaseExists {
             // The marker came back without its store (a device backup restored here, or a reinstall); files left beside
@@ -1121,7 +1121,7 @@ final class PaykitWalletService: Sendable {
     static func restoresBackup(
         state: PaykitEnrollmentState?, identity: String, scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey, databaseExists: Bool
     ) -> Bool {
-        guard let state, state.identity == identity else { return true }
+        guard let state, PubkyPublicKeyFormat.matches(state.identity, identity) else { return true }
         return state.scopes == scopes && (state.replaced != nil || state.appId != nil && !databaseExists)
     }
 
