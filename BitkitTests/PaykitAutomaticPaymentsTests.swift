@@ -1092,6 +1092,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testWhatWasKeptBeforeGoneContactsWereNotedIsStillRead() throws {
+        let kept = #"{"startedAtMs":{"aa":1},"stoppedAllowances":["bb"],"enabledAtMs":2,"manualRequests":["cc"]}"#
+        try Data(kept.utf8).write(to: file.url)
+
+        try service().noteGone(peer().bytes)
+
+        let state = try file.load()
+        XCTAssertEqual(state.startedAtMs, ["aa": 1])
+        XCTAssertEqual(state.stoppedAllowances, ["bb"])
+        XCTAssertEqual(state.manualRequests, ["cc"])
+        XCTAssertEqual(state.goneAtMs, try [peer().bytes.hex: nowMs])
+    }
+
     func testAContactIsntSavedAgainWhileTheirAllowancesCantBeStopped() async throws {
         let contact = try peer()
         for isBlocked in [true, false] {
@@ -1120,7 +1133,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     func testAnAllowancePaysFromItsAcceptanceWithAContactSavedBeforeIt() async throws {
         let service = service()
         try await contacts(service).saveContact(publicKey: peer().publicKey)
-        XCTAssertEqual(try Array(file.load().goneAtMs.keys), try [peer().bytes.hex])
+        XCTAssertEqual(try file.load().goneAtMs?.keys.sorted(), try [peer().bytes.hex])
         await service.afterReceive(wallet, isReconciled: true).value
         XCTAssertEqual(try file.load().goneAtMs, [:], "Nothing here pays them yet")
         pass(minutes: 1)

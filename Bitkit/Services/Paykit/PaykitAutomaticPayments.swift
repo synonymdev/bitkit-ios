@@ -28,8 +28,8 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     /// When Allowances were last switched on, in Unix milliseconds: none pays for what was asked for before.
     var enabledAtMs: UInt64 = 0
     /// When a contact was last known to be deleted or blocked, by their identity in hex, in Unix milliseconds: each Allowance with
-    /// them that began by then starts anew, also one Paykit can't read until later.
-    var goneAtMs: [String: UInt64] = [:]
+    /// them that began by then starts anew, also one Paykit can't read until later. Nil in a file from before this was kept.
+    var goneAtMs: [String: UInt64]?
     /// Requests that are the user's to pay for good, by `RequestId.key`: there before the Allowance started, above its limits,
     /// once paid by hand, or with an automatic payment that failed or found the contact's payment details changed.
     var manualRequests: Set<String> = []
@@ -519,7 +519,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The contact is deleted or blocked, so every Allowance with them starts anew once they are back. It reads none of them, and
     /// throws when it can't be kept: they mustn't come back then.
     func noteGone(_ peer: Data) throws {
-        try mutateState { $0.goneAtMs[peer.hex] = now().paykitMs }
+        let nowMs = now().paykitMs
+        try mutateState { $0.goneAtMs = ($0.goneAtMs ?? [:]).merging([peer.hex: nowMs]) { $1 } }
     }
 
     // MARK: What is paid
@@ -598,7 +599,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             for allowance in paying.allowances {
                 state.startedAtMs[allowance.record.hex] = Self.start(of: allowance, in: last) ?? nowMs
             }
-            state.goneAtMs = last.goneAtMs.filter { !paying.isWhole || contacts.contains($0.key) }
+            state.goneAtMs = last.goneAtMs?.filter { !paying.isWhole || contacts.contains($0.key) }
         }
     }
 
@@ -613,7 +614,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let record = allowance.record.hex
         guard !state.stoppedAllowances.contains(record), let start = state.startedAtMs[record] ?? allowance.acceptanceCreatedAtMs
         else { return nil }
-        if let goneAtMs = state.goneAtMs[allowance.counterparty.hex], start <= goneAtMs {
+        if let goneAtMs = state.goneAtMs?[allowance.counterparty.hex], start <= goneAtMs {
             return nil
         }
         return max(start, state.enabledAtMs)
