@@ -34,6 +34,18 @@ final class OnchainFundingReleaseServiceTests: XCTestCase {
         XCTAssertTrue(attempts.snapshot().isEmpty)
     }
 
+    func testACancelBrokenOffAtItsFeeLeavesThePaymentAsItWas() async throws {
+        let (service, attempts, attempt) = try await unknownRequestPayment()
+        let wallet = ReleaseWalletMock()
+        do {
+            try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet) { _ in throw CancellationError() }
+            XCTFail("The user declined the fee")
+        } catch is CancellationError {}
+        XCTAssertEqual(attempts.snapshot(), [attempt], "It can still be sent again")
+        XCTAssertEqual(wallet.prepared, 1)
+        XCTAssertEqual(wallet.broadcasts, 0)
+    }
+
     func testPaymentThatMayStillConfirmIsKept() async throws {
         let (service, attempts, attempt) = try await unknownRequestPayment()
         do {
