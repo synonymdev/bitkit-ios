@@ -117,7 +117,7 @@ struct PaykitSend {
 
     /// Pays the reviewed USDT `quote`. Throws only when nothing was sent: why, or `CancellationError` once `isShown` says that
     /// Send doesn't have the payment any more. The review can still be there then, and shows any other payment as submitted.
-    /// One refused as paid before ends in `CancellationError` too, after `onOpen` got the screen that says it.
+    /// One refused as its request is over ends in `CancellationError` too, after `onOpen` got the screen that says why.
     ///
     /// The sheet opening `session` pays once (see `UsdtSendAttempts`): another payment for it is refused as pending, unless the
     /// first one surely sent nothing.
@@ -136,7 +136,10 @@ struct PaykitSend {
             }
             throw error
         }
-        if isPaidBefore(payment) {
+        if isRequestOver(payment) {
+            if !isPaidBefore(payment) {
+                UsdtSendAttempts.shared.release(session.id)
+            }
             if isShown() {
                 await onOpen(route(after: payment))
             }
@@ -149,9 +152,16 @@ struct PaykitSend {
         return payment
     }
 
-    /// Whether Paykit refused `payment` because the request was paid before or may have been, as by another wallet of this
-    /// identity. Nothing was sent, and the review doesn't offer it for another swipe.
-    func isPaidBefore(_ payment: PaykitPayment) -> Bool {
+    /// Whether Paykit refused `payment` because the request expired, ended, or was paid before or may have been. Nothing was
+    /// sent, and the review doesn't offer it for another try.
+    func isRequestOver(_ payment: PaykitPayment) -> Bool {
+        guard !isPaidBefore(payment) else { return true }
+        guard context.incomingPaymentRequest != nil, case let .refused(code) = payment.result else { return false }
+        return PaymentRequestObstacle(refusal: code) == .expired || ["cancelled", "rejected", "not_found"].contains(code)
+    }
+
+    /// As by another wallet of this identity.
+    private func isPaidBefore(_ payment: PaykitPayment) -> Bool {
         switch payment.result {
         case .mayBePaid: true
         case let .refused(code):

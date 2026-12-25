@@ -1209,7 +1209,6 @@ struct SendConfirmationView: View {
             do {
                 try await payContact(context, reviewedFeeSats: reviewedFeeSats)
             } catch is PaykitDestinationChanged {
-                await onDestinationChanged(context)
                 if app.ownsContactPaymentContext(context), !screenVisit.isLeft {
                     await prepareReview()
                 }
@@ -1263,6 +1262,8 @@ struct SendConfirmationView: View {
         } catch let error as CancellationError {
             throw error
         } catch let error as PaykitDestinationChanged {
+            // While it counts as submitted, as Send closes at once for a request that is over, before the user was told why.
+            await onDestinationChanged(context)
             throw error
         } catch {
             Logger.error("Paykit payment not sent: \(error)", context: "SendConfirmation")

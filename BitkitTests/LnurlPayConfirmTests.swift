@@ -213,6 +213,58 @@ final class LnurlPayConfirmTests: XCTestCase {
         }
     }
 
+    /// Send closes for a request that is over once no payment is submitted, and only the new details tell why this one isn't paid.
+    func testAPaymentToChangedDetailsIsSubmittedUntilTheNewOnesWereAskedFor() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = false
+        let app = AppViewModel()
+        let lnurl = "https://example.com/pay"
+        app.lnurlPayData = LnurlPayData(
+            uri: lnurl, callback: "https://example.com/callback", minSendable: 222_000, maxSendable: 222_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        app.selectedWalletToPayFrom = .lightning
+        app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 222)
+        let host = AnsweringHost()
+        host.answer = .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil))
+        let payment = try firstPayment(sats: 222)
+        let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
+        var submittedWhileAsking: [Bool] = []
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(
+            rootView: LnurlPayConfirm(
+                navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
+                isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
+                requestPinCheck: { false },
+                routingCacheResetAttempted: false,
+                firstPayment: payment,
+                paykit: host,
+                onDestinationChanged: { _ in submittedWhileAsking.append(flow.isSubmittingPayment) }
+            )
+            .environmentObject(app)
+            .environmentObject(WalletViewModel())
+            .environmentObject(SheetViewModel())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(settings)
+            .environmentObject(TagManager())
+            .environmentObject(ContactsManager())
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        await eventually("the payment ends") { !payment.isAutomatic }
+
+        XCTAssertEqual(submittedWhileAsking, [true])
+        XCTAssertFalse(flow.isSubmittingPayment)
+    }
+
     /// The first payment's screen is still there when a link's payment is.
     func testALinkOpenedBeforeAFirstPaymentGoesOutIsNotPaid() async throws {
         snapshotAppDefaultsDomain()

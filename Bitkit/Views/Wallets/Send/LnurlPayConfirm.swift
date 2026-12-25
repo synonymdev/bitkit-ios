@@ -187,16 +187,17 @@ struct LnurlPayConfirm: View {
     }
 
     private func submitPayment() async throws {
-        do {
-            try await Self.withSubmissionLock(isSubmitting: $isSubmittingPayment) {
+        try await Self.withSubmissionLock(isSubmitting: $isSubmittingPayment) {
+            do {
                 try await authorizeAndPerformPayment()
+            } catch is PaykitDestinationChanged {
+                // While it counts as submitted, as Send closes at once for a request that is over, before the user was told why.
+                if let context = app.contactPaymentContext {
+                    await onDestinationChanged(context)
+                }
+                // Resets the swipe, so the details now shown get their own swipe.
+                throw CancellationError()
             }
-        } catch is PaykitDestinationChanged {
-            if let context = app.contactPaymentContext {
-                await onDestinationChanged(context)
-            }
-            // Resets the swipe, so the details now shown get their own swipe.
-            throw CancellationError()
         }
     }
 
