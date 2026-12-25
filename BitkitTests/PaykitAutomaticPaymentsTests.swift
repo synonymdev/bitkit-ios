@@ -250,6 +250,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let isStoreLost = OSAllocatedUnfairLock(initialState: false)
     /// What happens as the wallet is asked the next time whether it can pay.
     private let whileAskedToPay = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+    /// The contacts of whom a message waits to be judged.
+    private let unjudged = OSAllocatedUnfairLock(initialState: Set<Data>())
+    /// What happens each time that is asked.
+    private let whileAskedForMessages = OSAllocatedUnfairLock<(@Sendable (Data) async throws -> Void)?>(initialState: nil)
     /// How often what waits to be sent was asked to go out.
     private let asks = OSAllocatedUnfairLock(initialState: 0)
     private let date = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
@@ -270,6 +274,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         isAppActive.withLock { $0 = true }
         isSignedIn.withLock { $0 = true }
         isStoreLost.withLock { $0 = false }
+        unjudged.withLock { $0 = [] }
+        whileAskedForMessages.withLock { $0 = nil }
     }
 
     override func tearDown() {
@@ -293,7 +299,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
         let whileAskedToPay = whileAskedToPay
-        let (isSignedIn, isStoreLost) = (isSignedIn, isStoreLost)
+        let (isSignedIn, isStoreLost, unjudged, whileAskedForMessages) = (isSignedIn, isStoreLost, unjudged, whileAskedForMessages)
         return PaykitAutomaticPayments(
             wallet: {
                 whileAskingForWallet()
@@ -313,6 +319,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 return canPay.withLock { $0 }
             },
             isStoreLost: { isStoreLost.withLock { $0 } },
+            hasUnjudgedMessage: { _, peer in
+                try await whileAskedForMessages.withLock { $0 }?(peer)
+                return unjudged.withLock { $0.contains(peer) }
+            },
             pay: { request, record, sats, isDue in
                 guard await isDue() else { return nil }
                 return try await payer.pay(request, record, sats)
@@ -774,6 +784,113 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             XCTAssertEqual(payer.payments.map(\.request), [after.id], "restarted: \(isRestarted)")
             startOver()
         }
+    }
+
+    /// Its date alone doesn't tell, as the contact's clock can be ahead.
+    func testAnAllowanceGoesOnAfterAPauseOnlyOnceNoMessageOfItsContactWaitsToBeJudged() async throws {
+        let running = try allowance()
+        var service = await service(paying: [running])
+        try await wallet.set(allowances: [allowance(confirmationNeeded: true)])
+        await read([], by: service)
+        unjudged.withLock { $0 = [running.counterparty] }
+        try await service.leaveOpenRequests(resuming: running.record)
+        await wallet.set(allowances: [running])
+        await service.payWaiting()?.value
+        let shown = try request(1, madeAt: nowMs + 60000)
+        await read([shown], by: service)
+        // As before another Allowance is accepted.
+        try await service.leaveOpenRequests()
+        await read([shown], by: service)
+        service = self.service()
+        await read([shown], by: service)
+        let covered = await service.covered(among: [shown])
+        XCTAssertEqual(covered, .init(), "It opens like any other")
+
+        unjudged.withLock { $0 = [] }
+        let judged = try request(2, madeAt: nowMs + 60000)
+        await read([shown, judged], by: service)
+        XCTAssertEqual(payer.payments, [])
+        pass(minutes: 2)
+        let after = try request(3)
+        await read([shown, judged, after], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    func testANewAllowancePaysOnceNoMessageOfItsContactWaitsToBeJudgedAndShowsTheRequestsTillThen() async throws {
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        let payee = accepted.counterparty
+        unjudged.withLock { $0 = [payee] }
+        pass(minutes: 1)
+        let request = try request(1)
+        await wallet.set(allowances: [accepted])
+        let service = service()
+        for service in [service, self.service()] {
+            await read([request], by: service)
+            XCTAssertEqual(payer.payments, [])
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(waiting: [request.id]))
+        }
+
+        unjudged.withLock { $0 = [] }
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
+    func testAnAllowanceWaitsForNoOtherContactsMessageAndOneThatPaysIsntAskedAbout() async throws {
+        let asked = OSAllocatedUnfairLock(initialState: [Data]())
+        whileAskedForMessages.withLock { $0 = { peer in asked.withLock { $0.append(peer) } } }
+        let (payee, other) = try (peer().bytes, peer(4).bytes)
+        unjudged.withLock { $0 = [other] }
+        let service = try await service(paying: [allowance()])
+        XCTAssertEqual(asked.withLock { $0 }, [payee])
+
+        // Paykit itself pays nothing by itself while one waits.
+        unjudged.withLock { $0 = [payee] }
+        let request = try request(1)
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+        XCTAssertEqual(asked.withLock { $0 }, [payee])
+    }
+
+    func testAnAllowanceDoesntStartWhileItCantBeToldWhetherAMessageWaitsAndOthersPayOn() async throws {
+        let service = try await service(paying: [allowance()])
+        var other = try allowance(2)
+        other.counterparty = try peer(4).bytes
+        other.acceptanceCreatedAtMs = nowMs
+        try await wallet.set(allowances: [allowance(), other])
+        whileAskedForMessages.withLock { $0 = { _ in throw WalletError.Storage(failure: .Unavailable) } }
+        let (request, waiting) = try (request(1), request(2, from: 4))
+        await read([request, waiting], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+        let covered = await service.covered(among: [waiting])
+        XCTAssertEqual(covered, .init(waiting: [waiting.id]))
+    }
+
+    /// The feed is read beside a pass.
+    func testWhatIsJudgedAsAnAllowanceGoesOnStaysTheUsers() async throws {
+        let running = try allowance()
+        let service = await service(paying: [running])
+        unjudged.withLock { $0 = [running.counterparty] }
+        try await service.leaveOpenRequests(resuming: running.record)
+        unjudged.withLock { $0 = [] }
+        let judged = try request(1, madeAt: nowMs + 60000)
+        let asks = OSAllocatedUnfairLock(initialState: 0)
+        whileAskedForMessages.withLock { [wallet] in
+            $0 = { _ in
+                asks.withLock { $0 += 1 }
+                await wallet?.set(requests: [judged])
+            }
+        }
+        await service.payWaiting()?.value
+        await read([judged], by: service)
+
+        XCTAssertEqual(asks.withLock { $0 }, 1)
+        XCTAssertEqual(payer.payments, [])
     }
 
     func testWhatWasAskedForBeforeTheAcceptanceStaysTheUsersAlsoWhenItArrivesLater() async throws {
