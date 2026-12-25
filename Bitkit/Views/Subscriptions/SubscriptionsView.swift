@@ -49,6 +49,12 @@ final class SubscriptionsModel {
         self.walletStarts = walletStarts ?? .shared
     }
 
+    /// The list to show: what the app read `before`, until this model's own is there. Paykit answers one call after the other, so a
+    /// load can take as long as a call that waits for its server.
+    func shown(before: [PaykitSubscription]) -> [PaykitSubscription] {
+        listRead == .unread && subscriptions.isEmpty ? before : subscriptions
+    }
+
     func load() async {
         loads += 1
         let load = loads
@@ -147,20 +153,24 @@ struct SubscriptionsView: View {
         _selectedTab = State(initialValue: showPayments ? .payments : .overview)
     }
 
+    private var subscriptions: [PaykitSubscription] {
+        model.shown(before: paymentRequests.subscriptions)
+    }
+
     private var proposals: [PaykitSubscription] {
-        model.subscriptions.filter { $0.isPayer && $0.isProposalVisible(at: now) }
+        subscriptions.filter { $0.isPayer && $0.isProposalVisible(at: now) }
     }
 
     private var active: [PaykitSubscription] {
-        subscriptionSections(subscriptions: model.subscriptions, now: now).active
+        subscriptionSections(subscriptions: subscriptions, now: now).active
     }
 
     private var expired: [PaykitSubscription] {
-        subscriptionSections(subscriptions: model.subscriptions, now: now).expired
+        subscriptionSections(subscriptions: subscriptions, now: now).expired
     }
 
     private var created: [PaykitSubscription] {
-        subscriptionSections(subscriptions: model.subscriptions, now: now).created
+        subscriptionSections(subscriptions: subscriptions, now: now).created
     }
 
     private var hasVisibleSubscriptions: Bool {
@@ -237,13 +247,15 @@ struct SubscriptionsView: View {
             }
         } else if hasVisibleSubscriptions {
             overview
-        } else if model.hasLoaded {
+        } else if model.hasLoaded || paymentRequests.hasLoaded {
             emptyState
+        } else {
+            PaymentRequestsLoadingView(identifier: "SubscriptionsLoading")
         }
     }
 
     private var nextTransitionDate: Date? {
-        subscriptionNextTransitionDate(subscriptions: model.subscriptions, now: now)
+        subscriptionNextTransitionDate(subscriptions: subscriptions, now: now)
     }
 
     private var areAllowancesEnabled: Bool {
@@ -326,7 +338,7 @@ struct SubscriptionsView: View {
     private var metrics: some View {
         HStack(spacing: 16) {
             SubscriptionMetric(title: t("subscriptions__monthly_cost"), icon: "calendar") {
-                let costs = subscriptionMonthlyCosts(subscriptions: model.subscriptions, now: now)
+                let costs = subscriptionMonthlyCosts(subscriptions: subscriptions, now: now)
                 if let sats = subscriptionMonthlyCostSats(amounts: costs, rate: currency.paykitRate) {
                     MoneyText(sats: sats, size: .bodyMSB, symbol: true, fillsWidth: false)
                         .lineLimit(1).minimumScaleFactor(0.5)
@@ -545,7 +557,7 @@ struct SubscriptionDetailView: View {
     @State private var now = Date()
 
     private var subscription: PaykitSubscription? {
-        model.subscriptions.first { $0.id == id }
+        model.shown(before: paymentRequests.subscriptions).first { $0.id == id }
     }
 
     var body: some View {
@@ -577,6 +589,8 @@ struct SubscriptionDetailView: View {
                 Spacer()
                 if model.hasLoaded {
                     BodyMText(t("subscriptions__unavailable"), textColor: .white64)
+                } else {
+                    PaymentRequestsLoadingView(identifier: "SubscriptionLoading")
                 }
                 Spacer()
             }

@@ -745,6 +745,24 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try await model.reject(asked)
     }
 
+    @MainActor
+    func testAScreenStartsWithTheAllowancesReadLastUntilASignOut() async throws {
+        try await wallet.set(views: [view(1)])
+        let signedIn = OSAllocatedUnfairLock<Data?>(initialState: identity)
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in wallet }, state: stateFile, walletBackup: walletBackup, identity: { signedIn.withLock { $0 } },
+            automaticPayments: PaykitAutomaticPayments(wallet: { nil }), isEnabled: { true }, tell: { _ in }, storeChanged: {}
+        )
+        XCTAssertEqual(PaykitAllowancesModel(host: host).entries.map(\.record), [])
+        await PaykitAllowancesModel(host: host).load()
+
+        XCTAssertEqual(PaykitAllowancesModel(host: host).entries.map(\.record), [Data([1])])
+        for other in [nil, Data(repeating: 5, count: 32)] {
+            signedIn.withLock { $0 = other }
+            XCTAssertEqual(PaykitAllowancesModel(host: host).entries.map(\.record), [], "They are another identity's")
+        }
+    }
+
     func testAnAllowanceThatWasNotSentReportsWhy() async throws {
         await wallet.failProposals(with: WalletError.NotSent(failure: PaykitFakeFailure(code: "offline")))
         do {

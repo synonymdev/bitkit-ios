@@ -249,6 +249,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// The generation of the account in which each Allowance's executor last went on, by its record.
     private var resumedIn: [Data: UInt64] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
+    private var lastShown: (identity: Data?, allowances: [PaykitAllowance]) = (nil, [])
     private let pendingChanges = PaykitPendingWork()
 
     init(
@@ -292,16 +293,25 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         isAway()
     }
 
+    /// The Allowances as they were read last for the identity whose wallet is open.
+    var lastRead: [PaykitAllowance] {
+        guard let identity = identity() else { return [] }
+        return lock.withLock { lastShown.identity == identity ? lastShown.allowances : [] }
+    }
+
     func allowances() async throws -> [PaykitAllowance] {
+        let identity = identity()
         let wallet = try await openWallet()
         let views = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
         let limits = pickedLimits()
-        return views.compactMap {
+        let allowances = views.compactMap {
             PaykitAllowance(
                 $0, limits: limits[$0.record.hex], canPayHere: $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
             )
         }
+        lock.withLock { lastShown = (identity, allowances) }
+        return allowances
     }
 
     /// The Allowances as the screens show them.

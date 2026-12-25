@@ -370,6 +370,26 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         }
     }
 
+    /// Paykit answers one call after the other, so a list waits for one that waits for the server.
+    func testAScreenShowsWhatTheAppReadLastUntilItsOwnListIsThere() async throws {
+        let (before, now) = try (subscription(1), subscription(2))
+        let app = requests(FakeHost(subscriptions: [[before]]))
+        await app.load()
+        XCTAssertEqual(app.subscriptions.map(\.id), [before.id])
+        let host = FakeHost(subscriptions: [[now]], holdsFirst: true)
+        let model = subscriptions(host)
+
+        let loading = Task { await model.load() }
+        while await host.reads == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(model.shown(before: app.subscriptions).map(\.id), [before.id])
+
+        await host.release()
+        await loading.value
+        XCTAssertEqual(model.shown(before: app.subscriptions).map(\.id), [now.id])
+    }
+
     func testCancelingASubscriptionEndsTheOneItNames() async throws {
         let created = order(2, frequency: .monthly)
         let host = FakeHost(sent: [created])

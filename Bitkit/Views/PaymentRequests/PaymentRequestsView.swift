@@ -386,11 +386,13 @@ struct PaymentRequestsScreen: View {
 }
 
 /// Shown until the first load ends, which waits for whatever the Paykit wallet is doing, such as a payment.
-private struct PaymentRequestsLoadingView: View {
+struct PaymentRequestsLoadingView: View {
+    var identifier = "PaymentRequestsLoading"
+
     var body: some View {
         ActivityIndicator(size: 32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityIdentifier("PaymentRequestsLoading")
+            .accessibilityIdentifier(identifier)
     }
 }
 

@@ -4,7 +4,7 @@ import SwiftUI
 /// The identity's Allowances, read through `PaykitWalletAllowances` and reloaded when they change.
 @Observable @MainActor
 final class PaykitAllowancesModel {
-    private(set) var entries: [PaykitAllowance] = []
+    private(set) var entries: [PaykitAllowance]
     /// The automatic payments that are paused, or nil while they run.
     private(set) var paused: PaykitPausedPayments?
     /// Automatic payments are being resumed.
@@ -28,6 +28,8 @@ final class PaykitAllowancesModel {
         host: PaykitWalletAllowances = .shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil
     ) {
         self.host = host
+        // Paykit answers one call after the other, so the first load can take as long as a call that waits for its server.
+        entries = host.lastRead
         self.underWay = underWay ?? .shared
         self.walletStarts = walletStarts ?? .shared
     }
@@ -139,10 +141,12 @@ struct AllowancesTab: View {
     let onSelect: (PaykitAllowance) -> Void
 
     var body: some View {
-        if model.hasLoaded, model.entries.isEmpty {
+        if !model.entries.isEmpty {
+            list
+        } else if model.hasLoaded {
             emptyState
         } else {
-            list
+            PaymentRequestsLoadingView(identifier: "AllowancesLoading")
         }
     }
 

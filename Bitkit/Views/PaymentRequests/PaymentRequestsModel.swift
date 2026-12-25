@@ -17,6 +17,11 @@ final class PaymentRequestsModel {
         lists.legacy.value
     }
 
+    /// The subscriptions as last read.
+    var subscriptions: [PaykitSubscription] {
+        lists.subscriptions.value
+    }
+
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
     var checked: [PaykitPaymentCheck] {
         lists.checked.value ?? []
