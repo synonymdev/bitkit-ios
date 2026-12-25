@@ -336,7 +336,7 @@ struct SendPendingScreen: View {
     static func hardwareRoute(for attempt: PaykitMethodAttempt?, payment: HardwarePayment, context: ContactPaymentContext?) -> SendRoute? {
         switch attempt?.state {
         case .paid:
-            .recoveredSuccess(paymentId: payment.transactionId, walletId: payment.walletId)
+            .recoveredSuccess(paymentId: payment.transactionId, walletId: payment.walletId, paysFor: attempt?.paysFor)
         case .failed:
             .failure(SendFailureContext(error: AppError(paymentFailureReason: nil), retryRoute: .confirm, contactPaymentContext: context))
         case .submitting, nil:
@@ -622,8 +622,9 @@ struct SendPendingScreen: View {
         app.showedPaymentEnd(isPaid: true)
         // A payment the user's retry sent ends like any other; "restored, nothing new sent" is for one only found again.
         let isSentByRetry = retrySubmission.withLock { $0 } && !resolution.isSparkFunding
-        if isSentByRetry || onchainAttempt.map(paykitRetry.paysRequest) == true {
-            navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default))
+        if isSentByRetry || onchainAttempt.flatMap(paykitRetry.paysFor) != nil {
+            let paysFor = onchainAttempt.flatMap(paykitRetry.paysFor)
+            navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default, paysFor: paysFor))
             return
         }
         if resolution.isSparkFunding {
