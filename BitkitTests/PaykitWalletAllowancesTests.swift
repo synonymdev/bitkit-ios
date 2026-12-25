@@ -656,33 +656,6 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(model.entries.map(\.record), [Data([1])])
     }
 
-    /// The contact can accept it before it's listed here, and may have been deleted and saved again meanwhile.
-    func testSinceWhenAContactIsBackIsKeptUntilAnAllowanceThatMayHaveBeenSentIsListed() async throws {
-        let paying = OneTimeWallet()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
-        let automaticPayments = PaykitAutomaticPayments(
-            wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isEnabled: { true }, isAppActive: { true },
-            isSignedIn: { true }, canPay: { _ in false }, tell: { _ in }
-        )
-        let host = PaykitWalletAllowances(
-            wallet: { [wallet] in wallet }, state: stateFile, walletBackup: walletBackup, identity: { [identity] in identity },
-            automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}, callFailed: { _, _ in }, showRead: { _ in }
-        )
-        await automaticPayments.afterReceive(paying, isReconciled: true).value
-        await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
-        let gone = try [counterparty().bytes.hex: UInt64(1)]
-
-        try await host.propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits)
-        try file.mutate { $0.goneAtMs = gone }
-        try await automaticPayments.leaveOpenRequests()
-        XCTAssertEqual(try file.load().goneAtMs, gone)
-
-        await automaticPayments.afterReceive(paying, isReconciled: true).value
-        XCTAssertEqual(try file.load().goneAtMs, [:], "Now it would be listed")
-    }
-
     func testAnAllowanceThatWasNotSentReportsWhy() async throws {
         await wallet.failProposals(with: WalletError.NotSent(failure: PaykitFakeFailure(code: "offline")))
         do {
@@ -1299,7 +1272,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let paid = expectation(description: name)
             let automaticPayments = PaykitAutomaticPayments(
                 wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isEnabled: { true },
-                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } },
+                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } }, isListedDeleted: { _ in false },
                 pay: { _, _, _, _ in
                     paid.fulfill()
                     return .refused(code: "payment_refused")
@@ -1324,7 +1297,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             wallet: { [wallet] in wallet }, state: stateFile,
             automaticPayments: PaykitAutomaticPayments(
                 wallet: { [wallet = wallet!] in await wallet.calls.isEmpty ? nil : OneTimeWallet() }, file: file,
-                journal: PaykitMethodJournal(store: journalStore)
+                journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
             ),
             tell: { _ in }, storeChanged: {}
         )
