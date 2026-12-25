@@ -991,25 +991,120 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(stateStore.state?.isRestoring)
     }
 
-    /// Only Ring's approval brings the next app, so Bitkit asks for none itself.
-    func testARestoredAppThatRingRemovedStaysRemoved() async {
-        for (feed, isRemoved) in [(PaykitRestoredFeed.removed, true), (.left, false)] {
+    /// Ring signs for the pubky by then, so only its approval brings the next app, whether the app was restored before that or after it.
+    func testARestoredAppThatRingRemovedStaysRemoved() async throws {
+        for (name, signerId, isRestoredFirst) in [
+            ("Bitkit never signed", nil, false), ("Bitkit never signed, restored first", nil, true),
+            ("Bitkit signed before", Data([1]), false), ("Bitkit signed before, restored first", Data([1]), true),
+        ] as [(String, Data?, Bool)] {
             let steps = FakeSteps()
             let stateStore = MemoryStateStore()
-            steps.feed = [feed]
+            let backup = Backup()
+            backup.signerId = signerId
             var kept: [Data] = []
-
-            let opened = try? await open(opening(steps, stateStore, signsItself: false, keepsRemoval: {
+            let opening = opening(steps, stateStore, backup, signsItself: false, keepsRemoval: {
                 kept.append($0)
-                return true
-            }, storeRemoved: { _ in XCTAssertFalse(isRemoved, "The store stays until then") }) { self.stored })
+                return try PaykitRingRemoval.keep(appId: $0, adopted: (SharedPubkyKeychain.ringSourceApp, pubkyA), store: stateStore)
+            }, storeRemoved: { _ in XCTFail("\(name): the store stays until Ring approves the next app") }) { self.stored }
+            if isRestoredFirst {
+                steps.feed = [.unread]
+                let opened = try await open(opening)
+                XCTAssertEqual(opened.wallet, "restored", name)
+            }
+            let ring = UUID()
+            (steps.account.signer, steps.account.signerId) = (ring, Data([9]))
+            steps.feed = [.removed]
 
-            XCTAssertEqual(opened == nil, isRemoved)
-            XCTAssertEqual(kept, isRemoved ? [Data([0xC1])] : [])
-            XCTAssertEqual(steps.closed, ["restored"])
-            XCTAssertEqual(steps.calls.contains(.begin), !isRemoved)
-            XCTAssertEqual(stateStore.state?.appId, isRemoved ? Data([0xC1]) : Data([0xA1]))
+            do {
+                _ = try await open(opening)
+                XCTFail("\(name): Bitkit came back")
+            } catch is PaykitRingRemoval.RemovedByRing {}
+
+            XCTAssertEqual(kept, [Data([0xC1])], name)
+            XCTAssertEqual(steps.closed, [isRestoredFirst ? "wallet" : "restored"], name)
+            XCTAssertFalse(steps.calls.contains(.begin), "\(name): not even for a moment")
+            XCTAssertEqual(steps.account.signer, ring, name)
+            XCTAssertEqual(stateStore.state?.appId, Data([0xC1]), name)
+            XCTAssertEqual(stateStore.state?.isRemoved, true, name)
         }
+    }
+
+    /// Ring only shares the key of such a pubky, so its approval may never come. Another Bitkit can have cut the app off.
+    func testARestoredAppOfAPubkyFromRingThatBitkitSignsForIsReplacedByANewOne() async throws {
+        for isKnownElsewhere in [false, true] {
+            let steps = FakeSteps()
+            let stateStore = MemoryStateStore()
+            let backup = Backup()
+            backup.signerId = steps.account.signerId
+            steps.feed = [.unread]
+            let opening = opening(steps, stateStore, backup, signsItself: false, keepsRemoval: { _ in
+                XCTFail("Ring didn't remove it")
+                return true
+            }, storeRemoved: { endedApp in
+                XCTAssertEqual(endedApp, Data([0xC1]))
+                // The signer's records go with the store.
+                steps.account.signer = UUID()
+            }) { self.stored }
+            _ = try await open(opening)
+            // What Paykit answered earlier may no longer be so.
+            stateStore.state?.isSignedElsewhere = isKnownElsewhere ? true : nil
+            steps.feed = [.removed]
+
+            let opened = try await open(opening)
+
+            XCTAssertEqual(opened.wallet, "wallet")
+            XCTAssertNil(opened.unfinished)
+            XCTAssertEqual(steps.closed, ["wallet"], "The one of the restored app")
+            XCTAssertTrue(steps.isSigner)
+            XCTAssertEqual(backup.signerId, steps.account.signerId)
+            XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
+            XCTAssertEqual(stateStore.state?.isManagedByRing, false)
+        }
+    }
+
+    func testARemovedAppStaysAsItIsWhileNothingTellsWhoSigns() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = steps.account.signerId
+        var removed = 0
+        let opening = opening(steps, stateStore, backup, signsItself: false, keepsRemoval: { _ in
+            XCTFail("Ring didn't remove it")
+            return true
+        }, storeRemoved: { _ in removed += 1 }) { self.stored }
+        steps.feed = [.removed]
+        steps.killAt = .restoreSigner
+        steps.killWith = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+
+        do {
+            _ = try await open(opening)
+            XCTFail("expected the failure")
+        } catch WalletError.RetryLater {}
+
+        XCTAssertEqual(steps.closed, ["restored"])
+        XCTAssertEqual(removed, 0)
+        XCTAssertEqual(stateStore.state?.appId, Data([0xC1]))
+        XCTAssertEqual(stateStore.state?.isRemoved, false)
+
+        steps.feed = [.removed]
+        let opened = try await open(opening)
+        XCTAssertEqual(opened.wallet, "wallet", "The next opening asks again")
+        XCTAssertEqual(removed, 1)
+    }
+
+    func testARestoredAppOfAPubkyFromRingThatLeftIsNotRemoved() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        steps.feed = [.left]
+
+        let opened = try await open(opening(steps, stateStore, signsItself: false, keepsRemoval: { _ in
+            XCTFail("It left by itself")
+            return true
+        }) { self.stored })
+
+        XCTAssertEqual(opened.wallet, "wallet")
+        XCTAssertEqual(steps.closed, ["restored"])
+        XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
     }
 
     /// Paykit tells a removal again at every read, so one that the opening after the restore missed counts at the next.
