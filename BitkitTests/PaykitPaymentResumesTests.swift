@@ -13,7 +13,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             var reads = 0
             var error: Error?
             var readError: Error?
-            var isAnyUncertain = false
+            var uncertain: Set<String> = []
             var onResume: (() -> Void)?
             var hold: AsyncStream<Void>?
             var holdEnd: AsyncStream<Void>.Continuation?
@@ -42,10 +42,10 @@ final class PaykitPaymentResumesTests: XCTestCase {
             set { state.withLockUnchecked { $0.readError = newValue } }
         }
 
-        /// Whether Paykit can't tell of one of them.
-        var isAnyUncertain: Bool {
-            get { state.withLockUnchecked { $0.isAnyUncertain } }
-            set { state.withLockUnchecked { $0.isAnyUncertain = newValue } }
+        /// Those Paykit can't tell of.
+        var uncertain: Set<String> {
+            get { state.withLockUnchecked { $0.uncertain } }
+            set { state.withLockUnchecked { $0.uncertain = newValue } }
         }
 
         /// Runs during the next resume.
@@ -96,7 +96,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             if let error {
                 throw error
             }
-            return PaykitResumedPayments(entries: entries, isAnyUncertain: isAnyUncertain)
+            return PaykitResumedPayments(entries: entries, uncertain: uncertain)
         }
     }
 
@@ -420,11 +420,11 @@ final class PaykitPaymentResumesTests: XCTestCase {
     /// Such as one whose payee sent something that Paykit hasn't judged yet.
     func testAPaymentPaykitCantTellOfIsAskedAboutAgainOnceTheFeedWasRead() async throws {
         payments.entries = [payment(.paying)]
-        payments.isAnyUncertain = true
+        payments.uncertain = ["a1"]
         try await whileOpen {
             payments.onResume = { [payments, finished = payment(.finished, paidByMethod: true)] in
                 payments.entries = [finished]
-                payments.isAnyUncertain = false
+                payments.uncertain = []
             }
             resumes.feedWasRead()
             try await expect(2, "Not only after the pause")
@@ -437,7 +437,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
     /// Paykit holds the wallet for seconds while it asks, so one that it never can tell of doesn't have it ask after every read.
     func testAPaymentThatStaysUncertainHasPaykitAskAfterOneReadOnly() async throws {
         payments.entries = [payment(.paying)]
-        payments.isAnyUncertain = true
+        payments.uncertain = ["a1"]
         try await whileOpen {
             for _ in 1 ... 3 {
                 resumes.feedWasRead()
@@ -450,10 +450,27 @@ final class PaykitPaymentResumesTests: XCTestCase {
         }
     }
 
+    /// Such as one that was on its way when Paykit asked first.
+    func testAPaymentThatTurnsUncertainAfterAPauseIsAskedAboutOnceTheFeedWasRead() async throws {
+        payments.entries = [payment(.paying), payment(.paying, "a2")]
+        payments.uncertain = ["a2"]
+        try await whileOpen {
+            resumes.feedWasRead()
+            try await expect(2)
+            payments.uncertain = ["a1", "a2"]
+            clock.endLast()
+            try await expect(3)
+            resumes.feedWasRead()
+            try await expect(4, "Not only after the next pause")
+            resumes.feedWasRead()
+            try await expect(4)
+        }
+    }
+
     /// As while the reads fail for some minutes.
     func testAPauseThatEndsBeforeTheFeedIsReadLeavesTheReadToAskAgain() async throws {
         payments.entries = [payment(.paying)]
-        payments.isAnyUncertain = true
+        payments.uncertain = ["a1"]
         try await whileOpen {
             clock.endLast()
             try await expect(2)
@@ -473,7 +490,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
 
     func testAnAskAfterAReadThatFailsIsMadeUpForAfterTheNextRead() async throws {
         payments.entries = [payment(.paying)]
-        payments.isAnyUncertain = true
+        payments.uncertain = ["a1"]
         try await whileOpen {
             payments.error = URLError(.notConnectedToInternet)
             resumes.feedWasRead()

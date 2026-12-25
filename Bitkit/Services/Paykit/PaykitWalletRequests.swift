@@ -1967,7 +1967,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // With none open, nothing to tell and no other change meanwhile the payments are still as they were read.
         guard !outcomes.isEmpty || before.contains(where: \.isOpen) || reads.changes != changes else {
             reads.expireAllButPayments()
-            return PaykitResumedPayments(entries: before, isAnyUncertain: false)
+            return PaykitResumedPayments(entries: before, uncertain: [])
         }
         reads.expire()
         defer { notifyChanged() }
@@ -1976,7 +1976,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        return try await PaykitResumedPayments(entries: reads.payments(of: wallet), isAnyUncertain: outcomes.contains(where: \.isUncertain))
+        // Paykit tells it only once, to whichever call asks first. After that the ledger has it.
+        let told = Set(outcomes.filter(\.isUncertain).map(PaykitOutcomeRank.attemptId))
+        let ranks = (try? ledger.load()) ?? [:]
+        let entries = try await reads.payments(of: wallet)
+        let uncertain = entries.filter { $0.isOpen && (told.contains($0.attemptId) || ranks[$0.attemptId] == .needsCheck) }
+        return PaykitResumedPayments(entries: entries, uncertain: Set(uncertain.map(\.attemptId)))
     }
 
     /// Has Paykit compare this wallet with what the identity's other apps did, and acts on what that settled.

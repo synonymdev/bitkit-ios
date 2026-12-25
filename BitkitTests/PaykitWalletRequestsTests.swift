@@ -6559,7 +6559,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         await fulfillment(of: [told], timeout: 5)
         XCTAssertEqual(resumed.entries.map(\.stage), [.finished])
-        XCTAssertFalse(resumed.isAnyUncertain)
+        XCTAssertEqual(resumed.uncertain, [])
         let applied = await effects.applied
         XCTAssertEqual(applied.map(\.outcome), [outcome])
         let acknowledged = await wallet.acknowledged
@@ -6604,7 +6604,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             if isResumed {
                 await wallet.set(onResume: (entries, outcomes))
                 let resumed = try await host.resumePayments(wallet)
-                XCTAssertTrue(resumed.isAnyUncertain)
+                XCTAssertEqual(resumed.uncertain, ["a1"])
             } else {
                 await host.afterReceive(wallet)
             }
@@ -6615,6 +6615,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let acknowledged = await wallet.acknowledged
         XCTAssertEqual(acknowledged.count, 4)
+    }
+
+    /// Paykit tells it only until it is acknowledged, to whichever call asks first, also before the app started again.
+    func testAPaymentPaykitCantTellOfStaysUncertainUntilItIsOver() async throws {
+        let uncertain = PaymentOutcome.uncertain(attemptId: "a1")
+        let other = paymentEntry("a2", stage: .paying)
+        let open = [paymentEntry("a1", stage: .paying), other]
+        await wallet.set(payments: open, outcomes: [])
+        try await host().handleOutcomes([uncertain], wallet: wallet)
+
+        for _ in 1 ... 2 {
+            let resumed = try await host().resumePayments(wallet)
+            XCTAssertEqual(resumed.uncertain, ["a1"])
+        }
+
+        await wallet.set(payments: [paymentEntry("a1"), other], outcomes: [])
+        let resumed = try await host().resumePayments(wallet)
+        XCTAssertEqual(resumed.uncertain, [])
     }
 
     func testAResumeThatFailsIsToldAndHasTheListsReadAnew() async throws {
@@ -6665,7 +6683,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let asking = Task {
                 await resumes.run(isNodeRunning: { true }, payments: { [] }, resume: {
                     asked.withLock { $0 += 1 }
-                    return PaykitResumedPayments(entries: [], isAnyUncertain: false)
+                    return PaykitResumedPayments(entries: [], uncertain: [])
                 })
             }
             defer { asking.cancel() }

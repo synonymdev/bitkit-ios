@@ -248,6 +248,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             self.viewsAfterCatchUp = viewsAfterCatchUp
         }
 
+        /// What the feed reads end with, once those of `readEnds` before the last one are through.
         private var catchUpError: Error?
         /// Where the feed reads end, in turn; the last one repeats.
         private var readEnds: [PaykitFeedReadEnd] = [.complete]
@@ -259,7 +260,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func catchUp() async throws -> PaykitFeedReadEnd {
             calls.append("catchUp")
-            if let catchUpError {
+            if let catchUpError, readEnds.count == 1 {
                 throw catchUpError
             }
             views = viewsAfterCatchUp ?? views
@@ -792,6 +793,37 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertEqual(told.first, .contact(contact), "The sheet closes")
             XCTAssertEqual(model.entries.map(\.record), [Data([1]), Data([2])])
             XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
+        }
+    }
+
+    /// The list shows it from then on, so the next "Save" would take it for one the user knows and make a second one.
+    @MainActor
+    func testAnAllowanceKeptFromBeforeShowsAlsoWhenTheReadThatBringsItDoesntGetToTheEnd() async throws {
+        let contact = try counterparty().publicKey
+        let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let cases: [(ends: [PaykitFeedReadEnd], error: Error?)] = [
+            ([.more, .stopped], nil), ([.more], nil), ([.incomplete], nil), ([.more, .complete], offline),
+        ]
+        for (ends, error) in cases {
+            wallet = FakeWallet()
+            try await wallet.set(viewsAfterCatchUp: [view(1, status: .proposed)])
+            await wallet.set(readEnds: ends, catchUpError: error)
+            let underWay = PaykitActionsUnderWay()
+            let model = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: underWay)
+            var told: [PaykitActionsUnderWay.Subject] = []
+            let telling = underWay.wentThrough.sink { told.append($0.subject) }
+            defer { telling.cancel() }
+
+            do {
+                try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            } catch {
+                XCTFail("\(ends): \(error)")
+            }
+
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 0, "\(ends)")
+            XCTAssertEqual(told.first, .contact(contact), "The sheet closes: \(ends)")
+            XCTAssertEqual(model.entries.map(\.record), [Data([1])], "\(ends)")
         }
     }
 
