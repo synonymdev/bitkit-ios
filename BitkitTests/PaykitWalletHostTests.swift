@@ -4057,6 +4057,157 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    private func requestFromBeforeTheLoss() -> OneTimeRequest {
+        OneTimeRequest(
+            id: RequestId(payee: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, requestHash: Data(repeating: 2, count: 32)),
+            record: Data([3]), amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil,
+            status: .mayBePaid, held: nil, manualOnly: true, divergent: false, receipt: nil
+        )
+    }
+
+    /// A wallet whose account started again at `generation`, with a request from before that.
+    private func walletSinceLoss(generation: UInt64 = 2) -> FeedWallet {
+        let wallet = FeedWallet()
+        wallet.generation = generation
+        wallet.holdsReconcile = true
+        wallet.doubt = PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss(generation: generation)))
+        wallet.arrives(requestFromBeforeTheLoss())
+        return wallet
+    }
+
+    /// Whether the request from before the loss can be paid, from the list and by hand.
+    private func offers(_ host: PaykitWalletRequests) async throws -> [Bool] {
+        PaykitWalletReads.shared.expire()
+        let listed = try await host.incomingRequests()
+        let request = try XCTUnwrap(listed.first)
+        let byHand = try? await host.destinations(of: request)
+        return [request.isPayable, byHand != nil]
+    }
+
+    private func isolateLoss() throws {
+        try isolatePaykitStorage()
+        PaykitAccountLoss.shared.reset()
+        addTeardownBlock { PaykitAccountLoss.shared.reset() }
+    }
+
+    /// Paykit has nothing to finish there. Another app of the user's may have paid the request, which only the reconciliation finds.
+    func testAWalletThatJoinedAfterTheLossOffersNoRequestFromBeforeItUntilItReconciled() async throws {
+        try isolateLoss()
+        let wallet = walletSinceLoss()
+        let host = requests(of: wallet)
+        let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
+        read.assertForOverFulfill = false
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            await fulfillment(of: [read], timeout: 5)
+            var offered = try await offers(host)
+            XCTAssertEqual(offered, [false, false], "All records are listed, but not reconciled")
+            try await waitUntil { wallet.count(of: "reconcile") == 1 }
+
+            let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+            told.assertForOverFulfill = false
+            wallet.endReconcile()
+            await fulfillment(of: [told], timeout: 5)
+            try await waitUntil { PaykitAccountLoss.shared.isReconciled(since: 2) }
+            offered = try await offers(host)
+            XCTAssertEqual(offered, [true, true])
+
+            let receives = wallet.receives
+            wallet.endWait()
+            try await waitUntil { wallet.receives > receives }
+            XCTAssertEqual(wallet.count(of: "reconcile"), 1, "Once for each start of the account")
+        }
+    }
+
+    func testNoRequestFromBeforeTheLossIsOfferedWhileRecordsAreStillUnlisted() async throws {
+        try isolateLoss()
+        let wallet = walletSinceLoss()
+        wallet.recordsUnlisted = "records_unlisted"
+        let host = requests(of: wallet)
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            try await waitUntil { wallet.receives > 1 }
+            let offered = try await offers(host)
+            XCTAssertEqual(offered, [false, false])
+            XCTAssertEqual(wallet.count(of: "reconcile"), 0, "It could miss a record")
+
+            wallet.recordsUnlisted = nil
+            try await waitUntil { wallet.count(of: "reconcile") == 1 }
+            wallet.endReconcile()
+            try await waitUntil { PaykitAccountLoss.shared.isReconciled(since: 2) }
+        }
+    }
+
+    func testAWalletThatIsOpenedLaterReconcilesOnlyWhereItHasNotYet() async throws {
+        try isolateLoss()
+        let failing = walletSinceLoss()
+        failing.reconcileError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        try await whileTheFeedRuns(failing, isNodeRunning: { true }) {
+            for reconciles in 1 ... 2 {
+                try await waitUntil { failing.count(of: "reconcile") >= reconciles }
+                let offered = try await offers(requests(of: failing))
+                XCTAssertEqual(offered, [false, false], "It failed")
+                failing.endWait()
+            }
+        }
+
+        let next = walletSinceLoss()
+        try await whileTheFeedRuns(next, isNodeRunning: { true }) {
+            try await waitUntil { next.count(of: "reconcile") == 1 }
+            let offered = try await offers(requests(of: next))
+            XCTAssertEqual(offered, [false, false], "The app was opened again meanwhile")
+            next.endReconcile()
+            try await waitUntil { PaykitAccountLoss.shared.isReconciled(since: 2) }
+        }
+
+        let last = walletSinceLoss()
+        try await whileTheFeedRuns(last, isNodeRunning: { true }) {
+            await fulfillment(of: [last.noticesRead], timeout: 5)
+            let offered = try await offers(requests(of: last))
+            XCTAssertEqual(offered, [true, true])
+            XCTAssertEqual(last.count(of: "reconcile"), 0, "Not at each start of the app")
+        }
+    }
+
+    func testAReconciliationSaysNothingOfAnAccountThatStartedAgainMeanwhile() async throws {
+        try isolateLoss()
+        let wallet = walletSinceLoss()
+        let host = requests(of: wallet)
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            try await waitUntil { wallet.count(of: "reconcile") == 1 }
+            wallet.generation = 3
+            wallet.doubt = PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss(generation: 3)))
+            let receives = wallet.receives
+            wallet.endWait()
+            try await waitUntil { wallet.receives > receives }
+
+            wallet.endReconcile()
+            try await waitUntil { wallet.count(of: "reconcile") == 2 }
+            var offered = try await offers(host)
+            XCTAssertEqual(offered, [false, false], "The first one was made before that")
+
+            wallet.endReconcile()
+            try await waitUntil { PaykitAccountLoss.shared.isReconciled(since: 3) }
+            offered = try await offers(host)
+            XCTAssertEqual(offered, [true, true])
+        }
+    }
+
+    func testNothingIsReconciledAgainWherePaykitDidItOrTheAccountWasNeverLost() async throws {
+        let report = WalletReconciliation(resolved: [], doubtful: [], payerSkipped: false)
+        try isolateLoss()
+        for (generation, finish, isOffered) in [(UInt64(1), nil, false), (2, report, true)] {
+            let wallet = walletSinceLoss(generation: generation)
+            wallet.reconciliations = [.done(report: finish)]
+            try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+                await fulfillment(of: [wallet.noticesRead], timeout: 5)
+                try await Task.sleep(for: .milliseconds(200))
+
+                let offered = try await offers(requests(of: wallet))
+                XCTAssertEqual(offered, [isOffered, isOffered], "\(generation)")
+                XCTAssertEqual(wallet.count(of: "reconcile"), 0, "\(generation)")
+            }
+        }
+    }
+
     /// The first read of the feed holds the wallet for seconds, and what the wallet has needs none.
     func testTheListsShowWhatTheWalletHasBeforeTheFirstReadOfTheFeed() async throws {
         let wallet = FeedWallet()
@@ -4153,7 +4304,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         return PaykitWalletRequests(
             wallet: { wallet }, orders: PaykitMemorySentRequests(), journal: journal,
             ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, automaticPayments: { automaticPayments },
-            reminders: { _ in }, walletBackup: PaykitWalletBackupStore(
+            reminders: { _ in }, destinationWallet: { wallet }, walletBackup: PaykitWalletBackupStore(
                 load: { backup.withLock { $0 } },
                 save: { data in backup.withLock { $0 = data } }
             ),
@@ -4936,6 +5087,42 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             throw resumeError
         }
         return []
+    }
+
+    /// Whether each reconciliation lasts until `endReconcile`.
+    var holdsReconcile = false
+    var reconcileError: Error?
+    private let reconcileEnds = AsyncStream<Void>.makeStream()
+
+    /// The one under way, or the next one, ends.
+    func endReconcile() {
+        reconcileEnds.continuation.yield()
+    }
+
+    override func reconcile() async throws -> WalletReconciliation {
+        calls.withLock { $0.append("reconcile") }
+        if let reconcileError {
+            throw reconcileError
+        }
+        if holdsReconcile {
+            for await _ in reconcileEnds.stream {
+                break
+            }
+        }
+        return WalletReconciliation(resolved: [], doubtful: [], payerSkipped: false)
+    }
+
+    /// What holds each payment until exactly that is confirmed.
+    var doubt: PaykitFakeRefusal?
+
+    override func requestDestinationPreview(id _: RequestId, options: PaymentOptions) async throws -> [ShownDestination] {
+        if let doubt, !options.confirmedRefusals.contains(where: { $0 === doubt }) {
+            throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "may_be_paid", refusal: doubt))
+        }
+        return [ShownDestination(
+            appId: Data([4]), identifier: "btc-regtest-p2wpkh", payload: "payload", payloadHash: Data([5]),
+            amount: PaykitBitcoin.amount(sats: 1500), confirmations: []
+        )]
     }
 
     override func payments() async throws -> [PaymentEntry] {

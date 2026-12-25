@@ -156,6 +156,18 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
     }
 }
 
+extension PriorPaymentDoubt {
+    /// What Paykit answers for a payment that is open only since the server lost the account, which started again at `generation`.
+    static func sinceLoss(generation: UInt64 = 2) -> PriorPaymentDoubt {
+        PriorPaymentDoubt(
+            obligation: Data([9]), step: nil, restored: [], unknown: [], orphaned: [], nextPossiblyDuplicate: false, pendingAtMethod: [],
+            otherAppFailed: [], divergent: false, afterDistrust: false, earlyPin: false,
+            beforeLoss: ProviderLossBoundary(generation: generation, declaredAtMs: 1, uncertainUntilMs: 2, payment: nil),
+            unverifiedHistory: false
+        )
+    }
+}
+
 /// A refusal with no Rust object behind it: every method is overridden, so none reaches the FFI.
 final class PaykitFakeRefusal: PaymentRefusal, @unchecked Sendable {
     private let fakeKind: RefusalKind

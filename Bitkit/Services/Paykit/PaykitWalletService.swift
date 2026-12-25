@@ -167,8 +167,8 @@ final class PaykitWalletService: Sendable {
     private static let flushLimit: Duration = .seconds(300)
     static let feedReads = PaykitFeedReads()
     static let lastReads = PaykitLastReads<FeedRead>()
-    /// Whether each read left no more to read at once, which the public endpoints go by.
-    private static let publications = PaykitLastReads<Bool>()
+    /// Each read, nil where it left more to read at once: what the public endpoints go by.
+    private static let publications = PaykitLastReads<FeedRead?>()
 
     /// The identity the open wallet made its last complete feed read under, whatever the screen showed meanwhile; nil
     /// from a feed's start until its first, and while the wallet stands still, so nothing opens by itself to be paid here.
@@ -1255,13 +1255,13 @@ final class PaykitWalletService: Sendable {
                     guard !Task.isCancelled else { return }
                     await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
                 }
-                beside.addTask { await publish(after: publishable, wallet, attempt: attempt) }
+                beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
                     if let read {
                         lastReads.ended(read)
                         firstRead.continuation.finish()
                     }
-                    publications.ended(read != nil)
+                    publications.ended(read)
                 }
                 beside.cancelAll()
                 // The next feed doesn't join a wait on this one.
@@ -1278,6 +1278,8 @@ final class PaykitWalletService: Sendable {
     /// A read of the feed that what follows it goes by.
     struct FeedRead {
         let end: PaykitFeedReadEnd
+        /// The account's, which rises when it starts again.
+        let generation: UInt64
         let isReconciled: Bool
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
@@ -1312,12 +1314,21 @@ final class PaykitWalletService: Sendable {
         })
     }
 
-    /// `reads` says of each read whether no more is left to read at once. Only then are the public endpoints brought up to date.
-    private static func publish(after reads: AsyncStream<Bool>, _ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
-        for await isAtEnd in reads {
-            if isAtEnd {
+    /// `reads` has nil for a read that left more to read at once. Only after another one are the public endpoints brought up to date,
+    /// and is an account that started again reconciled.
+    private static func publish(
+        after reads: AsyncStream<FeedRead?>, _ wallet: NativeWallet, attempt: PaykitOpenAttempt, _ passes: PaykitSendPasses,
+        isNodeRunning: @Sendable () -> Bool
+    ) async {
+        for await read in reads {
+            if let read {
                 await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
                 guard !Task.isCancelled else { return }
+                // The payment method can tell of a payment only while the node runs.
+                if isNodeRunning() {
+                    await reconcileSinceLoss(wallet, after: read, passes)
+                    guard !Task.isCancelled else { return }
+                }
             }
             do {
                 for notice in try await wallet.notices() {
@@ -1326,6 +1337,30 @@ final class PaykitWalletService: Sendable {
             } catch {
                 Logger.warn("Paykit notices not read: \(describe(error))", context: context)
             }
+        }
+    }
+
+    /// Has Paykit compare the wallet with what the identity's other apps did before the server lost the account, once `read` has all
+    /// their records. Paykit does that by itself only in a wallet that saw the loss, not in one that joined later. It asks the server
+    /// for every payment there was, so it is made once for each start of the account, and while nobody waits for the wallet. After a
+    /// failure the next read asks again.
+    private static func reconcileSinceLoss(_ wallet: NativeWallet, after read: FeedRead, _ passes: PaykitSendPasses) async {
+        let loss = PaykitAccountLoss.shared
+        guard read.isReconciled, [.complete, .deferred].contains(read.end),
+              read.generation > max(PaykitAccountLoss.firstGeneration, loss.reconciledGeneration)
+        else { return }
+        await PaykitScreenReads.shared.areDone()
+        guard !Task.isCancelled, !PaykitStoreBackups.shared.isPayScreenOpen else { return }
+        // It only queues what it has for contacts, also when it fails.
+        defer { passes.ask() }
+        do {
+            try await PaykitWalletRequests.shared.reconcile(wallet)
+            // Not for a later generation, should the account have started again meanwhile.
+            loss.accountWasReconciled(at: read.generation)
+            PaykitStoreBackups.shared.changed()
+            PaykitWalletRequests.shared.notifyChanged()
+        } catch {
+            Logger.warn("A Paykit account that started again not reconciled: \(describe(error))", context: context)
         }
     }
 
@@ -1457,7 +1492,7 @@ final class PaykitWalletService: Sendable {
                 defer { earlyRead?.cancel() }
                 if step != .readAgain {
                     if reconciledGeneration != report.generation {
-                        let finish = await finishReconciliation(wallet)
+                        let finish = await finishReconciliation(wallet, at: report.generation)
                         guard !Task.isCancelled else { return }
                         // It only queues what it has for contacts, also when it isn't over yet.
                         passes.askAfterRead()
@@ -1486,7 +1521,9 @@ final class PaykitWalletService: Sendable {
                     feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
                     let isReconciled = reconciledGeneration == report.generation
-                    wasRead(FeedRead(end: end, isReconciled: isReconciled, isWhole: step == .waitForMore))
+                    wasRead(FeedRead(
+                        end: end, generation: report.generation, isReconciled: isReconciled, isWhole: step == .waitForMore
+                    ))
                 } else {
                     wasRead(nil)
                 }
@@ -1564,12 +1601,14 @@ final class PaykitWalletService: Sendable {
 
     /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise. Nil when it
     /// failed.
-    private static func finishReconciliation(_ wallet: NativeWallet) async -> ReconciliationFinish? {
+    private static func finishReconciliation(_ wallet: NativeWallet, at generation: UInt64) async -> ReconciliationFinish? {
         do {
             let finish = try await PaykitWalletReads.shared.changing { try await wallet.finishReconciliation() }
             if case let .done(report?) = finish {
                 // `paymentOutcomes` has the same ones, which are handled after this read.
                 Logger.info("Reconciled a restored Paykit wallet, resolved=\(report.resolved.count)", context: context)
+                // Paykit reports one only once it listed the records.
+                PaykitAccountLoss.shared.accountWasReconciled(at: generation)
                 PaykitStoreBackups.shared.changed()
                 // The next read asks the contacts to send again what the restored wallet lacks.
                 feedWaker.wake()

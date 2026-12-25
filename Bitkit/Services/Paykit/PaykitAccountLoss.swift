@@ -30,13 +30,28 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
+    /// Goes with the store, as another wallet has to reconcile the account itself.
+    struct Reconciled: PaykitStoredState {
+        var generation: UInt64 = 0
+    }
+
+    /// The generation of an account that never started again.
+    static let firstGeneration: UInt64 = 1
+
     private static let askedKey = "paykitAccountLossAsked"
 
     private let defaults: @Sendable () -> UserDefaults
+    private let reconciledFile: PaykitStateFile<Reconciled>
     private let current = OSAllocatedUnfairLock(initialState: (state: State.none, version: 0))
 
-    init(defaults: @escaping @Sendable () -> UserDefaults = { .standard }) {
+    init(
+        defaults: @escaping @Sendable () -> UserDefaults = { .standard },
+        reconciledFile: PaykitStateFile<Reconciled> = PaykitStateFile(
+            url: Env.paykitStorage.appendingPathComponent("account-loss-reconciled.json")
+        )
+    ) {
         self.defaults = defaults
+        self.reconciledFile = reconciledFile
     }
 
     /// Stays as it is while the wallet is closed, as `PaykitWalletPause.stands` does.
@@ -98,6 +113,29 @@ final class PaykitAccountLoss: Sendable {
             NotificationCenter.default.post(name: Self.changedNotification, object: nil)
         }
         return result
+    }
+
+    // MARK: Requests from before the loss
+
+    /// Whether all records of the account were listed and reconciled here since it started again at `generation`. Until then
+    /// another app of the user's may have paid a request from before the loss, or tried to, and only a record still to come says so.
+    func isReconciled(since generation: UInt64) -> Bool {
+        state == .none && generation <= reconciledGeneration
+    }
+
+    /// The last generation at which the account was reconciled; 0 before that, also when that can't be read.
+    var reconciledGeneration: UInt64 {
+        (try? reconciledFile.load())?.generation ?? 0
+    }
+
+    /// All records of the account were listed at `generation`, and reconciled after that.
+    func accountWasReconciled(at generation: UInt64) {
+        guard generation > max(Self.firstGeneration, reconciledGeneration) else { return }
+        do {
+            try reconciledFile.save(Reconciled(generation: generation))
+        } catch {
+            Logger.warn("Not kept that a Paykit account that started again was reconciled: \(error)", context: "PaykitAccountLoss")
+        }
     }
 
     // MARK: Asking the user

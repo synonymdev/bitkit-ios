@@ -19,6 +19,28 @@ final class PaykitAccountLossTests: XCTestCase {
         return accountLoss
     }
 
+    // MARK: Requests from before the loss
+
+    func testAReconciliationIsKeptForItsGenerationAndEarlierOnesAlsoAfterARestart() {
+        let file = PaykitStateFile<PaykitAccountLoss.Reconciled>(
+            url: FileManager.default.temporaryDirectory.appendingPathComponent("reconciled-\(UUID().uuidString).json")
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: file.url) }
+        PaykitAccountLoss(reconciledFile: file).accountWasReconciled(at: PaykitAccountLoss.firstGeneration)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path), "Nothing was lost")
+        XCTAssertFalse(PaykitAccountLoss(reconciledFile: file).isReconciled(since: 2))
+
+        PaykitAccountLoss(reconciledFile: file).accountWasReconciled(at: 3)
+        let restarted = PaykitAccountLoss(reconciledFile: file)
+        // One that began at an earlier generation ended last.
+        restarted.accountWasReconciled(at: 2)
+        XCTAssertEqual([2, 3, 4].map(restarted.isReconciled(since:)), [true, true, false])
+        for state in [PaykitAccountLoss.State.lost(loss), .inRing(loss)] {
+            restarted.found(state, at: restarted.version)
+            XCTAssertFalse(restarted.isReconciled(since: 3), "\(state)")
+        }
+    }
+
     // MARK: Asking the user
 
     func testTheUserIsAskedOnceForEachLoss() async {

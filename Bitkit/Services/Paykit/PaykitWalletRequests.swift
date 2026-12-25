@@ -40,6 +40,7 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
     func paymentOutcomes() async throws -> [PaymentOutcome]
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
+    func reconcile() async throws -> WalletReconciliation
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// Reads the feed once.
     @discardableResult
@@ -244,6 +245,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     private let locksReaders: @Sendable () -> PaykitLocksReaders
     private let resumes: PaykitPaymentResumes
+    private let accountLoss: PaykitAccountLoss
     private let namePayers: @Sendable () async -> Bool
     private let now: @Sendable () -> Date
     private let lock = NSLock()
@@ -343,6 +345,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callEnded($0, isRepeated: $1) },
         locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
         resumes: PaykitPaymentResumes = .shared,
+        accountLoss: PaykitAccountLoss = .shared,
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -354,6 +357,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.callFailed = callFailed
         self.locksReaders = locksReaders
         self.resumes = resumes
+        self.accountLoss = accountLoss
         self.namePayers = namePayers
         self.now = now
         self.destinationWallet = destinationWallet
@@ -424,9 +428,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return addingPaidEndpoints(all)
     }
 
-    /// The `requests` with those as payable that may be paid only since the server lost the account. Paykit tells that without
-    /// asking anybody, once it has listed all records of the user's apps and reconciled them. Until then it refuses to, and refuses
-    /// the review and the payment alike.
+    /// The `requests` with those as payable that may be paid only since the server lost the account, which Paykit tells without
+    /// asking anybody.
     private func offeringBeforeLoss(_ requests: [PaykitIncomingRequest]) async -> [PaykitIncomingRequest] {
         guard requests.contains(where: { $0.status == .mayBePaid }), let paidFor = ownPayments(), let payer = await destinationWallet()
         else { return requests }
@@ -440,7 +443,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     if known.contains(request.id) {
                         return request.id
                     }
-                    return await Self.isOnlyBeforeLoss(request, payer) ? request.id : nil
+                    return await self.isOnlyBeforeLoss(request, payer) ? request.id : nil
                 }
             }
             return await group.reduce(into: Set()) { ids, id in id.map { _ = ids.insert($0) } }
@@ -456,7 +459,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return requests.map { offered.contains($0.id) ? $0.shownFromBeforeLoss().shown(beingPaid: beingPaid) : $0 }
     }
 
-    private static func isOnlyBeforeLoss(_ request: PaykitIncomingRequest, _ payer: PaykitDestinationWallet) async -> Bool {
+    private func isOnlyBeforeLoss(_ request: PaykitIncomingRequest, _ payer: PaykitDestinationWallet) async -> Bool {
         let options = PaymentOptions(
             endpoint: nil, listApp: nil, publicEndpointsConfirmed: false, unconfirmedIdentityConfirmed: false,
             confirmedRefusals: request.held.map { [$0] } ?? []
@@ -469,8 +472,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return false
         } catch {
-            return (error as? WalletError).flatMap(failure)?.refusal()?.isOnlyBeforeLoss == true
+            return doubtSinceLoss(error) != nil
         }
+    }
+
+    /// What Paykit wants confirmed where only the account's loss leaves open whether a request is paid. Nothing before the wallet
+    /// reconciled all records since, as one still to come can say that another app of the user's paid it.
+    private func doubtSinceLoss(_ error: Error) -> PaymentRefusal? {
+        guard let refusal = (error as? WalletError).flatMap(Self.failure)?.refusal(), let loss = refusal.onlyLoss,
+              accountLoss.isReconciled(since: loss.generation)
+        else { return nil }
+        return refusal
     }
 
     /// The requests and periods, by their journal keys, that a payment from here went out for, or may have; nil when that can't
@@ -1053,8 +1065,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         do {
             shown = try await ways(confirmed)
         } catch let error as WalletError where isReviewed {
-            guard let doubt = Self.failure(of: error)?.refusal(), doubt.isOnlyBeforeLoss, let paysFor = preview.paysFor,
-                  ownPayments()?.contains(paysFor) == false
+            guard let doubt = doubtSinceLoss(error), let paysFor = preview.paysFor, ownPayments()?.contains(paysFor) == false
             else { throw error }
             confirmed.append(doubt)
             shown = try await ways(confirmed)
@@ -1735,6 +1746,23 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         return try await reads.payments(of: wallet)
+    }
+
+    /// Has Paykit compare this wallet with what the identity's other apps did, and acts on what that settled.
+    func reconcile(_ wallet: PaykitRequestsWallet) async throws {
+        // Also when it fails, as it can have settled some of them.
+        defer {
+            reads.expire()
+            notifyChanged()
+        }
+        let report = try await wallet.reconcile()
+        Logger.info("Reconciled a Paykit wallet, resolved=\(report.resolved.count) doubtful=\(report.doubtful.count)", context: Self.context)
+        reads.expire()
+        do {
+            try await handleOutcomes(fromFeed: report.resolved, wallet: wallet)
+        } catch {
+            Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, after

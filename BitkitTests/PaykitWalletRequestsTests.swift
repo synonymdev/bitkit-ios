@@ -513,6 +513,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
             changesDuringResume = true
         }
 
+        private(set) var reconciles = 0
+        private var reconciled: [PaymentOutcome]?
+
+        /// What the next reconciliations resolve; they fail with nil.
+        func set(reconciled: [PaymentOutcome]?) {
+            self.reconciled = reconciled
+        }
+
+        func reconcile() async throws -> WalletReconciliation {
+            reconciles += 1
+            guard let reconciled else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) }
+            outcomes = reconciled
+            return WalletReconciliation(resolved: reconciled, doubtful: [], payerSkipped: false)
+        }
+
         func resumePayments() async throws -> [PaymentOutcome] {
             resumes += 1
             if let resumeError {
@@ -621,6 +636,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private let automaticFile = PaykitStateFile<PaykitAutomaticPaymentState>(
         url: FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
     )
+    private let reconciledFile = PaykitStateFile<PaykitAccountLoss.Reconciled>(
+        url: FileManager.default.temporaryDirectory.appendingPathComponent("reconciled-\(UUID().uuidString).json")
+    )
     private let savedBackup = OSAllocatedUnfairLock<Data?>(initialState: nil)
     /// What the app keeps for the wallet backup, across launches.
     private var walletBackup: PaykitWalletBackupStore {
@@ -638,6 +656,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: automaticFile.url)
+        try? FileManager.default.removeItem(at: reconciledFile.url)
         super.tearDown()
     }
 
@@ -656,6 +675,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         received: PaykitReceivedPayments = PaykitReceivedPayments { _ in nil },
         locksReaders: PaykitLocksReaders = .shared,
         resumes: PaykitPaymentResumes = PaykitPaymentResumes(),
+        accountLoss: PaykitAccountLoss? = nil,
         namePayers: @escaping @Sendable () async -> Bool = { true },
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
@@ -698,9 +718,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
             callFailed: { [failedCalls] _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } },
             locksReaders: { locksReaders },
             resumes: resumes,
+            accountLoss: accountLoss ?? reconciledSinceLoss(),
             namePayers: namePayers,
             now: now
         )
+    }
+
+    /// The account as it is once everything from before its loss is reconciled.
+    private func reconciledSinceLoss(at generation: UInt64 = 2) -> PaykitAccountLoss {
+        let accountLoss = PaykitAccountLoss(reconciledFile: reconciledFile)
+        accountLoss.accountWasReconciled(at: generation)
+        return accountLoss
     }
 
     private let requestId = RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 1, count: 32))
@@ -718,15 +746,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     private func refusing(_ refusal: PaymentRefusal, code: String = "payment_refused") -> PaymentResult {
         PaymentResult(decision: .error(error: .NeedsUser(failure: PaykitFakeFailure(code: code, refusal: refusal))), publicFailures: [])
-    }
-
-    /// What Paykit answers for a payment that is open only since the server lost the account.
-    private func doubtSinceLoss() -> PriorPaymentDoubt {
-        PriorPaymentDoubt(
-            obligation: Data([9]), step: nil, restored: [], unknown: [], orphaned: [], nextPossiblyDuplicate: false, pendingAtMethod: [],
-            otherAppFailed: [], divergent: false, afterDistrust: false, earlyPin: false,
-            beforeLoss: ProviderLossBoundary(generation: 2, declaredAtMs: 1, uncertainUntilMs: 2, payment: nil), unverifiedHistory: false
-        )
     }
 
     private func doubt(otherAppFailed: Int = 0, pendingAtMethod: Int = 0, unknown: Int = 0) -> PriorPaymentDoubt {
@@ -2382,7 +2401,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let contact = try key(1)
         await wallet.set(requests: [oneTime(payee: contact.bytes, status: .mayBePaid)])
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
-        let since = PaykitFakeRefusal(.mayBePaid(doubt: doubtSinceLoss()))
+        let since = PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss()))
         await destinations.set(doubt: since)
         let host = host(destinations: destinations)
 
@@ -2416,12 +2435,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(destinations: destinations)
         let unlisted = WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_unlisted"))
         let reconciling = WalletError.RetryLater(failure: PaykitFakeFailure(code: "client_not_now"))
-        var triedElsewhere = doubtSinceLoss()
+        var triedElsewhere = PriorPaymentDoubt.sinceLoss()
         triedElsewhere.otherAppFailed = ["a"]
         let steps: [(name: String, unjudged: WalletError?, doubt: PriorPaymentDoubt, isOffered: Bool)] = [
-            ("not listed", unlisted, doubtSinceLoss(), false), ("not reconciled", reconciling, doubtSinceLoss(), false),
-            ("judged", nil, doubtSinceLoss(), true), ("lost once more", unlisted, doubtSinceLoss(), false),
-            ("judged again", nil, doubtSinceLoss(), true), ("tried by another app", nil, triedElsewhere, false),
+            ("not listed", unlisted, PriorPaymentDoubt.sinceLoss(), false), ("not reconciled", reconciling, PriorPaymentDoubt.sinceLoss(), false),
+            ("judged", nil, PriorPaymentDoubt.sinceLoss(), true), ("lost once more", unlisted, PriorPaymentDoubt.sinceLoss(), false),
+            ("judged again", nil, PriorPaymentDoubt.sinceLoss(), true), ("tried by another app", nil, triedElsewhere, false),
         ]
         for step in steps {
             await destinations.set(unjudged: step.unjudged)
@@ -2438,12 +2457,51 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed, 2, "Only the two reviews that offered it")
     }
 
+    /// Its record may be on its way from another app of the user's until then.
+    func testNothingFromBeforeTheLossIsOfferedUntilTheAccountIsReconciledSince() async throws {
+        let payee = try key(1).bytes
+        let start = Date().paykitMs - dayMs / 2
+        let period = BillingPeriod(startsAt: start, endsAt: start + dayMs)
+        await wallet.set(requests: [oneTime(payee: payee, status: .mayBePaid)])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: start, unpaidPeriods: [period])])
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        let accountLoss = PaykitAccountLoss(reconciledFile: reconciledFile)
+        let host = host(accountLoss: accountLoss, destinations: destinations)
+        let lost = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 2, reason: .dataLost)
+        let steps: [(name: String, generation: UInt64, isOffered: Bool, change: () -> Void)] = [
+            ("not reconciled", 2, false, {}), ("reconciled", 2, true, { accountLoss.accountWasReconciled(at: 2) }),
+            ("lost again", 2, false, { accountLoss.found(.lost(lost), at: accountLoss.version) }),
+            ("started again", 3, false, { accountLoss.found(.none, at: accountLoss.version) }),
+            ("reconciled again", 3, true, { accountLoss.accountWasReconciled(at: 3) }),
+        ]
+        for step in steps {
+            step.change()
+            await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss(generation: step.generation))))
+            PaykitWalletReads.shared.expire()
+
+            let requests = try await host.incomingRequests()
+            XCTAssertEqual(requests.map(\.isPayable), [step.isOffered, step.isOffered], step.name)
+            for request in requests {
+                do {
+                    let offered = try await host.destinations(of: request)
+                    XCTAssertTrue(step.isOffered, step.name)
+                    XCTAssertEqual(request.warningKeys(payingAt: offered).count, 1, step.name)
+                } catch let error as WalletError {
+                    XCTAssertFalse(step.isOffered, step.name)
+                    XCTAssertEqual(PaymentRequestObstacle(opening: error), .mayBePaid, step.name)
+                }
+            }
+        }
+        let confirmed = await destinations.asked.filter { !$0.confirmedRefusals.isEmpty }.count
+        XCTAssertEqual(confirmed, 4, "Only the reviews that offered it")
+    }
+
     func testOnlyARequestInDoubtForTheLossAloneIsOffered() async throws {
         let contact = try key(1)
         await wallet.set(requests: [oneTime(payee: contact.bytes, status: .mayBePaid)])
-        let sinceLoss = PaykitFakeRefusal(.mayBePaid(doubt: doubtSinceLoss()))
-        XCTAssertTrue(sinceLoss.isOnlyBeforeLoss)
-        XCTAssertFalse(PaykitFakeRefusal(.mayBePaid(doubt: nil)).isOnlyBeforeLoss)
+        let sinceLoss = PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss()))
+        XCTAssertEqual(sinceLoss.onlyLoss?.generation, 2)
+        XCTAssertNil(PaykitFakeRefusal(.mayBePaid(doubt: nil)).onlyLoss)
         let changes: [(String, (inout PriorPaymentDoubt) -> Void)] = [
             ("no loss", { $0.beforeLoss = nil }), ("restored", { $0.restored = ["a"] }), ("unknown", { $0.unknown = ["a"] }),
             ("orphaned", { $0.orphaned = ["a"] }), ("pending", { $0.pendingAtMethod = ["a"] }),
@@ -2452,7 +2510,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("unverified", { $0.unverifiedHistory = true }),
         ]
         for (name, change) in changes {
-            var doubt = doubtSinceLoss()
+            var doubt = PriorPaymentDoubt.sinceLoss()
             change(&doubt)
             let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
             await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: doubt)))
@@ -2476,7 +2534,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let request = try oneTime(payee: key(1).bytes, status: .mayBePaid)
         await wallet.set(requests: [request])
         let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
-        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: doubtSinceLoss())))
+        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss())))
         var sent = lightningAttempt("a1", paymentHash: "abcd")
         sent.paysFor = PaykitIncomingRequest.ID(request: request.id).journalKey
 
@@ -2504,7 +2562,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         // Paykit lists only a period with a record as one that may be paid, and refuses paying any other as well.
         try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: start, unpaidPeriods: [first])])
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
-        let since = PaykitFakeRefusal(.mayBePaid(doubt: doubtSinceLoss()))
+        let since = PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss()))
         await destinations.set(doubt: since)
         let host = host(destinations: destinations)
 
@@ -2526,7 +2584,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let payee = try key(3).bytes
         await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: Date().paykitMs - dayMs / 2)])
         let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
-        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: doubtSinceLoss())))
+        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss())))
         let host = host(destinations: destinations)
 
         let approved = try await host
@@ -2546,7 +2604,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let held = PaykitFakeRefusal(.heldAfterRestore(record: Data([3])))
         try await wallet.set(requests: [oneTime(payee: key(1).bytes, status: .mayBePaid, held: held)])
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
-        let since = PaykitFakeRefusal(.mayBePaid(doubt: doubtSinceLoss()))
+        let since = PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss()))
         await destinations.set(doubt: since)
         let host = host(destinations: destinations)
 
@@ -5764,6 +5822,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTFail("It counts as one that asked nothing")
         } catch {}
         await fulfillment(of: [told], timeout: 5)
+    }
+
+    func testAReconciliationActsOnWhatItResolvedAndHasTheListsReadAnew() async throws {
+        let outcome = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        let host = host()
+        _ = try await host.incomingRequests()
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
+        await wallet.set(reconciled: [outcome])
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        told.assertForOverFulfill = false
+
+        try await host.reconcile(wallet)
+
+        await fulfillment(of: [told], timeout: 5)
+        let acknowledged = await wallet.acknowledged
+        XCTAssertEqual(acknowledged, [outcome])
+        _ = try await host.incomingRequests()
+        let reads = try await reads()
+        XCTAssertEqual(reads["requests"], 2)
     }
 
     func testOnlyAPaymentThatPaykitDidNotDecideHasItAskAtOnce() async throws {

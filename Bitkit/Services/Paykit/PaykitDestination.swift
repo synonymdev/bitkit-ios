@@ -89,13 +89,14 @@ struct PaykitDestination {
 }
 
 extension PaymentRefusal {
-    /// Whether the payment is in doubt only because the server lost the account: it may have been made, or the request
-    /// canceled, before that. Any other sign of an earlier payment leaves it blocked.
-    var isOnlyBeforeLoss: Bool {
-        guard case let .mayBePaid(doubt?) = kind(), doubt.beforeLoss != nil else { return false }
-        return doubt.restored.isEmpty && doubt.unknown.isEmpty && doubt.orphaned.isEmpty && doubt.pendingAtMethod.isEmpty
+    /// The loss of the account, where the payment is in doubt only because of it: it may have been made, or the request canceled,
+    /// before that. Any other sign of an earlier payment leaves it blocked.
+    var onlyLoss: ProviderLossBoundary? {
+        guard case let .mayBePaid(doubt?) = kind(), let loss = doubt.beforeLoss else { return nil }
+        let isOnly = doubt.restored.isEmpty && doubt.unknown.isEmpty && doubt.orphaned.isEmpty && doubt.pendingAtMethod.isEmpty
             && doubt.otherAppFailed.isEmpty && !doubt.nextPossiblyDuplicate && !doubt.divergent && !doubt.afterDistrust
             && !doubt.earlyPin && !doubt.unverifiedHistory
+        return isOnly ? loss : nil
     }
 }
 
@@ -106,7 +107,7 @@ extension PaykitIncomingRequest {
         if held != nil {
             keys.append("wallet__payment_request_held_after_restore")
         }
-        if destinations.contains(where: { $0.confirmations.contains(where: \.isOnlyBeforeLoss) }) {
+        if destinations.contains(where: { $0.confirmations.contains { $0.onlyLoss != nil } }) {
             keys.append(period == nil ? "wallet__payment_request_before_loss" : "subscriptions__payment_before_loss")
         }
         return keys
