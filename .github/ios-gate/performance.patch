@@ -56,7 +56,12 @@ index 8b0f1e7..7c3fb7e 100644
  function xpathLiteral(value: string): string {
    if (!value.includes("'")) return `'${value}'`;
    return `concat(${value
-@@ -53,9 +100,9 @@ async function observe(condition: Condition): Promise<{ actual: unknown; passed:
+@@ -51,11 +98,13 @@ async function observe(condition: Condition): Promise<{ actual: unknown; passed:
+   if ('keyboardShown' in condition) {
+-    const actual = await driver.isKeyboardShown();
++    const actual = driver.isIOS
++      ? await iosKeyboardVisible()
++      : await driver.isKeyboardShown();
      return { actual, passed: actual === condition.keyboardShown };
    }
    if ('visible' in condition || 'hidden' in condition) {
@@ -110,6 +115,27 @@ index 8b0f1e7..7c3fb7e 100644
              timeoutMsg: `${name}: expected ${JSON.stringify(record.expected)}`,
            }
          ),
+@@ -281,6 +281,20 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
+   await actAndExpect(
+     `tap ${label(target)}`,
+     async () => {
++      if (driver.isIOS && 'id' in target && ['AddressContinue', 'DialogConfirm'].includes(target.id)) {
++        await browser.waitUntil(
++          async () => {
++            const button = element(target);
++            return (await button.isDisplayed()) &&
++              (await button.isEnabled()) &&
++              String(await button.getAttribute('hittable')) === 'true';
++          },
++          { timeout: outcome.timeout ?? 30_000, interval: 200,
++            timeoutMsg: `${target.id} did not become actionable` }
++        );
++        await element(target).click();
++        return;
++      }
+       const current = element(target);
+       await withMoveToSparkIntroRecovery(() =>
+         current.waitForDisplayed({ timeout: outcome.timeout ?? 30_000 })
 @@ -362,14 +412,19 @@ export async function typeAndExpect(
      async () => {
        const current = elementById(id);
@@ -144,24 +170,51 @@ index 8b0f1e7..7c3fb7e 100644
                return false;
              }
              const stable = emptySeen;
-@@ -399,7 +458,16 @@ export async function typeAndExpect(
+@@ -399,7 +460,30 @@ export async function typeAndExpect(
  }
 
++async function iosKeyboardVisible() {
++  const keyboards = await driver.findElements(
++    '-ios predicate string',
++    'type == "XCUIElementTypeKeyboard" AND visible == 1'
++  );
++  return keyboards.length > 0;
++}
++
  export async function dismissKeyboardAndExpect() {
 -  await actAndExpect('confirm keyboard input', confirmInputOnKeyboard, {
 +  const dismiss = async () => {
 +    if (!driver.isIOS) return confirmInputOnKeyboard();
-+    if (!(await driver.isKeyboardShown())) return;
++    if (!(await iosKeyboardVisible())) return;
 +    const key = $(
 +      '-ios class chain:**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`label IN[c] {"return", "done", "go"} AND visible == 1`]'
 +    );
 +    if (await key.isDisplayed()) await key.click();
-+    else await confirmInputOnKeyboard();
++    if (await iosKeyboardVisible()) {
++      try {
++        await driver.execute('mobile: hideKeyboard', { keys: ['done', 'return', 'go'] });
++      } catch (error) {
++        if (await iosKeyboardVisible()) throw error;
++      }
++    }
 +  };
 +  await actAndExpect('confirm keyboard input', dismiss, {
      all: [{ keyboardShown: false }],
    });
  }
+diff --git a/test/specs/lightning.e2e.ts b/test/specs/lightning.e2e.ts
+--- a/test/specs/lightning.e2e.ts
++++ b/test/specs/lightning.e2e.ts
+@@ -122,7 +122,8 @@
+     await tapAndExpect({ id: 'ReceiveNumberPadSubmit' }, { anyVisible: [{ id: 'ReceiveNote' }] });
+     const note1 = 'note 111';
+     await typeAndExpect('ReceiveNote', note1, {}, { verifyClear: true });
+-    await confirmInputOnKeyboard();
++    if (driver.isIOS) await elementById('ReceiveNote').addValue('\n');
++    else await confirmInputOnKeyboard();
+     await tapAndExpect({ id: 'TagsAdd' }, { anyVisible: [{ id: 'TagInputReceive' }] });
+     await typeAndExpect('TagInputReceive', 'rtag', {}, { verifyClear: true });
+     await tapAndExpect({ id: 'ReceiveTagsSubmit' }, { anyVisible: [{ id: 'ShowQrReceive' }] });
 diff --git a/test/unit/confirm-feedback.test.ts b/test/unit/confirm-feedback.test.ts
 index 9c2c9d9..fddd02b 100644
 --- a/test/unit/confirm-feedback.test.ts
@@ -218,13 +271,15 @@ index e0c3636..ca129a6 100644
    //
    // ==================
    // Specify Test Files
-@@ -113,15 +114,18 @@ export const config: WebdriverIO.Config = {
+@@ -113,15 +114,20 @@ export const config: WebdriverIO.Config = {
        : {
            platformName: 'iOS',
            'appium:automationName': 'XCUITest',
 -          // Declare XCTest's defaults (seconds) so scoped transient steps can restore them.
 -          'appium:settings': { waitForIdleTimeout: 10, animationCoolOffTimeout: 2 },
 +          'appium:skipLogCapture': true,
++          'appium:connectHardwareKeyboard': false,
++          'appium:forceSimulatorSoftwareKeyboardPresence': true,
 +          'appium:disableAutomaticScreenshots': true,
 +          'appium:settings': { waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3 },
            ...(process.env.IOS_WDA_LOCAL_PORT

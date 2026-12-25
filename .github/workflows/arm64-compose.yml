@@ -239,6 +239,14 @@ jobs:
           uv run --no-project --python 3.13 --with pyyaml==6.0.3 python \
             .ci/.github/native-regtest/backend.py start "$BITKIT_LOCAL_BACKEND_ROOT" .ldk/backup-server
 
+      - name: Prepare Appium and WebdriverIO before simulator boot
+        timeout-minutes: 7
+        run: |
+          export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          echo "NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE" >> "$GITHUB_ENV"
+          ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --prepare
+          node --input-type=module -e "await Promise.all(['@wdio/cli', '@wdio/local-runner', 'webdriverio'].map(name => import(name)))"
+
       - name: Boot the iOS simulator after native regtest is ready
         timeout-minutes: 10
         run: |
@@ -249,19 +257,15 @@ jobs:
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
 
-      - name: Prepare Appium, WebDriverAgent and WebdriverIO during the app build
+      - name: Install prebuilt WebDriverAgent
         timeout-minutes: 7
         run: |
-          export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
-          echo "NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE" >> "$GITHUB_ENV"
-          ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --prepare
           bundle=$(plutil -extract CFBundleIdentifier raw "$IOS_PREBUILT_WDA_PATH/Info.plist")
           if [[ "$bundle" == com.facebook.WebDriverAgentRunner.xctrunner ]] &&
             xcrun simctl install "$SIMULATOR_UDID" "$IOS_PREBUILT_WDA_PATH" &&
             xcrun simctl get_app_container "$SIMULATOR_UDID" "$bundle" app >/dev/null; then
             echo "IOS_WDA_INSTALLED=true" >> "$GITHUB_ENV"
           fi
-          node --input-type=module -e "await Promise.all(['@wdio/cli', '@wdio/local-runner', 'webdriverio'].map(name => import(name)))"
 
       - name: Wait for the Trezor fixture
         if: matrix.shard == 'channels'
@@ -355,7 +359,7 @@ jobs:
           retention-days: 7
 
       - name: Stop any unused prepared Appium server
-        if: always() && env.SIMULATOR_UDID != ''
+        if: always() && env.NODE_COMPILE_CACHE != ''
         run: ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --stop
 
       - name: Sample simulator log volume by process and subsystem
