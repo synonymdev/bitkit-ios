@@ -401,6 +401,20 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
+    /// Restores the session on the user's tap, which asks more than a restore Bitkit makes by itself. So one that runs already ends first,
+    /// and doesn't answer for the tap.
+    func restoreSessionOnTap(
+        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
+        initializeSession: @escaping @Sendable () async throws -> SessionInitializationResult = {
+            try await PubkyProfileManager.restoreAskedSession()
+        }
+    ) async {
+        while let initializationTask {
+            await initializationTask.value
+        }
+        await restoreSessionIfNeeded(hasStoredIdentity: hasStoredIdentity, initializeSession: initializeSession)
+    }
+
     func retrySessionRestoration(
         retryDelay: Duration = .seconds(10),
         jitter: () -> Double = { Double.random(in: 0.8 ... 1.2) },

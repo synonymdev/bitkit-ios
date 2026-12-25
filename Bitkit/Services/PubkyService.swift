@@ -534,11 +534,19 @@ actor PubkySessionService {
             if self.firstRestore.isRunning {
                 await self.backend.startEnrolledPaykitWallet()
             }
+            var refused: (secret: String, error: PubkyError)?
             let result = await PubkyProfileManager.resolveSessionInitialization(
                 savedSessionSecret: savedSessionSecret,
                 storedSecretKeyHex: storedSecretKeyHex,
-                importSession: { try await self.importSession(secret: $0, secretKeyHex: storedSecretKeyHex, epoch: epoch) },
-                checkRing: { try await self.checkRing(epoch: epoch) },
+                importSession: { secret in
+                    do {
+                        return try await self.importSession(secret: secret, secretKeyHex: storedSecretKeyHex, epoch: epoch)
+                    } catch let error as PubkyError where Self.isUnauthorized(error) {
+                        refused = (secret, error)
+                        throw error
+                    }
+                },
+                checkRing: { try await self.checkRing(epoch: epoch, refused: refused) },
                 signInWithSecretKey: { try await self.signInNow(secretKeyHex: $0, epoch: epoch).sessionSecret }
             )
             self.isRestoreDeferred = result == .restorationDeferred
@@ -652,7 +660,9 @@ actor PubkySessionService {
     ///
     /// That session is the stored one, as a removal and a new approval take the one before them out of the keychain. While none is
     /// stored, as when Bitkit was closed before it signed in with a new approval, it is the one Ring granted with that.
-    private func checkRing(epoch: Int) async throws {
+    /// `refused` is the session the homeserver just refused and its answer, so it isn't asked again.
+    private func checkRing(epoch: Int, refused: (secret: String, error: PubkyError)? = nil) async throws {
+        try check(epoch)
         guard let adopted = AdoptedPubkyReference.current, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return }
         let pubky = adopted.pubky
         guard try !PaykitRingRemoval.stands(for: pubky) else { throw PaykitRingRemoval.RemovedByRing() }
@@ -662,6 +672,9 @@ actor PubkySessionService {
         let stored = try Keychain.loadString(key: .paykitSession).flatMap { $0.isEmpty ? nil : $0 }
         if let secret = stored ?? marker.ringSession {
             do {
+                if let refused, refused.secret == secret {
+                    throw refused.error
+                }
                 if stored == nil, let appId = marker.appId {
                     try await backend.askForRingSession(secret, appId)
                 } else {

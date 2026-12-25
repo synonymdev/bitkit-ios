@@ -2824,6 +2824,42 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(manager.authState, .authenticated)
     }
 
+    /// A tap on Try Again while Bitkit restores the session by itself, which found no proof that Ring took back its access.
+    @MainActor
+    func testATapAsksAlsoWhileAnAutomaticRestoreRuns() async {
+        for isRestored in [false, true] {
+            let manager = RecoveryProfileManager()
+            let started = expectation(description: "recovery started")
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
+            let recovery = Task {
+                await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) {
+                    started.fulfill()
+                    for await _ in stream {}
+                    return isRestored ? .restored(publicKey: "existing-identity") : .restorationFailed
+                }
+            }
+            await fulfillment(of: [started], timeout: 2)
+            let asked = expectation(description: "the tap asks")
+            asked.isInverted = isRestored
+            let tapped = expectation(description: "tapped")
+            let tap = Task {
+                tapped.fulfill()
+                await manager.restoreSessionOnTap(hasStoredIdentity: { true }) {
+                    asked.fulfill()
+                    return .removedByRing(isNew: false)
+                }
+            }
+            await fulfillment(of: [tapped], timeout: 2)
+            continuation.finish()
+            await recovery.value
+            await tap.value
+
+            await fulfillment(of: [asked], timeout: isRestored ? 0.1 : 2)
+            XCTAssertEqual(manager.isRemovedByRing, !isRestored)
+            XCTAssertEqual(manager.publicKey, isRestored ? "existing-identity" : nil)
+        }
+    }
+
     @MainActor
     func testAutomaticRecoveryKeepsUsableStateWhileRetryFails() async {
         let manager = RecoveryProfileManager()

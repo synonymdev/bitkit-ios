@@ -147,13 +147,18 @@ final class PubkySessionServiceTests: XCTestCase {
         var onEnd: () throws -> Void = {}
         private(set) var ends = 0
         private(set) var signIns = 0
+        /// How often it was asked for the stored session.
+        private(set) var asks = 0
 
         /// One for each start.
         func service() -> PubkySessionService {
             PubkySessionService(backend: .stub(
                 importSession: { secret, _ in
-                    if secret == self.stored, let refusal = self.refusal {
-                        throw refusal
+                    if secret == self.stored {
+                        self.asks += 1
+                        if let refusal = self.refusal {
+                            throw refusal
+                        }
                     }
                     return PubkySessionServiceTests.ringSession(secret)
                 },
@@ -553,6 +558,48 @@ final class PubkySessionServiceTests: XCTestCase {
             XCTAssertEqual(homeserver.ends, 2)
             XCTAssertEqual(homeserver.signIns, 0)
         }
+    }
+
+    func testAStartAsksTheHomeserverOnlyOnceForTheStoredSession() async throws {
+        try isolatePaykitStorage()
+        for endFailure in [nil, PubkyError.Transport(reason: "offline")] {
+            _ = try linkFromRing { $0.appId = Data([4]); $0.ringSession = "ring" }
+            let homeserver = Homeserver()
+            (homeserver.refusal, homeserver.endFailure) = (Self.refused, endFailure)
+
+            let result = try await homeserver.service().restorePersistedSession()
+
+            XCTAssertEqual(result, endFailure == nil ? .removedByRing(isNew: true) : .restorationDeferred)
+            XCTAssertEqual(homeserver.asks, 1)
+        }
+    }
+
+    func testASignOutUnderWayAsksNothingMoreAboutTheSession() async throws {
+        try isolatePaykitStorage()
+        _ = try linkFromRing { $0.appId = Data([4]); $0.ringSession = "ring" }
+        let (gate, asks) = (Gate(), Count())
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            importSession: { secret, _ in
+                asks.add()
+                if asks.value == 1 {
+                    await gate.pass()
+                }
+                return Self.ringSession(secret)
+            },
+            queuedSignInChange: { queue.yield() }
+        ))
+        let restore = Task { try await service.restorePersistedSession() }
+        await gate.waitUntilEntered()
+        let signOut = Task { try await service.signOut() }
+        await Self.first(queued)
+        gate.open()
+
+        _ = try await restore.value
+        try await signOut.value
+
+        XCTAssertEqual(asks.value, 1)
+        XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load()?.isRemoved, false)
     }
 
     /// The app that was to come in the place of one whose store can't be read never came. An opening under way may still use the store.

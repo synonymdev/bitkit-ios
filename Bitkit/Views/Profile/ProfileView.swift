@@ -373,7 +373,7 @@ struct ProfileView: View {
 
     private func restoreSession(isAsked: Bool) async {
         if isAsked {
-            await pubkyProfile.restoreSessionIfNeeded(initializeSession: { try await PubkyProfileManager.restoreAskedSession() })
+            await pubkyProfile.restoreSessionOnTap()
         } else {
             await pubkyProfile.restoreSessionIfNeeded()
         }
