@@ -6846,6 +6846,41 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testASubscriptionWhoseSendIsUnclearIsDecidedByTheDeletionsReadOrKeepsTheProfile() async throws {
+        let contact = try key(3)
+        var order = sentOrder(to: contact.publicKey)
+        (order.status, order.frequency) = (.sending, .monthly)
+        var sold = payee(3, hash: Data(repeating: 6, count: 32), status: .accepted, recurring: true)
+        sold.payer = contact.bytes
+        sold.amount = order.price.wire
+        sold.paymentReference = PaykitPaymentReference.make(note: order.note, orderId: order.id)
+        sold.recurrence = SubscriptionFrequency.monthly.recurrence(startingAt: order.createdAt)
+
+        for (records, leftOut, isKept) in [([sold], 0, true), ([], 1, true), ([], 0, false)] as [([PayeeRequest], UInt64, Bool)] {
+            let name = "records: \(records.count), left out: \(leftOut)"
+            try orders.save([order])
+            await wallet.set(activity: [records])
+            await wallet.set(leftOut: leftOut)
+            // Another read wouldn't get to the end.
+            await wallet.set(readEnds: [.complete, .incomplete])
+            let earlier = await wallet.calls.filter { $0 == "receive" }.count
+
+            if isKept {
+                let refusal = try await refusedDeletion(host(), name)
+                if records.isEmpty {
+                    XCTAssertEqual(refusal as? PaykitRequestsError, .walletUnavailable, name)
+                } else {
+                    XCTAssertEqual(refusal as? PaykitContactsError, .activeSubscription(endsAt: nil), name)
+                }
+            } else {
+                let ends = try await host().activeSubscriptionEndsNow()
+                XCTAssertEqual(ends, [], "It never went out")
+            }
+            let reads = await wallet.calls.filter { $0 == "receive" }.count - earlier
+            XCTAssertEqual(reads, 1, name)
+        }
+    }
+
     func testWithoutASubscriptionAtTheEndOfTheFeedAProfileCanGo() async throws {
         var cancelled = recurring(status: .cancelled)
         cancelled.id = try RequestId(payee: key(3).bytes, requestHash: requestId.requestHash)
