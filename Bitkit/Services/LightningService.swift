@@ -375,8 +375,8 @@ class LightningService: NodeLifecycleService {
         Logger.debug("Using LDK storage path: \(config.storageDirPath)")
 
         let (selectedAddressType, monitoredTypes) = Self.addressTypeStateFromUserDefaults()
-        config.addressType = selectedAddressType
-        config.addressTypesToMonitor = monitoredTypes.filter { $0 != selectedAddressType }
+        config.addressType = selectedAddressType.ldk
+        config.addressTypesToMonitor = monitoredTypes.filter { $0 != selectedAddressType }.map(\.ldk)
         // No Paykit Server account at build: each adds about 2 s to it, so they load into the running node after start.
 
         let resolvedElectrumServerUrl = electrumServerUrl ?? Env.electrumServerUrl
@@ -1031,7 +1031,7 @@ class LightningService: NodeLifecycleService {
     /// Derives the account xpub from the wallet mnemonic instead of asking the node, so a Pubky auth approval does not
     /// depend on the node being built and started. The result must equal `Node.exportOnchainWalletAccountXpub`, which
     /// `Node.addOnchainWalletAccount` compares as a string; see `WatchOnlyAccountClaimCodec.accountXpub(fromDescriptor:network:)`.
-    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType: LDKNode.AddressType) async throws -> String {
+    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType: AddressType) async throws -> String {
         guard addressType == .nativeSegwit else {
             throw WatchOnlyAccountError.invalidExtendedPublicKey
         }
@@ -1056,10 +1056,11 @@ class LightningService: NodeLifecycleService {
 
     func setWatchOnlyAccountTracking(
         accountIndex: UInt32,
-        addressType: LDKNode.AddressType,
+        addressType appAddressType: AddressType,
         xpub: String,
         enabled: Bool
     ) async throws {
+        let addressType = appAddressType.ldk
         // Without a node (not built yet, or stopped) only the caller's store changes: the accounts load from the store
         // after the next start.
         guard let node else {
@@ -1216,14 +1217,14 @@ class LightningService: NodeLifecycleService {
             let desiredConfigs = try Self.watchOnlyAccountConfigs(records: walletRecords)
 
             let managedKeys = Set(managedWalletRecords.map { "\($0.addressType):\($0.accountIndex)" })
-            let desiredKeys = Set(desiredConfigs.map { "\($0.addressType.stringValue):\($0.accountIndex)" })
+            let desiredKeys = Set(desiredConfigs.map { "\(AddressType(ldk: $0.addressType).stringValue):\($0.accountIndex)" })
             // The node may be stopped or replaced between hops; nothing more loads into it then, and the throw keeps the
             // pending unloads for the next node.
             do {
                 try await ServiceQueue.background(.ldk) {
                     guard self.node === node else { throw AppError(serviceError: .nodeNotSetup) }
                     for trackedAccount in node.listOnchainWalletAccounts() {
-                        let key = "\(trackedAccount.addressType.stringValue):\(trackedAccount.accountIndex)"
+                        let key = "\(AddressType(ldk: trackedAccount.addressType).stringValue):\(trackedAccount.accountIndex)"
                         if managedKeys.contains(key), !desiredKeys.contains(key) {
                             try node.removeOnchainWalletAccount(
                                 addressType: trackedAccount.addressType,
@@ -1282,7 +1283,7 @@ class LightningService: NodeLifecycleService {
             try records.filter {
                 ($0.setupState == .active || $0.setupState == .authorizing) && $0.isTrackingEnabled
             }.map { record in
-                guard let addressType = LDKNode.AddressType.from(string: record.addressType) else {
+                guard let addressType = AddressType.from(string: record.addressType)?.ldk else {
                     throw WatchOnlyAccountError.invalidExtendedPublicKey
                 }
                 return OnchainWalletAccountConfig(
@@ -1301,6 +1302,18 @@ class LightningService: NodeLifecycleService {
 
         return try await ServiceQueue.background(.ldk) {
             try node.onchainPayment().newAddress()
+        }
+    }
+
+    /// `newAddress()` with the address's index; ldk-node builds both from the same call.
+    func newAddressInfo() async throws -> AddressDerivationInfo {
+        guard let node else {
+            throw AppError(serviceError: .nodeNotSetup)
+        }
+
+        return try await ServiceQueue.background(.ldk) {
+            let addressInfo = try node.onchainPayment().newAddressInfo()
+            return AddressDerivationInfo(address: addressInfo.address, index: addressInfo.index)
         }
     }
 
@@ -1553,7 +1566,7 @@ class LightningService: NodeLifecycleService {
         channels.filter(\.isUsable).map(\.nextOutboundHtlcLimitMsat).reduce(0, +) / 1000
     }
 
-    private static func convertVByteToKwu(satsPerVByte: UInt32) -> FeeRate {
+    static func convertVByteToKwu(satsPerVByte: UInt32) -> FeeRate {
         // 1 vbyte = 4 weight units, so 1 sats/vbyte = 250 sats/kwu
         let satPerKwu = UInt64(satsPerVByte) * 250
         // Ensure we're above the minimum relay fee
@@ -2991,12 +3004,12 @@ extension LightningService {
     /// - Parameters:
     ///   - selectedType: Current primary address type.
     ///   - monitoredTypes: Address types currently monitored (from settings).
-    func getChannelFundableBalance(selectedType: LDKNode.AddressType, monitoredTypes: [LDKNode.AddressType]) async throws -> UInt64 {
+    func getChannelFundableBalance(selectedType: AddressType, monitoredTypes: [AddressType]) async throws -> UInt64 {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
-        var typesToSum = Set<LDKNode.AddressType>()
+        var typesToSum = Set<AddressType>()
         if selectedType != .legacy {
             typesToSum.insert(selectedType)
         }
@@ -3009,7 +3022,7 @@ extension LightningService {
         for addressType in typesToSum {
             do {
                 let balance = try await ServiceQueue.background(.ldk) {
-                    try node.getBalanceForAddressType(addressType: addressType)
+                    try node.getBalanceForAddressType(addressType: addressType.ldk)
                 }
                 totalFundable += balance.spendableSats
             } catch {
@@ -3039,11 +3052,11 @@ extension LightningService {
     /// Reads selected and monitored address types from UserDefaults and keeps native SegWit enabled
     /// so delayed Blocktank refund payments remain detectable.
     static func addressTypeStateFromUserDefaults(_ defaults: UserDefaults = .standard)
-        -> (selectedType: LDKNode.AddressType, monitoredTypes: [LDKNode.AddressType])
+        -> (selectedType: AddressType, monitoredTypes: [AddressType])
     {
-        let selectedType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
+        let selectedType = AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
         let monitoredString = defaults.string(forKey: "addressTypesToMonitor") ?? "nativeSegwit"
-        var monitoredTypes = LDKNode.AddressType.parseCommaSeparated(monitoredString)
+        var monitoredTypes = AddressType.parseCommaSeparated(monitoredString)
         if !monitoredTypes.contains(.nativeSegwit) {
             monitoredTypes.append(.nativeSegwit)
             defaults.set(monitoredTypes.map(\.stringValue).joined(separator: ","), forKey: "addressTypesToMonitor")
@@ -3810,6 +3823,28 @@ extension LightningService {
 }
 
 /// The attempts recorded and the sends in flight on each rail when a listing was about to be read.
+// MARK: - Address type conversion
+
+extension AddressType {
+    init(ldk addressType: LDKNode.AddressType) {
+        switch addressType {
+        case .legacy: self = .legacy
+        case .nestedSegwit: self = .nestedSegwit
+        case .nativeSegwit: self = .nativeSegwit
+        case .taproot: self = .taproot
+        }
+    }
+
+    var ldk: LDKNode.AddressType {
+        switch self {
+        case .legacy: .legacy
+        case .nestedSegwit: .nestedSegwit
+        case .nativeSegwit: .nativeSegwit
+        case .taproot: .taproot
+        }
+    }
+}
+
 struct AttemptMark {
     let records: Int
     let railInFlight: Set<String>

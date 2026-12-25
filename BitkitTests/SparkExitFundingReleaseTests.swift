@@ -13,7 +13,7 @@ final class SparkExitFundingReleaseTests: XCTestCase {
             amountSats: 5000, isMaxAmount: false, status: status, txid: candidate
         )
         attempt.recoveryContext = OnchainSendRecoveryContext(
-            inputs: [OnchainSendInput(txid: String(repeating: "ef", count: 32), vout: 0)], satsPerVbyte: 2, paymentIdentity: nil,
+            inputs: [OnchainOutpoint(txid: String(repeating: "ef", count: 32), vout: 0)], satsPerVbyte: 2, paymentIdentity: nil,
             candidateTxids: [candidate]
         )
         return attempt

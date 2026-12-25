@@ -36,7 +36,7 @@ final class AddressSearchCoordinatorTests: XCTestCase {
             deriveAddresses: { account, keychain, start, count in
                 XCTAssertTrue(account.accountIndex > 0 || account.addressType == .nativeSegwit)
                 if start == 0 {
-                    await calls.record("\(account.addressType.stringValue):\(account.accountIndex):\(keychain)")
+                    await calls.record("\(AddressType(ldk: account.addressType).stringValue):\(account.accountIndex):\(keychain)")
                 }
                 XCTAssertEqual(count, 200)
                 if account.accountIndex == 3, keychain == .external, start == 1200 {
@@ -73,7 +73,7 @@ final class AddressSearchCoordinatorTests: XCTestCase {
             deriveAddresses: { account, keychain, start, _ in
                 XCTAssertEqual(account.accountIndex, 0, "Account zero should resolve before companion derivation")
                 if start == 0 {
-                    await calls.record("\(account.addressType.stringValue):\(account.accountIndex):\(keychain)")
+                    await calls.record("\(AddressType(ldk: account.addressType).stringValue):\(account.accountIndex):\(keychain)")
                 }
                 if account.accountIndex == 3 {
                     return [LightningService.AddressDerivationInfo(address: "server-receive", index: 0)]
@@ -122,7 +122,7 @@ final class AddressSearchCoordinatorTests: XCTestCase {
             let search = AddressSearchCoordinator(
                 defaults: defaults,
                 listAccounts: {
-                    LDKNode.AddressType.allAddressTypes.map { OnchainWalletAccount(addressType: $0, accountIndex: 0) }
+                    AddressType.allAddressTypes.map { OnchainWalletAccount(addressType: $0.ldk, accountIndex: 0) }
                 },
                 deriveAddresses: { account, keychain, start, count in
                     guard account.accountIndex == 0, account.addressType == .nativeSegwit, keychain == .internal else { return [] }
@@ -156,7 +156,7 @@ final class AddressSearchCoordinatorTests: XCTestCase {
         let search = AddressSearchCoordinator(
             defaults: defaults,
             listAccounts: {
-                LDKNode.AddressType.allAddressTypes.map { OnchainWalletAccount(addressType: $0, accountIndex: 0) }
+                AddressType.allAddressTypes.map { OnchainWalletAccount(addressType: $0.ldk, accountIndex: 0) }
             },
             deriveAddresses: { account, _, start, count in
                 XCTAssertEqual(account.accountIndex, 0)
@@ -234,7 +234,7 @@ final class AddressSearchCoordinatorTests: XCTestCase {
                 deriveAddresses: { account, keychain, start, _ in
                     XCTAssertEqual(account.accountIndex, 0)
                     if start == 0 {
-                        await calls.record("\(account.addressType.stringValue):\(keychain)")
+                        await calls.record("\(AddressType(ldk: account.addressType).stringValue):\(keychain)")
                     }
                     return account.addressType == .nativeSegwit && keychain == .internal && start == 0
                         ? [LightningService.AddressDerivationInfo(address: "owned-change", index: 7)] : []

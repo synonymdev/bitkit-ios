@@ -979,7 +979,7 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
             )
         }
 
-        static func address(_ index: UInt32, addressType: LDKNode.AddressType = .nativeSegwit) -> String {
+        static func address(_ index: UInt32, addressType: Bitkit.AddressType = .nativeSegwit) -> String {
             let isMainnet = Env.network == .bitcoin
             let prefix: String = switch addressType {
             case .legacy: isMainnet ? "1" : "m"
@@ -990,9 +990,9 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
             return "\(prefix)reserved\(index)"
         }
 
-        func next(addressType: LDKNode.AddressType) -> Bitkit.LightningService.AddressDerivationInfo {
+        func next(addressType: Bitkit.AddressType) -> OnchainAddress {
             defer { nextIndex += 1 }
-            return .init(address: Self.address(nextIndex, addressType: addressType), index: nextIndex)
+            return .init(address: Self.address(nextIndex, addressType: addressType), index: nextIndex, keychain: .receive)
         }
 
         func reveal(_ index: UInt32) {

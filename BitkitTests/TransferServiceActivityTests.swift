@@ -915,7 +915,7 @@ final class TransferServiceActivityTests: XCTestCase {
             Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
             Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
         }
-        for (index, status) in [OnchainSendResult.unknown(txid: String(repeating: "ab", count: 32)),
+        for (index, status) in [OnchainSendOutcome.unknown(txid: String(repeating: "ab", count: 32)),
                                 .rejected(txid: String(repeating: "cd", count: 32), reason: "fixture refusal")].enumerated()
         {
             let store = MemoryAttemptStore()

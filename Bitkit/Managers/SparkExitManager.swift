@@ -421,7 +421,7 @@ final class SparkExitManager {
         _ refused: OnchainSendAttempt,
         record: SparkExitRecord,
         fundingSeenSats: UInt64 = 0,
-        retrySamePayment: (OnchainSendPendingContext) async throws -> OnchainSendResult
+        retrySamePayment: (OnchainSendPendingContext) async throws -> OnchainSendOutcome
     ) async throws -> (txid: String, isAccepted: Bool)? {
         guard isSavingsPaymentRefused(record, attempt: refused, fundingSeenSats: fundingSeenSats), refused.canRetrySamePayment else {
             throw OnchainSendAttemptError.unresolved
@@ -463,7 +463,7 @@ final class SparkExitManager {
         let paidAgain: (txid: String, isAccepted: Bool)?
         do {
             paidAgain = try await Self.payRefusedAgain(refused, record: current, fundingSeenSats: fundingSeenSats) { context in
-                try await attempts.retrySamePayment(using: LightningService.shared, context: context) { attempt, _ in
+                try await attempts.retrySamePayment(using: LdkOnchainBackend.shared, context: context) { attempt, _ in
                     guard attempt.id == refused.id, attempt.address == refused.address, attempt.status == .rejected
                     else { throw OnchainSendAttemptError.unresolved }
                     // Funding from another wallet may have reached the address while the payment was prepared.
@@ -1295,7 +1295,7 @@ final class SparkExitManager {
             let destination: String = if let pendingDestination {
                 pendingDestination
             } else {
-                try await LightningService.shared.newAddress()
+                try await LdkOnchainBackend.shared.newAddress(account: nil).address
             }
             let newQuote = try await SparkExitQuote.prepare(
                 recovering,
@@ -1744,10 +1744,10 @@ final class SparkExitManager {
     /// Pays the fee funding from savings. It shows as an ordinary payment, not as a transfer to spending.
     @discardableResult
     func payFunding(address: String, sats: UInt64, satsPerVbyte: UInt32, feeSats: UInt64) async throws -> String {
-        let lightning = LightningService.shared
+        let wallet = LdkOnchainBackend.shared
         let attempts = attemptService
         let result = try await Self.sendFunding(
-            using: lightning, attempts: attempts, address: address, sats: sats, satsPerVbyte: satsPerVbyte, feeSats: feeSats
+            using: wallet, attempts: attempts, address: address, sats: sats, satsPerVbyte: satsPerVbyte, feeSats: feeSats
         )
         // An unknown outcome may still have gone out: it is kept as paid (pending), so the exit, and its address, stay
         // until the payment lands or the own-payment expiry forgets it.
@@ -1756,7 +1756,7 @@ final class SparkExitManager {
         }
         if case .accepted = result {
             _ = try? await attempts.resumeAcceptedOrdinarySend(
-                walletId: OnchainSendAttemptService.walletId(index: lightning.currentWalletIndex),
+                walletId: OnchainSendAttemptService.walletId(index: wallet.currentWalletIndex),
                 observedTxid: txid
             )
             Logger.info("Funded the Spark exit with \(sats) sats in \(txid)", context: "SparkExitManager")
@@ -1777,7 +1777,7 @@ final class SparkExitManager {
         sats: UInt64,
         satsPerVbyte: UInt32,
         feeSats: UInt64
-    ) async throws -> OnchainSendResult {
+    ) async throws -> OnchainSendOutcome {
         try await attempts.send(
             using: sender,
             address: address,
@@ -1797,7 +1797,7 @@ final class SparkExitManager {
     }
 
     /// The funding payment's txid to keep as paid: accepted, or unknown (it may still have gone out). A refused one is none.
-    nonisolated static func fundingTxid(_ result: OnchainSendResult) -> String? {
+    nonisolated static func fundingTxid(_ result: OnchainSendOutcome) -> String? {
         switch result {
         case let .accepted(txid), let .unknown(txid): txid
         case .rejected: nil

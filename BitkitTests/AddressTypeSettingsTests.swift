@@ -26,28 +26,28 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertTrue(SettingsBackupConfig.settingsKeys.contains("addressTypesToMonitor"))
     }
 
-    // MARK: - LDKNode.AddressType stringValue (storage string)
+    // MARK: - AddressType stringValue (storage string)
 
     func testAddressTypeStringValue() {
-        XCTAssertEqual(LDKNode.AddressType.legacy.stringValue, "legacy")
-        XCTAssertEqual(LDKNode.AddressType.nestedSegwit.stringValue, "nestedSegwit")
-        XCTAssertEqual(LDKNode.AddressType.nativeSegwit.stringValue, "nativeSegwit")
-        XCTAssertEqual(LDKNode.AddressType.taproot.stringValue, "taproot")
+        XCTAssertEqual(Bitkit.AddressType.legacy.stringValue, "legacy")
+        XCTAssertEqual(Bitkit.AddressType.nestedSegwit.stringValue, "nestedSegwit")
+        XCTAssertEqual(Bitkit.AddressType.nativeSegwit.stringValue, "nativeSegwit")
+        XCTAssertEqual(Bitkit.AddressType.taproot.stringValue, "taproot")
     }
 
-    // MARK: - LDKNode.AddressType from(string:)
+    // MARK: - AddressType from(string:)
 
     func testAddressTypeFromString() {
-        XCTAssertEqual(LDKNode.AddressType.from(string: "legacy"), .legacy)
-        XCTAssertEqual(LDKNode.AddressType.from(string: "nestedSegwit"), .nestedSegwit)
-        XCTAssertEqual(LDKNode.AddressType.from(string: "nativeSegwit"), .nativeSegwit)
-        XCTAssertEqual(LDKNode.AddressType.from(string: "taproot"), .taproot)
+        XCTAssertEqual(Bitkit.AddressType.from(string: "legacy"), .legacy)
+        XCTAssertEqual(Bitkit.AddressType.from(string: "nestedSegwit"), .nestedSegwit)
+        XCTAssertEqual(Bitkit.AddressType.from(string: "nativeSegwit"), .nativeSegwit)
+        XCTAssertEqual(Bitkit.AddressType.from(string: "taproot"), .taproot)
     }
 
     func testAddressTypeFromStringInvalidReturnsNil() {
-        XCTAssertNil(LDKNode.AddressType.from(string: "invalid"))
-        XCTAssertNil(LDKNode.AddressType.from(string: ""))
-        XCTAssertNil(LDKNode.AddressType.from(string: "p2wpkh"))
+        XCTAssertNil(Bitkit.AddressType.from(string: "invalid"))
+        XCTAssertNil(Bitkit.AddressType.from(string: ""))
+        XCTAssertNil(Bitkit.AddressType.from(string: "p2wpkh"))
     }
 
     // MARK: - addressTypesToMonitor round-trip
@@ -69,11 +69,11 @@ final class AddressTypeSettingsTests: XCTestCase {
     }
 
     func testAddressTypesToMonitorRoundTrip() {
-        let types: [LDKNode.AddressType] = [.nativeSegwit, .taproot]
+        let types: [Bitkit.AddressType] = [.nativeSegwit, .taproot]
         settings.addressTypesToMonitor = types
         XCTAssertEqual(settings.addressTypesToMonitor, types)
 
-        let allTypes: [LDKNode.AddressType] = [.legacy, .nestedSegwit, .nativeSegwit, .taproot]
+        let allTypes: [Bitkit.AddressType] = [.legacy, .nestedSegwit, .nativeSegwit, .taproot]
         settings.addressTypesToMonitor = allTypes
         XCTAssertEqual(settings.addressTypesToMonitor, allTypes)
     }

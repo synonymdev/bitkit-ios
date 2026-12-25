@@ -5,7 +5,7 @@ import SwiftUI
 import UserNotifications
 
 /// Avoids conflict with AddressViewer.AddressType
-typealias AddressScriptType = LDKNode.AddressType
+typealias AddressScriptType = AddressType
 
 enum CoinSelectionMethod: String, CaseIterable {
     case manual
@@ -18,7 +18,7 @@ enum QuickpaySettingChange: Equatable {
     case dailyLimitMultiplier(Double)
 }
 
-extension CoinSelectionAlgorithm {
+extension OnchainCoinSelection {
     var stringValue: String {
         switch self {
         case .branchAndBound:
@@ -32,7 +32,7 @@ extension CoinSelectionAlgorithm {
         }
     }
 
-    static func from(stringValue: String) -> CoinSelectionAlgorithm {
+    static func from(stringValue: String) -> OnchainCoinSelection {
         switch stringValue {
         case "branchAndBound":
             return .branchAndBound
@@ -148,6 +148,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     // Services
     let lightningService: LightningService
+    private let onchainBackend: any OnchainBackend = LdkOnchainBackend.shared
     let electrumConfigService: ElectrumConfigService
     let rgsConfigService: RgsConfigService
 
@@ -252,7 +253,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         useBiometrics = false
         showWidgets = true
         _coinSelectionMethod = CoinSelectionMethod.autopilot.rawValue
-        _coinSelectionAlgorithm = CoinSelectionAlgorithm.branchAndBound.stringValue
+        _coinSelectionAlgorithm = OnchainCoinSelection.branchAndBound.stringValue
         _selectedAddressType = "nativeSegwit"
         _addressTypesToMonitor = "nativeSegwit"
         pinEnabled = false
@@ -433,7 +434,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     // Coin Selection Settings
     @AppStorage("coinSelectionMethod") private var _coinSelectionMethod: String = CoinSelectionMethod.autopilot.rawValue
-    @AppStorage("coinSelectionAlgorithm") private var _coinSelectionAlgorithm: String = CoinSelectionAlgorithm.branchAndBound.stringValue
+    @AppStorage("coinSelectionAlgorithm") private var _coinSelectionAlgorithm: String = OnchainCoinSelection.branchAndBound.stringValue
 
     var coinSelectionMethod: CoinSelectionMethod {
         get {
@@ -444,9 +445,9 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    var coinSelectionAlgorithm: CoinSelectionAlgorithm {
+    var coinSelectionAlgorithm: OnchainCoinSelection {
         get {
-            CoinSelectionAlgorithm.from(stringValue: _coinSelectionAlgorithm)
+            OnchainCoinSelection.from(stringValue: _coinSelectionAlgorithm)
         }
         set {
             _coinSelectionAlgorithm = newValue.stringValue
@@ -460,7 +461,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// Parses a comma-separated string of address types, filtering invalid values.
     static func parseAddressTypesString(_ string: String) -> [AddressScriptType] {
-        LDKNode.AddressType.parseCommaSeparated(string)
+        AddressType.parseCommaSeparated(string)
     }
 
     var addressTypesToMonitor: [AddressScriptType] {
@@ -478,7 +479,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     func getBalanceForAddressType(_ addressType: AddressScriptType) async throws -> UInt64 {
-        let balance = try await lightningService.getBalanceForAddressType(addressType)
+        let balance = try await onchainBackend.balance(account: OnchainAccount(addressType: addressType))
         return balance.totalSats
     }
 
@@ -513,7 +514,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                 addressTypesToMonitor = current
 
                 do {
-                    try await lightningService.addAddressTypeToMonitor(addressType)
+                    try await onchainBackend.addMonitoredAddressType(addressType)
                 } catch {
                     guard Self.nodeAlreadyInDesiredState(error, enabled: true) else {
                         Logger.error("Failed to add address type to monitor: \(error)")
@@ -526,7 +527,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
                 // The type is monitored at this point, so a failed sync only delays balances.
                 do {
-                    try await lightningService.sync()
+                    try await onchainBackend.sync()
                 } catch {
                     Logger.warn("Added \(addressType) to monitoring but sync failed: \(error)")
                 }
@@ -551,7 +552,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             addressTypesToMonitor = current
 
             do {
-                try await lightningService.removeAddressTypeFromMonitor(addressType)
+                try await onchainBackend.removeMonitoredAddressType(addressType)
             } catch {
                 guard Self.nodeAlreadyInDesiredState(error, enabled: false) else {
                     Logger.error("Failed to remove address type from monitor: \(error)")
@@ -564,7 +565,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
             // The type is no longer monitored at this point, so a failed sync only delays balances.
             do {
-                try await lightningService.sync()
+                try await onchainBackend.sync()
             } catch {
                 Logger.warn("Removed \(addressType) from monitoring but sync failed: \(error)")
             }
@@ -591,8 +592,9 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     /// Syncs monitored address types from ldk-node's runtime state into UserDefaults.
-    func syncMonitoredTypesFromNode() {
-        let nodeMonitored = lightningService.listMonitoredAddressTypes()
+    func syncMonitoredTypesFromNode() async {
+        // ldk-node answers with an empty list when it is not set up, and its backend never throws here.
+        let nodeMonitored = await (try? onchainBackend.monitoredAddressTypes()) ?? []
         var combined = Set(nodeMonitored)
         combined.insert(selectedAddressType)
         combined.insert(.nativeSegwit)
@@ -675,13 +677,13 @@ class SettingsViewModel: NSObject, ObservableObject {
         addressTypesToMonitor = newMonitored
         for type in toRemove {
             do {
-                try await lightningService.removeAddressTypeFromMonitor(type)
+                try await onchainBackend.removeMonitoredAddressType(type)
             } catch {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
         }
         do {
-            try await lightningService.sync()
+            try await onchainBackend.sync()
             Logger.info(
                 "Pruned empty address types after restore: \(newMonitored.map(\.stringValue).joined(separator: ","))",
                 context: "SettingsViewModel"
@@ -698,7 +700,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     var selectedAddressType: AddressScriptType {
         get {
-            LDKNode.AddressType.fromStorage(_selectedAddressType)
+            AddressType.fromStorage(_selectedAddressType)
         }
         set {
             _selectedAddressType = newValue.stringValue
@@ -726,7 +728,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         ensureMonitoring(addressType)
 
         do {
-            try await lightningService.setPrimaryAddressType(addressType)
+            try await onchainBackend.setPrimaryAddressType(addressType)
         } catch {
             Logger.error("Failed to set primary address type: \(error)")
             lastAddressTypeError = error
@@ -742,11 +744,11 @@ class SettingsViewModel: NSObject, ObservableObject {
             return false
         }
 
-        syncMonitoredTypesFromNode()
+        await syncMonitoredTypesFromNode()
 
         // The node's primary type is already changed, so a failed sync only delays balances.
         do {
-            try await lightningService.sync()
+            try await onchainBackend.sync()
         } catch {
             Logger.warn("Set primary address type to \(addressType) but sync failed: \(error)")
         }
@@ -1062,7 +1064,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         useBiometrics = defaults.bool(forKey: "useBiometrics")
         showWidgets = defaults.object(forKey: "showWidgets") as? Bool ?? true
         _coinSelectionMethod = defaults.string(forKey: "coinSelectionMethod") ?? CoinSelectionMethod.autopilot.rawValue
-        _coinSelectionAlgorithm = defaults.string(forKey: "coinSelectionAlgorithm") ?? CoinSelectionAlgorithm.branchAndBound.stringValue
+        _coinSelectionAlgorithm = defaults.string(forKey: "coinSelectionAlgorithm") ?? OnchainCoinSelection.branchAndBound.stringValue
         _selectedAddressType = defaults.string(forKey: "selectedAddressType") ?? "nativeSegwit"
         _addressTypesToMonitor = defaults.string(forKey: "addressTypesToMonitor") ?? "nativeSegwit"
     }

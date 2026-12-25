@@ -75,7 +75,7 @@ enum PubkySwapsRouteService {
     /// destination they were committed with.
     static func restoreSwaps(contacts: [String]) async throws -> (restored: [String], known: [String]) {
         let (mnemonic, passphrase) = try secrets()
-        let payoutAddress = try await LightningService.shared.newAddress()
+        let payoutAddress = try await LdkOnchainBackend.shared.newAddress(account: nil).address
         let payments = try await sentPayments()
         let report = try await pubkySwapsRestore(
             providers: candidates(contacts: contacts),

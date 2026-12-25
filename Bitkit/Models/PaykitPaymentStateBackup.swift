@@ -297,9 +297,9 @@ struct PaykitPaymentStateBackup: Codable {
             guard amount > 0 else { throw invalidBackup("Invalid on-chain backup amount") }
             let rate: UInt32 = try number(feeRateSatsPerVByte)
             let inputs = try originalInputs.map { values in
-                try values.map { input -> OnchainSendInput in
+                try values.map { input -> OnchainOutpoint in
                     guard validTxid(input.txid) else { throw invalidBackup("Invalid original input") }
-                    return try OnchainSendInput(txid: input.txid, vout: number(input.vout))
+                    return try OnchainOutpoint(txid: input.txid, vout: number(input.vout))
                 }
             }
             guard candidateTxids.allSatisfy(validTxid), Set(candidateTxids).count == candidateTxids.count,
