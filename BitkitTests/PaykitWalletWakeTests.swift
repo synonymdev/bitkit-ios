@@ -130,6 +130,16 @@ final class PaykitWalletWakeTests: XCTestCase {
         XCTAssertEqual(calls, [.receive, .receive, .lookUp, .receive, .requests, .shutdown])
     }
 
+    /// No read would follow to take the message.
+    func testAWakeLooksUpNoContactInItsLastRound() async {
+        let wallet = FakeWallet(more: [true, true, true, true, false], awaitsContacts: true)
+
+        _ = await wake { _, _ in wallet }.openForWake()
+
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.receive, .receive, .receive, .receive, .receive, .requests, .shutdown])
+    }
+
     func testANewReceiveKeyInTheWakeNeedsABackupAtTheNextOpening() async throws {
         let backedUp = PaykitWalletStore.backedUpUrl(in: directory)
         try Data("{}".utf8).write(to: backedUp)

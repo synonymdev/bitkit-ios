@@ -92,7 +92,7 @@ struct PaykitWalletWake {
         }
         do {
             var hasLookedUp = false
-            for _ in 0 ..< Self.maxReceives {
+            for round in 1 ... Self.maxReceives {
                 guard isCurrent(), !Task.isCancelled else { break }
                 let read = try await wallet.receive()
                 if read.isKeyRotated {
@@ -100,8 +100,8 @@ struct PaykitWalletWake {
                     try? FileManager.default.removeItem(at: PaykitWalletStore.backedUpUrl(in: directory))
                 }
                 guard !read.more else { continue }
-                // The message the wake is for can be one that waits.
-                guard read.awaitsContacts, !hasLookedUp else { break }
+                // The message the wake is for can be one that waits. Only another read takes it.
+                guard read.awaitsContacts, !hasLookedUp, round < Self.maxReceives else { break }
                 hasLookedUp = true
                 await wallet.lookUpContacts()
             }
