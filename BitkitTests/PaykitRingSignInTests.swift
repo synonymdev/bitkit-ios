@@ -50,6 +50,11 @@ final class PaykitRingSignInTests: XCTestCase {
         var acknowledgments: [DispatchAcknowledgment] = []
         var approvalFailures: [DispatchApprovalError] = []
         var installFailures: [Error] = []
+        /// What the homeserver says next about the session Ring granted: it stands, it ended, or why nobody knows. It stands by default.
+        var answers: [Result<Bool, Error>] = []
+        var askedSessions: [String] = []
+        /// The pubkys kept as ones Ring took back Bitkit's access to.
+        var ended: [String] = []
         /// What the next try of a step fails with. An error of the app as `Bitkit.`: the tests have a copy of some of its types.
         var failures: [Step: Error] = [:]
         /// What the app asks the homeserver for, its own record first.
@@ -176,6 +181,15 @@ final class PaykitRingSignInTests: XCTestCase {
                     }
                 },
                 mayTakeWallet: { _ in self.lock.withLock { self.mayTakeWallet } },
+                isStanding: { session, appId in
+                    XCTAssertEqual(appId, Data([0xA1]))
+                    return try self.lock.withLock {
+                        guard launch.isAlive else { throw Killed() }
+                        self.askedSessions.append(session)
+                        return try self.answers.isEmpty ? true : self.answers.removeFirst().get()
+                    }
+                },
+                keepEnd: { pubky in self.lock.withLock { self.ended.append(pubky) } },
                 isInstalled: { state, session in
                     self.lock.withLock {
                         !self.hasPendingStore && self.enrollment?.appId == state.appId && self.enrollment?.ringSession == session
@@ -568,6 +582,61 @@ final class PaykitRingSignInTests: XCTestCase {
             XCTAssertEqual(world.openedLinks.count, 1, "\(failure)")
             XCTAssertEqual(world.acceptedIdentities.count, 1, "\(failure)")
             XCTAssertEqual(world.revoked, [], "\(failure)")
+        }
+    }
+
+    /// The user stayed in Ring, or came back later, and took back there what Bitkit hadn't used yet.
+    func testAnApprovalRingTookBackBeforeBitkitUsedItInstallsNothing() async {
+        for closedAt in [nil, .accept, .install] as [Step?] {
+            let world = World()
+            world.ring = { url in world.approve(url) }
+            var calls = world.calls()
+            var ending: PaykitRingSignIn.Ending?
+            if let closedAt {
+                let launch = Launch()
+                launch.killAt = closedAt
+                _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+                XCTAssertNotNil(world.saved?.unusedSession)
+                calls = world.calls()
+                world.answers = [.success(false)]
+                ending = await PaykitRingSignIn(calls: calls).resume()?.ending
+            } else {
+                world.answers = [.success(false)]
+                ending = await PaykitRingSignIn(calls: calls).signIn(pubky: Self.pubky)
+            }
+
+            let name = closedAt.map { "\($0)" } ?? "On the relay"
+            XCTAssertEqual(ending, .failed, name)
+            XCTAssertEqual(world.ended, [Self.pubky], name)
+            XCTAssertEqual(world.installs, 0, name)
+            XCTAssertNil(world.enrollment, name)
+            XCTAssertNil(world.saved, name)
+            XCTAssertFalse(world.hasPendingStore, name)
+        }
+    }
+
+    func testAnApprovalWaitsUntilTheHomeserverSaysWhetherItStands() async {
+        let unproven = PubkyError.Identity(reason: "restore Pubky grant before revocation (HTTP 401)")
+        for failure in [PubkyError.Transport(reason: "offline"), unproven] {
+            let world = World()
+            world.ring = { url in world.approve(url) }
+            world.answers = [.failure(failure), .failure(failure)]
+            let signIn = PaykitRingSignIn(calls: world.calls())
+
+            let asked = await signIn.signIn(pubky: Self.pubky)
+            let again = await signIn.resume()
+
+            XCTAssertEqual(asked, .failed)
+            XCTAssertEqual(again?.ending, .failed)
+            XCTAssertEqual(world.saved?.step, .granted(session: "session-s1"))
+            XCTAssertEqual(world.installs, 0)
+            XCTAssertEqual(world.ended, [])
+            XCTAssertEqual(world.revoked, [])
+
+            let answered = await signIn.resume()
+            XCTAssertEqual(answered?.ending, .signedIn)
+            XCTAssertEqual(world.askedSessions, Array(repeating: "session-s1", count: 3), "Once for each try")
+            XCTAssertEqual(world.openedLinks.count, 1)
         }
     }
 

@@ -511,6 +511,55 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    func testOnlyAProvenRefusalSaysThatAnApprovalEnded() async {
+        let unproven = PubkyError.Identity(reason: "restore Pubky grant before revocation (HTTP 401)")
+        for (refusal, endFailure, isStanding, ends) in [
+            (nil, nil, true, 0), (Self.refused, nil, false, 1), (Self.refused, unproven, nil, 1),
+            (.Transport(reason: "offline"), nil, nil, 0), (.Identity(reason: "restore Pubky grant session (HTTP 404)"), nil, nil, 0),
+        ] as [(PubkyError?, PubkyError?, Bool?, Int)] {
+            let homeserver = Homeserver()
+            homeserver.stored = "ring"
+            (homeserver.refusal, homeserver.endFailure) = (refusal, endFailure)
+
+            let answer = try? await homeserver.service().isRingSessionStanding("ring", appId: Data([4]))
+
+            XCTAssertEqual(answer, isStanding, "\(String(describing: refusal))")
+            XCTAssertEqual(homeserver.ends, ends, "\(String(describing: refusal))")
+        }
+    }
+
+    /// Ring takes back the access of every app at once, so also of the one an approval that waited was meant to replace.
+    func testAnApprovalRingTookBackEndsTheAccessToItsPubky() async throws {
+        try isolatePaykitStorage()
+        for isSignedIn in [true, false] {
+            for change in [
+                { $0.appId = Data([4]); $0.ringSession = "ring" }, { $0.appId = Data([4]); $0.isSignedElsewhere = true },
+                { $0.isSignedElsewhere = true }, { $0.appId = Data([4]); $0.removedAppId = Data([4]) },
+            ] as [(inout PaykitEnrollmentState) -> Void] {
+                let identity = try linkFromRing(change)
+                if !isSignedIn {
+                    AdoptedPubkyReference.current = nil
+                }
+                let marker = try KeychainPaykitEnrollmentStateStore().load()
+
+                try await PaykitWalletService.keepEndedApproval(for: PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32)))
+                XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load(), marker, "Another pubky's")
+
+                try await PaykitWalletService.keepEndedApproval(for: identity)
+                XCTAssertTrue(try PaykitRingRemoval.needsApproval(for: identity))
+                let kept = try KeychainPaykitEnrollmentStateStore().load()
+                XCTAssertEqual(kept?.isRemoved, true)
+                XCTAssertNil(kept?.ringSession)
+                if marker?.isRemoved == true {
+                    XCTAssertEqual(kept, marker)
+                }
+            }
+        }
+        try Keychain.delete(key: .paykitEnrollment)
+        try await PaykitWalletService.keepEndedApproval(for: "pubky\(SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: Self.ringSecret))")
+        XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
+    }
+
     /// As without a connection, or on a phone whose clock is wrong: that one is refused like an ended session, and so is ending it.
     func testWithoutProofThatTheSessionEndedItStaysAndNothingSignsIn() async throws {
         let unproven = PubkyError.Identity(reason: "restore Pubky grant before revocation (HTTP 401)")

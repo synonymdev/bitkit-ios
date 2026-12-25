@@ -477,6 +477,8 @@ final class PaykitWalletStoreTests: XCTestCase {
 
         XCTAssertEqual(first.appId, again.appId)
         XCTAssertEqual(first.capabilities, again.capabilities)
+        // What a session of Ring's is asked for, which every approval grants.
+        XCTAssertEqual(first.capabilities.split(separator: ",").first.map(String.init), PubkySessionService.recordCapabilities(of: first.appId))
         let held = PubkySessionService.dispatchCapabilities.split(separator: ",").map { $0.dropLast(":rw".count) }
         for path in first.capabilities.split(separator: ",").map({ $0.dropLast(":rw".count) }) {
             XCTAssertTrue(

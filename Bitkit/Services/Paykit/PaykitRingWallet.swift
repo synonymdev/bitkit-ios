@@ -135,6 +135,8 @@ extension PaykitRingSignInCalls {
                 try await enrollment().acceptApproval(reference: reference, identity: pubkyPublicKeyToBytes(value: pubky), claim: claim)
             },
             mayTakeWallet: { try PaykitRingWallet.mayTakeWallet(for: $0) },
+            isStanding: { try await PubkySessionService.shared.isRingSessionStanding($0, appId: $1) },
+            keepEnd: { try await PaykitWalletService.keepEndedApproval(for: $0) },
             isInstalled: { try PaykitRingWallet.isInstalled($0, session: $1, marker: KeychainPaykitEnrollmentStateStore().load()) },
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage

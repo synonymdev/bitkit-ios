@@ -49,6 +49,10 @@ struct PaykitRingSignInCalls {
     var accept: (_ reference: Data, _ pubky: String, _ claim: Data) async throws -> Void
     /// Whether the wallet's store may be replaced by one of `pubky`: this phone has no identity yet, or has this one.
     var mayTakeWallet: (_ pubky: String) throws -> Bool
+    /// Whether the homeserver still takes the session Ring granted with its approval of the app. Throws when that isn't known.
+    var isStanding: (_ session: String, _ appId: Data) async throws -> Bool
+    /// Keeps that Ring took back Bitkit's access to `pubky`, where this phone had one.
+    var keepEnd: (_ pubky: String) async throws -> Void
     /// Whether the wallet's store is already the one the sign-in enrolled, for this session.
     var isInstalled: (PaykitRingSignInState, _ session: String) throws -> Bool
     /// Installs the accepted enrollment in the sign-in's own store, and fails when that one is gone.
@@ -91,6 +95,8 @@ actor PaykitRingSignIn {
     }
 
     private struct Refused: Error {}
+    /// Nobody said whether Ring's approval still stands.
+    private struct Unanswered: Error {}
 
     /// How long Ring can still send an approval it keeps.
     private static let lifetime: TimeInterval = 60 * 60
@@ -393,6 +399,9 @@ actor PaykitRingSignIn {
                 return ending
             }
         }
+        if let session = state.unusedSession, try !calls.isInstalled(state, session) {
+            try await checkApproval(state, session, attempt: attempt)
+        }
         if case let .granted(session) = state.step {
             guard let approval = try await waitForApproval(state, attempt: attempt) else { throw Refused() }
             try await calls.accept(state.reference, state.pubky, approval.claim)
@@ -414,6 +423,23 @@ actor PaykitRingSignIn {
             acknowledge(state, receipt, attempt: attempt)
         }
         return .signedIn
+    }
+
+    /// Asks the homeserver before Ring's approval is used: while it waited for Bitkit, the user can have taken it back in Ring. That ended
+    /// Bitkit's access to the pubky, and with it this sign-in. Without an answer the approval waits on.
+    private func checkApproval(_ state: PaykitRingSignInState, _ session: String, attempt: PaykitOpenAttempt) async throws {
+        let isStanding: Bool
+        do {
+            isStanding = try await calls.isStanding(session, state.appId)
+        } catch {
+            Logger.warn("Pubky Ring's approval not checked: \(PaykitWalletService.describe(error))", context: Self.context)
+            throw Unanswered()
+        }
+        try attempt.check()
+        guard !isStanding else { return }
+        // Before the approval goes: where Bitkit is closed in between, the next start finds it and asks again.
+        try await calls.keepEnd(state.pubky)
+        throw Refused()
     }
 
     /// Saves the grant also when the user just left, so Ring's return or the next tap goes on with it. The relay hands it out
@@ -486,7 +512,7 @@ actor PaykitRingSignIn {
 
     private static func mayPass(_ error: Error) -> Bool {
         switch error {
-        case PubkyError.Transport, DispatchApprovalError.Unavailable, DispatchApprovalError.Server, is KeychainError,
+        case is Unanswered, PubkyError.Transport, DispatchApprovalError.Unavailable, DispatchApprovalError.Server, is KeychainError,
              WalletError.Storage, WalletError.RuntimeUnavailable, WalletError.RetryLater,
              WalletError.OutcomeUnknown, WalletError.NotSent, WalletError.Closed, WalletError.Reentrant,
              // The store itself, before Paykit has it: opening it, or putting it in the place of the wallet's.

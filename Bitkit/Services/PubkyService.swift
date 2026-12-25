@@ -628,6 +628,24 @@ actor PubkySessionService {
         Task { try? await revoke(secret) }
     }
 
+    /// Whether the session Pubky Ring granted with its approval of the app `appId` still stands. Throws when that isn't known: a refusal
+    /// alone proves nothing, as in `checkRing`.
+    func isRingSessionStanding(_ session: String, appId: Data) async throws -> Bool {
+        try await configureClient()
+        do {
+            try await backend.askForRingSession(session, appId)
+            return true
+        } catch let refusal as PubkyError where Self.isUnauthorized(refusal) {
+            try await backend.revoke(session)
+            return false
+        }
+    }
+
+    private static func isUnauthorized(_ refusal: PubkyError) -> Bool {
+        guard case let .Identity(reason) = refusal else { return false }
+        return reason.contains("(HTTP 401)")
+    }
+
     /// Called before Bitkit signs in by itself. With the key Pubky Ring shares that could undo what the user did in Ring. So once Ring
     /// manages the pubky, Bitkit may do it only while the session of the app the marker names still stands, as to gain a scope that one
     /// lacks. Throws `RemovedByRing` once Ring took back Bitkit's access.
@@ -656,7 +674,7 @@ actor PubkySessionService {
                 // question, though: it would end a good grant that is accepted again by that moment, and the user would have to
                 // approve once more in Ring. So it comes only right after the homeserver itself refused this session, and once in each
                 // start of the app and for each tap of the user. When it fails, nothing is proven: the session stays, and nothing signs in.
-                guard case let .Identity(reason) = refusal, reason.contains("(HTTP 401)"), !hasAskedForEnd else { throw refusal }
+                guard Self.isUnauthorized(refusal), !hasAskedForEnd else { throw refusal }
                 try check(epoch)
                 hasAskedForEnd = true
                 try await backend.revoke(secret)
