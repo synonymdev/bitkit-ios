@@ -83,7 +83,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         let payments = [
             LegacyPaykitPayment(
                 id: "ccccdddd-1111-4222-8333-000000000001", contact: alice, amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000,
-                kind: .paid
+                kind: .paid, note: "Coffee club", isAutoPaid: true
             ),
             LegacyPaykitPayment(
                 id: "ccccdddd-1111-4222-8333-000000000004", contact: nameless, amount: Amount(asset: "btc", value: "0.0002"),
@@ -95,7 +95,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
             ),
             LegacyPaykitPayment(
                 id: "ddddaabb-1111-4222-8333-000000000003", contact: alice, amount: Amount(asset: "usdt", value: "5"), at: 1_782_324_309_000,
-                kind: .received
+                kind: .received, note: "Concert tickets"
             ),
         ]
         let receipts = [

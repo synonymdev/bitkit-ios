@@ -153,22 +153,23 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private func attempt(
-        _ id: String, for request: String, _ outcome: LegacyPaykitPaymentOutcome, period: Period? = nil
+        _ id: String, for request: String, _ outcome: LegacyPaykitPaymentOutcome, period: Period? = nil, isAutomatic: Bool = false,
+        note: String? = nil
     ) -> LegacyPaykitPaymentAttempt {
         LegacyPaykitPaymentAttempt(
             counterparty: Self.alex, paymentRequestId: request, periodStartsAt: period?.startsAt, periodEndsAt: period?.endsAt,
             attemptId: id, amount: "12.34", asset: "usd", admittedAt: "2026-06-22T13:00:00Z", outcome: outcome,
-            isAutomatic: false, note: nil
+            isAutomatic: isAutomatic, note: note
         )
     }
 
     private func receipt(
-        _ id: String, for request: String?, madeHere: Bool = false, period: Period? = nil, amount: String? = "0.00015"
+        _ id: String, for request: String?, madeHere: Bool = false, period: Period? = nil, amount: String? = "0.00015", note: String? = nil
     ) -> LegacyPaykitReceipt {
         LegacyPaykitReceipt(
             counterparty: Self.alex, appId: "bitkit", receiptId: id, paymentReference: "reference", paymentRequestId: request,
             periodStartsAt: period?.startsAt, periodEndsAt: period?.endsAt, paymentEndpointIdentifier: nil, amount: amount,
-            asset: amount.map { _ in "btc" }, preparedLocally: madeHere, recordedAt: "2026-06-23T08:30:00.250987Z", note: nil
+            asset: amount.map { _ in "btc" }, preparedLocally: madeHere, recordedAt: "2026-06-23T08:30:00.250987Z", note: note
         )
     }
 
@@ -381,6 +382,25 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(stored.first { $0.id == "e7" }, LegacyPaykitPayment(
             id: "e7", contact: "pubky\(Self.alex)", amount: Amount(asset: "btc", value: "0.00015"), at: 1_782_203_400_250, kind: .received
         ))
+    }
+
+    func testAPaymentKeepsItsNoteAndThatAnAllowanceMadeItHoweverOldItIs() async throws {
+        state = .success(old(
+            attempts: [
+                attempt("period", for: "r1", .succeeded, period: .june, isAutomatic: true, note: "Coffee club"),
+                attempt("byHand", for: "r2", .succeeded, note: "Lunch"), attempt("noMessage", for: "r3", .succeeded),
+                attempt("open", for: "r4", .unresolved, isAutomatic: true),
+            ],
+            receipts: [receipt("received", for: "r5", madeHere: true, note: "Concert tickets")]
+        ))
+
+        try await run(start())
+
+        let stored = try store.current().legacyPayments(of: PaykitWalletContacts.peer(Self.owner))
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0.note) }), [
+            "period": "Coffee club", "byHand": "Lunch", "noMessage": "", "open": "", "received": "Concert tickets",
+        ])
+        XCTAssertEqual(stored.filter(\.isAutoPaid).map(\.id), ["period"])
     }
 
     /// The IDs are those 3.2.1 made for these payments of Alex.

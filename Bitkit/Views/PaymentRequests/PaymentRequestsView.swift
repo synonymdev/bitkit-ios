@@ -440,7 +440,7 @@ struct PaymentRequestsView: View {
                                 isHighlighted: false,
                                 paymentDirection: request.paymentDirection,
                                 amountStatus: request.amountStatus,
-                                onOpen: request.hasDetails ? { navigation.navigate(.paymentRequestDetail(request.id)) } : nil
+                                onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) }
                             )
                         }
                     }

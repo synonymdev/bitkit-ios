@@ -584,16 +584,21 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
     }
 
-    func testPaymentsOf32AreInTheHistoryByDateAndDoNotOpen() async {
-        func payment(_ id: String, age: TimeInterval, _ kind: LegacyPaykitPayment.Kind) -> LegacyPaykitPayment {
+    func testPaymentsOf32AreInTheHistoryByDateAndNothingOfThemCanBePaid() async {
+        func payment(_ id: String, age: TimeInterval, _ kind: LegacyPaykitPayment.Kind, note: String = "") -> LegacyPaykitPayment {
             LegacyPaykitPayment(
                 id: id, contact: "pubkyold", amount: Amount(asset: "usd", value: "12.34"),
-                at: Int64(start.addingTimeInterval(-age).timeIntervalSince1970 * 1000), kind: kind
+                at: Int64(start.addingTimeInterval(-age).timeIntervalSince1970 * 1000), kind: kind, note: note,
+                isAutoPaid: !note.isEmpty
             )
         }
         let ended = received(2, age: 60, status: .cancelled)
         host.incoming = [ended]
-        host.legacy = [payment("received", age: 300, .received), payment("paid", age: 50, .paid), payment("pending", age: 100, .pending)]
+        host.legacy = [
+            payment("received", age: 300, .received),
+            payment("paid", age: 50, .paid, note: "Coffee club"),
+            payment("pending", age: 100, .pending),
+        ]
 
         await model.load()
 
@@ -602,11 +607,13 @@ final class PaymentRequestsModelTests: XCTestCase {
         let old = [model.history[0], model.history[2], model.history[3]]
         XCTAssertEqual(old.map(\.paymentDirection), [.incoming, nil, .outgoing])
         XCTAssertEqual(old.map(\.amountStatus), [nil, t("wallet__payment_request_status_pending"), nil])
-        XCTAssertEqual(old.map(\.hasDetails), [false, false, false])
+        XCTAssertEqual(old.map(\.isAutoPaid), [true, false, false])
+        XCTAssertTrue(old.allSatisfy { $0.actionable == nil && !$0.canPay })
         XCTAssertEqual(old[0].counterparty, "pubkyold")
         XCTAssertEqual(old[0].amount, Amount(asset: "usd", value: "12.34"))
         XCTAssertEqual(old[0].createdAt, start.addingTimeInterval(-50))
-        XCTAssertEqual(old[0].note, "")
+        XCTAssertEqual(old.map(\.note), ["Coffee club", "", ""])
+        XCTAssertNotNil(model.entry(old[0].id), "Its details open")
     }
 
     func testMovementShowsOnlyOnceAPaymentWasMade() {
