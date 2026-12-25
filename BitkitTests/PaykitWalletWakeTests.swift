@@ -6,23 +6,31 @@ import XCTest
 final class PaykitWalletWakeTests: XCTestCase {
     private actor FakeWallet: PaykitWakeWallet {
         enum Call: Equatable {
-            case receive, requests, shutdown
+            case receive, lookUp, requests, shutdown
         }
 
         private(set) var calls: [Call] = []
         private var more: [Bool]
+        private let awaitsContacts: Bool
         private let listed: [OneTimeRequest]
         private let isKeyRotated: Bool
 
-        init(more: [Bool] = [false], requests: [OneTimeRequest] = [], isKeyRotated: Bool = false) {
+        init(more: [Bool] = [false], awaitsContacts: Bool = false, requests: [OneTimeRequest] = [], isKeyRotated: Bool = false) {
             self.more = more
+            self.awaitsContacts = awaitsContacts
             listed = requests
             self.isKeyRotated = isKeyRotated
         }
 
         func receive() async throws -> PaykitWakeRead {
             calls.append(.receive)
-            return PaykitWakeRead(more: more.isEmpty ? false : more.removeFirst(), isKeyRotated: isKeyRotated)
+            return PaykitWakeRead(
+                more: more.isEmpty ? false : more.removeFirst(), awaitsContacts: awaitsContacts, isKeyRotated: isKeyRotated
+            )
+        }
+
+        func lookUpContacts() async {
+            calls.append(.lookUp)
         }
 
         func requests() async throws -> [OneTimeRequest] {
@@ -105,6 +113,21 @@ final class PaykitWalletWakeTests: XCTestCase {
         XCTAssertEqual(requests?.first?.payee, payee.publicKey)
         let calls = await wallet.calls
         XCTAssertEqual(calls, [.receive, .receive, .requests, .shutdown], "No payment resumes and no Allowance pays")
+    }
+
+    /// Paykit looks a contact up again before it takes their message, which the wake was for. One who can't be reached holds up the
+    /// others' requests only once.
+    func testAWakeReadsOnceMoreAfterTheLookUpOfAContactWhoseMessageWaits() async throws {
+        let payee = try key(1)
+        let wallet = FakeWallet(
+            more: [true, false, false], awaitsContacts: true, requests: [oneTime(payee: payee.bytes, hash: 1, status: .open)]
+        )
+
+        let requests = await wake { _, _ in wallet }.openForWake()
+
+        XCTAssertEqual(requests?.count, 1)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [.receive, .receive, .lookUp, .receive, .requests, .shutdown])
     }
 
     func testANewReceiveKeyInTheWakeNeedsABackupAtTheNextOpening() async throws {

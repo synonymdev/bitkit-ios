@@ -987,6 +987,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
                 []
             }
 
+            func lookUpContacts() async {}
+
             func shutdown() async {}
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

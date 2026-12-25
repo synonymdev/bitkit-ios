@@ -230,6 +230,7 @@
 				Services/Wake/WakeStorage.swift,
 				Services/WatchOnlyAccountService.swift,
 				Utilities/Crypto.swift,
+				Utilities/Deadline.swift,
 				Utilities/Errors.swift,
 				Utilities/Keychain.swift,
 				Utilities/LightningAmountConversion.swift,
