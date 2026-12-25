@@ -702,6 +702,38 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(try PaykitPaymentChecks(url: checks).stored().map(\.attemptId), ["unfinished"])
     }
 
+    /// Bitkit was closed after that store moved, before what goes on with it was copied back.
+    func testAnEndedSessionLosesNothingOfAnUnreadableStoreWhoseMoveWasCutShort() async throws {
+        try isolatePaykitStorage()
+        let replaced = PaykitEnrollmentState.ReplacedApp(reference: Data(repeating: 9, count: 16), appId: Data([4]))
+        let identity = try linkFromRing {
+            $0.replaced = replaced
+            $0.isSignedElsewhere = true
+        }
+        var unfinished = PaykitMethodAttempt(
+            attemptId: "unfinished", endpoint: "bolt11", payload: "invoice", amountValue: "1500", rail: .lightning, createdAtMs: 1,
+            state: .submitting
+        )
+        unfinished.paysFor = PaykitIncomingRequest.ID(request: RequestId(payee: Data([1]), requestHash: Data([0xAB]))).journalKey
+        try PaykitMethodJournalFile.live.save([unfinished])
+        try FileManager.default.createDirectory(at: PaykitRingRemoval.endedStorage, withIntermediateDirectories: true)
+        let old = PaykitRingRemoval.endedStorage.appendingPathComponent(replaced.reference.hex)
+        try? FileManager.default.removeItem(at: old)
+        try FileManager.default.moveItem(at: Env.paykitStorage, to: old)
+        let homeserver = Homeserver()
+        homeserver.refusal = Self.refused
+
+        let result = try await homeserver.service().restorePersistedSession()
+
+        XCTAssertEqual(result, .removedByRing(isNew: true))
+        var approved = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        approved.appId = Data([5])
+        approved.ringSession = "next-ring"
+        try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(approved)
+        let checks = PaykitRingWallet.pendingStorage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent)
+        XCTAssertEqual(try PaykitPaymentChecks(url: checks).stored().map(\.attemptId), ["unfinished"])
+    }
+
     func testOnlyAProvenRefusalSaysThatAnApprovalEnded() async {
         let unproven = PubkyError.Identity(reason: "restore Pubky grant before revocation (HTTP 401)")
         for (refusal, endFailure, isStanding, ends) in [

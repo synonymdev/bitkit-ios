@@ -1046,7 +1046,9 @@ final class PaykitWalletService: Sendable {
         identity: String,
         scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey,
         storeExists: Bool,
-        databaseExists: Bool
+        databaseExists: Bool,
+        // Whether the store of the marker's app was set aside for the next app of the pubky.
+        isSetAside: Bool
     ) -> StoreReset {
         guard let state else {
             // No marker on this device: the store was copied or restored, so it never goes live.
@@ -1058,8 +1060,8 @@ final class PaykitWalletService: Sendable {
         }
         if state.appId != nil, !databaseExists {
             // The marker came back without its store (a device backup restored here, or a reinstall); files left beside
-            // the missing database go too.
-            return StoreReset(removeStore: storeExists, dropMarker: true)
+            // the missing database go too. Or Bitkit was closed before the next app's marker was saved.
+            return StoreReset(removeStore: storeExists, dropMarker: true, enrollsAnew: isSetAside)
         }
         return StoreReset()
     }
@@ -1075,7 +1077,8 @@ final class PaykitWalletService: Sendable {
                 next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
                 next?.isSignedElsewhere = marker.isManagedByRing ? true : nil
             }
-            if reset.removeStore {
+            // Also without a store, which a start that was cut short can have set aside already.
+            if reset.removeStore || next != nil {
                 // Before the wallet backup keeps them, which doesn't say which app sent one.
                 if let endedApp {
                     PaykitWalletRequests.shared.appWasRemoved(endedApp)
@@ -1117,12 +1120,14 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Whether the wallet backup's copy of the identity's Paykit app is to be restored: when this device has none, its store
-    /// went missing or can't be read included. An enrollment under way goes on, and one that has to ask for other scopes starts anew.
+    /// went missing or can't be read included. An enrollment under way goes on, and one that has to ask for other scopes starts anew,
+    /// as does the one in the place of an app whose store was set aside.
     static func restoresBackup(
-        state: PaykitEnrollmentState?, identity: String, scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey, databaseExists: Bool
+        state: PaykitEnrollmentState?, identity: String, scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey, databaseExists: Bool,
+        isSetAside: Bool
     ) -> Bool {
         guard let state, PubkyPublicKeyFormat.matches(state.identity, identity) else { return true }
-        return state.scopes == scopes && (state.replaced != nil || state.appId != nil && !databaseExists)
+        return state.scopes == scopes && (state.replaced != nil || state.appId != nil && !databaseExists && !isSetAside)
     }
 
     /// The one gate every start passes: a sign-out, reset, wipe or profile deletion is taking the identity's keys and
@@ -1255,6 +1260,11 @@ final class PaykitWalletService: Sendable {
         if try PaykitRingRemoval.stands(for: adopted?.pubky) {
             throw PaykitRingRemoval.RemovedByRing()
         }
+        if let marker = try KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(marker.identity, adopted?.pubky),
+           try await !shared.ringSignIn.bringStore(of: marker, attempt: attempt)
+        {
+            return nil
+        }
         if let identity = adopted.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
            let opened = try await PaykitRingWallet.open(pubky: identity, adopted: adopted, attempt: attempt)
         {
@@ -1274,9 +1284,11 @@ final class PaykitWalletService: Sendable {
         let fileManager = FileManager.default
         let state = try stateStore.load()
         let databaseExists = fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
-        let restoresBackup = restoresBackup(state: state, identity: identity, databaseExists: databaseExists)
+        let isSetAside = PaykitRingRemoval.isSetAside(state)
+        let restoresBackup = restoresBackup(state: state, identity: identity, databaseExists: databaseExists, isSetAside: isSetAside)
         try clear(storeReset(
-            state: state, identity: identity, storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path), databaseExists: databaseExists
+            state: state, identity: identity, storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path), databaseExists: databaseExists,
+            isSetAside: isSetAside
         ), attempt: attempt)
         if restoresBackup, state?.replaced != nil {
             try setAside(for: state, attempt: attempt)
@@ -1976,6 +1988,10 @@ final class PaykitWalletService: Sendable {
         if let replaced = marker.replaced {
             PaykitWalletRequests.shared.appWasRemoved(replaced.appId, endsSent: false)
             // The store that can't be read stays where it is, as after any removal. The next approval hands on what Bitkit keeps in it.
+            // One that an opening began to set aside goes all the way, as only this marker names where it went.
+            if PaykitUnreadableStore.isSetAside(for: marker) {
+                try PaykitUnreadableStore.setAside(for: marker)
+            }
             isKept = try store.waitForRing()
         } else {
             isKept = try PaykitRingRemoval.keepWithoutApp(adopted: adopted ?? AdoptedPubkyReference.current, store: store)

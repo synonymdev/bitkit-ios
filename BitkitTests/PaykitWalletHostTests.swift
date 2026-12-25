@@ -1126,10 +1126,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(state?.appId)
         XCTAssertEqual(state?.removedAppId, Data([0xA1]), "This phone had an app before")
         XCTAssertEqual(
-            PaykitWalletService.storeReset(state: state, identity: pubkyA, storeExists: true, databaseExists: true), .init(),
+            PaykitWalletService.storeReset(state: state, identity: pubkyA, storeExists: true, databaseExists: true, isSetAside: false), .init(),
             "The store stays, with the signer and what Bitkit keeps beside it"
         )
-        XCTAssertFalse(PaykitWalletService.restoresBackup(state: state, identity: pubkyA, databaseExists: true))
+        XCTAssertFalse(PaykitWalletService.restoresBackup(state: state, identity: pubkyA, databaseExists: true, isSetAside: false))
         steps.calls = []
         steps.appId = Data([0xA2])
         _ = try await open(flow(steps, stateStore))
@@ -5496,8 +5496,12 @@ final class PaykitWalletServiceTests: XCTestCase {
                 reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: identity,
                 scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
             )
-            func reset(_ state: PaykitEnrollmentState?, _ identity: String = pubkyA, store: Bool = true, database: Bool = true) -> Reset {
-                PaykitWalletService.storeReset(state: state, identity: identity, storeExists: store, databaseExists: database)
+            func reset(
+                _ state: PaykitEnrollmentState?, _ identity: String = pubkyA, store: Bool = true, database: Bool = true, isSetAside: Bool = false
+            ) -> Reset {
+                PaykitWalletService.storeReset(
+                    state: state, identity: identity, storeExists: store, databaseExists: database, isSetAside: isSetAside
+                )
             }
 
             XCTAssertEqual(reset(marker), Reset())
@@ -5519,6 +5523,11 @@ final class PaykitWalletServiceTests: XCTestCase {
             XCTAssertEqual(reset(replacing, database: false), Reset(), "The app that comes in the place of one whose store can't be read")
             XCTAssertEqual(reset(marker, database: false), Reset(removeStore: true, dropMarker: true))
             XCTAssertEqual(reset(marker, store: false, database: false), Reset(dropMarker: true))
+            XCTAssertEqual(
+                reset(marker, store: false, database: false, isSetAside: true), Reset(dropMarker: true, enrollsAnew: true),
+                "Closed after its store was set aside for the next app"
+            )
+            XCTAssertEqual(reset(marker, pubkyB, store: false, database: false, isSetAside: true), Reset(dropMarker: true))
         }
     }
 
@@ -5548,12 +5557,47 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Bitkit was closed after the store of the app before moved, before the marker of the next one was saved.
+    func testAStartFinishesWhatWasCutShortAfterTheStoreMoved() throws {
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let store = KeychainPaykitEnrollmentStateStore()
+        let (scopes, payOnly) = (PaykitSdkEnrollmentSteps.scopes.recordKey, WalletScopes(pay: true).recordKey)
+        for (name, scopes, next, isMovedBack) in [
+            ("other scopes", payOnly, Env.paykitStorage, false),
+            ("other scopes, with what goes on in place", payOnly, Env.paykitStorage, true),
+            ("an app that ended", scopes, Env.paykitStorage, false),
+            ("Ring's next approval", scopes, PaykitRingWallet.pendingStorage, false),
+        ] {
+            var old = try PaykitEnrollmentState.fresh(identity: ringPubkyA, scopes: scopes)
+            old.appId = try PaykitEnrollmentState.secureRandom(16)
+            old.ringSession = "ring"
+            try store.save(old)
+            let unfinished = try saveUnfinishedPayment()
+            try PaykitRingRemoval.setStoreAside(of: old, for: (pubkyA, next))
+            if !isMovedBack {
+                try? FileManager.default.removeItem(at: Env.paykitStorage)
+            }
+
+            let isSetAside = PaykitRingRemoval.isSetAside(old)
+            let restoresBackup = PaykitWalletService.restoresBackup(state: old, identity: pubkyA, databaseExists: false, isSetAside: isSetAside)
+            XCTAssertFalse(restoresBackup, "\(name): the backup is of the app that ended")
+            try clearNow()
+
+            try assertNextApp(of: old, goesOnWith: unfinished, isManagedByRing: true, name)
+            for directory in [Env.paykitStorage, PaykitRingWallet.pendingStorage] {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
     /// As the next opening for `pubkyA`.
     private func clearNow() throws {
         let state = try KeychainPaykitEnrollmentStateStore().load()
         let reset = PaykitWalletService.storeReset(
             state: state, identity: pubkyA, storeExists: FileManager.default.fileExists(atPath: Env.paykitStorage.path),
-            databaseExists: FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
+            databaseExists: FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
+            isSetAside: PaykitRingRemoval.isSetAside(state)
         )
         try PaykitWalletService.clear(reset, attempt: PaykitOpenAttempt())
     }
@@ -5589,13 +5633,14 @@ final class PaykitWalletServiceTests: XCTestCase {
                 reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: identity,
                 scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
             )
-            func restores(_ state: PaykitEnrollmentState?, _ identity: String = pubkyA, database: Bool = true) -> Bool {
-                PaykitWalletService.restoresBackup(state: state, identity: identity, databaseExists: database)
+            func restores(_ state: PaykitEnrollmentState?, _ identity: String = pubkyA, database: Bool = true, isSetAside: Bool = false) -> Bool {
+                PaykitWalletService.restoresBackup(state: state, identity: identity, databaseExists: database, isSetAside: isSetAside)
             }
 
             XCTAssertTrue(restores(nil), "A new phone, or a restore cut short")
             XCTAssertTrue(restores(marker, pubkyB), "Another identity's wallet")
             XCTAssertTrue(restores(marker, database: false), "The store went missing")
+            XCTAssertFalse(restores(marker, database: false, isSetAside: true), "Another app comes in its place")
             XCTAssertFalse(restores(marker))
             var underWay = marker
             underWay.appId = nil

@@ -242,6 +242,36 @@ final class PaykitRingRemovalTests: XCTestCase {
         XCTAssertTrue(fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: old).path))
     }
 
+    /// The approval came in the place of an app whose files are gone by now, as where Bitkit was closed in the middle.
+    func testWhatANextAppHasAlreadyStaysWhereNothingComesInItsPlace() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-next-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (storage, next, ended) = (
+            root.appendingPathComponent("paykit"), root.appendingPathComponent("paykit-ring"), root.appendingPathComponent("ended")
+        )
+        let paid = PaykitMethodAttempt(
+            attemptId: "paid", endpoint: "bolt11", payload: "invoice", amountValue: "1500", rail: .lightning, createdAtMs: 1, state: .paid
+        )
+        func journal(_ directory: URL) -> PaykitMethodJournalFile {
+            PaykitMethodJournalFile(url: directory.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent))
+        }
+        try journal(storage).save([paid])
+        try PaykitRingRemoval.setStoreAside(of: marker(removed: true), for: (Self.pubky, next), storage: storage, ended: ended)
+        var enrolling = marker()
+        (enrolling.reference, enrolling.appId) = (Data([9]), nil)
+
+        try PaykitRingRemoval.setStoreAside(of: enrolling, for: (Self.pubky, next), storage: storage, ended: ended)
+
+        XCTAssertEqual(try journal(next).load(), [paid])
+
+        // One that goes on in place takes nothing over that an earlier call, for whatever pubky, was cut short with.
+        try journal(ended.appendingPathComponent("next")).save([paid])
+        try fileManager.createDirectory(at: storage, withIntermediateDirectories: true)
+        try PaykitRingRemoval.setStoreAside(of: marker(appId: 5), for: (Self.pubky, storage), storage: storage, ended: ended)
+        XCTAssertEqual(try journal(storage).load(), [])
+    }
+
     /// Whatever ended the app before. Paykit tells the next one nothing of its payments and can list their requests as open.
     func testAPaymentThatWasNotFinishedStaysOneToCheckForEveryNextAppOfThePubky() throws {
         let fileManager = FileManager.default

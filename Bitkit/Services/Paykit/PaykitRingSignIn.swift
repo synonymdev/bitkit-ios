@@ -190,6 +190,17 @@ actor PaykitRingSignIn {
         return (state.pubky, ending)
     }
 
+    /// Moves in the store of the app `marker` names, where Bitkit was closed after it saved that one and before the store moved. False
+    /// while a sign-in under way does it, which then starts the wallet too.
+    func bringStore(of marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws -> Bool {
+        guard let state = loadState(), state.reference == marker.reference, case let .accepted(session, _) = state.step,
+              try !calls.isInstalled(state, session)
+        else { return true }
+        guard run == nil, left == nil else { return false }
+        try attempt.write { try calls.adoptStore() }
+        return true
+    }
+
     /// Takes note of a return from Ring, and reports whether it is the open sign-in's.
     @discardableResult
     func receive(_ url: URL) -> Bool {

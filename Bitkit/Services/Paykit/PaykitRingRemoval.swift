@@ -74,6 +74,12 @@ enum PaykitRingRemoval {
         ].map(\.lastPathComponent)
     }
 
+    /// Whether the store of the app `marker` names was moved to where it stays, as for the next app of its pubky.
+    static func isSetAside(_ marker: PaykitEnrollmentState?) -> Bool {
+        guard let appId = marker?.appId else { return false }
+        return FileManager.default.fileExists(atPath: endedStorage.appendingPathComponent(appId.hex).path)
+    }
+
     /// Moves the store of the app `marker` names out of the way of the one in `next`. An app of the same pubky goes on with a copy of
     /// Bitkit's own files, whatever ended the one before it. For any other, only the store of a removed approval is kept.
     static func setStoreAside(
@@ -89,6 +95,10 @@ enum PaykitRingRemoval {
         // Copied before anything moves, so where that fails, as on a full disk, the app still has its store.
         let copy = next?.path == storage.path ? ended.appendingPathComponent("next") : next
         if let copy {
+            // One that a call cut short left can be another pubky's.
+            if copy != next, fileManager.fileExists(atPath: copy.path) {
+                try fileManager.removeItem(at: copy)
+            }
             // Of an app whose store can't be read, unless that is done.
             try PaykitUnreadableStore.setAside(for: marker, storage: storage, ended: ended)
             try PaykitUnreadableStore.handOn(from: isSetAside ? old : storage, to: copy, replacesCopies: true)

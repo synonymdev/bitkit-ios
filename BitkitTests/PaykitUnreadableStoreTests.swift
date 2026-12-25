@@ -91,10 +91,10 @@ final class PaykitUnreadableStoreTests: XCTestCase {
 
         let next = try XCTUnwrap(states.state)
         XCTAssertEqual(
-            PaykitWalletService.storeReset(state: next, identity: Self.pubky, storeExists: true, databaseExists: true), .init(),
+            PaykitWalletService.storeReset(state: next, identity: Self.pubky, storeExists: true, databaseExists: true, isSetAside: false), .init(),
             "The store that was set aside and the marker stay"
         )
-        XCTAssertTrue(PaykitWalletService.restoresBackup(state: next, identity: Self.pubky, databaseExists: true))
+        XCTAssertTrue(PaykitWalletService.restoresBackup(state: next, identity: Self.pubky, databaseExists: true, isSetAside: false))
         XCTAssertTrue(next.isManagedByRing)
     }
 
