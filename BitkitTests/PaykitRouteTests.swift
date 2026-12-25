@@ -792,7 +792,7 @@ final class PaykitRouteTests: XCTestCase {
     @MainActor
     private func reroute(
         _ review: (app: AppViewModel, context: ContactPaymentContext), route: BitkitCore.PaykitRoute, swap: PubkySwapRouteQuote?,
-        whileRouting: () -> Void = {}
+        whileRouting: @escaping () -> Void = {}
     ) async -> Bool {
         await review.app.rerouteSpending(
             review.context, amountSats: 20000, lightningSpendableSats: 50000, savingsSats: 0, contacts: [],
@@ -845,6 +845,27 @@ final class PaykitRouteTests: XCTestCase {
             XCTAssertEqual(review.app.paykitRoute, route)
             XCTAssertEqual(review.app.paykitSwapRoute, swap)
         }
+    }
+
+    @MainActor
+    func testAReviewWhoseNewWayNeverComesStaysAsItWas() async {
+        let review = spendingReview(swapOf: nil)
+        let route = review.app.paykitRoute
+        let router = HeldRouter()
+
+        let isRouted = await SparkManager.firstOf(timeout: 3) {
+            await review.app.rerouteSpending(
+                review.context, amountSats: 20000, lightningSpendableSats: 50000, savingsSats: 0, contacts: [],
+                timeout: 0.05, router: router.route, quoteSwap: { _, _, _ in nil }
+            )
+        }
+
+        XCTAssertEqual(isRouted, false)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "PaykitRouteNoneToast")
+        router.answer(.success(.service(leg: sparkLeg(amountSats: 20000, feeSats: 900))))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(review.app.paykitRoute, route, "A late answer changes nothing")
+        XCTAssertEqual(review.app.selectedWalletToPayFrom, .lightning)
     }
 
     @MainActor

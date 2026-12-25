@@ -2067,7 +2067,8 @@ struct SendConfirmationView: View {
             amountSats: plan.amountSats,
             lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: .spending, maxSendLightningSats: wallet.maxSendLightningSats),
             savingsSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
-            contacts: contactsManager.contacts
+            contacts: contactsManager.contacts,
+            router: router
         )
         // A payment closed meanwhile has no review to go back to.
         guard app.ownsContactPaymentContext(context) else { return true }
