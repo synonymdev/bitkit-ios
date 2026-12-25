@@ -1183,6 +1183,18 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("Not read whether the Paykit wallet is paused: \(describe(error))", context: context)
         }
+        await noteLoss(of: wallet)
+    }
+
+    /// A loss an earlier read found is told as the wallet opens, before the feed is read. That there is none only a read can say.
+    static func noteLoss(of wallet: NativeWallet) async {
+        let version = PaykitAccountLoss.shared.version
+        do {
+            guard let loss = try await wallet.accountLoss() else { return }
+            PaykitAccountLoss.shared.found(state(of: loss), at: version)
+        } catch {
+            Logger.warn("Not read whether the Paykit account is lost: \(describe(error))", context: context)
+        }
     }
 
     /// Beside the feed, so the wallet opens without waiting for its signer. A failure leaves the restore unfinished, and a
@@ -1577,14 +1589,13 @@ final class PaykitWalletService: Sendable {
     /// Notes whether a read of the feed that stopped, or failed with `error`, did so as the server lost the account. The wallet
     /// tells that from what it keeps, without asking anybody.
     private static func lookForLoss(of wallet: NativeWallet, after error: Error? = nil, at version: Int) async {
-        let state: (AccountLoss?) -> PaykitAccountLoss.State = { AdoptedPubkyReference.current == nil ? .lost($0) : .inRing($0) }
         do {
             if let loss = try await wallet.accountLoss() {
-                PaykitAccountLoss.shared.found(state(loss), at: version)
+                PaykitAccountLoss.shared.found(state(of: loss), at: version)
             } else if let error {
                 // Any other failure, as without a connection, tells nothing of the account.
                 if isAccountUnknown(error) {
-                    PaykitAccountLoss.shared.found(state(nil), at: version)
+                    PaykitAccountLoss.shared.found(state(of: nil), at: version)
                 }
             } else {
                 PaykitAccountLoss.shared.found(.none, at: version)
@@ -1592,6 +1603,10 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("Not read whether the Paykit account is lost: \(describe(error))", context: context)
         }
+    }
+
+    private static func state(of loss: AccountLoss?) -> PaykitAccountLoss.State {
+        AdoptedPubkyReference.current == nil ? .lost(loss) : .inRing(loss)
     }
 
     /// Whether the server answered that it doesn't know the account.

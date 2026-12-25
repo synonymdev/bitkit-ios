@@ -3997,6 +3997,25 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testALossFromBeforeIsToldAsTheWalletOpensAndOnlyAReadEndsOne() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet()
+
+        await PaykitWalletService.noteLoss(of: wallet)
+        XCTAssertEqual(PaykitAccountLoss.shared.state, .none)
+
+        wallet.loss = Self.loss
+        await PaykitWalletService.noteLoss(of: wallet)
+        XCTAssertEqual(PaykitAccountLoss.shared.state, .lost(Self.loss))
+
+        // As of a server that doesn't know the account, which the wallet doesn't keep.
+        wallet.loss = nil
+        PaykitAccountLoss.shared.found(.lost(nil), at: PaykitAccountLoss.shared.version)
+        await PaykitWalletService.noteLoss(of: wallet)
+        XCTAssertEqual(PaykitAccountLoss.shared.state, .lost(nil))
+        XCTAssertEqual(wallet.receives, 0)
+    }
+
     func testALossShowsUntilAReadWorksAgain() async throws {
         defer { PaykitAccountLoss.shared.reset() }
         PaykitAccountLoss.shared.reset()
