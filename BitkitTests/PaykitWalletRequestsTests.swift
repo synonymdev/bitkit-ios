@@ -7902,6 +7902,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(uploads.withLock { $0 }, 0)
     }
 
+    /// Its task is cancelled only a moment after it ended.
+    func testAProposalThatEndedUploadsNoIcon() async throws {
+        let uploads = OSAllocatedUnfairLock(initialState: 0)
+        let service = host(uploadIcon: { _, _ in
+            uploads.withLock { $0 += 1 }
+            return "pubky://creator/icon"
+        })
+        let sending = PaykitRequestSend()
+        sending.end(PaykitRequestSendError.offline)
+
+        do {
+            _ = try await service.sendSubscription(proposal(iconData: Data([1])), to: key(2).publicKey, as: sending)
+            XCTFail("It ended")
+        } catch PaykitRequestSendError.offline {}
+
+        XCTAssertEqual(uploads.withLock { $0 }, 0)
+    }
+
     func testAProposalTheUserLeftAsTheWalletOpenedUploadsNoIcon() async throws {
         let wallet = try XCTUnwrap(wallet)
         let sending = PaykitRequestSend()

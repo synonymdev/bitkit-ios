@@ -111,6 +111,13 @@ final class PaykitRequestSend: @unchecked Sendable {
         }
     }
 
+    /// Throws why it ended, if it did.
+    func checkGoesOn() throws {
+        if let reason = lock.withLock({ state.reason }) {
+            throw reason
+        }
+    }
+
     /// Saves `order` with `write`, or throws why it ended. Both are one step, so nothing goes out that the user believes stopped.
     func save(_ order: PaykitSentRequest, _ write: () throws -> Void) throws {
         try lock.withLock {
@@ -153,9 +160,7 @@ final class PaykitRequestSend: @unchecked Sendable {
             connection.cancel()
             timer.cancel()
         }
-        if let reason = lock.withLock({ state.reason }) {
-            throw reason
-        }
+        try checkGoesOn()
         // Not cancelled with the wait for it.
         let running = Task { try await work() }
         let answer = await withDeadline(until: { [untilLetGo] in for await _ in untilLetGo {} }) { await running.result }
