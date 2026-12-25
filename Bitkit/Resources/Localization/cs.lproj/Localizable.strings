@@ -985,8 +985,8 @@
 "authorized_apps__disconnect_pending" = "Odpojeno. Bitkit sám dokončí odebrání přístupu.";
 "authorized_apps__disconnect_error_title" = "Aplikaci se nepodařilo odpojit";
 "profile__auth_error_signup_code_rejected" = "Homeserver tento registrační kód nepřijal. Zkuste to znovu nebo použijte jiný registrační odkaz.";
-"wallet__onchain_abandon" = "Zrušit platbu po vypršení platnosti";
-"wallet__onchain_abandon_note" = "Žádost o tuto platbu už není aktivní. Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.";
+"wallet__onchain_abandon" = "Zrušit platbu";
+"wallet__onchain_abandon_note" = "Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.";
 "wallet__onchain_abandon_checking" = "Probíhá kontrola sítě. Může to trvat až 30 sekund.";
 "wallet__onchain_abandon_done" = "Platba byla zrušena. Mince z této platby jsou zpět ve vaší peněžence.";
 "wallet__onchain_abandon_refused" = "Tato platba se ještě může dostat do sítě, proto ji nelze zrušit.";

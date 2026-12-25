@@ -261,6 +261,8 @@ final class SendPresentationState {
                   let presentationID, app.sendStateOwnerID == presentationID
             else { return false }
         }
+        setupFeeRateTask?.cancel()
+        setupFeeRateTask = nil
         feeRateReloadTask?.cancel()
         feeRateReloadTask = nil
         ownedSendStateGeneration = app.sendStateGeneration
@@ -456,20 +458,10 @@ struct SendSheet: View {
             return
         }
         // The reset cleared the rate and setup does not run again, so Confirm would wait for it forever.
-        let presentationID = config.presentationID
-        func canApply() -> Bool {
-            Self.canApplyReloadedFeeRate(
-                ownsSend: isCurrentPresentation && !flow.didFinish && app.sendStateOwnerID == presentationID,
-                selectedSpeed: wallet.selectedSpeed,
-                defaultSpeed: defaultSpeed,
-                feeRate: wallet.selectedFeeRateSatsPerVByte,
-                isSubmittingPayment: flow.isSubmittingPayment
-            )
-        }
         flow.feeRateReloadTask = Task {
             do {
                 try await wallet.loadFeeRateWithRetry(speed: defaultSpeed, fetch: {
-                    try await wallet.setFeeRate(speed: $0, isCurrentSend: canApply)
+                    try await wallet.setFeeRate(speed: $0) { canApplyFeeRate(defaultSpeed: defaultSpeed) }
                 })
             } catch is CancellationError {
                 return
@@ -477,6 +469,16 @@ struct SendSheet: View {
                 Logger.error("Failed to reload the fee rate after a contact change: \(error)", context: "SendSheet")
             }
         }
+    }
+
+    private func canApplyFeeRate(defaultSpeed: TransactionSpeed) -> Bool {
+        Self.canApplyReloadedFeeRate(
+            ownsSend: isCurrentPresentation && !flow.didFinish && ownsSendState,
+            selectedSpeed: wallet.selectedSpeed,
+            defaultSpeed: defaultSpeed,
+            feeRate: wallet.selectedFeeRateSatsPerVByte,
+            isSubmittingPayment: flow.isSubmittingPayment
+        )
     }
 
     static func shouldDismissUnavailableRequest(root: SendRoute, path: [SendRoute], isSubmittingPayment: Bool, isAvailable: Bool) -> Bool {
@@ -1376,9 +1378,7 @@ struct SendSheet: View {
             if app.selectedWalletToPayFrom == .lightning {
                 // Spending needs no fee rate, and its server can take half a minute to not answer
                 flow.setupFeeRateTask = Task {
-                    await loadSetupFeeRate(speed: speed) {
-                        wallet.selectedSpeed == speed && wallet.selectedFeeRateSatsPerVByte == nil
-                    }
+                    await loadSetupFeeRate(speed: speed) { canApplyFeeRate(defaultSpeed: speed) }
                 }
             } else {
                 await loadSetupFeeRate(speed: speed)

@@ -454,9 +454,8 @@ struct SendPendingScreen: View {
     @MainActor
     private func loadAbandonableAttempt() async -> Bool {
         guard let attempt = try? await attemptService.blockingAttempt(), attempt.canBeAbandoned else { return true }
-        if await releaseService.fundingHasEnded(attempt), await paykitRetry.isCancelOffered(attempt) {
-            abandonableAttempt = attempt
-        }
+        let hasEnded = await releaseService.fundingHasEnded(attempt)
+        abandonableAttempt = hasEnded ? attempt : nil
         return !attempt.isBlocktankFunding
     }
 

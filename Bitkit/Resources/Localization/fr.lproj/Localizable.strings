@@ -986,8 +986,8 @@
 "authorized_apps__disconnect_pending" = "Déconnectée. Bitkit terminera de retirer son accès automatiquement.";
 "authorized_apps__disconnect_error_title" = "Impossible de déconnecter l'application";
 "profile__auth_error_signup_code_rejected" = "Le serveur domestique n'a pas accepté ce code d'inscription. Réessayez ou utilisez un autre lien d'inscription.";
-"wallet__onchain_abandon" = "Annuler le paiement expiré";
-"wallet__onchain_abandon_note" = "La demande pour ce paiement n'est plus active. Bitkit vérifie d'abord le réseau, puis renvoie les pièces de ce paiement vers votre portefeuille afin que le paiement d'origine ne soit jamais confirmé. Cela entraîne des frais de réseau.";
+"wallet__onchain_abandon" = "Annuler le paiement";
+"wallet__onchain_abandon_note" = "Bitkit vérifie d'abord le réseau, puis renvoie les pièces de ce paiement vers votre portefeuille afin que le paiement d'origine ne soit jamais confirmé. Cela entraîne des frais de réseau.";
 "wallet__onchain_abandon_checking" = "Vérification du réseau. Cela peut prendre jusqu'à 30 secondes.";
 "wallet__onchain_abandon_done" = "Paiement annulé. Les pièces sont de retour dans votre portefeuille.";
 "wallet__onchain_abandon_refused" = "Ce paiement pourrait encore parvenir au réseau et ne peut donc pas être annulé.";

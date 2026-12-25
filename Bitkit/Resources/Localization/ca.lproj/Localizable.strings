@@ -926,8 +926,8 @@
 "authorized_apps__disconnect_pending" = "Desconnectada. Bitkit acabarà de retirar-ne l'accés tot sol.";
 "authorized_apps__disconnect_error_title" = "No s'ha pogut desconnectar l'aplicació";
 "profile__auth_error_signup_code_rejected" = "L'homeserver no ha acceptat aquest codi de registre. Torna-ho a provar o utilitza un altre enllaç de registre.";
-"wallet__onchain_abandon" = "Cancel·la el pagament caducat";
-"wallet__onchain_abandon_note" = "La sol·licitud d'aquest pagament ja no està activa. Bitkit primer comprova la xarxa i després retorna les monedes del pagament a la teva cartera perquè el pagament original no es pugui confirmar mai. Això té una comissió de xarxa.";
+"wallet__onchain_abandon" = "Cancel·la el pagament";
+"wallet__onchain_abandon_note" = "Bitkit primer comprova la xarxa i després retorna les monedes del pagament a la teva cartera perquè el pagament original no es pugui confirmar mai. Això té una comissió de xarxa.";
 "wallet__onchain_abandon_checking" = "S'està comprovant la xarxa. Això pot trigar fins a 30 segons.";
 "wallet__onchain_abandon_done" = "S'ha cancel·lat el pagament. Les monedes han tornat a la teva cartera.";
 "wallet__onchain_abandon_refused" = "Aquest pagament encara podria arribar a la xarxa i, per tant, no es pot cancel·lar.";
