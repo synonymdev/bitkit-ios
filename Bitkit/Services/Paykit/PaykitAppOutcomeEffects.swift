@@ -215,7 +215,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 }
 
 /// A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
-/// awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
+/// awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it. Also one that paid,
+/// without an activity, where another store can list its request as open.
 struct PaykitPaymentCheck: Codable, Equatable {
     let attemptId: String
     let requestHash: Data?

@@ -106,7 +106,8 @@ enum PaykitUnreadableStore {
     }
 
     /// Paykit knows nothing of the old app's payments and can list their requests as open again. So a payment whose end Paykit never
-    /// told keeps its request from being paid once more, like any payment to check.
+    /// told keeps its request from being paid once more, like any payment to check. One told as paid does too, as its report can still
+    /// have waited to go out. The user knows of that one, so it names no activity.
     private static func keepUnfinishedPayments(in storage: URL) throws {
         func url(_ live: URL) -> URL {
             storage.appendingPathComponent(live.lastPathComponent)
@@ -116,12 +117,13 @@ enum PaykitUnreadableStore {
             let told = try PaykitOutcomeLedgerFile(url: url(PaykitOutcomeLedgerFile.live.url)).load()
             let checked = try Set(checks.stored().map(\.attemptId))
             for attempt in try PaykitMethodJournalFile(url: url(PaykitMethodJournalFile.live.url)).load() {
-                guard attempt.state != .failed, told[attempt.attemptId] ?? .open == .open, !checked.contains(attempt.attemptId),
+                let outcome = told[attempt.attemptId] ?? .open
+                guard attempt.state != .failed, [.open, .paid].contains(outcome), !checked.contains(attempt.attemptId),
                       let paid = attempt.paysFor.flatMap(PaykitIncomingRequest.ID.paid(journalKey:))
                 else { continue }
                 try checks.save(PaykitPaymentCheck(
                     attemptId: attempt.attemptId, requestHash: paid.requestHash, periodStart: paid.periodStart,
-                    activity: PaykitAppOutcomeEffects.activity(attempt)
+                    activity: outcome == .paid ? nil : PaykitAppOutcomeEffects.activity(attempt)
                 ))
             }
         } catch let error as DecodingError {

@@ -1966,7 +1966,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         XCTAssertEqual(checks.all().first { $0.attemptId == "period" }?.requestHash, period.id.requestHash)
         XCTAssertNotNil(checks.all().first { $0.attemptId == "period" }?.periodStart)
-        XCTAssertNil(checks.all().first { $0.attemptId == "reported" }, "The user knows that one")
+        XCTAssertNil(checks.all().first { $0.attemptId == "reported" }?.activityId, "The user knows that one was paid")
+
+        // As a backup from before that payment lists it, and as its record does.
+        for (status, obstacle) in [(OneTimeRequestStatus.open, PaymentRequestObstacle.mayBePaid), (.paid, .alreadyPaid)] {
+            var request = reported
+            request.status = status
+            await wallet.set(requests: [request])
+            PaykitWalletReads.shared.expire()
+            await model.load()
+
+            let entry = try XCTUnwrap(model.entry(.incoming(.init(request: request.id))))
+            XCTAssertNil(model.actionable(entry), "\(status)")
+            XCTAssertEqual(model.active.map(\.id), status == .open ? [entry.id] : [], "\(status)")
+            XCTAssertEqual(model.obstacle(toPaying: .init(request: request.id)), obstacle, "\(status)")
+        }
     }
 
     func testARequestCanBePaidAgainOnlyOnceItsPaymentFailed() async throws {
@@ -3970,7 +3984,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         XCTAssertEqual(payment.result, .outcome(outcome))
         XCTAssertTrue(payment.result.mayHaveGoneOut)
-        for status in [OneTimeRequestStatus.open, .beingPaidHere, .mayBePaid, .divergent, .paid] {
+        for status in [OneTimeRequestStatus.open, .beingPaidHere, .mayBePaid, .divergent] {
             await wallet.set(requests: [oneTime(payee: payee, status: status)])
             PaykitWalletReads.shared.expire()
             // What a relaunched app reads.

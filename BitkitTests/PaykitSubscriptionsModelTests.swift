@@ -395,6 +395,9 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             attemptId: "a1", requestHash: periods[1].requestId.requestHash, periodStart: periods[1].id.periodStart, activity: nil
         ))
         await model.load()
-        XCTAssertEqual(try model.payments(of: subscription(1)).map(\.entry.id), [.incoming(periods[0].id)], "Nothing shows as paid while unsure")
+        XCTAssertEqual(
+            try model.payments(of: subscription(1)).map(\.entry.id), [.incoming(periods[1].id), .incoming(periods[0].id)],
+            "One that reads as paid is, also where a check for it is kept"
+        )
     }
 }
