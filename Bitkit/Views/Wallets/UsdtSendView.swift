@@ -1,5 +1,6 @@
 import BitkitCore
 import BreezSdkSpark
+import Paykit
 import PhotosUI
 import SwiftUI
 
@@ -1289,7 +1290,8 @@ struct UsdtSendView: View {
             false
         }
         let title = isDeadlineExpiry ? t("wallet__payment_request_expired") : t("common__error")
-        let message = if error is UsdtError {
+        // Paykit's own errors describe themselves for the log, not for the user.
+        let message = if error is UsdtError || error is WalletError {
             UsdtWalletManager.message(for: error)
         } else {
             (error as? LocalizedError)?.errorDescription ?? UsdtWalletManager.message(for: error)
