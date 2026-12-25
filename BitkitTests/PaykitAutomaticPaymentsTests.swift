@@ -1127,6 +1127,38 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await assertOnlyNewRequestsArePaid(older, by: service)
     }
 
+    /// The contact had accepted it before they were deleted and saved again.
+    func testAnAllowanceWhoseProposalGotNoAnswerStartsAnewOnceItIsListed() async throws {
+        let contact = try peer()
+        for name in ["still to be sent", "the read began before", "after a restart", "not read since"] {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            var service = service()
+            await service.afterReceive(wallet, isReconciled: true).value
+            let before = service.proposalsNoted
+            service.noteProposal()
+            var accepted = try allowance()
+            accepted.acceptanceCreatedAtMs = nowMs
+            pass(minutes: 10)
+            let older = try request()
+            pass(minutes: 10)
+            try await delete(contact, by: service)
+            try await save(contact, by: service)
+
+            switch name {
+            case "still to be sent": await service.afterReceive(wallet, isReconciled: true, keepsBatches: true).value
+            case "the read began before": await service.afterReceive(wallet, isReconciled: true, proposals: before).value
+            case "after a restart": service = self.service()
+            default: await service.payWaiting()?.value
+            }
+            try await service.leaveOpenRequests(resuming: Data([9]))
+            XCTAssertEqual(try file.load().goneAtMs?.keys.sorted(), [contact.bytes.hex], name)
+
+            await wallet.set(allowances: [accepted])
+            try await assertOnlyNewRequestsArePaid(older, by: service, name)
+        }
+    }
+
     func testTheAllowancesOfAContactSavedAgainStartAnewAlsoWhileTheirWalletIsClosed() async throws {
         let service = try await service(paying: [allowance()])
         let older = try request()
