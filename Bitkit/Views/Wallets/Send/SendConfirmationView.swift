@@ -1766,17 +1766,10 @@ struct SendConfirmationView: View {
                     amountSats: amountSats,
                     offersSparkLeg: route.offersSparkLeg
                 )
-                // The user can have picked another source meanwhile. Spending asks for its own route then, and Savings is asked
-                // for one once it pays instead of a hardware wallet.
-                guard app.selectedWalletToPayFrom == .onchain, !hwSend.isActive else {
-                    if hwSend.isActive {
-                        hasSwitchedSource = true
-                        awaitingRouteSource = .onchain
-                        routedWallet = nil
-                    }
-                    return
-                }
-                if startsOnSpending, !hasSwitchedSource {
+                // The user can have picked another source meanwhile. Spending asks for its own route then. A hardware wallet
+                // keeps paying, and Savings is asked for its route already, for when it is picked again.
+                guard app.selectedWalletToPayFrom == .onchain else { return }
+                if startsOnSpending, !hasSwitchedSource, !hwSend.isActive {
                     skipNextSourceReroute = true
                     app.selectedWalletToPayFrom = .lightning
                 }
