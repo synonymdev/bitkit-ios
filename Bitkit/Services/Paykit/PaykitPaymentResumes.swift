@@ -5,8 +5,8 @@ import Paykit
 struct PaykitResumedPayments {
     /// The wallet's payments after that.
     let entries: [PaymentEntry]
-    /// Whether it couldn't tell of one of them, as while something from its payee isn't judged yet.
-    let isAnyUncertain: Bool
+    /// The open ones it couldn't tell of, as while something from their payee isn't judged yet.
+    let uncertain: Set<String>
 }
 
 /// Decides when Paykit asks the payment method how the payments ended. Paykit asks only when told to, and for that it goes through
@@ -53,6 +53,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     private var isSettled = false
     /// Whether Paykit is asked again once the feed was read, as it couldn't tell of a payment.
     private var awaitsRead = false
+    /// Those it couldn't tell of when it asked last.
+    private var uncertain: Set<String> = []
     private var callsRunning = 0
     private var callsMade = 0
     /// Whether a call that made a payment ended since the payments were last looked at.
@@ -112,6 +114,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             wasOpened = false
             isSettled = false
             awaitsRead = false
+            uncertain = []
             isPaymentNew = false
             reports = [:]
         }
@@ -179,7 +182,9 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             lock.withLock {
                 // One that stays uncertain has it ask after one read only, as that holds the wallet. A pause that ends before the
                 // feed was read changes nothing about it.
-                awaitsRead = resumed.isAnyUncertain && (awaitsRead || ![.read, .stillOpen].contains(reason))
+                let isAnyNew = !resumed.uncertain.isSubset(of: uncertain)
+                awaitsRead = !resumed.uncertain.isEmpty && (awaitsRead || isAnyNew || ![.read, .stillOpen].contains(reason))
+                uncertain = resumed.uncertain
                 if hadNode {
                     isSettled = open.isEmpty && callsRunning == 0 && callsMade == callsBefore
                 } else {
