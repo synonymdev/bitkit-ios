@@ -1100,7 +1100,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Before `next`, of the same pubky, takes the place of an app that wasn't removed: its identity still lists that, so what it sent
-    /// can be paid. What it was still sending never goes out.
+    /// can be paid.
     static func keepSentRequests(of marker: PaykitEnrollmentState, replacedBy next: PaykitEnrollmentState) {
         guard !marker.isRemoved, let appId = marker.appId ?? marker.replaced?.appId, PubkyPublicKeyFormat.matches(marker.identity, next.identity)
         else { return }

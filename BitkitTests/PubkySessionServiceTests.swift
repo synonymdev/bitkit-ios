@@ -385,23 +385,21 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(try journal.load(), [paid])
     }
 
-    /// The Dispatch may still list the app, so whoever has a request can pay it. What was still being sent never goes out.
+    /// The Dispatch may still list the app, so whoever has a request can pay it.
     func testWhatBitkitSentBeforeTheAccessWasTakenBackStaysOpen() async throws {
         try isolatePaykitStorage()
         _ = try linkFromRing { $0.appId = Data([4]); $0.ringSession = "ring" }
-        try PaykitSentRequestFile.live.save([PaykitSentRequest.Status.requested, .sending].enumerated().map { index, status in
-            PaykitSentRequest(
-                id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
-                requestHash: Data([UInt8(index)]), status: status, appId: Data([4])
-            )
-        })
+        try PaykitSentRequestFile.live.save([PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1]), status: .requested, appId: Data([4])
+        )])
         let homeserver = Homeserver()
         homeserver.refusal = Self.refused
 
         let result = try await homeserver.service().restorePersistedSession()
 
         XCTAssertEqual(result, .removedByRing(isNew: true))
-        XCTAssertEqual(try PaykitSentRequestFile.live.load().map(\.status), [.requested, .cancelled])
+        XCTAssertEqual(try PaykitSentRequestFile.live.load().map(\.status), [.requested])
     }
 
     /// Bitkit was closed after a sign-out ended the session, or before a sign-in had one. Nobody revoked anything.

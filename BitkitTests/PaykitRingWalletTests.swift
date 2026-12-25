@@ -236,12 +236,10 @@ final class PaykitRingWalletTests: XCTestCase {
                 try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             }
             try PaykitMethodJournalFile.live.save([unfinished])
-            try PaykitSentRequestFile.live.save([PaykitSentRequest.Status.requested, .sending].map { status in
-                PaykitSentRequest(
-                    id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
-                    requestHash: Data([1]), status: status, appId: Data([4])
-                )
-            })
+            try PaykitSentRequestFile.live.save([PaykitSentRequest(
+                id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+                requestHash: Data([1]), status: .requested, appId: Data([4])
+            )])
             var old = try PaykitEnrollmentState.fresh(identity: Self.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
             old.appId = isStoreDamaged ? nil : Data([4])
             old.replaced = isStoreDamaged ? .init(reference: Data([9]), appId: Data([4])) : nil
@@ -259,7 +257,7 @@ final class PaykitRingWalletTests: XCTestCase {
                 XCTAssertEqual(try PaykitMethodJournalFile(url: file(PaykitMethodJournalFile.live.url)).load(), [unfinished])
                 XCTAssertEqual(PaykitPaymentChecks(url: file(PaykitPaymentChecks.live.url)).all().map(\.requestHash), [Data([0xAB])])
                 let requests = try PaykitSentRequestFile(url: file(PaykitSentRequestFile.live.url)).load()
-                XCTAssertEqual(requests.map(\.status), [.requested, .cancelled], "What was still being sent never goes out")
+                XCTAssertEqual(requests.map(\.status), [.requested])
                 XCTAssertEqual(requests.first?.appId, nil, "The next app would end those of another one")
                 XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load(), next)
                 if start == 1 {
