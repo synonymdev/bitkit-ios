@@ -335,8 +335,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let sent: SentAllowance
         do {
             sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
-        } catch let error as WalletError {
-            guard case .OutcomeUnknown = error else { throw error }
+        } catch where Self.mayGoOut(error) {
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
             _ = try? await wallet.catchUp()
             await showRead(wallet)
@@ -355,6 +354,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         notifyChanged()
         return sent.record
+    }
+
+    /// Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the proposal
+    /// there, as when iOS ends the background time during the call. A closed wallet never began the call.
+    private static func mayGoOut(_ error: Error) -> Bool {
+        if case WalletError.Storage = error {
+            return true
+        }
+        return PaykitWalletService.mayTakeEffect(error)
     }
 
     /// Returns once neither a proposal nor the user's answer to an Allowance is under way: they still write after their call.

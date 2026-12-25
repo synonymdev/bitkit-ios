@@ -679,6 +679,33 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(calls, ["catchUp"])
         XCTAssertEqual(shownReads.withLock { $0 }, 1, "What the read brought for the requests shows, and stops the payments it ended")
         XCTAssertEqual(model.entries.map(\.record), [Data([1])])
+
+        var told = 0
+        let telling = underWay.wentThrough.sink { _ in told += 1 }
+        defer { telling.cancel() }
+        underWay.feedWasRead(since: .now)
+        XCTAssertNil(underWay.action(on: .contact(contact)))
+        XCTAssertEqual(told, 1, "A sheet left open could send it again")
+    }
+
+    /// iOS takes the store when the background time ends during the call, and Paykit then can't tell whether it kept the proposal.
+    @MainActor
+    func testAnAllowanceIsNotSentAgainAfterItsStoreFailed() async throws {
+        let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
+        let model = PaykitAllowancesModel(host: host(), underWay: underWay)
+        await wallet.failProposals(with: WalletError.Storage(failure: .Unavailable))
+        try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+        XCTAssertEqual(underWay.action(on: .contact(contact)), .propose, "Nothing says yet whether it goes out")
+
+        underWay.feedWasRead(since: .now)
+        XCTAssertNil(underWay.action(on: .contact(contact)))
+
+        await wallet.failProposals(with: WalletError.Closed)
+        do {
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("A closed wallet begins no call")
+        } catch WalletError.Closed {}
+        XCTAssertNil(underWay.action(on: .contact(contact)), "It can be sent again")
     }
 
     @MainActor
