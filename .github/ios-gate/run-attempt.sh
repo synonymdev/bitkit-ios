@@ -11,6 +11,12 @@ export KEEP_RETRY_VIDEO="$RECORD_VIDEO"
 
 export EXTERNAL_APPIUM=true
 export APPIUM_PORT=4723
+pidfile="$RUNNER_TEMP/gate-appium.pid"
+ready() {
+  curl -fs --max-time 3 "http://127.0.0.1:$APPIUM_PORT/status" |
+    jq -e '.value.ready == true' >/dev/null
+}
+
 stop_server() {
   [[ -n "${server:-}" ]] || return 0
   kill "$server" 2>/dev/null || true
@@ -20,6 +26,7 @@ stop_server() {
   done
   kill -KILL "$server" 2>/dev/null || true
   wait "$server" 2>/dev/null || true
+  rm -f "$pidfile"
   server=
 }
 trap stop_server EXIT
@@ -27,11 +34,10 @@ trap stop_server EXIT
 start_server() {
   local started=$SECONDS
   ./node_modules/.bin/appium --address 127.0.0.1 --port "$APPIUM_PORT" \
-    --use-drivers=xcuitest --log-level info --log-no-colors >"$dir/appium.log" 2>&1 &
+    --use-drivers=xcuitest --log-level info --log-no-colors </dev/null >"$dir/appium.log" 2>&1 &
   server=$!
   while kill -0 "$server" 2>/dev/null && (( SECONDS - started < 120 )); do
-    if curl -fs --max-time 3 "http://127.0.0.1:$APPIUM_PORT/status" |
-      jq -e '.value.ready == true' >/dev/null; then
+    if ready; then
       echo "Appium ready in $((SECONDS - started))s; recording: $RECORD_VIDEO"
       return 0
     fi
@@ -47,6 +53,30 @@ start_server() {
   mv "$dir/appium.log" "$dir/startup-$1.log"
   return 1
 }
+
+if [[ "$1" == --prepare ]]; then
+  if start_server prepare; then
+    echo "$server" > "$pidfile"
+    trap - EXIT
+  fi
+  exit 0
+fi
+
+if [[ -f "$pidfile" ]]; then
+  pid=$(cat "$pidfile")
+  if [[ "$pid" =~ ^[0-9]+$ ]] && ps -ww -p "$pid" -o command= | grep -q 'appium.*--use-drivers=xcuitest'; then
+    server=$pid
+    if [[ "$1" == --stop ]]; then exit 0; fi
+    if ready; then
+      echo "Reusing prepared Appium; recording: $RECORD_VIDEO"
+      ./ci_run_ios.sh --mochaOpts.grep "$1"
+      exit 0
+    fi
+    stop_server
+  fi
+  rm -f "$pidfile"
+fi
+if [[ "$1" == --stop ]]; then exit 0; fi
 
 for startup in 1 2; do
   if start_server "$startup"; then

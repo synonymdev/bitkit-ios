@@ -95,11 +95,15 @@ jobs:
             -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            BITKIT_CONSOLE_LOGS=NO \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
             TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 \
             build
       - name: Package simulator app with executable permissions
-        run: tar -C DerivedData.noindex/Build/Products/Debug-iphonesimulator -cf Bitkit.tar Bitkit.app
+        run: |
+          products=DerivedData.noindex/Build/Products/Debug-iphonesimulator
+          test "$(plutil -extract BITKIT_CONSOLE_LOGS raw "$products/Bitkit.app/Info.plist")" = NO
+          tar -C "$products" -cf Bitkit.tar Bitkit.app
       - uses: actions/upload-artifact@v7
         with:
           name: simulator-app
@@ -245,35 +249,28 @@ jobs:
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
 
-      - name: Wait for parallel builds to publish their artifacts
-        timeout-minutes: 65
+      - name: Prepare Appium, WebDriverAgent and WebdriverIO during the app build
+        timeout-minutes: 7
+        run: |
+          export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          echo "NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE" >> "$GITHUB_ENV"
+          ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --prepare
+          bundle=$(plutil -extract CFBundleIdentifier raw "$IOS_PREBUILT_WDA_PATH/Info.plist")
+          if [[ "$bundle" == com.facebook.WebDriverAgentRunner.xctrunner ]] &&
+            xcrun simctl install "$SIMULATOR_UDID" "$IOS_PREBUILT_WDA_PATH" &&
+            xcrun simctl get_app_container "$SIMULATOR_UDID" "$bundle" app >/dev/null; then
+            echo "IOS_WDA_INSTALLED=true" >> "$GITHUB_ENV"
+          fi
+          node --input-type=module -e "await Promise.all(['@wdio/cli', '@wdio/local-runner', 'webdriverio'].map(name => import(name)))"
+
+      - name: Wait for the Trezor fixture
+        if: matrix.shard == 'channels'
+        timeout-minutes: 50
         uses: actions/github-script@v9
         with:
           retries: 3
           script: |
-            const builds = ['build-local']
-            if (process.env.SHARD === 'channels') builds.push('native-trezor')
-            for (;;) {
-              const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
-                ...context.repo, run_id: context.runId
-              })
-              const pending = builds.filter(name => {
-                const job = jobs.find(j => j.name === name)
-                if (job?.status !== 'completed') return true
-                if (job.conclusion !== 'success') throw new Error(`${name}: ${job.conclusion}`)
-                return false
-              })
-              if (!pending.length) break
-              core.info(`Waiting for ${pending.join(', ')}`)
-              await new Promise(resolve => setTimeout(resolve, 15000))
-            }
-      - uses: actions/download-artifact@v8
-        with:
-          name: simulator-app
-          path: gate.noindex
-      - run: |
-          mkdir -p aut
-          tar -xf Bitkit.tar -C aut
+            await require('./gate.noindex/.ci/.github/ios-gate/wait.cjs')(github, context, 'native-trezor')
       - uses: actions/download-artifact@v8
         if: matrix.shard == 'channels'
         with:
@@ -293,6 +290,21 @@ jobs:
           TREZOR_SIGNING_SMOKE_TEST=1 ./scripts/trezor-emulator start --json
           ./scripts/trezor-emulator status --json
           "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
+
+      - name: Wait for the shared simulator app
+        timeout-minutes: 65
+        uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            await require('./gate.noindex/.ci/.github/ios-gate/wait.cjs')(github, context, 'build-local')
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-app
+          path: gate.noindex
+      - run: |
+          mkdir -p aut
+          tar -xf Bitkit.tar -C aut
 
       - name: Run E2E Tests (${{ matrix.shard }})
         id: gate
@@ -341,6 +353,21 @@ jobs:
           path: ${{ runner.temp }}/${{ matrix.shard }}.json
           if-no-files-found: error
           retention-days: 7
+
+      - name: Stop any unused prepared Appium server
+        if: always() && env.SIMULATOR_UDID != ''
+        run: ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --stop
+
+      - name: Sample simulator log volume by process and subsystem
+        if: always() && steps.gate.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          start=$(date -v-3M '+%Y-%m-%d %H:%M:%S')
+          end=$(date -v-150S '+%Y-%m-%d %H:%M:%S')
+          xcrun simctl spawn "$SIMULATOR_UDID" log show --start "$start" --end "$end" --style ndjson 2>/dev/null |
+            python3 .ci/.github/ios-gate/log-counts.py > artifacts/log-counts.json
 
       - name: Capture macOS resources on failure
         if: failure()
