@@ -52,8 +52,9 @@ final class PaykitAllowancesModel {
     private func read(_ load: Int) async {
         var listRead = PaykitListRead.read
         do {
-            let entries = try await host.allowances()
+            // Read first, so the list has every one that the user's yes resumes.
             let paused = try await host.pausedPayments()
+            let entries = try await host.allowances()
             guard load == loads else { return }
             self.entries = entries
             self.paused = paused

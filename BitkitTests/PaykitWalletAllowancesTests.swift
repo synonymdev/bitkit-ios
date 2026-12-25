@@ -61,6 +61,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         private(set) var reads = 0
         private var failure: (afterReads: Int, error: WalletError)?
 
+        private var viewsAfterRead: [AllowanceView]?
+
+        /// What is there once the next read answered.
+        func set(viewsAfterRead: [AllowanceView]) {
+            self.viewsAfterRead = viewsAfterRead
+        }
+
         /// The reads after the next `count` fail.
         func failReads(after count: Int, with error: WalletError) {
             failure = (reads + count, error)
@@ -85,6 +92,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             }
             let answer = views.filter { !leftOut.contains($0.record) }
             let missing = UInt64(views.count - answer.count)
+            views = viewsAfterRead ?? views
+            viewsAfterRead = nil
             if holdsNextRead {
                 holdsNextRead = false
                 await withCheckedContinuation { heldReads.append($0) }
@@ -974,7 +983,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try await waitUntil { await wallet.heldReads.count == 2 }
         let reads = await wallet.reads
         await wallet.releaseRead()
-        // The first load ends with its second read, for the payments that are paused.
+        // The first load ends with its second read, for the list.
         try await waitUntil { await wallet.reads > reads }
         await wallet.releaseRead()
         try await accepting.value
@@ -1996,6 +2005,25 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertTrue(holds.first === seen.hold)
             XCTAssertEqual(model.paused?.offers.contains { $0.record == Data([2]) }, true, "It still waits for the user's yes")
         }
+    }
+
+    @MainActor
+    func testAShownPauseIsOnlyThatOfAllowancesInTheList() async throws {
+        let (seen, later) = try (view(1, confirmationNeeded: true), view(2, confirmationNeeded: true))
+        await wallet.set(views: [seen])
+        // The feed brings it between the two reads of the list.
+        await wallet.set(viewsAfterRead: [seen, later])
+        let model = PaykitAllowancesModel(host: host())
+        await model.load()
+
+        let shown = try XCTUnwrap(model.paused)
+        let listed = Set(model.entries.map(\.record))
+        XCTAssertTrue(listed.isSuperset(of: shown.offers.map(\.record)))
+        try await model.resumeAutomaticPayments(shown)
+
+        let holds = await wallet.confirmedHolds
+        XCTAssertEqual(holds.count, 1)
+        XCTAssertTrue(holds.first === seen.hold)
     }
 
     @MainActor
