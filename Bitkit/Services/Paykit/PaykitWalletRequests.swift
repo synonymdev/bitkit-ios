@@ -1439,7 +1439,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let end = try await ending { try await answer(wallet) }
             if end == .kept {
                 lock.withLock { _ = keptEnds.insert(id) }
-                automaticPayments().leaveToUser(id)
             }
             return end
         }

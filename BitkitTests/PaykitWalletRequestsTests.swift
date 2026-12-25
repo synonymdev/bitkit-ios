@@ -1676,6 +1676,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertShown([.declined], [.canceled, .rejected], "offline")
         _ = await app.host.reading(wallet) { report(more: true) }
         try await assertShown([.declined], [.canceled, .rejected], "more to read")
+        // Paykit goes on listing it as open, and says that only the user can still pay it.
+        request.manualOnly = true
+        await wallet.set(requests: [request])
         await app.automatic.afterReceive(wallet, isReconciled: true).value
         try await assertShown([.declined], [.canceled, .rejected], "after a pass of the automatic payments")
 
