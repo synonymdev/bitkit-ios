@@ -787,6 +787,22 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(held, [false, true, false])
     }
 
+    func testAGivenOrPublishedAddressIsComparedAsEverywhere() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        let addresses = try await giveThree(to: bob, by: store).map { $0.uppercased() }
+        var held = await areHeld(addresses, by: bob, in: store, isBackedUp: true)
+        XCTAssertEqual(held, [true, true, true])
+
+        await store.mergeBackup([:], legacyPublicAddresses: [addresses[2]])
+
+        held = await areHeld(addresses.map { $0.lowercased() }, by: bob, in: store, isBackedUp: true)
+        XCTAssertEqual(held, [true, true, false])
+        for address in addresses {
+            let isUnavailable = await store.isUnavailableForReusableReceive(address: address)
+            XCTAssertTrue(isUnavailable, address)
+        }
+    }
+
     func testABackedUpAddressIsTheContactsAloneUntilTheOtherPhoneGaveItToAnother() async throws {
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
         let addresses = try await giveThree(to: bob, by: store)

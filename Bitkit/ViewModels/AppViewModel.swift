@@ -57,8 +57,14 @@ struct ContactPaymentContext: Equatable {
 
     /// The destination of `kind`, at `value` when the contact lists more than one.
     func destination(_ kind: PaykitDestinationKind, value: String? = nil) -> PaykitDestination? {
-        // A decoder may write a bech32 address in lower case.
-        destinations.first { $0.kind == kind && (value == nil || $0.value.caseInsensitiveCompare(value ?? "") == .orderedSame) }
+        destinations.first { destination in
+            guard destination.kind == kind else { return false }
+            guard let value else { return true }
+            // A decoder may write either in lower case.
+            return kind == .onchain
+                ? OnchainAddress.isSame(destination.value, value)
+                : destination.value.caseInsensitiveCompare(value) == .orderedSame
+        }
     }
 
     /// What paying the request at a destination of `kind` costs, in whole sats; nil for a contact, whose amount the user enters.

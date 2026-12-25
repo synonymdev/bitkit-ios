@@ -116,7 +116,7 @@ struct SendConfirmationView: View {
 
         /// Whether the payment on screen is still the one this transaction was prepared for.
         func covers(address: String, amountSats: UInt64, feeRate: UInt32?, utxos: [SpendableUtxo]?) -> Bool {
-            self.address == address && recipientAmountSats == amountSats && self.feeRate == feeRate && self.utxos == utxos
+            OnchainAddress.isSame(self.address, address) && recipientAmountSats == amountSats && self.feeRate == feeRate && self.utxos == utxos
         }
     }
 
@@ -2029,7 +2029,8 @@ struct SendConfirmationView: View {
 
     /// A refusal that returns after its send was closed or replaced has no review to go back to.
     static func isFeeRefusalCurrent(presentationID: UUID?, activePresentationID: UUID?, address: String, currentAddress: String?) -> Bool {
-        presentationID != nil && presentationID == activePresentationID && address == currentAddress
+        presentationID != nil && presentationID == activePresentationID
+            && currentAddress.map { OnchainAddress.isSame($0, address) } == true
     }
 
     /// Shows the fee and amount of the prepared transaction in place of the estimate the refused swipe approved.

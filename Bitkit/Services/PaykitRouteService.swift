@@ -470,7 +470,7 @@ extension AppViewModel {
     ) async -> Bool? {
         if endpoint.isOnchain {
             selectedWalletToPayFrom = .onchain
-            if scannedOnchainInvoice?.address != endpoint.value {
+            if scannedOnchainInvoice.map({ OnchainAddress.isSame($0.address, endpoint.value) }) != true {
                 scannedOnchainInvoice = OnChainInvoice(address: endpoint.value, amountSatoshis: 0, label: nil, message: nil, params: nil)
             }
             return true

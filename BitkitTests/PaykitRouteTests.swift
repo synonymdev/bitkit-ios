@@ -737,6 +737,28 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertNil(app.paykitRoute?.lnurl, "contact A's LNURL must not land on contact B's route")
     }
 
+    @MainActor
+    func testADirectPaymentToTheAddressOnScreenKeepsWhatItsInvoiceSays() async {
+        snapshotAppDefaultsDomain()
+        let app = AppViewModel()
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "contact")
+        app.selectedWalletToPayFrom = .onchain
+        app.scannedOnchainInvoice = OnChainInvoice(address: onchain.value, amountSatoshis: 20000, label: "Shop", message: nil, params: nil)
+        let picked = PaykitEndpoint(methodId: onchain.methodId, value: onchain.value.uppercased())
+
+        let outcome = await app.routeContactPayment(
+            PaykitRouteUi(endpoints: [picked], offersSparkLeg: false),
+            amountSats: 20000,
+            source: .savings,
+            lightningSpendableSats: 0,
+            onchainSpendableSats: 50000,
+            request: nil
+        ) { _, _, _, _, _ in .direct(endpoint: picked) }
+
+        XCTAssertEqual(outcome, .direct)
+        XCTAssertEqual(app.scannedOnchainInvoice?.label, "Shop")
+    }
+
     // MARK: - Reviewing Spending again
 
     /// The app's review of 20,000 sats to an on-chain contact from Spending, by the swap of `provider` or by Spark.

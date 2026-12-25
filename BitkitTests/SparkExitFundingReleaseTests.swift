@@ -42,6 +42,27 @@ final class SparkExitFundingReleaseTests: XCTestCase {
         XCTAssertEqual(SendPendingScreen.abandonNoteKey(send), "wallet__onchain_abandon_exit_note")
     }
 
+    func testTheFundingAddressIsComparedAsEverywhere() {
+        let sentTo = fundingAddress.uppercased()
+        let send = attempt(to: sentTo)
+        let asking = SparkExitFundingRelease.Exit(record: record(.awaitingFunding(requiredSats: 5000)), earlier: [])
+        XCTAssertTrue(SparkExitFundingRelease.isExitFunding(send, exit: asking))
+        XCTAssertTrue(SparkExitFundingRelease.mayPayAgain(send, exit: asking, utxos: []))
+        XCTAssertFalse(SparkExitFundingRelease.exitNoLongerNeeds(send, exit: asking))
+        let earlier = SparkExitEarlierAddress(
+            address: fundingAddress, path: "m/0", kind: .cancelledFunding, sats: nil, date: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertTrue(SparkExitFundingRelease.exitNoLongerNeeds(send, exit: .init(record: nil, earlier: [earlier])))
+
+        var awaiting = record(.awaitingFunding(requiredSats: 5000))
+        XCTAssertTrue(SparkExitManager.isSavingsPaymentRefused(awaiting, attempt: attempt(to: sentTo, status: .rejected)))
+        XCTAssertFalse(SparkExitManager.canCancel(awaiting, fundingSeenSats: 0, unresolvedSendAddress: sentTo))
+        XCTAssertTrue(SparkExitManager.hasSavingsSend(awaiting, isRefused: false, sendAddresses: [nil, sentTo]))
+        awaiting.fundingPaymentTxid = candidate
+        XCTAssertTrue(SparkExitManager.isSavingsSendLanding(awaiting, unresolvedSendAddress: sentTo))
+        XCTAssertNotNil(SparkExitManager.endedExitAddress(stored: record(.done), unresolvedSendAddress: sentTo, at: Date()))
+    }
+
     func testPayingAgainOnlyWhileTheExitStillAsks() {
         let send = attempt()
         let asking = SparkExitFundingRelease.Exit(record: record(.awaitingFunding(requiredSats: 5000)), earlier: [])
