@@ -300,8 +300,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     func allowances() async throws -> [PaykitAllowance] {
-        let identity = identity()
         let wallet = try await openWallet()
+        // Another one can have been signed in while this waited for the wallet.
+        let identity = identity()
         let views = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
         let limits = pickedLimits()
@@ -554,6 +555,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         automaticPayments.clearNotResumed()
         lock.withLock {
             alarm = nil
+            lastShown = (nil, [])
             announcedOffers.removeAll()
             resumedIn.removeAll()
         }

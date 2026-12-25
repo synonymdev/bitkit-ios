@@ -73,7 +73,7 @@ final class PaykitActionsUnderWay {
         }
     }
 
-    /// The Paykit store was deleted, as by a sign-out.
+    /// The identity they were for signed out, or its Paykit store was deleted.
     func reset() {
         underWay = [:]
     }

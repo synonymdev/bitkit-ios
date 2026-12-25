@@ -788,6 +788,30 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             signedIn.withLock { $0 = other }
             XCTAssertEqual(PaykitAllowancesModel(host: host).entries.map(\.record), [], "They are another identity's")
         }
+
+        signedIn.withLock { $0 = identity }
+        host.reset()
+        XCTAssertEqual(PaykitAllowancesModel(host: host).entries.map(\.record), [], "A sign-out or a wipe forgets them")
+    }
+
+    @MainActor
+    func testTheAllowancesReadLastAreThoseOfTheWalletThatWasRead() async throws {
+        try await wallet.set(views: [view(1)])
+        let signedIn = OSAllocatedUnfairLock<Data?>(initialState: Data(repeating: 5, count: 32))
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet, identity] in
+                // The other one's closed while this waited for the wallet.
+                signedIn.withLock { $0 = identity }
+                return wallet
+            }, state: stateFile, walletBackup: walletBackup, identity: { signedIn.withLock { $0 } },
+            automaticPayments: PaykitAutomaticPayments(wallet: { nil }), isEnabled: { true }, tell: { _ in }, storeChanged: {}
+        )
+
+        _ = try await host.allowances()
+
+        XCTAssertEqual(host.lastRead.map(\.record), [Data([1])])
+        signedIn.withLock { $0 = Data(repeating: 5, count: 32) }
+        XCTAssertEqual(host.lastRead.map(\.record), [])
     }
 
     func testAnAllowanceThatWasNotSentReportsWhy() async throws {

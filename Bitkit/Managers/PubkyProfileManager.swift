@@ -537,6 +537,7 @@ class PubkyProfileManager: ObservableObject {
         sessionRestorationDeferred = false
         hasUnrestoredSession = true
         clearAuthenticatedState(clearCachedProfile: false)
+        PaykitActionsUnderWay.shared.reset()
         isRemovedByRing = true
     }
 
@@ -2300,6 +2301,8 @@ class PubkyProfileManager: ObservableObject {
             restorationNeedsUpdate = false
             sessionRestorationNeedsUpdate = false
             isRemovedByRing = false
+            // Not once the wallet closed, which can be after the next sign-in.
+            PaykitActionsUnderWay.shared.reset()
         }
         if wasAuthenticated {
             clearRingIdentityProfiles()
