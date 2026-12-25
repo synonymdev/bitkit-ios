@@ -269,9 +269,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnswerDeferred = end == .deferred
             self.keepsBatches = keepsBatches
             goneBeforeRead = end == .complete ? gone : [:]
-            // Any other end can still lack a request from before. One that is only `.unsent` doesn't: else a contact who can't be
-            // reached would keep every new Allowance from starting.
-            heldBeforeRead = [.complete, .unsent].contains(end) ? awaitingRead : [:]
+            // After any other end a request from before can still be missing, also while Paykit only has something left to write.
+            heldBeforeRead = end == .complete ? awaitingRead : [:]
             return startPass(wallet)
         }
     }

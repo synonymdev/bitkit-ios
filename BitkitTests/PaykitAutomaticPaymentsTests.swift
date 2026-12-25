@@ -928,10 +928,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
-    /// What the contact asked for before can come with a later read then. A contact who can't be reached keeps only what is sent to
-    /// them waiting.
-    func testAnAllowanceTheUserAcceptsStartsOnlyAfterAReadThatBroughtAllThatWasSentToThem() async throws {
-        for (end, reads) in [(.incomplete, 2), (.deferred, 2), (.unsent, 1)] as [(PaykitFeedReadEnd, Int)] {
+    /// What the contact asked for before can come with a later read then, also when only what Paykit kept is still to be written: that
+    /// can be the record of a request just received.
+    func testAnAllowanceTheUserAcceptsStartsOnlyAfterAReadThatLeftNothingOut() async throws {
+        let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        let unwritten = WalletReceiveReport(
+            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, sendersAwaited: 0, events: [waiting], applied: [],
+            heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            divergent: [], appRecordOwed: nil
+        )
+        let ends: [(name: String, end: PaykitFeedReadEnd, keepsBatches: Bool)] = [
+            ("entries are held back", .incomplete, false), ("a message waits for another", .deferred, false),
+            ("something is still to be written", PaykitFeedReadEnd(unwritten), unwritten.keepsBatches),
+        ]
+        for (name, end, keepsBatches) in ends {
             feedReads.withLock { $0 = 0 }
             let service = service()
             var accepted = try allowance()
@@ -939,23 +950,23 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             accepted.acceptanceCreatedAtMs = nowMs
             await wallet.set(allowances: [accepted])
             await read([], by: service)
-            for _ in 0 ..< reads {
+            for _ in 1 ... 2 {
                 let awaitingRead = service.awaitingRead
-                XCTAssertEqual(Array(awaitingRead.keys), [accepted.record.hex], "\(end)")
+                XCTAssertEqual(Array(awaitingRead.keys), [accepted.record.hex], name)
                 await service.afterReceive(
-                    wallet, isReconciled: true, end: end, keepsBatches: end == .unsent, awaitingRead: awaitingRead
+                    wallet, isReconciled: true, end: end, keepsBatches: keepsBatches, awaitingRead: awaitingRead
                 ).value
             }
             // As far ahead as a clock may be.
             let late = try request(1, madeAt: nowMs + 5 * 60000)
             await read([late], by: service)
-            XCTAssertEqual(payer.payments.map(\.request), end == .unsent ? [late.id] : [], "\(end)")
+            XCTAssertEqual(payer.payments.map(\.request), [], name)
 
             pass(minutes: 6)
             let newer = try request(2)
             await read([late, newer], by: service)
-            XCTAssertEqual(payer.payments.map(\.request), end == .unsent ? [late.id, newer.id] : [newer.id], "\(end)")
-            XCTAssertEqual(feedReads.withLock { $0 }, 1, "\(end): asked for once")
+            XCTAssertEqual(payer.payments.map(\.request), [newer.id], name)
+            XCTAssertEqual(feedReads.withLock { $0 }, 1, "\(name): asked for once")
             startOver()
         }
     }
@@ -1795,7 +1806,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// As one whose proposal got no answer, or that another phone or the contact sent.
     func testAnAllowanceThatIsListedLateStartsAnewUnlessTheReadsBeforeBroughtAllThereIs() async throws {
         let ends: [(name: String, end: PaykitFeedReadEnd, keepsBatches: Bool)] = [
-            ("something is still to be sent", .unsent, true), ("entries are held back", .incomplete, false),
+            ("something is still to be sent", .incomplete, true), ("entries are held back", .incomplete, false),
             ("a message waits for another", .deferred, false),
         ]
         for (name, end, keepsBatches) in ends {

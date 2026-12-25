@@ -68,8 +68,6 @@ enum PaykitFeedReadEnd {
     case stopped
     /// Something else still waits, so what the wallet's records lack may yet come.
     case incomplete
-    /// All that others sent is there, but something this wallet kept isn't sent yet, as to a contact whose server doesn't answer.
-    case unsent
     /// The account is gone for good, so no read shows anything more.
     case accountGone
 }
@@ -111,10 +109,8 @@ extension PaykitFeedReadEnd {
             .stopped
         } else if report.more {
             .more
-        } else if report.recordsUnlisted != nil || report.scopeKeysAwaited || isHeldBack || (isDeferred && report.keepsBatches) {
+        } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited || isHeldBack {
             .incomplete
-        } else if report.keepsBatches {
-            .unsent
         } else {
             isDeferred ? .deferred : .complete
         }
@@ -678,7 +674,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case .accountGone:
             // What the wallet holds is all there will be.
             break
-        case .more, .deferred, .stopped, .incomplete, .unsent:
+        case .more, .deferred, .stopped, .incomplete:
             throw PaykitRequestsError.walletUnavailable
         }
         return try await activeSubscriptionEnds()
