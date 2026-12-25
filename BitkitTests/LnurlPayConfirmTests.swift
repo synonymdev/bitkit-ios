@@ -346,6 +346,71 @@ final class LnurlPayConfirmTests: XCTestCase {
         }
     }
 
+    func testAFailedFaceIDShowsNothingOverALinkOpenedMeanwhile() async throws {
+        snapshotAppDefaultsDomain()
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        settings.useBiometrics = true
+        func data(_ lnurl: String, sats: UInt64) -> LnurlPayData {
+            LnurlPayData(
+                uri: lnurl, callback: "https://example.com/callback", minSendable: sats * 1000, maxSendable: sats * 1000,
+                metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+        }
+        for opensLink in [false, true] {
+            let app = AppViewModel()
+            app.lnurlPayData = data("https://example.com/pay", sats: 222)
+            app.selectedWalletToPayFrom = .lightning
+            app.contactPaymentContext = requestContext(lnurl: "https://example.com/pay", sats: 222)
+            let (paykit, payment) = try (AnsweringHost(), firstPayment(sats: 222))
+            let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
+            let view = LnurlPayConfirm(
+                navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
+                isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
+                requestPinCheck: { false },
+                routingCacheResetAttempted: false,
+                firstPayment: payment,
+                paykit: paykit,
+                biometrics: PaymentBiometrics(isAvailable: { true }, authenticate: {
+                    if opensLink {
+                        app.resetSendState()
+                        app.lnurlPayData = data("https://example.com/link", sats: 7000)
+                        app.selectedWalletToPayFrom = .lightning
+                    }
+                    return .failed(message: "Not recognized")
+                })
+            )
+            .environmentObject(app)
+            .environmentObject(WalletViewModel())
+            .environmentObject(SheetViewModel())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(settings)
+            .environmentObject(TagManager())
+            .environmentObject(ContactsManager())
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIHostingController(rootView: view)
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while payment.isAutomatic, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await Task.sleep(for: .milliseconds(500))
+
+            let alert = window.rootViewController?.presentedViewController as? UIAlertController
+            XCTAssertEqual(alert?.message, opensLink ? nil : "Not recognized")
+            XCTAssertFalse(payment.isAutomatic, "The swipe is reset")
+            XCTAssertTrue(paykit.paid.isEmpty)
+            XCTAssertTrue(flow.navigationPath.isEmpty)
+        }
+    }
+
     private let requestId = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
 
     private func requestContext(lnurl: String, sats: UInt64) -> ContactPaymentContext {
