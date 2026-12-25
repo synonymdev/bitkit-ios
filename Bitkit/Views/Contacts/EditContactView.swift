@@ -160,7 +160,7 @@ struct EditContactView: View {
         } catch {
             Logger.error("Failed to delete contact: \(error)", context: "EditContactView")
             if !app.showWalletPaused(error) {
-                app.toast(type: .error, title: t("contacts__delete_error"))
+                app.toast(type: .error, title: t("contacts__delete_error"), description: AppViewModel.toastDescription(for: error))
             }
         }
         // A refresh during a failed delete can also have dropped the contact; its screens wait for the delete, so leave here.
