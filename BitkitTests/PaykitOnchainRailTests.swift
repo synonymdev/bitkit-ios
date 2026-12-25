@@ -416,46 +416,128 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(node.broadcasts, 1)
     }
 
-    /// A cancel that stops half way has already taken the retry away.
-    func testThePendingScreenOffersACancelOnlyOnceThePaymentCannotGoOutAgain() async throws {
+    /// As on Bitkit 3.2. Nothing of it needs the identity that signed out.
+    func testAPaymentWithoutARequestCanBeSentAgainAlsoAfterASignOut() async throws {
         let payment = InterruptedPayment()
-        let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
-            attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
-            paysFor: payment.request.id.journalKey
-        )]))
-        node.result = .rejected(txid: node.txid, reason: "refused")
-        await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
-        let attempt = try XCTUnwrap(journal.snapshot().first)
-        var retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false })
-        let (retryButton, cancelButton) = (t("wallet__onchain_retry_original").lowercased(), t("wallet__onchain_abandon").lowercased())
+        let (attempt, journalled) = try await interruptedAttempt(paysFor: nil)
+        let retry = PaykitSavingsRetry(host: payment, journal: journalled, sends: sends, neverReachedNetwork: { _ in false })
 
-        for (request, offered, missing) in [(payment.request, retryButton, cancelButton), (payment.expired, cancelButton, retryButton)] {
-            payment.requests = [request]
-            let text = await pendingText(of: attempt, retry: retry, with: offered)
-            XCTAssertFalse(text.contains(missing), text)
-        }
-
-        payment.requests = [payment.request]
-        var canceled = attempt
-        canceled.releaseApproved = true
-        var isOffered = await retry.isCancelOffered(canceled)
-        XCTAssertTrue(isOffered, "An approved cancel can still be finished")
-
-        let unread: [(name: String, error: Error, isWalletExpected: Bool, isOffered: Bool)] = [
-            ("the wallet still opens", PaykitRequestsError.walletUnavailable, true, false),
-            ("no wallet opens any more", PaykitRequestsError.walletUnavailable, false, true),
-            ("the read failed", CancellationError(), false, false),
-        ]
-        for (name, error, isWalletExpected, expected) in unread {
+        for error in [nil, PaykitRequestsError.walletUnavailable] {
             payment.readError = error
-            retry.isWalletExpected = { isWalletExpected }
-            isOffered = await retry.isCancelOffered(attempt)
-            XCTAssertEqual(isOffered, expected, name)
+            let isOffered = await retry.isOffered(attempt)
+            XCTAssertTrue(isOffered)
         }
     }
 
+    /// The cancel stands beside the retry while the request is open, so neither may let the request be paid twice.
+    func testBackingOutOfACancelKeepsTheRetryAndAnApprovedOneEndsItAlsoAfterARestart() async throws {
+        let original = node.txid
+        let retried = String(repeating: "cd", count: 32)
+        let release = ReleaseWalletMock().releaseTxid
+
+        for confirms in [release, original, retried] {
+            try setUpWithError()
+            let confirmed = OSAllocatedUnfairLock(initialState: [String]())
+            let payment = InterruptedPayment()
+            let (attempt, methodJournal) = try await interruptedAttempt(paysFor: payment.request.id.journalKey)
+            let method = PaykitWalletPaymentMethod(
+                rails: rails(reads: PaykitOnchainReads(
+                    payments: { confirmed.withLock { $0 }.map(Self.confirmedPayment) }, outputs: { _ in [] }, inputs: { _ in nil }
+                )),
+                journal: methodJournal
+            )
+            let retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in true })
+            let context = OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid)
+            let wallet = ReleaseWalletMock()
+            wallet.result = .unknown(txid: release)
+
+            // Each reads the saved payment anew, as after a restart of the app.
+            func cancel(isApproved: Bool) async throws {
+                try await OnchainFundingReleaseService(
+                    attemptService: OnchainSendAttemptService(store: journal, localFollowup: NoFollowup()), paykitSends: sends,
+                    sparkExit: { _ in nil }
+                ).abandonUnbroadcastOnchainPayment(context: context, wallet: wallet) { _ in
+                    if !isApproved {
+                        throw CancellationError()
+                    }
+                }
+            }
+            func sendAgain(as txid: String) async throws {
+                node.txid = txid
+                node.miningFee = 386 // 300 at 7 sat/vB
+                node.result = .rejected(txid: txid, reason: "refused")
+                _ = try await OnchainSendAttemptService(store: journal, localFollowup: NoFollowup())
+                    .retrySamePayment(using: node, context: context, satsPerVbyte: 9) { attempt, _ in try await retry.authorize(attempt) }
+            }
+
+            do {
+                try await cancel(isApproved: false)
+                XCTFail("The user backed out at the fee")
+            } catch is CancellationError {}
+            var isOffered = try await retry.isOffered(XCTUnwrap(journal.snapshot().first))
+            XCTAssertTrue(isOffered, "Backing out changed nothing")
+            try await sendAgain(as: retried)
+            XCTAssertEqual(node.broadcasts, 2)
+
+            do {
+                try await cancel(isApproved: true)
+                XCTFail("Nobody answered the release")
+            } catch OnchainSendAbandonError.releasePending {}
+            try journal.save(JSONDecoder().decode([OnchainSendAttempt].self, from: JSONEncoder().encode(journal.snapshot())))
+            isOffered = try await retry.isOffered(XCTUnwrap(journal.snapshot().first))
+            XCTAssertFalse(isOffered, "Its coins are being taken back")
+            do {
+                try await sendAgain(as: String(repeating: "de", count: 32))
+                XCTFail("A canceled payment went out again")
+            } catch OnchainSendAttemptError.retryUnavailable {}
+            XCTAssertEqual(node.broadcasts, 2)
+
+            wallet.knownTxids = [release]
+            try await cancel(isApproved: true)
+            XCTAssertEqual(journal.snapshot(), [])
+            XCTAssertEqual(wallet.broadcasts, 1)
+            var outcome = try await method.payment(attemptId: "attempt-1")
+            XCTAssertEqual(outcome, .pending, "Until the release confirmed, an earlier try still can")
+
+            confirmed.withLock { $0 = [confirms] }
+            outcome = try await method.payment(attemptId: "attempt-1")
+            if confirms == release {
+                XCTAssertEqual(outcome, .failed, "The request is payable again")
+            } else {
+                guard case .paid = outcome else { return XCTFail("\(confirms) paid the request, but it read as \(String(describing: outcome))") }
+            }
+            isOffered = await retry.isOffered(attempt)
+            XCTAssertFalse(isOffered, "A payment that ended never goes out again")
+        }
+    }
+
+    func testThePendingScreenOffersTheCancelAlsoWhileThePaymentCanBeSentAgain() async throws {
+        let payment = InterruptedPayment()
+        let (attempt, journalled) = try await interruptedAttempt(paysFor: payment.request.id.journalKey)
+        let retry = PaykitSavingsRetry(host: payment, journal: journalled, sends: sends, neverReachedNetwork: { _ in false })
+        let (retryButton, cancelButton) = (t("wallet__onchain_retry_original").lowercased(), t("wallet__onchain_abandon").lowercased())
+
+        payment.requests = [payment.openUntilTomorrow]
+        _ = await pendingText(of: attempt, retry: retry, with: [retryButton, cancelButton])
+
+        payment.requests = [payment.expired]
+        let text = await pendingText(of: attempt, retry: retry, with: [cancelButton])
+        XCTAssertFalse(text.contains(retryButton), text)
+    }
+
+    /// A payment from savings that the network refused, and the journal that holds it.
+    private func interruptedAttempt(paysFor: String?) async throws -> (OnchainSendAttempt, PaykitMethodJournal) {
+        node.result = .rejected(txid: node.txid, reason: "refused")
+        await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+        let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
+            paysFor: paysFor
+        )]))
+        return try (XCTUnwrap(journal.snapshot().first), methodJournal)
+    }
+
     /// What Send Pending shows of `attempt` once `offered` is there.
-    private func pendingText(of attempt: OnchainSendAttempt, retry: PaykitSavingsRetry, with offered: String) async -> String {
+    private func pendingText(of attempt: OnchainSendAttempt, retry: PaykitSavingsRetry, with offered: [String]) async -> String {
         let screen = SendPendingScreen(
             paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, routingCacheResetAttempted: false,
             attemptService: OnchainSendAttemptService(store: journal, localFollowup: NoFollowup()),
@@ -479,7 +561,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         var text = ""
         await eventually("\(offered) is shown", timeout: .seconds(30), pollEvery: .milliseconds(100)) {
             text = (try? renderedText(window)) ?? ""
-            return text.contains(offered)
+            return offered.allSatisfy(text.contains)
         }
         return text
     }
@@ -1052,6 +1134,7 @@ final class PaykitOnchainRailTests: XCTestCase {
 private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable {
     let request = InterruptedPayment.request(expiresAtMs: nil)
     let expired = InterruptedPayment.request(expiresAtMs: 1)
+    let openUntilTomorrow = InterruptedPayment.request(expiresAtMs: Date().addingTimeInterval(24 * 60 * 60).paykitMs)
     let divergent = InterruptedPayment.request(expiresAtMs: nil, isDivergent: true)
     lazy var requests = [request]
     var readError: Error?

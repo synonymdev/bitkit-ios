@@ -81,6 +81,11 @@ final class PaykitWalletContactsTests: XCTestCase {
         let bytes: Data
     }
 
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try isolatePaykitStorage()
+    }
+
     /// Real keys, derived from secrets, since not every 32 bytes are a valid Pubky public key.
     private func key(_ seed: UInt8) throws -> Key {
         let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: String(format: "%02x", seed), count: 32))
