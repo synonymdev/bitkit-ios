@@ -36,6 +36,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
     }
 
+    /// Whether the app itself knows an attempt it follows as paid. Only looks.
+    var isPaidInApp: @Sendable (_ attemptId: String) async -> Bool = { attemptId in
+        await AppViewModel.followingPayments?.isPaid(attempt: attemptId) ?? false
+    }
+
     static let live = PaykitAppOutcomeEffects(
         checks: .live,
         linkContact: { publicKey, activity in
@@ -118,10 +123,13 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             break
         }
         guard !isShown, let notice = Self.notice(for: outcome, payment: payment, attempt: attempt) else { return }
-        // A payment that needs a check is always told, whatever the app told before.
-        if notice != .needsCheck, await isToldByApp(attemptId, PaykitOutcomeRank(outcome) == .paid) {
-            return
+        // Paykit can still doubt a payment that the app saw settle, as while its service is away. Then only the check stays.
+        let isKnown = if notice == .needsCheck {
+            await isPaidInApp(attemptId)
+        } else {
+            await isToldByApp(attemptId, PaykitOutcomeRank(outcome) == .paid)
         }
+        guard !isKnown else { return }
         await notify(notice)
     }
 
