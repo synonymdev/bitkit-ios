@@ -1530,6 +1530,19 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(opens.appId, Data([4]))
     }
 
+    /// The profile is still the other phone's while Paykit is switched off here, and the next pubky's is its own.
+    func testAPauseOutlastsPaykitsSwitchButNotTheSignIn() async throws {
+        try isolatePaykitStorage()
+        defer { PaykitWalletPause.shared.set(false) }
+        PaykitWalletPause.shared.set(true)
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: true, keepsPause: true)
+        XCTAssertTrue(PaykitWalletPause.shared.stands)
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: true)
+        XCTAssertFalse(PaykitWalletPause.shared.stands)
+    }
+
     func testAnAppPubkyRingRemovedLeavesNoSessionBehind() async throws {
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
         let (marker, kept) = try ringMarker(of: identity)

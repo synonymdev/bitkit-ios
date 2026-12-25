@@ -899,6 +899,7 @@ final class PubkyProfileManagerTests: XCTestCase {
     private final class AskedPhone: PaykitEnrollmentStateStore, @unchecked Sendable {
         let pubky = "pubky" + String(repeating: "y", count: 52)
         var marker: PaykitEnrollmentState?
+        var isSwitchOn = true
         var isOpen = false
         var startFailure: Error?
         var deletions = 0
@@ -913,7 +914,8 @@ final class PubkyProfileManagerTests: XCTestCase {
 
         private func hasWallet() async throws -> Bool {
             try await PaykitWalletService.mayHaveWallet(
-                isPaykitOn: true, ringPubky: nil, signedIn: { (pubky, true) }, hasBackup: { _ in false }, store: self
+                isAvailable: true, isSwitchOn: isSwitchOn, ringPubky: nil, signedIn: { (pubky, true) }, hasBackup: { _ in false },
+                store: self
             )
         }
 
@@ -995,6 +997,33 @@ final class PubkyProfileManagerTests: XCTestCase {
 
             // None ever opens here while another installation signs.
             phone.startFailure = WalletError.NotSigner
+            let refusal = try await phone.refusal()
+            XCTAssertNil(refusal)
+            XCTAssertEqual(phone.deletions, 1)
+        }
+    }
+
+    /// Nothing opens the wallet then, so nobody can tell which subscriptions of an app that was set up here run.
+    @MainActor
+    func testWithPaykitSwitchedOffOnlyAProfileWithoutAnAppHereGoes() async throws {
+        try await withEmptyIdentityStorage {
+            let phone = AskedPhone()
+            phone.isSwitchOn = false
+            func marker(appId: Data? = nil, removed: Data? = nil) -> PaykitEnrollmentState {
+                PaykitEnrollmentState(
+                    reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: appId, identity: phone.pubky, scopes: "s",
+                    removedAppId: removed
+                )
+            }
+
+            for state in [marker(appId: Data([4])), marker(removed: Data([4]))] {
+                phone.marker = state
+                let refusal = try await phone.refusal()
+                XCTAssertEqual(refusal as? PaykitRequestsError, .walletUnavailable)
+            }
+            XCTAssertEqual(phone.deletions, 0)
+
+            phone.marker = nil
             let refusal = try await phone.refusal()
             XCTAssertNil(refusal)
             XCTAssertEqual(phone.deletions, 1)

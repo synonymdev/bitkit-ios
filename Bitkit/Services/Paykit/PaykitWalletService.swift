@@ -414,8 +414,10 @@ final class PaykitWalletService: Sendable {
     /// them. With no wallet open the one installed for it opens for that and the payment lists alone. That signs with the Pubky
     /// session, so it runs before the session goes, and once no start can open another wallet. It gets the time
     /// `remoteCleanup` has left; a wipe passes the one its other remote steps share. The session Pubky Ring granted goes after it.
-    func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
-        await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
+    ///
+    /// `keepsPause` is true when only Paykit is turned off: the pubky stays signed in, and its profile is still the other phone's.
+    func shutdown(identityLeaves: Bool, keepsPause: Bool = false, remoteCleanup: RemoteCleanup? = nil) async {
+        await shutdown(identityLeaves: identityLeaves, appLeaves: false, keepsPause: keepsPause, remoteCleanup: remoteCleanup)
     }
 
     /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store and its
@@ -441,7 +443,7 @@ final class PaykitWalletService: Sendable {
 
     /// Whether the app left the identity for good, as `hasLeftForGood` says.
     @discardableResult
-    private func shutdown(identityLeaves: Bool, appLeaves: Bool, remoteCleanup: RemoteCleanup?) async -> Bool {
+    private func shutdown(identityLeaves: Bool, appLeaves: Bool, keepsPause: Bool = false, remoteCleanup: RemoteCleanup?) async -> Bool {
         // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
         let identity = Self.heldIdentity()
         let cleanup = if let remoteCleanup {
@@ -472,7 +474,7 @@ final class PaykitWalletService: Sendable {
             }
         })
         let hasLeft = Self.hasLeftForGood()
-        await Self.forgetIdentityState()
+        await Self.forgetIdentityState(keepsPause: keepsPause)
         return hasLeft
     }
 
@@ -521,11 +523,13 @@ final class PaykitWalletService: Sendable {
 
     /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
     /// count and the allowances reload, and show none once the wallet is gone.
-    private static func forgetIdentityState() async {
+    private static func forgetIdentityState(keepsPause: Bool = false) async {
         await forgetReminders()
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
-        PaykitWalletPause.shared.set(false)
+        if !keepsPause {
+            PaykitWalletPause.shared.set(false)
+        }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -675,11 +679,13 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Whether this phone, whose wallet is closed, has one or may still get one, so nobody here knows what it holds. One that was
-    /// set up here counts, whatever keeps it closed. Where none was, as on a phone just restored, none can come while payments are
-    /// off, without a key that signs, before Pubky Ring approved the app of its pubky, or once another installation signs and the
-    /// wallet backup keeps no app. Throws when the key store or that backup can't be read.
+    /// set up here counts, whatever keeps it closed, unless Pubky Ring removed it. While Paykit is switched off that one counts too,
+    /// as nothing can be asked then. Where none was, as on a phone just restored, none can come while Paykit is switched off, without
+    /// a key that signs, before Pubky Ring approved the app of its pubky, or once another installation signs and the wallet backup
+    /// keeps no app. Throws when the key store or that backup can't be read.
     static func mayHaveWallet(
-        isPaykitOn: Bool = PaykitFeatureFlags.isUIEnabled && Env.paykitDispatchOrigin != nil,
+        isAvailable: Bool = PaykitFeatureFlags.isUIAvailable && Env.paykitDispatchOrigin != nil,
+        isSwitchOn: Bool = PaykitFeatureFlags.uiSwitch.isOn,
         ringPubky: String? = AdoptedPubkyReference.current?.pubky,
         signedIn: () async throws -> (pubky: String?, isKeyHere: Bool) = { try await signedInPubky() },
         foundOtherSigner: Bool = foundOtherSigner.withLock { $0 },
@@ -689,23 +695,25 @@ final class PaykitWalletService: Sendable {
         },
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) async throws -> Bool {
-        guard isPaykitOn else { return false }
-        func state(of pubky: String) throws -> PaykitEnrollmentState? {
-            try store.load().flatMap { PubkyPublicKeyFormat.matches($0.identity, pubky) ? $0 : nil }
+        guard isAvailable else { return false }
+        let (pubky, isKeyHere): (String?, Bool) = if let ringPubky {
+            (ringPubky, false)
+        } else {
+            try await signedIn()
         }
-        if let ringPubky {
-            if let state = try state(of: ringPubky), state.appId != nil, !state.isRemoved {
+        guard let pubky else { return false }
+        let state = try store.load().flatMap { PubkyPublicKeyFormat.matches($0.identity, pubky) ? $0 : nil }
+        if ringPubky != nil, isSwitchOn {
+            if let state, state.appId != nil, !state.isRemoved {
                 return true
             }
-            return try await isApprovedByRing(ringPubky)
+            return try await isApprovedByRing(pubky)
         }
-        let (pubky, isKeyHere) = try await signedIn()
-        guard let pubky else { return false }
         // Bitkit enrolls the app after a removed one by itself. Until it is installed, the marker names the removed one.
-        if let state = try state(of: pubky), state.appId != nil || state.removedAppId != nil {
+        if let state, state.appId != nil || state.removedAppId != nil {
             return true
         }
-        guard isKeyHere else { return false }
+        guard isSwitchOn, isKeyHere else { return false }
         guard foundOtherSigner else { return true }
         // An app this wallet had, here or on another phone, goes on while another installation signs.
         return try await hasBackup(pubky)

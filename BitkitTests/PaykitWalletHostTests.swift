@@ -2629,8 +2629,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         ) async -> Bool {
             let hasWallet = {
                 try await PaykitWalletService.mayHaveWallet(
-                    isPaykitOn: true, ringPubky: nil, signedIn: { (Self.deletedPubky, true) }, hasBackup: { _ in try backup.get() },
-                    store: FixedMarker(state: .success(marker))
+                    isAvailable: true, isSwitchOn: true, ringPubky: nil, signedIn: { (Self.deletedPubky, true) },
+                    hasBackup: { _ in try backup.get() }, store: FixedMarker(state: .success(marker))
                 )
             }
             do {
@@ -2671,11 +2671,11 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
     func testADeletionGoesOnWithoutAWalletOnlyWhereThisPhoneCanHaveNone() async throws {
         func hasWallet(
-            _ state: PaykitEnrollmentState?, isPaykitOn: Bool = true, ringPubky: String? = nil, isKeyHere: Bool = true,
-            foundOtherSigner: Bool = false, isApprovedByRing: Bool = false
+            _ state: PaykitEnrollmentState?, isAvailable: Bool = true, isSwitchOn: Bool = true, ringPubky: String? = nil,
+            isKeyHere: Bool = true, foundOtherSigner: Bool = false, isApprovedByRing: Bool = false
         ) async throws -> Bool {
             try await PaykitWalletService.mayHaveWallet(
-                isPaykitOn: isPaykitOn, ringPubky: ringPubky, signedIn: { (Self.deletedPubky, isKeyHere) },
+                isAvailable: isAvailable, isSwitchOn: isSwitchOn, ringPubky: ringPubky, signedIn: { (Self.deletedPubky, isKeyHere) },
                 foundOtherSigner: foundOtherSigner, isApprovedByRing: { $0 == Self.deletedPubky && isApprovedByRing },
                 hasBackup: { _ in false }, store: FixedMarker(state: .success(state))
             )
@@ -2703,8 +2703,12 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             XCTAssertEqual(ofRingHere, ofRing, "Managed by Pubky Ring: \(name)")
             let approved = try await hasWallet(state, ringPubky: Self.deletedPubky, isApprovedByRing: true)
             XCTAssertTrue(approved, "Approved by Pubky Ring, not installed yet: \(name)")
-            let whileOff = try await hasWallet(state, isPaykitOn: false)
-            XCTAssertFalse(whileOff, "Payments are off: \(name)")
+            for ringPubky in [nil, Self.deletedPubky] {
+                let switchedOff = try await hasWallet(state, isSwitchOn: false, ringPubky: ringPubky, isApprovedByRing: true)
+                XCTAssertEqual(switchedOff, hadApp, "Switched off, so nobody can ask it: \(name), \(ringPubky ?? "made in Bitkit")")
+            }
+            let withoutPayments = try await hasWallet(state, isAvailable: false)
+            XCTAssertFalse(withoutPayments, "A build without payments: \(name)")
         }
     }
 
@@ -2716,7 +2720,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         for (key, marker) in stores {
             do {
                 _ = try await PaykitWalletService.mayHaveWallet(
-                    isPaykitOn: true, ringPubky: nil,
+                    isAvailable: true, isSwitchOn: true, ringPubky: nil,
                     signedIn: { try await PaykitWalletService.signedInPubky(storedKey: { try key.get() }, session: { Self.deletedPubky }) },
                     foundOtherSigner: false, store: FixedMarker(state: marker)
                 )

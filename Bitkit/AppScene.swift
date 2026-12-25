@@ -1362,7 +1362,7 @@ struct AppScene: View {
             contactsManager.reset()
             paymentRequestPresenter.reset()
             paykitShutdown = Task {
-                await PaykitWalletService.shared.shutdown(identityLeaves: true)
+                await PaykitWalletService.shared.shutdown(identityLeaves: true, keepsPause: true)
                 // Without its wallet the list is empty, so nothing more expires.
                 await paymentRequests.load()
             }
