@@ -1946,6 +1946,7 @@ final class PaykitWalletService: Sendable {
         if !mayBeListed, adopted == nil {
             guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
             Logger.warn("This app was removed from its identity, enrolling a new one", context: context)
+            await PaykitActionsUnderWay.shared.reset()
             // Not awaited: the close waits for the feed.
             Task.detached {
                 await shared.lifecycle.shutdown()
@@ -1956,6 +1957,8 @@ final class PaykitWalletService: Sendable {
         guard let removed = try KeychainPaykitEnrollmentStateStore().load(), try PaykitRingRemoval.keep(appId: appId, adopted: adopted)
         else { return false }
         Logger.warn("Pubky Ring removed this app, wallet closed", context: context)
+        // Not only once the pubky is disconnected, which waits for a new approval that is under way.
+        await PaykitActionsUnderWay.shared.reset()
         close(removed)
         return true
     }
@@ -1986,6 +1989,7 @@ final class PaykitWalletService: Sendable {
         }
         guard isKept else { return }
         Logger.warn("Pubky Ring took back Bitkit's access, wallet closed", context: context)
+        await PaykitActionsUnderWay.shared.reset()
         close(marker)
     }
 
