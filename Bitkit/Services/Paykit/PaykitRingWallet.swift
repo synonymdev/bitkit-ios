@@ -152,7 +152,19 @@ extension PaykitRingSignInCalls {
             },
             closeWallet: closeWallet,
             adoptStore: { try PaykitRingWallet.adoptStore(from: PaykitRingWallet.pendingStorage, to: Env.paykitStorage) },
-            discardStore: { try? FileManager.default.removeItem(at: PaykitRingWallet.pendingStorage) },
+            discardStore: { reference in
+                let (marker, pending) = (KeychainPaykitEnrollmentStateStore(), PaykitRingWallet.pendingStorage)
+                guard FileManager.default.fileExists(atPath: pending.path) else { return }
+                try marker.changing {
+                    let named = try marker.load()?.reference
+                    if let named, named == reference {
+                        // It has what Bitkit itself keeps, which the next approval goes on with.
+                        try PaykitRingWallet.adoptStore(from: pending, to: Env.paykitStorage)
+                    } else {
+                        try? FileManager.default.removeItem(at: pending)
+                    }
+                }
+            },
             startGrant: { capabilities, clientSecretKey, authSecret in
                 try await PubkySessionService.shared.configureClient()
                 return try await pubkyStartGrantAuth(

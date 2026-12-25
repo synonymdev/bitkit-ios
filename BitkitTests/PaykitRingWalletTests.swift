@@ -272,6 +272,93 @@ final class PaykitRingWalletTests: XCTestCase {
         }
     }
 
+    /// Bitkit was closed, or failed for a moment, before the store of the new app moved in, and Ring took the approval back.
+    func testAnApprovalThatEndsBeforeItsStoreMovedInLeavesTheNextOneWhatBitkitKeeps() async throws {
+        try isolatePaykitStorage()
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup, .paykitSession, .paykitRingSignIn)
+        let (fileManager, pending) = (FileManager.default, PaykitRingWallet.pendingStorage)
+        func marker(_ appId: UInt8) -> PaykitEnrollmentState {
+            PaykitEnrollmentState(
+                reference: Data([appId]), clientKey: Data(), authSecret: Data(), appId: Data([appId]), identity: Self.pubky,
+                scopes: PaykitSdkEnrollmentSteps.scopes.recordKey, ringSession: "session"
+            )
+        }
+        func setWritable(_ isWritable: Bool) throws {
+            try fileManager.setAttributes([.posixPermissions: isWritable ? 0o700 : 0o500], ofItemAtPath: Env.paykitStorage.path)
+        }
+        addTeardownBlock { try? setWritable(true) }
+        var unfinished = PaykitMethodAttempt(
+            attemptId: "unfinished", endpoint: "bolt11", payload: "invoice", amountValue: "1500", rail: .lightning, createdAtMs: 1,
+            state: .submitting
+        )
+        unfinished.paysFor = PaykitIncomingRequest.ID(request: RequestId(payee: Data([1]), requestHash: Data([0xAB]))).journalKey
+        let approved = PaykitRingSignInState(
+            pubky: Self.pubky, reference: Data([5]), appId: Data([5]), returnNonce: "n", openedAt: Date(timeIntervalSince1970: 1),
+            capabilities: "", clientKey: Data(), clientSecretKey: "", authSecret: Data(), link: "",
+            step: .accepted(session: "session", receipt: .init(progress: Data()))
+        )
+        var calls = PaykitRingSignInCalls.live(closeWallet: { _ in })
+        calls.mayTakeWallet = { _ in true }
+        calls.isStanding = { _, _ in false }
+        calls.keepEnd = { try await PaykitWalletService.keepEndedApproval(for: $0) { _ in } }
+        calls.revoke = { _ in }
+        let asks: (PaykitRingSignIn) async throws -> Void = { signIn in
+            let ending = await signIn.resume()?.ending
+            XCTAssertEqual(ending, .failed)
+        }
+        let hears: (PaykitRingSignIn) async throws -> Void = { signIn in
+            await signIn.end(appId: Data([5]))
+            XCTAssertTrue(try PaykitRingRemoval.keep(appId: Data([5]), adopted: (SharedPubkyKeychain.ringSourceApp, Self.pubky)))
+        }
+
+        for (name, isNamed, canMove, end) in [
+            ("The sign-in asks", true, true, asks), ("The session tells", true, true, hears),
+            ("The sign-in asks, and the move fails", true, false, asks), ("The session tells, and the move fails", true, false, hears),
+            ("The marker names the app before", false, true, asks),
+        ] {
+            for directory in [Env.paykitStorage, pending, PaykitRingRemoval.endedStorage] {
+                try? fileManager.removeItem(at: directory)
+            }
+            for directory in [Env.paykitStorage, pending] {
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            try PaykitMethodJournalFile.live.save([unfinished])
+            try KeychainPaykitEnrollmentStateStore().save(marker(4))
+            try calls.saveState(approved)
+            if isNamed {
+                try calls.saveEnrollment(marker(5))
+            }
+            if !canMove {
+                // What can't be deleted there keeps the store out.
+                try fileManager.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+                try Data().write(to: Env.paykitStorage.appendingPathComponent("file"))
+                try setWritable(false)
+                XCTAssertThrowsError(try calls.adoptStore(), name)
+            }
+
+            try await end(PaykitRingSignIn(calls: calls))
+
+            if !canMove {
+                let other = await PaykitRingSignIn(calls: calls).signIn(pubky: Self.otherPubky)
+                XCTAssertEqual(other, .failed, name)
+                XCTAssertEqual(try calls.loadState(), approved, name)
+                XCTAssertTrue(fileManager.fileExists(atPath: pending.path), name)
+                try setWritable(true)
+                try await asks(PaykitRingSignIn(calls: calls))
+            }
+            XCTAssertNil(try calls.loadState(), name)
+            XCTAssertFalse(fileManager.fileExists(atPath: pending.path), name)
+            XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load()?.removedAppId, Data([isNamed ? 5 : 4]), name)
+
+            try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
+            try calls.saveEnrollment(marker(6))
+            try calls.adoptStore()
+
+            XCTAssertEqual(try PaykitMethodJournalFile.live.load(), [unfinished], name)
+            XCTAssertEqual(PaykitPaymentChecks.live.all().map(\.requestHash), [Data([0xAB])], "\(name): left to the user to check")
+        }
+    }
+
     func testNothingInMemoryOutlivesARemovedApprovalsStore() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")

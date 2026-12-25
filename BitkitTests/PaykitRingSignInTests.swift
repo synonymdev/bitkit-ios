@@ -215,7 +215,7 @@ final class PaykitRingSignInTests: XCTestCase {
                         self.hasPendingStore = false
                     }
                 },
-                discardStore: { self.lock.withLock {
+                discardStore: { _ in self.lock.withLock {
                     if launch.isAlive {
                         self.hasPendingStore = false
                     }
