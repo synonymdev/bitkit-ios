@@ -4254,6 +4254,35 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// A read that fails tells the lists nothing itself.
+    func testARequestOnTheScreenIsOfferedNoMoreOnceTheAccountIsLostAgain() async throws {
+        try isolateLoss()
+        let wallet = walletSinceLoss()
+        let model = await PaymentRequestsModel(host: requests(of: wallet), screenReads: PaykitScreenReads())
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        func waitUntilOffered(_ isOffered: Bool, line: UInt = #line) async throws {
+            for _ in 0 ..< 300 {
+                guard await model.incoming.map(\.isPayable) != [isOffered] else { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("offered: \(!isOffered)", line: line)
+        }
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            try await waitUntil { wallet.count(of: "reconcile") == 1 }
+            wallet.endReconcile()
+            try await waitUntilOffered(true)
+            // Until the read that follows the reconciliation, and what comes after it, is over.
+            try await Task.sleep(for: .milliseconds(500))
+
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil { PaykitAccountLoss.shared.state == .lost(nil) }
+
+            try await waitUntilOffered(false)
+        }
+    }
+
     func testAReconciliationSaysNothingOfAnAccountThatStartedAgainMeanwhile() async throws {
         try isolateLoss()
         let wallet = walletSinceLoss()
