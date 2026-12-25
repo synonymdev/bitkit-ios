@@ -1,13 +1,47 @@
 diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
-index 8b0f1e7..22d3d78 100644
+index 8b0f1e7..7c3fb7e 100644
 --- a/test/helpers/outcome.ts
 +++ b/test/helpers/outcome.ts
-@@ -33,6 +33,18 @@ function label(target: VisibleTarget) {
+@@ -33,6 +33,53 @@ function label(target: VisibleTarget) {
    return 'id' in target ? `id:${target.id}` : `text:${target.text}`;
  }
 
-+async function feedbackVisible(target: VisibleTarget) {
-+  if (!driver.isIOS) return element(target).isDisplayed();
++const screenIds = new Set([
++  'BoostedButton',
++  'CPFPBoost',
++  'ExternalSuccess',
++  'HardwareSendOpenTrezorConnect',
++  'HardwareWalletFoundScreen',
++  'HardwareWalletIntroScreen',
++  'HardwareWalletPairedScreen',
++  'HardwareWalletScreen',
++  'HardwareWalletsScreen',
++  'RBFBoost',
++  'ReceiveScreen',
++  'RecipientInput',
++  'RecipientManual',
++  'SendSuccess',
++  'ShowQrReceive',
++  'StatusConfirmed',
++]);
++
++function isScreen(target: VisibleTarget) {
++  return 'id' in target && screenIds.has(target.id);
++}
++
++function pollInterval(outcome: Outcome) {
++  if (!driver.isIOS || outcome.appeared?.length) return 200;
++  const targets = [...(outcome.anyVisible ?? [])];
++  for (const condition of outcome.all ?? []) {
++    if (!('visible' in condition)) return 200;
++    targets.push(condition.visible);
++  }
++  if (!targets.every(isScreen)) return 200;
++  return targets.every((target) => 'id' in target && target.id === 'StatusConfirmed') ? 1000 : 500;
++}
++
++async function visible(target: VisibleTarget, transient = false) {
++  if (!driver.isIOS || (!transient && !isScreen(target))) return element(target).isDisplayed();
 +  // A separate displayed request can outlive a toast already found by XCTest.
 +  const value = JSON.stringify('id' in target ? target.id : target.text);
 +  const match =
@@ -15,35 +49,51 @@ index 8b0f1e7..22d3d78 100644
 +      ? `name == ${value}`
 +      : `type IN {"XCUIElementTypeStaticText", "XCUIElementTypeButton", "XCUIElementTypeOther"} AND (label == ${value} OR value == ${value})`;
 +  const matches = await driver.findElements('-ios predicate string', `(${match}) AND visible == 1`);
++  if (!transient && matches.length > 1) return element(target).isDisplayed();
 +  return matches.length > 0;
 +}
 +
  function xpathLiteral(value: string): string {
    if (!value.includes("'")) return `'${value}'`;
    return `concat(${value
-@@ -147,7 +159,7 @@ export async function actAndExpect(
+@@ -53,9 +100,9 @@ async function observe(condition: Condition): Promise<{ actual: unknown; passed:
+     return { actual, passed: actual === condition.keyboardShown };
+   }
+   if ('visible' in condition || 'hidden' in condition) {
+-    const actual = await element(
+-      'visible' in condition ? condition.visible : condition.hidden
+-    ).isDisplayed();
++    const actual = 'visible' in condition
++      ? await visible(condition.visible)
++      : await element(condition.hidden).isDisplayed();
+     return { actual, passed: 'visible' in condition ? actual : !actual };
+   }
+   const id = 'inputValue' in condition ? condition.inputValue.id : condition.textWithin.id;
+@@ -147,7 +194,7 @@ export async function actAndExpect(
    console.info(`[outcome:start] ${JSON.stringify(record)}`);
    try {
      for (const target of outcome.appeared ?? []) {
 -      if (await element(target).isDisplayed()) {
-+      if (await feedbackVisible(target)) {
++      if (await visible(target, true)) {
          throw new Error(`Transient target ${label(target)} was already visible before action`);
        }
      }
-@@ -170,7 +182,7 @@ export async function actAndExpect(
+@@ -170,7 +217,7 @@ export async function actAndExpect(
              // expires while persistent input/button state is being read.
              for (const target of outcome.appeared ?? []) {
                const key = label(target);
 -              if (!appeared.has(key) && (await element(target).isDisplayed())) appeared.add(key);
-+              if (!appeared.has(key) && (await feedbackVisible(target))) appeared.add(key);
++              if (!appeared.has(key) && (await visible(target, true))) appeared.add(key);
                sample[`appeared ${key}`] = appeared.has(key);
              }
              observed = sample;
-@@ -184,7 +196,10 @@ export async function actAndExpect(
+@@ -183,8 +230,11 @@ export async function actAndExpect(
+             let anyPassed = !outcome.anyVisible?.length;
              for (const target of outcome.anyVisible ?? []) {
                observed[label(target)] = false;
-               observed[label(target)] = await element(target).isDisplayed();
+-              observed[label(target)] = await element(target).isDisplayed();
 -              if (observed[label(target)]) anyPassed = true;
++              observed[label(target)] = await visible(target);
 +              if (observed[label(target)]) {
 +                anyPassed = true;
 +                break;
@@ -51,7 +101,16 @@ index 8b0f1e7..22d3d78 100644
              }
              let allPassed = true;
              for (const condition of outcome.all ?? []) {
-@@ -362,14 +377,19 @@ export async function typeAndExpect(
+@@ -220,7 +270,7 @@ export async function actAndExpect(
+           },
+           {
+             timeout: outcome.timeout ?? 30_000,
+-            interval: 200,
++            interval: pollInterval(outcome),
+             timeoutMsg: `${name}: expected ${JSON.stringify(record.expected)}`,
+           }
+         ),
+@@ -362,14 +412,19 @@ export async function typeAndExpect(
      async () => {
        const current = elementById(id);
        await withMoveToSparkIntroRecovery(() => current.waitForDisplayed());
@@ -74,7 +133,7 @@ index 8b0f1e7..22d3d78 100644
                emptySeen = false;
                return false;
              }
-@@ -377,6 +397,10 @@ export async function typeAndExpect(
+@@ -377,6 +432,10 @@ export async function typeAndExpect(
              actual = await input.getAttribute(driver.isAndroid ? 'text' : 'value');
              if (actual !== '' && actual !== null) {
                emptySeen = false;
@@ -85,7 +144,7 @@ index 8b0f1e7..22d3d78 100644
                return false;
              }
              const stable = emptySeen;
-@@ -399,7 +423,16 @@ export async function typeAndExpect(
+@@ -399,7 +458,16 @@ export async function typeAndExpect(
  }
 
  export async function dismissKeyboardAndExpect() {
@@ -104,7 +163,7 @@ index 8b0f1e7..22d3d78 100644
    });
  }
 diff --git a/test/unit/confirm-feedback.test.ts b/test/unit/confirm-feedback.test.ts
-index 9c2c9d9..4f9b665 100644
+index 9c2c9d9..fddd02b 100644
 --- a/test/unit/confirm-feedback.test.ts
 +++ b/test/unit/confirm-feedback.test.ts
 @@ -28,6 +28,12 @@ for (const mode of [
@@ -113,13 +172,23 @@ index 9c2c9d9..4f9b665 100644
          isAndroid: mode === 'android',
 +        findElements: async (using: string, predicate: string) => {
 +          assert.equal(using, '-ios predicate string');
-+          assert.match(predicate, /name == "BoostSuccessToast"/);
++          assert.match(predicate, scoped ? /name == "BoostSuccessToast"/ : /name == "SendSuccess"/);
 +          assert.match(predicate, /visible == 1/);
 +          return feedback ? [{ elementId: 'toast' }] : [];
 +        },
          getSettings: async () => (mode === 'unavailable' ? {} : { ...settings }),
          updateSettings: async (value: typeof original) => {
            updates++;
+@@ -54,7 +60,8 @@ for (const mode of [
+       },
+       browser: {
+         pause: async () => {},
+-        waitUntil: async (probe: () => Promise<boolean>, options: { timeoutMsg: string }) => {
++        waitUntil: async (probe: () => Promise<boolean>, options: { timeoutMsg: string; interval: number }) => {
++          assert.equal(options.interval, mode === 'persistent' ? 500 : 200);
+           for (let p = 0; p < 3; p++) if (await probe()) return;
+           throw new Error(options.timeoutMsg);
+         },
 diff --git a/test/unit/lnurl-auth.test.ts b/test/unit/lnurl-auth.test.ts
 index 45fbb24..e3c96a3 100644
 --- a/test/unit/lnurl-auth.test.ts
@@ -138,7 +207,7 @@ index 45fbb24..e3c96a3 100644
          updateSettings: async (value: typeof original) => {
            updates++;
 diff --git a/wdio.conf.ts b/wdio.conf.ts
-index e0c3636..52a3ac3 100644
+index e0c3636..6c3e78f 100644
 --- a/wdio.conf.ts
 +++ b/wdio.conf.ts
 @@ -49,6 +49,7 @@ export const config: WebdriverIO.Config = {
@@ -149,18 +218,19 @@ index e0c3636..52a3ac3 100644
    //
    // ==================
    // Specify Test Files
-@@ -113,8 +114,8 @@ export const config: WebdriverIO.Config = {
+@@ -113,8 +114,9 @@ export const config: WebdriverIO.Config = {
        : {
            platformName: 'iOS',
            'appium:automationName': 'XCUITest',
 -          // Declare XCTest's defaults (seconds) so scoped transient steps can restore them.
 -          'appium:settings': { waitForIdleTimeout: 10, animationCoolOffTimeout: 2 },
 +          'appium:skipLogCapture': true,
++          'appium:disableAutomaticScreenshots': true,
 +          'appium:settings': { waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3 },
            ...(process.env.IOS_WDA_LOCAL_PORT
              ? { 'appium:wdaLocalPort': Number(process.env.IOS_WDA_LOCAL_PORT) }
              : {}),
-@@ -197,7 +198,7 @@ export const config: WebdriverIO.Config = {
+@@ -197,7 +199,7 @@ export const config: WebdriverIO.Config = {
    // Services take over a specific job you don't want to take care of. They enhance
    // your test setup with almost no effort. Unlike plugins, they don't add new
    // commands. Instead, they hook themselves up into the test process.
