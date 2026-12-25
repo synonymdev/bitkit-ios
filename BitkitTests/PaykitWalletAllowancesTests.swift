@@ -802,6 +802,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         for (error, asked, told) in [
             (WalletError.Permanent(failure: PaykitFakeFailure(code: "not_automatic")), 1, 1),
             (WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held")), 3, 0),
+            // The server lost the account, which can start again.
+            (WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found")), 3, 0),
         ] {
             handedBack.withLock { $0 = 0 }
             let before = await wallet.resumed.count

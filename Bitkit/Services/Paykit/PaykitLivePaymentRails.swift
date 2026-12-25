@@ -604,7 +604,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         // The committed swap is paid only through its hold invoice, so a payment cancelled now leaves it to expire.
         guard !Task.isCancelled else { throw notSent(attemptId, "cancelled") }
-        guard payment.deliveredSat == sats, payment.destinationAddress == address else {
+        guard payment.deliveredSat == sats, OnchainAddress.isSame(payment.destinationAddress, address) else {
             throw notSent(attemptId, "swap pays another amount or address")
         }
         send.swapId = payment.swapId
@@ -968,7 +968,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     /// The sats the outputs pay to `address`.
     static func paidSats(_ outputs: [LDKNode.TxOutput], to address: String) -> UInt64 {
         outputs.reduce(0) { total, output in
-            guard output.value > 0, output.scriptpubkeyAddress?.caseInsensitiveCompare(address) == .orderedSame else { return total }
+            guard output.value > 0, output.scriptpubkeyAddress.map({ OnchainAddress.isSame($0, address) }) == true else { return total }
             return total.saturatingAdd(UInt64(output.value))
         }
     }

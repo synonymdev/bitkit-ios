@@ -1136,8 +1136,12 @@ final class HwSendCoordinator {
         let sats: UInt64
         let satsPerVByte: UInt64
 
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.isSamePayment(address: rhs.address, sats: rhs.sats) && lhs.satsPerVByte == rhs.satsPerVByte
+        }
+
         func isSamePayment(address: String, sats: UInt64) -> Bool {
-            self.address == address && self.sats == sats
+            OnchainAddress.isSame(self.address, address) && self.sats == sats
         }
     }
 
@@ -1148,7 +1152,7 @@ final class HwSendCoordinator {
         let sats: UInt64
 
         func matches(walletId: String?, address: String, sats: UInt64) -> Bool {
-            self.walletId == walletId && self.address == address && self.sats == sats
+            self.walletId == walletId && OnchainAddress.isSame(self.address, address) && self.sats == sats
         }
     }
 
@@ -1185,7 +1189,7 @@ private extension HwRetainedSend {
 
     /// Fee is deliberately not compared: a changed fee on the same payee and amount is the sharpest double-pay case.
     func isSamePayment(address: String, sats: UInt64) -> Bool {
-        self.address == address && self.sats == sats
+        OnchainAddress.isSame(self.address, address) && self.sats == sats
     }
 }
 

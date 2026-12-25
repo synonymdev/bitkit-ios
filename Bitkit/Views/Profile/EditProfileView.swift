@@ -47,7 +47,7 @@ struct EditProfileView: View {
                 deleteActionStyle: .buttonWithIcon(icon: copy.icon, isSystemIcon: copy.isSystemIcon),
                 onSave: { await saveProfile() },
                 onCancel: { navigation.navigateBack() },
-                onDelete: { showDeleteConfirmation = true }
+                onDelete: { showDeleteConfirmation = !app.showWalletPaused() }
             ) {
                 avatarPicker
             }
@@ -197,15 +197,19 @@ struct EditProfileView: View {
                     app.toast(type: .error, title: t("profile__delete_active_subscription"), description: description)
                 } catch {
                     guard !Task.isCancelled, pubkyProfile.publicKey == session.publicKey else { return }
-                    Logger.error("Failed to delete profile: \(error)", context: "EditProfileView")
-                    showDeleteFailureOptions = true
+                    showDeleteFailure(error)
                 }
             }
         } catch {
             guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
-            Logger.error("Failed to delete profile: \(error)", context: "EditProfileView")
-            showDeleteFailureOptions = true
+            showDeleteFailure(error)
         }
+    }
+
+    private func showDeleteFailure(_ error: Error) {
+        Logger.error("Failed to delete profile: \(error)", context: "EditProfileView")
+        // A retry can't help until the user goes on with this phone.
+        showDeleteFailureOptions = !app.showWalletPaused(error)
     }
 
     /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity

@@ -72,7 +72,8 @@ enum SendRoute: Hashable {
     /// A payment that may have gone out, with nothing to follow it by. It is never paid again from here.
     case unclearPending
     case success(paymentId: String, walletId: String = WalletScope.default)
-    case recoveredSuccess(paymentId: String, walletId: String)
+    /// `paysFor` names the request or Billing Period the payment is for, when it has one.
+    case recoveredSuccess(paymentId: String, walletId: String, paysFor: String? = nil)
     case failure(SendFailureContext)
     case lnurlPayAmount
     case lnurlPayConfirm
@@ -1515,8 +1516,8 @@ struct SendSheet: View {
         if context.incomingPaymentRequest != nil {
             if let error = error as? PaykitAmountError {
                 app.toast(error)
-            } else if !app.didRejectScannedPayment {
-                PaymentRequestObstacle.unavailable.toast(in: app)
+            } else if !app.didRejectScannedPayment, let request = context.incomingPaymentRequest {
+                paymentRequests.obstacleClosingReview(of: request).toast(in: app)
             }
         } else if error != nil {
             app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t("slashtags__error_pay_not_opened_msg"))
@@ -2213,12 +2214,13 @@ struct SendSheet: View {
             )
         case let .success(paymentId, walletId):
             SendSuccess(paymentId: paymentId, walletId: walletId, isFirstPayment: config.preparation?.firstPayment != nil)
-        case let .recoveredSuccess(paymentId, walletId):
+        case let .recoveredSuccess(paymentId, walletId, paysFor):
             SendSuccess(
                 paymentId: paymentId,
                 walletId: walletId,
                 isRecoveredPayment: true,
-                isFirstPayment: config.preparation?.firstPayment != nil
+                // An earlier payment that blocked the first one can end on this screen too.
+                isFirstPayment: config.preparation?.firstPayment?.isPaid(by: paysFor) == true
             )
         case let .failure(context):
             SendFailure(
