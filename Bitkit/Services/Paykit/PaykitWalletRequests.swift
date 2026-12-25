@@ -1481,7 +1481,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     // MARK: Payee
 
-    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest {
+    func sendRequest(
+        to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?, as send: PaykitRequestSend = PaykitRequestSend()
+    ) async throws -> PaykitSentRequest {
         let price = offer.price
         guard price.atomic > 0, !offer.endpoints.isEmpty, offer.hasEveryRate else { throw PaykitRequestsError.requestUnavailable }
         if let expiresAt, expiresAt <= now() {
@@ -1496,14 +1498,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.usdtUnits = offer.usdtUnits
         let wallet = try await openWallet()
         order.appId = try? await wallet.appId()
-        return try await send(
-            order, from: wallet, amount: price.wire, endpoints: offer.endpoints,
+        return try await sendOrder(
+            order, as: send, from: wallet, amount: price.wire, endpoints: offer.endpoints,
             conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
         )
     }
 
     /// Its terms name no address: the payer pays each period to what this wallet's private list for it has then.
-    func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String) async throws -> PaykitSentRequest {
+    func sendSubscription(
+        _ draft: PaykitSubscriptionDraft, to payer: String, as send: PaykitRequestSend = PaykitRequestSend()
+    ) async throws -> PaykitSentRequest {
         guard draft.amount.atomic > 0, !draft.trimmedName.isEmpty,
               let endpoints = draft.acceptedPaymentEndpointIdentifiers, !endpoints.isEmpty
         else { throw PaykitRequestsError.requestUnavailable }
@@ -1527,8 +1531,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.frequency = draft.frequency
         order.metadataJson = metadata
         do {
-            return try await send(
-                order, from: wallet, amount: order.price.wire, endpoints: nil, acceptedEndpointIdentifiers: endpoints,
+            return try await sendOrder(
+                order, as: send, from: wallet, amount: order.price.wire, endpoints: nil, acceptedEndpointIdentifiers: endpoints,
                 conversion: rates.isEmpty ? nil : .fixed(rates: rates),
                 recurrence: draft.frequency.recurrence(startingAt: order.createdAt)
             )
@@ -1539,8 +1543,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func send(
+    private func sendOrder(
         _ order: PaykitSentRequest,
+        as send: PaykitRequestSend,
         from wallet: PaykitRequestsWallet,
         amount: Amount,
         endpoints: [ListEndpoint]?,
@@ -1563,10 +1568,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             metadataJson: order.metadataJson,
             inviteCode: nil
         )
-        return try await orderWork { try await sendNow(order, from: wallet, draft: draft) }
+        return try await orderWork { try await sendNow(order, as: send, from: wallet, draft: draft) }
     }
 
-    private func sendNow(_ order: PaykitSentRequest, from wallet: PaykitRequestsWallet, draft: RequestDraft) async throws -> PaykitSentRequest {
+    private func sendNow(
+        _ order: PaykitSentRequest, as send: PaykitRequestSend, from wallet: PaykitRequestsWallet, draft: RequestDraft
+    ) async throws -> PaykitSentRequest {
         var order = order
         let peer: Data
         do {
@@ -1578,11 +1585,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard try await openWallet() as AnyObject === wallet as AnyObject else { throw PaykitRequestsError.walletUnavailable }
         // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
         // "Selling with a request").
-        try mutateOrders {
-            $0.append(order)
-            sendsInFlight.insert(order.id)
+        try send.save {
+            try mutateOrders {
+                $0.append(order)
+                sendsInFlight.insert(order.id)
+            }
         }
         defer { lock.withLock { _ = sendsInFlight.remove(order.id) } }
+        // The user can have left the screen, so the lists show it from now on.
+        notifyChanged()
         let sent: SentRequest
         do {
             sent = try await sending { try await wallet.sendRequest(to: peer, draft: draft) }
@@ -1684,6 +1695,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try mutateOrders { orders in
             orders.removeAll { $0.id == id }
         }
+        notifyChanged()
     }
 
     func sentRequests() async throws -> [PaykitSentRequest] {

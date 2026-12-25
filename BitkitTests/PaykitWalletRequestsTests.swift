@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import Foundation
 import LDKNode
 import os
@@ -4565,6 +4566,138 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let drafts = await wallet.drafts
         XCTAssertEqual(drafts.first?.ordersAtSend.count, 1)
         XCTAssertEqual(orders.saved, [])
+    }
+
+    /// Both sends of the app: a request and a subscription proposal, whose icon is uploaded first.
+    private func sends(to payer: String) -> [(PaykitWalletRequests, PaykitRequestSend) async throws -> PaykitSentRequest] {
+        let offer = PaykitRequestOffer(price: PaykitAmount(asset: .btc, atomic: 1500), sats: 1500, endpoints: Self.ownEndpoints, rates: [])
+        return [
+            { try await $0.sendRequest(to: payer, offer: offer, note: "", expiresAt: nil, as: $1) },
+            { try await $0.sendSubscription(self.proposal(iconData: Data([1])), to: payer, as: $1) },
+        ]
+    }
+
+    func testAUserWhoLeavesBeforeTheOrderIsSavedSendsNothing() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        await wallet.set(sendResult: .success(queued))
+        for send in try sends(to: key(2).publicKey) {
+            let sending = PaykitRequestSend()
+            let service = host(
+                uploadIcon: { _, _ in "pubky://creator/icon" },
+                openWallet: {
+                    // While the wallet is opened.
+                    sending.end()
+                    return wallet
+                }
+            )
+
+            do {
+                _ = try await sending.run(offline: Just(false).eraseToAnyPublisher()) { try await send(service, sending) }
+                XCTFail("The user believes it was stopped")
+            } catch is CancellationError {}
+
+            // Also what is ready only after the user is told that nothing was sent.
+            _ = try? await send(service, sending)
+            XCTAssertEqual(orders.saved, [])
+        }
+        let drafts = await wallet.drafts
+        XCTAssertEqual(drafts.count, 0)
+    }
+
+    func testAnIconThatTakesTooLongEndsAProposal() async throws {
+        let sending = PaykitRequestSend()
+        let uploaded = expectation(description: "The icon comes too late")
+        let service = host(uploadIcon: { _, _ in
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { continuation.resume() }
+            }
+            uploaded.fulfill()
+            return "pubky://creator/icon"
+        })
+
+        do {
+            _ = try await sending.run(within: .milliseconds(50), offline: Just(false).eraseToAnyPublisher()) {
+                try await service.sendSubscription(self.proposal(iconData: Data([1])), to: self.key(2).publicKey, as: sending)
+            }
+            XCTFail("Too slow")
+        } catch PaykitRequestSendError.tooSlow {}
+
+        await fulfillment(of: [uploaded], timeout: 5)
+        try await Task.sleep(for: .milliseconds(50))
+        let drafts = await wallet.drafts
+        XCTAssertEqual(drafts.count, 0)
+        XCTAssertEqual(orders.saved, [])
+    }
+
+    func testASendGoesOnToItsEndOnceTheOrderIsSaved() async throws {
+        await wallet.set(sendDelay: .milliseconds(200))
+        await wallet.set(sendResult: .success(queued))
+        for (index, send) in try sends(to: key(2).publicKey).enumerated() {
+            let sending = PaykitRequestSend()
+            let offline = CurrentValueSubject<Bool, Never>(false)
+            let service = host(uploadIcon: { _, _ in "pubky://creator/icon" })
+            await wallet.set(duringSend: {
+                XCTAssertFalse(sending.end(), "The user who leaves now knows that it goes out")
+                offline.value = true
+            })
+
+            let order = try await sending.run(within: .milliseconds(100), offline: offline.eraseToAnyPublisher()) { try await send(service, sending) }
+
+            XCTAssertEqual(order.status, .sending, "Kept, so it goes out by itself")
+            XCTAssertEqual(orders.saved.count, index + 1)
+            XCTAssertEqual(orders.saved.last, order)
+        }
+        let drafts = await wallet.drafts
+        XCTAssertEqual(drafts.count, 2)
+    }
+
+    func testASendAfterOneThatFailedIsANewRequestAndTheOnlyOne() async throws {
+        let offline = CurrentValueSubject<Bool, Never>(false)
+        let service = host(uploadIcon: { _, _ in "pubky://creator/icon" })
+        for send in try sends(to: key(2).publicKey) {
+            let saved = orders.saved.count
+            offline.value = true
+            let lost = PaykitRequestSend()
+            do {
+                _ = try await lost.run(offline: offline.eraseToAnyPublisher()) { try await send(service, lost) }
+                XCTFail("There is no network")
+            } catch PaykitRequestSendError.offline {}
+            offline.value = false
+
+            await wallet.set(sendResult: .failure(WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_no_connection"))))
+            let refused = PaykitRequestSend()
+            do {
+                _ = try await refused.run(offline: offline.eraseToAnyPublisher()) { try await send(service, refused) }
+                XCTFail("Paykit kept nothing")
+            } catch is WalletError {}
+            XCTAssertEqual(orders.saved.count, saved, "Nothing of either is left")
+
+            await wallet.set(sendResult: .success(queued))
+            let again = PaykitRequestSend()
+            _ = try await again.run(offline: offline.eraseToAnyPublisher()) { try await send(service, again) }
+            XCTAssertEqual(orders.saved.count, saved + 1)
+        }
+        let references = await wallet.drafts.map(\.draft.paymentReference)
+        XCTAssertEqual(references.count, 4, "The first of each never got to Paykit")
+        XCTAssertNotEqual(references[0], references[1], "Each request has its own reference")
+    }
+
+    func testASentRequestIsListedFromItsSaveOnAndGoneOnceRefused() async throws {
+        let listed = OSAllocatedUnfairLock(initialState: [Int]())
+        let orders = try XCTUnwrap(orders)
+        let observer = NotificationCenter.default.addObserver(forName: PaykitWalletRequests.changedNotification, object: nil, queue: nil) { _ in
+            listed.withLock { $0.append(orders.saved.count) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        await wallet.set(duringSend: { XCTAssertEqual(listed.withLock { $0 }.last, 1, "While Paykit's answer is awaited") })
+        await wallet.set(sendResult: .failure(WalletError.NotSent(failure: PaykitFakeFailure(code: "not_sent"))))
+
+        do {
+            _ = try await host().sendRequest(to: key(2).publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+            XCTFail("The send error reaches the caller")
+        } catch is WalletError {}
+
+        XCTAssertEqual(listed.withLock { $0 }.last, 0)
     }
 
     func testTheNoteFieldTakesNoMoreThanPaykitDoes() {

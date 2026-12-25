@@ -82,7 +82,7 @@ enum PaymentRequestEndpoints {
     }
 
     /// An invoice for exactly `sats` that lives as long as the request, a fresh on-chain address and this wallet's USDT address,
-    /// for the chosen rails.
+    /// for the chosen rails. Once the send is cancelled no further one is made.
     static func build(
         sats: UInt64,
         note: String,
@@ -116,7 +116,9 @@ enum PaymentRequestEndpoints {
 
     private static func made(_ payload: () async throws -> String) async throws -> String {
         do {
-            return try await payload()
+            let made = try await payload()
+            try Task.checkCancellation()
+            return made
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -131,6 +133,16 @@ struct PaymentRequestEndpointError: LocalizedError {
 
     var errorDescription: String? {
         t("other__try_again")
+    }
+}
+
+extension Binding where Value == PaykitRequestSend? {
+    /// The user leaves the screen that sends. One whose order is saved goes on, and its sheet keeps it until then, so that coming back
+    /// can't send it twice.
+    func leave() {
+        if wrappedValue?.end() == true {
+            wrappedValue = nil
+        }
     }
 }
 
@@ -354,6 +366,7 @@ struct PaykitRecipientPicker<Header: View, Footer: View>: View {
     let onSelect: (PaykitPaymentRequestTarget) -> Void
     let accessibilityIdentifier: String
     let testIdentifierPrefix: String
+    var isLocked = false
     @ViewBuilder let header: () -> Header
     @ViewBuilder let footer: () -> Footer
 
@@ -378,6 +391,7 @@ struct PaykitRecipientPicker<Header: View, Footer: View>: View {
 
             recipientInput
                 .padding(.bottom, 32)
+                .disabled(isLocked)
 
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -412,6 +426,7 @@ struct PaykitRecipientPicker<Header: View, Footer: View>: View {
                     }
                 }
             }
+            .disabled(isLocked)
 
             footer()
         }
@@ -694,17 +709,19 @@ struct PaymentRequestDetailsView: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var currency: CurrencyViewModel
+    @EnvironmentObject private var network: NetworkMonitor
     @EnvironmentObject private var wallet: WalletViewModel
+    @Environment(\.dismiss) private var dismiss
 
     let initialDraft: PaykitPaymentRequestDraft
     let target: PaykitPaymentRequestTarget
+    /// The sheet's, as the user can go back while the request goes out.
+    @Binding var requestSend: PaykitRequestSend?
     let onEditAmount: (PaykitPaymentRequestDraft) -> Void
     let onSent: (PaykitSentRequest) -> Void
     var host: PaykitRequestsHost = PaykitWalletRequests.shared
 
     @State private var note = ""
-    @State private var isSending = false
-    @State private var isShown = false
     @State private var restrictedEndpoints: [String]?
     @State private var expiration = PaymentRequestExpiration.week
     @FocusState private var isNoteFocused: Bool
@@ -715,8 +732,10 @@ struct PaymentRequestDetailsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: t("wallet__payment_request"), showBackButton: !isSending,
-                        topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8)
+            SheetHeader(title: t("wallet__payment_request"), showBackButton: true, topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8) {
+                $requestSend.leave()
+                dismiss()
+            }
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 32) {
@@ -728,12 +747,13 @@ struct PaymentRequestDetailsView: View {
                 }
                 .padding(.bottom, 24)
             }
+            .disabled(requestSend != nil)
 
             CustomButton(
                 title: t("wallet__payment_request_send_request"),
                 icon: Image("paper-plane-tilt").resizable().frame(width: 16, height: 16),
                 isDisabled: selectedEnabledEndpoints.isEmpty,
-                isLoading: isSending,
+                isLoading: requestSend != nil,
                 titleKerning: 0, titleLineHeight: 20
             ) {
                 await sendRequest()
@@ -745,12 +765,7 @@ struct PaymentRequestDetailsView: View {
         .modifier(SheetBackgroundModifier(base: .gray7, applyGradient: false))
         .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
         .navigationBarHidden(true)
-        .interactiveDismissDisabled(isSending)
-        .disabled(isSending)
-        // A swipe back mid-send would leave the screen while the request still goes out.
-        .allowSwipeBack(!isSending)
-        .onAppear { isShown = true }
-        .onDisappear { isShown = false }
+        .onDisappear { $requestSend.leave() }
         .task {
             restrictedEndpoints = initialDraft.acceptedPaymentEndpointIdentifiers
             note = initialDraft.note
@@ -895,9 +910,14 @@ struct PaymentRequestDetailsView: View {
     }
 
     private func sendRequest() async {
-        guard !isSending else { return }
-        isSending = true
-        defer { isSending = false }
+        guard requestSend == nil else { return }
+        let send = PaykitRequestSend()
+        requestSend = send
+        defer {
+            if requestSend === send {
+                requestSend = nil
+            }
+        }
         let draft = currentDraft
         let selected = selectedEnabledEndpoints
         do {
@@ -909,35 +929,36 @@ struct PaymentRequestDetailsView: View {
                 ? try PaykitRequestPricing.sats(for: draft.amount, market: market, at: quotedAt)
                 : 0
             let rates = try PaykitRequestPricing.rates(for: draft.amount, sats: sats, endpoints: selected, market: market, at: quotedAt)
-            let endpoints = try await PaymentRequestEndpoints.build(
-                sats: sats,
-                note: draft.note,
-                expiresAt: draft.expiresAt,
-                rails: rails,
-                invoice: { sats, description, expirySecs in
-                    try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
-                },
-                address: { try await ReceiveAddressReservationStore.shared.newRequestAddress(for: target.publicKey) },
-                usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() }
-            )
-            guard !endpoints.isEmpty else {
+            let request = try await send.run(offline: network.offline) { () -> PaykitSentRequest? in
+                let endpoints = try await PaymentRequestEndpoints.build(
+                    sats: sats,
+                    note: draft.note,
+                    expiresAt: draft.expiresAt,
+                    rails: rails,
+                    invoice: { sats, description, expirySecs in
+                        try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
+                    },
+                    address: { try await ReceiveAddressReservationStore.shared.newRequestAddress(for: target.publicKey) },
+                    usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() }
+                )
+                guard !endpoints.isEmpty else { return nil }
+                return try await host.sendRequest(
+                    to: target.publicKey,
+                    offer: PaykitRequestOffer(price: draft.amount, sats: sats, endpoints: endpoints, rates: rates),
+                    note: draft.note,
+                    expiresAt: draft.expiresAt,
+                    as: send
+                )
+            }
+            guard let request else {
                 app.toast(type: .error, title: t("common__error"))
                 return
             }
-            // The user left while the invoice or address was made: nothing is sent.
-            guard isShown, !Task.isCancelled else { return }
-            let request = try await host.sendRequest(
-                to: target.publicKey,
-                offer: PaykitRequestOffer(price: draft.amount, sats: sats, endpoints: endpoints, rates: rates),
-                note: draft.note,
-                expiresAt: draft.expiresAt
-            )
-            // A screen closed meanwhile, as by a wipe or a sign-out, moves on no more.
-            guard isShown else { return }
             onSent(request)
         } catch {
-            // A wipe or sign-out ended the send, or the screen is gone: nothing to report.
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown) else { return }
+            // A wipe or sign-out ended the send, or the user left before it was saved: nothing to report. Any other end is told, also
+            // once the sheet is closed.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
             Logger.error("Failed to send payment request: \(error)", context: "PaymentRequestDetailsView")
             app.toast(error)
         }

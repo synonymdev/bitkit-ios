@@ -386,14 +386,16 @@ protocol PaykitRequestsHost: Sendable {
     func endSubscription(_ id: RequestId) async throws
     /// Leaves `request`'s Billing Period out from now on, on this device only. The subscription goes on.
     func dismissPeriod(of request: PaykitIncomingRequest) async throws
-    /// Sends a request to `payer` for what `offer` asks, and keeps the order.
-    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
+    /// Sends a request to `payer` for what `offer` asks, and keeps the order, unless `send` ended by then.
+    func sendRequest(
+        to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?, as send: PaykitRequestSend
+    ) async throws -> PaykitSentRequest
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
-    /// Proposes a subscription to `payer`, which pays each period from its private list, and keeps the order. A custom icon
-    /// is uploaded as a public file first.
-    func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String) async throws -> PaykitSentRequest
+    /// Proposes a subscription to `payer`, which pays each period from its private list, and keeps the order, unless `send` ended by
+    /// then. A custom icon is uploaded as a public file first.
+    func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String, as send: PaykitRequestSend) async throws -> PaykitSentRequest
     /// The payments made and received on Bitkit 3.2, without those of a blocked contact; none while no wallet is open.
     func legacyPayments() async -> [LegacyPaykitPayment]
     /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
@@ -479,7 +481,7 @@ extension PaykitRequestsHost {
         throw PaykitRequestsError.walletUnavailable
     }
 
-    func sendSubscription(_: PaykitSubscriptionDraft, to _: String) async throws -> PaykitSentRequest {
+    func sendSubscription(_: PaykitSubscriptionDraft, to _: String, as _: PaykitRequestSend) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable
     }
 

@@ -55,6 +55,7 @@ struct ReceiveSheet: View {
     @State private var navigationPath: [ReceiveRoute] = []
     @State private var isUsdtSelected: Bool?
     @State private var presentationIsReady = false
+    @State private var requestSend: PaykitRequestSend?
 
     private var usesUsdtHeader: Bool {
         switch navigationPath.last ?? config.initialRoute {
@@ -155,6 +156,7 @@ struct ReceiveSheet: View {
             PaymentRequestDetailsView(
                 initialDraft: draft,
                 target: target,
+                requestSend: $requestSend,
                 onEditAmount: { updatedDraft in
                     if let route = navigationPath.last, case .paymentRequestDetails = route {
                         navigationPath.removeLast()

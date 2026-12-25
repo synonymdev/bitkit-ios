@@ -1,3 +1,4 @@
+import Combine
 import Network
 import SwiftUI
 
@@ -17,6 +18,11 @@ final class NetworkMonitor: ObservableObject {
     /// This will be used to track the network path (e.g. Wi-Fi, cellular data, etc.)
     @Published
     var nwPath: NWPath?
+
+    /// Whether iOS says that there is no network. While it isn't sure of that, as when a connection comes up only on demand, false.
+    var offline: AnyPublisher<Bool, Never> {
+        $nwPath.map { $0?.status == .unsatisfied }.eraseToAnyPublisher()
+    }
 
     /// Create an instance of NWPathMonitor
     let monitor = NWPathMonitor()

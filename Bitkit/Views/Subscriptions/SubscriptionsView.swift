@@ -706,7 +706,7 @@ struct SubscriptionSheet: View {
     @State private var isAccepting = false
     @State private var creationDraft = PaykitSubscriptionDraft.empty
     @State private var selectedCreationTarget: PaykitPaymentRequestTarget?
-    @State private var isProposing = false
+    @State private var proposalSend: PaykitRequestSend?
 
     init(config: SubscriptionSheetItem) {
         self.config = config
@@ -739,7 +739,7 @@ struct SubscriptionSheet: View {
                 SubscriptionRecipientView(
                     draft: $creationDraft,
                     selectedTarget: $selectedCreationTarget,
-                    isProposing: $isProposing,
+                    proposalSend: $proposalSend,
                     onBack: { route = .create },
                     onSent: { route = .proposalSent($0) }
                 )
@@ -788,7 +788,7 @@ struct SubscriptionSheet: View {
         .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await closeEndedReview() }
         }
-        .interactiveDismissDisabled(isCanceling || isProposing || isAccepting || allowances.isWorking)
+        .interactiveDismissDisabled(isCanceling || isAccepting || allowances.isWorking)
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
