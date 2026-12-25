@@ -121,6 +121,7 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
+        try isolatePaykitStorage()
         defaults = try makeIsolatedDefaults()
         for key in [Self.overridesKey, RememberedContacts.key] {
             snapshotAppDefaults(key)
