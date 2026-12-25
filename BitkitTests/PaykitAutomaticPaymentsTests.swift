@@ -2322,8 +2322,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         var refusals: [(name: String, answer: Result<PaykitPayResult?, Error>)] = [
             "records_unlisted", "records_not_listed", "floor_unreadable", "stopped", "alarm", "chain", "recovery_required",
             "own_recovery_required", "dispatch_recovery_required", "dispatch_not_found", "dispatch_stale_generation",
+            "dispatch_not_current", "gone",
         ].map { ($0, .success(.refused(code: $0))) }
-        refusals.append(("thrown", .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: "recovery_required")))))
+        for code in ["recovery_required", "dispatch_not_current", "gone"] {
+            refusals.append(("\(code), thrown", .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: code)))))
+        }
         for (name, answer) in refusals {
             startOver()
             payer.answer(answer)

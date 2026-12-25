@@ -76,13 +76,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private static let context = "PaykitAutomaticPayments"
 
     /// Refusals a later read can lift: the contact's private list, a record or its key hasn't arrived yet, Paykit waits for one, or
-    /// an identity or the server can't be read just now, as in an outage. Also while the server lost the account or contradicts what
-    /// it showed before, and until all records are listed after it started again. What was asked for before the loss Paykit never
-    /// pays by itself then.
+    /// an identity or the server can't be read just now, as in an outage. Also while the server lost the account, doesn't take this app
+    /// or contradicts what it showed before, and until all records are listed after it started again. What was asked for before the
+    /// loss Paykit never pays by itself then.
     private static let waitingCodes: Set<String> = [
         "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
         "floor_unreadable", "stopped", "alarm", "chain", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
-        "dispatch_not_found", "dispatch_stale_generation", "identity_unavailable", "dispatch_unavailable",
+        "dispatch_not_found", "dispatch_stale_generation", "identity_unavailable", "dispatch_unavailable", "dispatch_not_current",
+        "gone",
     ]
     /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
