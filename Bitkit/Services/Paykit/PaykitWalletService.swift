@@ -94,7 +94,7 @@ final class PaykitWalletService: Sendable {
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
 
-    private let lifecycle: PaykitWalletLifecycle<NativeWallet>
+    let lifecycle: PaykitWalletLifecycle<NativeWallet>
     /// The sign-in through Pubky Ring, which enrolls the wallet of a pubky Ring manages.
     let ringSignIn: PaykitRingSignIn
 
@@ -1328,10 +1328,7 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
-            keepsRemoval: { appId in
-                guard let adopted else { return false }
-                return try await keepRemoval(of: appId, adopted: adopted)
-            },
+            keepsRemoval: { try await keepRestoredRemoval(of: $0, adopted: adopted) },
             removeStore: { endedApp in
                 try clear(
                     StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true), of: stateStore.load(), endedApp: endedApp, attempt: attempt
@@ -1984,6 +1981,14 @@ final class PaykitWalletService: Sendable {
         guard let removed else { return false }
         Logger.warn("Pubky Ring removed this app, wallet closed", context: context)
         close(removed)
+        return true
+    }
+
+    /// Keeps that Pubky Ring removed the app of a restored wallet, which is closed already. No shutdown follows, as that would end the
+    /// opening that asks here, before it says why the wallet stays closed. False for a pubky made in Bitkit.
+    static func keepRestoredRemoval(of appId: Data, adopted: (sourceApp: String, pubky: String)?) async throws -> Bool {
+        guard let adopted, try await keepRemoval(of: appId, adopted: adopted, close: { _ in }) else { return false }
+        await forgetIdentityState()
         return true
     }
 
