@@ -2240,6 +2240,52 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(handedBack.withLock { $0 }, 0, "None opens for the user")
     }
 
+    func testARequestRefusedInAnOutageIsPaidOnceByTheNextReadUnlessTheUserPaidIt() async throws {
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        for code in ["identity_unavailable", "dispatch_unavailable"] {
+            for isPaidByHand in [false, true] {
+                let name = "\(code), paid by hand: \(isPaidByHand)"
+                startOver()
+                payer.answer(.success(.refused(code: code)))
+                let service = try await service(paying: [allowance()])
+                let request = try request()
+
+                await read([request], by: service)
+                let covered = await service.covered(among: [request])
+                XCTAssertEqual(covered, .init(hidden: [request.id]), name)
+                date.withLock { $0 += PaykitAutomaticPayments.hiddenWait }
+                let afterwards = await service.covered(among: [request])
+                XCTAssertEqual(afterwards, .init(waiting: [request.id]), "\(name): the user can pay it after a minute")
+
+                if isPaidByHand {
+                    service.leaveToUser(request.id)
+                }
+                for _ in 0 ..< 2 {
+                    await read([request], by: service)
+                }
+                XCTAssertEqual(payer.payments.count, isPaidByHand ? 1 : 2, "\(name): with the refused one")
+                XCTAssertEqual(try store.load().map(\.state), isPaidByHand ? [] : [.paid], name)
+            }
+        }
+        XCTAssertEqual(handedBack.withLock { $0 }, 0, "None opens for the user")
+    }
+
+    func testARequestOfAContactWhoseAppsCantBeConfirmedIsTheUsers() async throws {
+        payer.answer(.success(.refused(code: "identity_unconfirmed")))
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+
+        for _ in 0 ..< 2 {
+            await read([request], by: service)
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init())
+        }
+
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
     /// Another app of the user's may have paid it, and Paykit leaves it to them.
     func testARequestThatWaitedSinceBeforeALossIsNotPaidByItselfAfterIt() async throws {
         for (status, manualOnly) in [(OneTimeRequestStatus.mayBePaid, false), (.open, true)] {
