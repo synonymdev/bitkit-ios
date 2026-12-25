@@ -63,7 +63,7 @@ final class PaykitRingRemovalTests: XCTestCase {
 
     // MARK: - The kept removal
 
-    func testSigningInTakesRingsApprovalWhereItApprovedNoAppOrTookItBack() throws {
+    func testSigningInTakesRingsApprovalWhereBitkitHasNoAppOrRingTookItBack() throws {
         func needsApproval(
             _ pubky: String = PaykitRingRemovalTests.pubky, _ change: (inout PaykitEnrollmentState) -> Void = { _ in }
         ) throws -> Bool {
@@ -74,13 +74,21 @@ final class PaykitRingRemovalTests: XCTestCase {
         }
 
         XCTAssertTrue(try needsApproval { $0.appId = nil; $0.isSignedElsewhere = true })
-        XCTAssertTrue(try needsApproval { $0.isSignedElsewhere = true }, "The app of a Bitkit that signed for the pubky itself")
         XCTAssertTrue(try needsApproval { $0.appId = nil; $0.isSignedElsewhere = true; $0.wasRefusedWithoutApp = true })
         XCTAssertTrue(try needsApproval { $0.ringSessionEnded = true; $0.removedAppId = $0.appId })
 
         XCTAssertFalse(try needsApproval { $0.ringSession = "session" }, "Approved")
         XCTAssertFalse(try needsApproval { $0.ringSessionEnded = true }, "Approved, and signed out since")
         XCTAssertFalse(try needsApproval { $0.ringSessionEnded = true; $0.isSignedElsewhere = true })
+        XCTAssertFalse(try needsApproval { $0.isSignedElsewhere = true }, "Bitkit enrolled it itself before Ring took over")
+        XCTAssertFalse(
+            try needsApproval {
+                $0.appId = nil
+                $0.isSignedElsewhere = true
+                $0.replaced = .init(reference: Data([9]), appId: Data([4]))
+            },
+            "Its backup may bring it back"
+        )
         XCTAssertFalse(try needsApproval(), "Bitkit signs for it")
         XCTAssertFalse(try needsApproval(Self.otherPubky) { $0.isSignedElsewhere = true })
         XCTAssertFalse(try PaykitRingRemoval.needsApproval(for: Self.pubky, store: MemoryStateStore(nil)))
@@ -232,5 +240,50 @@ final class PaykitRingRemovalTests: XCTestCase {
         let old = ended.appendingPathComponent("04")
         XCTAssertEqual(try journal(old).load(), [paid])
         XCTAssertTrue(fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: old).path))
+    }
+
+    /// Whatever ended the app before. Paykit tells the next one nothing of its payments and can list their requests as open.
+    func testAPaymentThatWasNotFinishedStaysOneToCheckForEveryNextAppOfThePubky() throws {
+        let fileManager = FileManager.default
+        let request = PaykitIncomingRequest.ID(request: RequestId(payee: Data([1]), requestHash: Data([0xAB])))
+        var unfinished = PaykitMethodAttempt(
+            attemptId: "unfinished", endpoint: "bolt11", payload: "invoice", amountValue: "1500", rail: .lightning, createdAtMs: 1,
+            state: .submitting
+        )
+        unfinished.paysFor = request.journalKey
+        for (name, change) in [
+            ("removed", { $0.removedAppId = $0.appId }), ("not removed", { _ in }), ("without an app", { $0.appId = nil }),
+            ("its store can't be read", { $0.appId = nil; $0.replaced = .init(reference: Data([9]), appId: Data([4])) }),
+        ] as [(String, (inout PaykitEnrollmentState) -> Void)] {
+            for isInPlace in [false, true] {
+                let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-next-\(UUID().uuidString)")
+                defer { try? fileManager.removeItem(at: root) }
+                let (storage, ended) = (root.appendingPathComponent("paykit"), root.appendingPathComponent("ended"))
+                let next = isInPlace ? storage : root.appendingPathComponent("paykit-ring")
+                func journal(_ directory: URL) -> PaykitMethodJournalFile {
+                    PaykitMethodJournalFile(url: directory.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent))
+                }
+                func checks(_ directory: URL) -> [PaykitPaymentCheck] {
+                    PaykitPaymentChecks(url: directory.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent)).all()
+                }
+                try fileManager.createDirectory(at: next, withIntermediateDirectories: true)
+                try journal(storage).save([unfinished])
+                try Data("damaged".utf8).write(to: PaykitWalletStore.databaseUrl(in: storage))
+                var old = marker()
+                change(&old)
+
+                // A sign-in that goes on after Bitkit was closed comes here again.
+                for _ in 0 ..< 2 {
+                    try PaykitRingRemoval.setStoreAside(of: old, for: (Self.pubky, next), storage: storage, ended: ended)
+
+                    XCTAssertEqual(try? journal(next).load(), [unfinished], "\(name), in place: \(isInPlace)")
+                    XCTAssertEqual(checks(next).map(\.requestHash), [Data([0xAB])], "\(name), in place: \(isInPlace)")
+                    XCTAssertFalse(fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: next).path), "\(name)")
+                }
+                let kept = try fileManager.subpathsOfDirectory(atPath: ended.path)
+                let database = PaykitWalletStore.databaseUrl(in: storage).lastPathComponent
+                XCTAssertEqual(kept.filter { $0.hasSuffix("/\(database)") }.count, 1, "\(name), in place: \(isInPlace)")
+            }
+        }
     }
 }

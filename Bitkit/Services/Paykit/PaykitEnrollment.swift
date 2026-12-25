@@ -411,7 +411,7 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     /// The backup to restore, if this device has no wallet of the identity. Throws when it can't be read now, and then
     /// nothing opens: a new wallet in its place would lose what it holds.
     let backup: () async throws -> PaykitStoreBackup.Store?
-    /// Deletes the store of `endedApp`, which was removed or left, and its marker.
+    /// Clears the way for the next app of the pubky, in the place of `endedApp`, which was removed or left.
     let removeStore: (_ endedApp: Data?) throws -> Void
 
     func open(
@@ -423,29 +423,25 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             restored = try await flow.restore(backup)
         }
         let enroll = { (restoringSigner: (() async throws -> Data) async throws -> Data) in
-            try await Opened(
-                wallet: self.flow().open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner),
-                unfinished: nil
-            )
+            let next = try self.flow()
+            let wallet = try await keepingSigner(next.stateStore) {
+                try await next.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+            }
+            return Opened(wallet: wallet, unfinished: nil)
         }
         let wallet: Steps.Wallet
         do {
             wallet = if let restored {
                 restored
             } else {
-                try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+                try await keepingSigner(flow.stateStore) {
+                    try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+                }
             }
         } catch where PaykitSdkEnrollmentSteps.hasLeft(error) {
             // The app was closed in the middle of a profile deletion, before the store was deleted.
             try removeStore(flow.stateStore.load()?.appId)
             return try await enroll(restoringSigner)
-        } catch where !signsItself && PaykitWalletService.isManagedElsewhere(error) {
-            guard try flow.stateStore.waitForRing() else {
-                // The answer counts, whether or not it can be kept: the next start gets it again.
-                try? flow.stateStore.noteSigner(isElsewhere: true)
-                throw error
-            }
-            throw PaykitRingRemoval.RemovedByRing()
         }
         do {
             guard try restored != nil || flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
@@ -480,6 +476,20 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         try removeStore(flow.stateStore.load()?.appId)
         // The signer this opening brought back went with the store, so bringing it back once more takes signing from nobody.
         return try await enroll(isSignerBack ? { try await $0() } : restoringSigner)
+    }
+
+    /// Keeps Paykit's answer that Pubky Ring, or another app it approved, signs for the identity, so only its approval lets Bitkit in.
+    private func keepingSigner(_ store: PaykitEnrollmentStateStore, _ open: () async throws -> Steps.Wallet) async throws -> Steps.Wallet {
+        do {
+            return try await open()
+        } catch where !signsItself && PaykitWalletService.isManagedElsewhere(error) {
+            guard try store.waitForRing() else {
+                // The answer counts, whether or not it can be kept: the next start gets it again.
+                try? store.noteSigner(isElsewhere: true)
+                throw error
+            }
+            throw PaykitRingRemoval.RemovedByRing()
+        }
     }
 }
 

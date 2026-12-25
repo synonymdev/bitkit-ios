@@ -167,12 +167,19 @@ extension PaykitRingSignInCalls {
             loadState: { try Keychain.load(key: .paykitRingSignIn).map { try JSONDecoder().decode(PaykitRingSignInState.self, from: $0) } },
             saveState: { try Keychain.upsert(key: .paykitRingSignIn, data: JSONEncoder().encode($0)) },
             deleteState: { try Keychain.delete(key: .paykitRingSignIn) },
-            saveEnrollment: {
-                // The store `adoptStore` replaces next holds the records of whoever the marker still names.
-                PaykitWalletService.keepBackedUpRecords()
+            saveEnrollment: { next in
                 let marker = KeychainPaykitEnrollmentStateStore()
-                try PaykitRingRemoval.setStoreAside(of: marker.load(), for: ($0.identity, PaykitRingWallet.pendingStorage))
-                try marker.save($0)
+                let old = try marker.load()
+                // It names the new app already where Bitkit was closed before the new store moved in.
+                if old?.reference != next.reference {
+                    if let old {
+                        PaykitWalletService.keepSentRequests(of: old, replacedBy: next)
+                    }
+                    // The store `adoptStore` replaces next holds the records of whoever the marker still names.
+                    PaykitWalletService.keepBackedUpRecords()
+                    try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
+                }
+                try marker.save(next)
             }
         )
     }

@@ -1882,7 +1882,8 @@ final class PubkySessionServiceTests: XCTestCase {
             status: .requested, appId: Data([4])
         )
         try PaykitSentRequestFile.live.save([request])
-        let reset = PaykitWalletService.StoreReset(removeStore: true, dropMarker: true)
+        try Data("old".utf8).write(to: PaykitWalletStore.databaseUrl(in: Env.paykitStorage))
+        let reset = PaykitWalletService.StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true)
         let ended = PaykitOpenAttempt()
         ended.end(identityLeaves: true)
 
@@ -1895,8 +1896,13 @@ final class PubkySessionServiceTests: XCTestCase {
 
         let kept = try PaykitWalletBackupStore.keychain.current().sentRequests(of: PaykitWalletContacts.peer(identity))
         XCTAssertEqual(kept[request.id.uuidString.lowercased()]?.object?["status"], .string("cancelled"))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path))
-        XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
+        // The next app of the pubky goes on with what Bitkit itself keeps.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path))
+        XCTAssertEqual(try PaykitSentRequestFile.live.load().map(\.status), [.cancelled])
+        let next = try KeychainPaykitEnrollmentStateStore().load()
+        XCTAssertEqual(next?.identity, identity)
+        XCTAssertNil(next?.appId)
+        XCTAssertNotEqual(next?.reference, state.reference)
     }
 
     private struct RemovedBackup: Equatable {

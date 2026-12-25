@@ -21,12 +21,12 @@ enum PaykitRingRemoval {
     }
 
     /// Whether signing in with `pubky` takes Ring's approval first, so the key Ring shares isn't used: a removal stands, or Ring manages the
-    /// pubky, as far as this phone knows, and approved no app of Bitkit for it. One it approved goes on, also after a sign-out.
+    /// pubky, as far as this phone knows, and Bitkit has no app for it. One it has goes on, also after a sign-out and whoever approved it.
     static func needsApproval(
         for pubky: String, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) throws -> Bool {
         guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky) else { return false }
-        return marker.isRemoved || marker.isManagedByRing && !marker.isRingApproved
+        return marker.isRemoved || marker.isManagedByRing && !marker.hasApp
     }
 
     /// Keeps that the approval of `appId` ended, without the session Ring granted with it. False when the marker names another
@@ -74,24 +74,34 @@ enum PaykitRingRemoval {
         ].map(\.lastPathComponent)
     }
 
-    /// Moves the store of a removed approval out of the way of the one in `next`, which gets a copy of Bitkit's own files when it
-    /// is of the same pubky. Does nothing for any other marker.
+    /// Moves the store of the app `marker` names out of the way of the one in `next`. An app of the same pubky goes on with a copy of
+    /// Bitkit's own files, whatever ended the one before it. For any other, only the store of a removed approval is kept.
     static func setStoreAside(
         of marker: PaykitEnrollmentState?, for next: (identity: String?, storage: URL)? = nil, storage: URL = Env.paykitStorage,
         ended: URL = endedStorage, fileManager: FileManager = .default
     ) throws {
-        guard let marker, marker.isRemoved, let appId = marker.appId, fileManager.fileExists(atPath: storage.path) else { return }
-        let target = ended.appendingPathComponent(appId.hex)
-        // Set aside already: files written since belong to no approval.
-        guard !fileManager.fileExists(atPath: target.path) else { return }
-        if let next, PubkyPublicKeyFormat.matches(marker.identity, next.identity) {
-            for file in ownFiles {
-                let (source, copy) = (storage.appendingPathComponent(file), next.storage.appendingPathComponent(file))
-                guard fileManager.fileExists(atPath: source.path), !fileManager.fileExists(atPath: copy.path) else { continue }
-                try fileManager.copyItem(at: source, to: copy)
-            }
+        guard let marker else { return }
+        let next = next.flatMap { PubkyPublicKeyFormat.matches(marker.identity, $0.identity) ? $0.storage : nil }
+        guard next != nil || marker.isRemoved && marker.appId != nil else { return }
+        let old = ended.appendingPathComponent((marker.appId ?? marker.reference).hex)
+        // Then files written since belong to no approval.
+        let isSetAside = fileManager.fileExists(atPath: old.path)
+        // Copied before anything moves, so where that fails, as on a full disk, the app still has its store.
+        let copy = next?.path == storage.path ? ended.appendingPathComponent("next") : next
+        if let copy {
+            // Of an app whose store can't be read, unless that is done.
+            try PaykitUnreadableStore.setAside(for: marker, storage: storage, ended: ended)
+            try PaykitUnreadableStore.handOn(from: isSetAside ? old : storage, to: copy, replacesCopies: true)
         }
-        try fileManager.createDirectory(at: ended, withIntermediateDirectories: true)
-        try fileManager.moveItem(at: storage, to: target)
+        if !isSetAside, fileManager.fileExists(atPath: storage.path) {
+            try fileManager.createDirectory(at: ended, withIntermediateDirectories: true)
+            try fileManager.moveItem(at: storage, to: old)
+        }
+        if let copy, let next, copy != next {
+            if fileManager.fileExists(atPath: next.path) {
+                try fileManager.removeItem(at: next)
+            }
+            try fileManager.moveItem(at: copy, to: next)
+        }
     }
 }

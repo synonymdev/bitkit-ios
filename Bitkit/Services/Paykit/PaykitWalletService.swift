@@ -1037,6 +1037,8 @@ final class PaykitWalletService: Sendable {
     struct StoreReset: Equatable {
         var removeStore = false
         var dropMarker = false
+        /// Another app of the same pubky comes in the place of the marker's, and goes on with what Bitkit itself keeps beside the store.
+        var enrollsAnew = false
     }
 
     static func storeReset(
@@ -1052,7 +1054,7 @@ final class PaykitWalletService: Sendable {
         }
         if !state.matches(identity: identity, scopes: scopes) {
             // Another identity's wallet, one enrolled with other scopes, or a marker saved before either was recorded.
-            return StoreReset(removeStore: storeExists, dropMarker: true)
+            return StoreReset(removeStore: storeExists, dropMarker: true, enrollsAnew: state.identity == identity)
         }
         if state.appId != nil, !databaseExists {
             // The marker came back without its store (a device backup restored here, or a reinstall); files left beside
@@ -1066,19 +1068,43 @@ final class PaykitWalletService: Sendable {
     static func clear(_ reset: StoreReset, endedApp: Data? = nil, attempt: PaykitOpenAttempt) throws {
         guard reset != StoreReset() else { return }
         try attempt.write {
+            let store = KeychainPaykitEnrollmentStateStore()
+            let marker = try store.load()
+            var next: PaykitEnrollmentState?
+            if reset.enrollsAnew, let marker, let identity = marker.identity {
+                next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+                next?.isSignedElsewhere = marker.isManagedByRing ? true : nil
+            }
             if reset.removeStore {
                 // Before the wallet backup keeps them, which doesn't say which app sent one.
                 if let endedApp {
                     PaykitWalletRequests.shared.appWasRemoved(endedApp)
+                } else if let marker, let next {
+                    keepSentRequests(of: marker, replacedBy: next)
                 }
                 keepBackedUpRecords()
-                try PaykitRingRemoval.setStoreAside(of: KeychainPaykitEnrollmentStateStore().load())
-                try removeStore()
+                try PaykitRingRemoval.setStoreAside(of: marker, for: next.map { ($0.identity, Env.paykitStorage) })
+                if next == nil {
+                    try removeStore()
+                } else {
+                    storeRemoved()
+                    PaykitContactListFile.live.removed()
+                }
             }
-            if reset.dropMarker {
+            if let next {
+                try store.save(next)
+            } else if reset.dropMarker {
                 try Keychain.delete(key: .paykitEnrollment)
             }
         }
+    }
+
+    /// Before `next`, of the same pubky, takes the place of an app that wasn't removed: its identity still lists that, so what it sent
+    /// can be paid. What it was still sending never goes out.
+    static func keepSentRequests(of marker: PaykitEnrollmentState, replacedBy next: PaykitEnrollmentState) {
+        guard !marker.isRemoved, let appId = marker.appId ?? marker.replaced?.appId, PubkyPublicKeyFormat.matches(marker.identity, next.identity)
+        else { return }
+        PaykitWalletRequests.shared.appWasRemoved(appId, endsSent: false)
     }
 
     /// Whether the app shows Recovery Mode, which opens no wallet and closes one that was open before it.
@@ -1286,7 +1312,7 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
-            removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true), endedApp: $0, attempt: attempt) }
+            removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true), endedApp: $0, attempt: attempt) }
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
             defer { keepSentRequests(of: state?.replaced, stateStore) }

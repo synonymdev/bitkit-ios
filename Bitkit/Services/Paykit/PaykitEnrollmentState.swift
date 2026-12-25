@@ -54,6 +54,11 @@ struct PaykitEnrollmentState: Codable, Equatable {
         isRingApproved || isSignedElsewhere == true
     }
 
+    /// Whether there is an app to go on with. One whose store can't be read may come back from the backup.
+    var hasApp: Bool {
+        appId != nil || replaced != nil
+    }
+
     var isRemoved: Bool {
         appId == nil ? wasRefusedWithoutApp == true : removedAppId == appId
     }
