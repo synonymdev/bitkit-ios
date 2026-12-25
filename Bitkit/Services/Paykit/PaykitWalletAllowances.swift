@@ -168,8 +168,8 @@ extension AllowanceView {
 
 /// Why nothing is paid automatically although this wallet pays under an Allowance.
 enum PaykitAllowancePause: Equatable {
-    /// The wallet was restored from a backup, until the user resumes. `mayHaveEnded` where the backup may be older than the
-    /// end of an Allowance, which resuming would bring back.
+    /// The wallet was restored from a backup, or its account started again after the server lost it, until the user resumes.
+    /// `mayHaveEnded` where the backup may be older than the end of an Allowance, which resuming would bring back.
     case walletRestored(mayHaveEnded: Bool)
     /// Paykit asks for the user's yes again, until the user resumes.
     case needsConfirmation
@@ -246,6 +246,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private var alarm: DispatchAlarm?
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
     private var announcedOffers: Set<String> = []
+    /// The generation of the account in which each Allowance's executor last went on, by its record.
+    private var resumedIn: [Data: UInt64] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     private let pendingChanges = PaykitPendingWork()
 
@@ -452,7 +454,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private static func pause(of allowance: AllowanceView, resume: AllowanceResume?) -> PaykitAllowancePause {
         var mayHaveEnded = false
         switch resume {
-        case let .offered(offer): mayHaveEnded = offer.confirmsAllowance
+        // An offer after a loss can confirm the Allowance too, but only a restore has its view ask for that.
+        case let .offered(offer): mayHaveEnded = offer.confirmsAllowance && allowance.confirmationNeeded
         case .notOffered(.notHeld) where allowance.confirmationNeeded: break
         case .notOffered: return .unavailable
         case nil: break
@@ -531,6 +534,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         lock.withLock {
             alarm = nil
             announcedOffers.removeAll()
+            resumedIn.removeAll()
         }
         notifyChanged()
     }
@@ -539,8 +543,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// After each `receive`: resumes the executor of each accepted Allowance this wallet pays under, until it answers, and
     /// accepts the Allowances contacts offer this wallet. One refused for good stops; any other failure goes again after the
-    /// next `receive`.
-    func afterReceive(_ wallet: PaykitAllowancesWallet) async {
+    /// next `receive`. `generation` is that of an account that started again, once it is reconciled there.
+    func afterReceive(_ wallet: PaykitAllowancesWallet, reconciledAt generation: UInt64? = nil) async {
         let allowances: [AllowanceView]
         let appId: Data
         do {
@@ -551,13 +555,17 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             return
         }
         let unresumed = allowances.filter {
-            Self.needsResume($0) && $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
+            (Self.needsResume($0) || mayHaveStopped($0, at: generation)) && $0.isExecuted(by: appId)
+                && !automaticPayments.isNotResumed($0.record)
         }
         for allowance in unresumed {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
             guard !Task.isCancelled else { return }
             do {
                 try await sending(isRepeated: true) { try await wallet.resumeAllowanceExecutor(record: allowance.record) }
+                if let generation {
+                    lock.withLock { resumedIn[allowance.record] = generation }
+                }
             } catch {
                 if Self.isNotResumed(error) {
                     automaticPayments.setNotResumed(allowance.record)
@@ -639,6 +647,14 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// for the user.
     static func needsResume(_ allowance: AllowanceView) -> Bool {
         allowance.isPayable && !allowance.consented && !allowance.confirmationNeeded && !allowance.resumeNeeded
+    }
+
+    /// Whether it may pay nothing any more since the account started again at `generation`. One that the user can resume says so
+    /// itself, but where Paykit offers no resume only its executor's answer does.
+    private func mayHaveStopped(_ allowance: AllowanceView, at generation: UInt64?) -> Bool {
+        guard let generation, allowance.isPayable, allowance.consented, !allowance.confirmationNeeded, !allowance.resumeNeeded
+        else { return false }
+        return lock.withLock { resumedIn[allowance.record] != generation }
     }
 
     /// Whether no wait lets this wallet pay under an Allowance whose executor answered `error`.

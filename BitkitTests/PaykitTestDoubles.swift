@@ -160,7 +160,7 @@ extension PriorPaymentDoubt {
     /// What Paykit answers for a payment that is open only since the server lost the account, which started again at `generation`.
     static func sinceLoss(generation: UInt64 = 2) -> PriorPaymentDoubt {
         PriorPaymentDoubt(
-            obligation: Data([9]), step: nil, restored: [], unknown: [], orphaned: [], nextPossiblyDuplicate: false, pendingAtMethod: [],
+            obligation: Data([9]), step: 3, restored: [], unknown: [], orphaned: [], nextPossiblyDuplicate: false, pendingAtMethod: [],
             otherAppFailed: [], divergent: false, afterDistrust: false, earlyPin: false,
             beforeLoss: ProviderLossBoundary(generation: generation, declaredAtMs: 1, uncertainUntilMs: 2, payment: nil),
             unverifiedHistory: false

@@ -2642,6 +2642,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(confirmed.allSatisfy { $0.first === since })
     }
 
+    func testARequestOrPeriodFromBeforeTheLossStaysDismissed() async throws {
+        let (identity, contact) = try (key(1).publicKey, key(3).bytes)
+        let start = Date().paykitMs - dayMs / 2
+        let period = BillingPeriod(startsAt: start, endsAt: start + dayMs)
+        await wallet.set(requests: [oneTime(payee: contact, status: .mayBePaid)])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: contact, startsAt: start, unpaidPeriods: [period])])
+        // Paykit sends the decline later, so its record still says that the request may be paid.
+        await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss())))
+        let host = host(destinations: destinations, openIdentity: identity)
+        let offered = try await host.incomingRequests()
+        XCTAssertEqual(offered.map(\.status), [.held, .held])
+
+        for request in offered {
+            try await host.dismiss(request)
+        }
+
+        let left = try await host.incomingRequests()
+        XCTAssertEqual(left.map(\.status), [.declined])
+        XCTAssertEqual(left.map(\.period), [nil], "The period is gone, as any the user dismissed")
+    }
+
     func testAcceptingASubscriptionFromBeforeTheLossApprovesNoPayment() async throws {
         let payee = try key(3).bytes
         await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: Date().paykitMs - dayMs / 2)])
