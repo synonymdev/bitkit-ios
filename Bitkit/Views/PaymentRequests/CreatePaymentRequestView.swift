@@ -137,12 +137,13 @@ struct PaymentRequestEndpointError: LocalizedError {
 }
 
 extension Binding where Value == PaykitRequestSend? {
-    /// The user leaves the screen that sends. One whose order is saved goes on, and its sheet keeps it until then, so that coming back
-    /// can't send it twice.
-    func leave() {
-        if wrappedValue?.end() == true {
-            wrappedValue = nil
-        }
+    /// The user leaves the screen that sends. Returns whether they can go back to what they entered: not once the order is saved, as
+    /// the sheet then goes on to the screen that says so.
+    @discardableResult
+    func leave() -> Bool {
+        guard wrappedValue?.leave() != false else { return false }
+        wrappedValue = nil
+        return true
     }
 }
 
@@ -733,8 +734,9 @@ struct PaymentRequestDetailsView: View {
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: t("wallet__payment_request"), showBackButton: true, topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8) {
-                $requestSend.leave()
-                dismiss()
+                if $requestSend.leave() {
+                    dismiss()
+                }
             }
 
             ScrollView(showsIndicators: false) {
@@ -918,6 +920,13 @@ struct PaymentRequestDetailsView: View {
                 requestSend = nil
             }
         }
+        let tell: @MainActor (Error) -> Void = { [app] error in
+            // A wipe or sign-out ended the send, or the user left before it was saved: nothing to report. Any other end is told, also
+            // once the sheet is closed.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: send.isTold) else { return }
+            Logger.error("Failed to send payment request: \(error)", context: "PaymentRequestDetailsView")
+            app.toast(error)
+        }
         let draft = currentDraft
         let selected = selectedEnabledEndpoints
         do {
@@ -929,7 +938,7 @@ struct PaymentRequestDetailsView: View {
                 ? try PaykitRequestPricing.sats(for: draft.amount, market: market, at: quotedAt)
                 : 0
             let rates = try PaykitRequestPricing.rates(for: draft.amount, sats: sats, endpoints: selected, market: market, at: quotedAt)
-            let request = try await send.run(offline: network.offline) { () -> PaykitSentRequest? in
+            let request = try await send.run(offline: network.offline, lateError: tell) {
                 let endpoints = try await PaymentRequestEndpoints.build(
                     sats: sats,
                     note: draft.note,
@@ -956,11 +965,7 @@ struct PaymentRequestDetailsView: View {
             }
             onSent(request)
         } catch {
-            // A wipe or sign-out ended the send, or the user left before it was saved: nothing to report. Any other end is told, also
-            // once the sheet is closed.
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
-            Logger.error("Failed to send payment request: \(error)", context: "PaymentRequestDetailsView")
-            app.toast(error)
+            tell(error)
         }
     }
 }

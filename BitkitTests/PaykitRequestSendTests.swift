@@ -7,17 +7,29 @@ import XCTest
 /// What sending a payment request or proposing a subscription does before its order is saved, and after.
 @MainActor
 final class PaykitRequestSendTests: XCTestCase {
+    private struct Refused: Error {}
+
     private let offline = CurrentValueSubject<Bool, Never>(false)
+    private let order = PaykitSentRequest(
+        id: UUID(), payer: "payer", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: "lnbcrt1", address: nil
+    )
 
     private var connection: AnyPublisher<Bool, Never> {
         offline.eraseToAnyPublisher()
     }
 
-    /// Answers late whether or not anybody still waits, as the node does without a network.
+    /// Answers late whether or not anybody still waits, as the node does without a network and Paykit without its server.
     private static func late(_ delay: TimeInterval = 2) async -> String {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().asyncAfter(deadline: .now() + delay) { continuation.resume(returning: "late") }
         }
+    }
+
+    private func run(
+        _ send: PaykitRequestSend = PaykitRequestSend(), lateError: @escaping @MainActor (Error) -> Void = { XCTFail("Told late: \($0)") },
+        _ work: @escaping () async throws -> PaykitSentRequest?
+    ) async throws -> PaykitSentRequest? {
+        try await send.run(offline: connection, lateError: lateError, work)
     }
 
     private func assertNotSent(
@@ -34,12 +46,17 @@ final class PaykitRequestSendTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(1.5), note, file: file, line: line)
     }
 
+    // MARK: Before the order is saved
+
     func testWithoutANetworkNothingStartsAndTheUserReadsWhy() async {
         offline.value = true
         var starts = 0
 
         await assertNotSent("hardware__send_broadcast_failed_text") {
-            try await PaykitRequestSend().run(offline: connection) { starts += 1 }
+            try await run {
+                starts += 1
+                return nil
+            }
         }
 
         XCTAssertEqual(starts, 0, "No invoice or address is made for it")
@@ -47,16 +64,17 @@ final class PaykitRequestSendTests: XCTestCase {
 
     func testAConnectionLostBeforeTheSaveEndsItAtOnce() async {
         let send = PaykitRequestSend()
-        let offline = offline
+        let (offline, order) = (offline, order)
         let saves = OSAllocatedUnfairLock(initialState: 0)
         let ended = expectation(description: "The work goes on until its answer comes")
 
         await assertNotSent("hardware__send_broadcast_failed_text") {
-            try await send.run(offline: connection) {
+            try await run(send) {
                 defer { ended.fulfill() }
                 offline.value = true
                 _ = await Self.late(0.3)
-                try send.save { saves.withLock { $0 += 1 } }
+                try send.save(order) { saves.withLock { $0 += 1 } }
+                return order
             }
         }
 
@@ -73,11 +91,12 @@ final class PaykitRequestSendTests: XCTestCase {
         }
 
         await assertNotSent("other__try_again") {
-            try await PaykitRequestSend().run(within: .milliseconds(300), offline: connection) {
-                try await PaymentRequestEndpoints.build(
+            try await run(PaykitRequestSend(limit: .milliseconds(300))) {
+                _ = try await PaymentRequestEndpoints.build(
                     sats: 1000, note: "", expiresAt: .distantFuture, rails: [.spending, .savings, .usdt],
                     invoice: { _, _, _ in await make("invoice") }, address: { await make("address") }, usdtAddress: { await make("usdt") }
                 )
+                return nil
             }
         }
 
@@ -88,11 +107,12 @@ final class PaykitRequestSendTests: XCTestCase {
     func testAnyWayToPayThatIsntMadeInTimeEndsIt() async {
         for rail in PaykitPaymentOption.allCases {
             await assertNotSent("other__try_again", "\(rail)") {
-                try await PaykitRequestSend().run(within: .milliseconds(50), offline: connection) {
-                    try await PaymentRequestEndpoints.build(
+                try await run(PaykitRequestSend(limit: .milliseconds(50))) {
+                    _ = try await PaymentRequestEndpoints.build(
                         sats: 1000, note: "", expiresAt: .distantFuture, rails: [rail],
                         invoice: { _, _, _ in await Self.late() }, address: { await Self.late() }, usdtAddress: { await Self.late() }
                     )
+                    return nil
                 }
             }
         }
@@ -105,9 +125,10 @@ final class PaykitRequestSendTests: XCTestCase {
         var isSaved = false
 
         let result = await Task {
-            try await running.run(offline: connection) {
+            try await run(running) { [order] in
                 shown.leave()
-                try running.save { isSaved = true }
+                try running.save(order) { isSaved = true }
+                return order
             }
         }.result
 
@@ -116,32 +137,111 @@ final class PaykitRequestSendTests: XCTestCase {
         XCTAssertNil(send, "The button is free again")
     }
 
-    func testNothingEndsItOnceItIsSaved() async throws {
-        var send: PaykitRequestSend? = PaykitRequestSend()
-        let shown = Binding(get: { send }, set: { send = $0 })
-        let running = try XCTUnwrap(send)
-        let offline = offline
-
-        let answer = try await running.run(within: .milliseconds(100), offline: connection) {
-            try running.save {}
-            shown.leave()
-            offline.value = true
-            return await Self.late(0.3)
-        }
-
-        XCTAssertEqual(answer, "late")
-        XCTAssertFalse(running.end())
-        XCTAssertNotNil(send, "Its sheet keeps it, so that the user can't send it twice")
-    }
-
     func testLeavingAndSavingAtTheSameTimeNeverBothHappen() async {
         for _ in 0 ..< 200 {
-            let send = PaykitRequestSend()
+            let (send, order) = (PaykitRequestSend(), order)
             let isSaved = OSAllocatedUnfairLock(initialState: false)
-            async let hasEnded = Task.detached { send.end() }.value
-            async let saving: Void? = Task.detached { try? send.save { isSaved.withLock { $0 = true } } }.value
+            async let hasEnded = Task.detached { send.leave() }.value
+            async let saving: Void? = Task.detached { try? send.save(order) { isSaved.withLock { $0 = true } } }.value
             let (ended, _) = await (hasEnded, saving)
             XCTAssertNotEqual(ended, isSaved.withLock { $0 })
+        }
+    }
+
+    func testAnOrderThatCouldntBeSavedStopsNobodyFromLeaving() {
+        let send = PaykitRequestSend()
+
+        XCTAssertThrowsError(try send.save(order) { throw Refused() })
+
+        XCTAssertTrue(send.leave(), "Nothing of it goes out")
+    }
+
+    // MARK: Once it is saved
+
+    func testNothingEndsItOnceItIsSaved() async throws {
+        let send = PaykitRequestSend(limit: .milliseconds(100))
+        let (offline, order) = (offline, order)
+        var answer = order
+        answer.status = .requested
+
+        let sent = try await run(send) { [answer] in
+            try send.save(order) {}
+            offline.value = true
+            _ = await Self.late(0.3)
+            return answer
+        }
+
+        XCTAssertEqual(sent, answer)
+        XCTAssertFalse(send.end())
+    }
+
+    /// Paykit's call goes on behind it, and only one that sent nothing is told.
+    func testItsScreenGoesOnOnceTheUserLeavesOrTheAnswerTakesTooLong() async throws {
+        XCTAssertEqual(PaykitRequestSend.answerLimit, .seconds(5))
+        for (hasLeft, isRefused) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "left: \(hasLeft), refused: \(isRefused)"
+            var send: PaykitRequestSend? = PaykitRequestSend(answerLimit: hasLeft ? .seconds(60) : .milliseconds(50))
+            let shown = Binding(get: { send }, set: { send = $0 })
+            let running = try XCTUnwrap(send)
+            let order = order
+            let ended = expectation(description: "\(name): Paykit's call goes on")
+            let told = expectation(description: "\(name): the user hears of it")
+            told.isInverted = !isRefused
+            var calls = 0
+            let start = ContinuousClock.now
+
+            let result = try await run(running, lateError: { error in
+                XCTAssertTrue(error is Refused, "\(name): \(error)")
+                told.fulfill()
+            }) {
+                calls += 1
+                try running.save(order) {}
+                if hasLeft {
+                    XCTAssertFalse(shown.leave(), "\(name): not back to what they entered")
+                }
+                _ = await Self.late(0.5)
+                ended.fulfill()
+                XCTAssertFalse(Task.isCancelled, name)
+                guard isRefused else { return order }
+                XCTAssertFalse(running.refuse(), "\(name): it stays listed")
+                throw Refused()
+            }
+
+            XCTAssertEqual(result, order, "\(name): as it was saved")
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(0.4), name)
+            await fulfillment(of: [ended], timeout: 5)
+            await fulfillment(of: [told], timeout: isRefused ? 5 : 0.3)
+            XCTAssertEqual(calls, 1, name)
+        }
+    }
+
+    /// The order goes then, as the user can send it again from there.
+    func testWhatPaykitRefusesIsToldAtOnceWhileItsScreenWaits() async {
+        let send = PaykitRequestSend()
+        do {
+            _ = try await run(send) { [order] in
+                try send.save(order) {}
+                XCTAssertTrue(send.refuse())
+                throw Refused()
+            }
+            XCTFail("Told as sent")
+        } catch {
+            XCTAssertTrue(error is Refused, "\(error)")
+        }
+    }
+
+    func testNothingIsToldOnceTheWalletThatKeepsTheOrderIsGone() throws {
+        var identity: String?
+        let send = PaykitRequestSend(openIdentity: { identity })
+        XCTAssertTrue(send.isTold, "No wallet opened, so nothing was sent")
+        identity = "first"
+
+        try send.save(order) {}
+
+        XCTAssertTrue(send.isTold)
+        for other in [nil, "second"] {
+            identity = other
+            XCTAssertFalse(send.isTold, "\(other ?? "signed out")")
         }
     }
 }

@@ -1585,7 +1585,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard try await openWallet() as AnyObject === wallet as AnyObject else { throw PaykitRequestsError.walletUnavailable }
         // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
         // "Selling with a request").
-        try send.save {
+        try send.save(order) {
             try mutateOrders {
                 $0.append(order)
                 sendsInFlight.insert(order.id)
@@ -1599,13 +1599,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             sent = try await sending { try await wallet.sendRequest(to: peer, draft: draft) }
         } catch {
             switch error as? WalletError {
-            // The call was cut short, and the next wallet's feed decides.
-            case .Closed: throw error
+            // The call was cut short. The request may be out, so it stays listed, and the next wallet's feed decides.
+            case .Closed: return order
             case let refusal? where !Self.leavesRequestOpen(refusal):
-                try? dropOrder(order.id)
+                try? endRefused(order.id, as: send)
                 throw Self.failure(of: refusal)?.code() == Self.notAdmittedCode ? PaykitRequestsError.contactCantReceive : error
             default:
-                return try await lookedUp(order, after: error, wallet: wallet)
+                return try await lookedUp(order, as: send, after: error, wallet: wallet)
             }
         }
         // Only the hash, the message and the sending status change: the feed may have matched the order to its record
@@ -1637,9 +1637,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// What became of `order`, whose send ended in `error` without saying whether the request went out. Asking again would
     /// send the payer a second one, so this throws only once the wallet's records show that there is no first one. While
     /// they can't, the order stays sending, and the feed decides it later.
-    private func lookedUp(_ order: PaykitSentRequest, after error: Error, wallet: PaykitRequestsWallet) async throws -> PaykitSentRequest {
+    private func lookedUp(
+        _ order: PaykitSentRequest, as send: PaykitRequestSend, after error: Error, wallet: PaykitRequestsWallet
+    ) async throws -> PaykitSentRequest {
         if error is CancellationError {
-            throw error
+            return order
         }
         Logger.warn("A Paykit request's send ended unclear: \(PaykitWalletService.describe(error))", context: Self.context)
         let activity: Activity
@@ -1654,7 +1656,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         guard let record = Self.record(of: order, in: activity.records, orders: saved) else {
             guard activity.isWhole else { return order }
-            try? dropOrder(order.id)
+            try? endRefused(order.id, as: send)
             throw error
         }
         var order = order
@@ -1691,9 +1693,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return .more
     }
 
-    private func dropOrder(_ id: UUID) throws {
+    /// Paykit recorded nothing of the order. It goes while the screen that sent it still waits and tells so, as the user sends it again
+    /// from there. Else they may have seen it listed, so it stays as one that failed.
+    private func endRefused(_ id: UUID, as send: PaykitRequestSend) throws {
+        let isAwaited = send.refuse()
         try mutateOrders { orders in
-            orders.removeAll { $0.id == id }
+            if isAwaited {
+                orders.removeAll { $0.id == id }
+            } else if let index = orders.firstIndex(where: { $0.id == id }) {
+                orders[index].status = .failed
+            }
         }
         notifyChanged()
     }
