@@ -163,7 +163,8 @@ enum PaymentRequestEntry: Identifiable {
         switch request.shownStatus() {
         case .sending: return t("wallet__payment_request_sending").localizedLowercase
         case .requested, .accepted, .proofReceived: return t("wallet__payment_request_status_pending").localizedLowercase
-        default: return nil
+        case .failed: return t("wallet__payment_request_status_unavailable").localizedLowercase
+        case .declined, .cancelled, .expired, .paid: return nil
         }
     }
 

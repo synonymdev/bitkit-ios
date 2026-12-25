@@ -313,6 +313,14 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(sent(0, status: .paid)).paymentDirection, .outgoing)
     }
 
+    func testARowSaysOfASentRequestThatItDidntGoOut() {
+        let failed = PaymentRequestEntry.sent(sent(0, status: .failed))
+        XCTAssertEqual(failed.amountStatus, t("wallet__payment_request_status_unavailable").localizedLowercase)
+        for status in [.declined, .cancelled, .expired, .paid] as [PaykitSentRequest.Status] {
+            XCTAssertNil(PaymentRequestEntry.sent(sent(0, status: status)).amountStatus, "\(status)")
+        }
+    }
+
     func testARequestThatExpiresWhileTheListIsOpenLeavesItByItself() async throws {
         host.incoming = [received(1, expiresIn: 0.2)]
         await model.load()
