@@ -1,8 +1,45 @@
 diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
-index 8b0f1e7..818bc0f 100644
+index 8b0f1e7..22d3d78 100644
 --- a/test/helpers/outcome.ts
 +++ b/test/helpers/outcome.ts
-@@ -184,7 +184,10 @@ export async function actAndExpect(
+@@ -33,6 +33,18 @@ function label(target: VisibleTarget) {
+   return 'id' in target ? `id:${target.id}` : `text:${target.text}`;
+ }
+
++async function feedbackVisible(target: VisibleTarget) {
++  if (!driver.isIOS) return element(target).isDisplayed();
++  // A separate displayed request can outlive a toast already found by XCTest.
++  const value = JSON.stringify('id' in target ? target.id : target.text);
++  const match =
++    'id' in target
++      ? `name == ${value}`
++      : `type IN {"XCUIElementTypeStaticText", "XCUIElementTypeButton", "XCUIElementTypeOther"} AND (label == ${value} OR value == ${value})`;
++  const matches = await driver.findElements('-ios predicate string', `(${match}) AND visible == 1`);
++  return matches.length > 0;
++}
++
+ function xpathLiteral(value: string): string {
+   if (!value.includes("'")) return `'${value}'`;
+   return `concat(${value
+@@ -147,7 +159,7 @@ export async function actAndExpect(
+   console.info(`[outcome:start] ${JSON.stringify(record)}`);
+   try {
+     for (const target of outcome.appeared ?? []) {
+-      if (await element(target).isDisplayed()) {
++      if (await feedbackVisible(target)) {
+         throw new Error(`Transient target ${label(target)} was already visible before action`);
+       }
+     }
+@@ -170,7 +182,7 @@ export async function actAndExpect(
+             // expires while persistent input/button state is being read.
+             for (const target of outcome.appeared ?? []) {
+               const key = label(target);
+-              if (!appeared.has(key) && (await element(target).isDisplayed())) appeared.add(key);
++              if (!appeared.has(key) && (await feedbackVisible(target))) appeared.add(key);
+               sample[`appeared ${key}`] = appeared.has(key);
+             }
+             observed = sample;
+@@ -184,7 +196,10 @@ export async function actAndExpect(
              for (const target of outcome.anyVisible ?? []) {
                observed[label(target)] = false;
                observed[label(target)] = await element(target).isDisplayed();
@@ -14,7 +51,7 @@ index 8b0f1e7..818bc0f 100644
              }
              let allPassed = true;
              for (const condition of outcome.all ?? []) {
-@@ -362,14 +365,19 @@ export async function typeAndExpect(
+@@ -362,14 +377,19 @@ export async function typeAndExpect(
      async () => {
        const current = elementById(id);
        await withMoveToSparkIntroRecovery(() => current.waitForDisplayed());
@@ -37,7 +74,7 @@ index 8b0f1e7..818bc0f 100644
                emptySeen = false;
                return false;
              }
-@@ -377,6 +385,10 @@ export async function typeAndExpect(
+@@ -377,6 +397,10 @@ export async function typeAndExpect(
              actual = await input.getAttribute(driver.isAndroid ? 'text' : 'value');
              if (actual !== '' && actual !== null) {
                emptySeen = false;
@@ -48,7 +85,7 @@ index 8b0f1e7..818bc0f 100644
                return false;
              }
              const stable = emptySeen;
-@@ -399,7 +411,16 @@ export async function typeAndExpect(
+@@ -399,7 +423,16 @@ export async function typeAndExpect(
  }
 
  export async function dismissKeyboardAndExpect() {
@@ -66,6 +103,40 @@ index 8b0f1e7..818bc0f 100644
      all: [{ keyboardShown: false }],
    });
  }
+diff --git a/test/unit/confirm-feedback.test.ts b/test/unit/confirm-feedback.test.ts
+index 9c2c9d9..4f9b665 100644
+--- a/test/unit/confirm-feedback.test.ts
++++ b/test/unit/confirm-feedback.test.ts
+@@ -28,6 +28,12 @@ for (const mode of [
+       driver: {
+         isIOS: mode !== 'android',
+         isAndroid: mode === 'android',
++        findElements: async (using: string, predicate: string) => {
++          assert.equal(using, '-ios predicate string');
++          assert.match(predicate, /name == "BoostSuccessToast"/);
++          assert.match(predicate, /visible == 1/);
++          return feedback ? [{ elementId: 'toast' }] : [];
++        },
+         getSettings: async () => (mode === 'unavailable' ? {} : { ...settings }),
+         updateSettings: async (value: typeof original) => {
+           updates++;
+diff --git a/test/unit/lnurl-auth.test.ts b/test/unit/lnurl-auth.test.ts
+index 45fbb24..e3c96a3 100644
+--- a/test/unit/lnurl-auth.test.ts
++++ b/test/unit/lnurl-auth.test.ts
+@@ -23,6 +23,12 @@ for (const mode of [
+       driver: {
+         isIOS: true,
+         isAndroid: false,
++        findElements: async (using: string, predicate: string) => {
++          assert.equal(using, '-ios predicate string');
++          assert.match(predicate, /label == "Signed In"/);
++          assert.match(predicate, /visible == 1/);
++          return appeared ? [{ elementId: 'toast' }] : [];
++        },
+         getSettings: async () => (mode === 'unavailable' ? {} : { ...settings }),
+         updateSettings: async (value: typeof original) => {
+           updates++;
 diff --git a/wdio.conf.ts b/wdio.conf.ts
 index e0c3636..f65b8af 100644
 --- a/wdio.conf.ts

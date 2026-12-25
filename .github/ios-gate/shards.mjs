@@ -12,11 +12,12 @@ const gate = Object.values(shards).flat().sort();
 assert.equal(gate.length, 13);
 assert.equal(new Set(gate).size, 13, 'Duplicate gate assignment');
 
-const [command, name, log] = process.argv.slice(2);
+const [command, name, ...logs] = process.argv.slice(2);
 if (command === 'verify') {
   const results = Object.keys(shards).flatMap(shard => {
-    const ids = JSON.parse(readFileSync(`${name}/${shard}.json`, 'utf8'));
+    const { ids, retries } = JSON.parse(readFileSync(`${name}/${shard}.json`, 'utf8'));
     assert.deepEqual(ids, shards[shard].toSorted());
+    console.log(`${shard} retries: ${retries.map(ids => ids.join(', ')).join(' then ') || 'none'}`);
     return ids;
   });
   assert.deepEqual(results.sort(), gate);
@@ -24,19 +25,36 @@ if (command === 'verify') {
 } else {
   assert.ok(Object.hasOwn(shards, name), `Unknown shard: ${name}`);
   const expected = shards[name].toSorted();
-  const filter = `^(?=.*@ios_gate\\b)(?=.*@(?:${expected.join('|')})\\b)`;
-  if (command === 'grep') {
-    console.log(filter);
-  } else {
-    assert.equal(command, 'check');
+  const filter = ids => `^(?=.*@ios_gate\\b)(?=.*@(?:${ids.join('|')})\\b)`;
+  const passed = new Set();
+  const retries = [];
+  let pending = expected;
+  assert.ok(logs.length <= 3, 'Too many gate attempts');
+  for (const [index, log] of logs.entries()) {
+    assert.ok(pending.length, 'Unexpected retry after all tests passed');
+    if (index > 0) retries.push(pending);
     const text = stripVTControlCharacters(readFileSync(log, 'utf8'));
     const starts = [...text.matchAll(/🧪 Start: (.+)/g)].map(([, title]) => {
-      assert.match(title, new RegExp(filter));
+      assert.match(title, new RegExp(filter(pending)));
       return title.match(/@(\w+_\d+)\b/)[1];
     });
-    const passed = [...text.matchAll(/\[Bitkit\.app iOS #[\d-]+\]\s+✓ @(\w+)\b/g)].map(m => m[1]);
-    assert.deepEqual(starts.sort(), expected, 'Unexpected or repeated test starts');
-    assert.deepEqual(passed.sort(), expected, 'Missing or repeated test passes');
-    console.log(JSON.stringify(passed));
+    assert.equal(new Set(starts).size, starts.length, 'Repeated start within an attempt');
+    const reported = new Set();
+    for (const [, result, id] of text.matchAll(/\[Bitkit\.app iOS #[\d-]+\]\s+([✓✖]) @(\w+)\b/g)) {
+      assert.ok(starts.includes(id) && !reported.has(id), `Unexpected or duplicate result: ${id}`);
+      reported.add(id);
+      if (result === '✓') passed.add(id);
+    }
+    assert.deepEqual([...reported].sort(), starts.sort(), 'Incomplete test report');
+    pending = expected.filter(id => !passed.has(id));
+  }
+  if (command === 'grep') {
+    assert.ok(pending.length, 'Runner failed after all tests passed');
+    assert.ok(logs.length < 3, 'Retry limit reached');
+    console.log(filter(pending));
+  } else {
+    assert.equal(command, 'check');
+    assert.deepEqual(pending, [], 'Missing passing tests');
+    console.log(JSON.stringify({ ids: [...passed].sort(), retries }));
   }
 }

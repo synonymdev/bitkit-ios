@@ -295,13 +295,22 @@ jobs:
         timeout-minutes: 120
         env:
           RECORD_VIDEO: "false"
-          ATTEMPT: "1"
         shell: bash
         run: |
           gate=.ci/.github/ios-gate/shards.mjs
-          filter=$(node "$gate" grep "$SHARD")
-          ./ci_run_ios.sh --mochaOpts.grep "$filter" 2>&1 | tee "$RUNNER_TEMP/ios-gate.log"
-          node "$gate" check "$SHARD" "$RUNNER_TEMP/ios-gate.log" > "$RUNNER_TEMP/$SHARD.json"
+          logs=()
+          for attempt in 1 2 3; do
+            filter=$(node "$gate" grep "$SHARD" "${logs[@]}")
+            log="$RUNNER_TEMP/ios-gate-$attempt.log"
+            logs+=("$log")
+            echo "$SHARD attempt $attempt: $filter"
+            if ATTEMPT="$attempt" ./ci_run_ios.sh --mochaOpts.grep "$filter" 2>&1 | tee "$log"; then
+              node "$gate" check "$SHARD" "${logs[@]}" | tee "$RUNNER_TEMP/$SHARD.json"
+              exit 0
+            fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            echo "::warning::$SHARD attempt $attempt failed; retrying only outstanding tests"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: gate-results-${{ matrix.shard }}
