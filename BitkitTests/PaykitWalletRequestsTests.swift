@@ -721,6 +721,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         locksReaders: PaykitLocksReaders = .shared,
         resumes: PaykitPaymentResumes = PaykitPaymentResumes(),
         accountLoss: PaykitAccountLoss? = nil,
+        keptWasRefused: @escaping @Sendable () async -> Void = {},
+        wholeReadEnded: @escaping @Sendable (ContinuousClock.Instant) async -> Void = { _ in },
         namePayers: @escaping @Sendable () async -> Bool = { true },
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
@@ -766,6 +768,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             locksReaders: { locksReaders },
             resumes: resumes,
             accountLoss: accountLoss ?? reconciledSinceLoss(),
+            keptWasRefused: keptWasRefused,
+            wholeReadEnded: wholeReadEnded,
             namePayers: namePayers,
             now: now
         )
@@ -1598,6 +1602,44 @@ final class PaykitWalletRequestsTests: XCTestCase {
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
             divergent: [], appRecordOwed: nil
         )
+    }
+
+    func testOnlyAReadToTheEndOfTheFeedIsToldWithWhenItBegan() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let ends = OSAllocatedUnfairLock(initialState: [ContinuousClock.Instant]())
+        let host = host(wholeReadEnded: { start in ends.withLock { $0.append(start) } })
+        let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        _ = await host.reading(wallet) { report(more: true) }
+        _ = await host.reading(wallet) { report(events: [waiting]) }
+        XCTAssertEqual(ends.withLock { $0.count }, 0)
+
+        let before = ContinuousClock.now
+        var during = before
+        _ = await host.reading(wallet) {
+            during = .now
+            return report()
+        }
+
+        let started = try XCTUnwrap(ends.withLock { $0.first })
+        XCTAssertTrue(before <= started && started <= during)
+    }
+
+    /// A batch that Paykit drops may have gone out all the same. What it kept goes out before the feed is read.
+    func testAReadTellsOfWhatPaykitHadKeptOnlyWhenItWasRefused() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let told = OSAllocatedUnfairLock(initialState: [String]())
+        let host = host(keptWasRefused: { told.withLock { $0.append("refused") } }, wholeReadEnded: { _ in told.withLock { $0.append("whole") } })
+        func event(_ delivery: DeliveryEvent) -> WalletEvent {
+            WalletEvent(id: nil, owners: [], data: .delivery(event: delivery))
+        }
+        let refused = event(.batchRefused(batchId: Data([1]), code: "blocked"))
+
+        _ = await host.reading(wallet) { report(events: [event(.keptBatchDropped(batchId: Data([1])))]) }
+        XCTAssertEqual(told.withLock { $0 }, ["whole"])
+        _ = await host.reading(wallet) { report(events: [refused]) }
+        XCTAssertEqual(told.withLock { $0 }, ["whole", "refused", "whole"])
+        _ = await host.reading(wallet) { report(more: true, events: [refused]) }
+        XCTAssertEqual(told.withLock { $0 }, ["whole", "refused", "whole", "refused"])
     }
 
     /// Their records still call them open until then, as for all the time without a network.
@@ -7046,7 +7088,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
         let proposals = try await host.subscriptions()
 
-        guard case .kept = try await SubscriptionsModel(host: host).accept(XCTUnwrap(proposals.first)) else {
+        guard case .kept = try await SubscriptionsModel(host: host, underWay: PaykitActionsUnderWay()).accept(XCTUnwrap(proposals.first)) else {
             return XCTFail("It hasn't left this device")
         }
 

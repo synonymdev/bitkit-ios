@@ -355,7 +355,6 @@ struct SubscriptionRecipientView: View {
                 try await PaykitWalletRequests.shared.sendSubscription(draft, to: selectedTarget.publicKey, as: send)
             }
             guard let order, let subscription = PaykitSubscription(order) else { return }
-            PushNotificationManager.shared.requestPermissionIfUndecided()
             onSent(subscription)
         } catch {
             tell(error)

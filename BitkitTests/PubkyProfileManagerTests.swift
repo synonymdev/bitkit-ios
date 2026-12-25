@@ -1345,6 +1345,30 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The next one can have the same contacts. With Paykit only switched off, what it kept still goes out later.
+    @MainActor
+    func testWhatIsUnderWayEndsWithTheSignInAndNotBefore() async throws {
+        try isolatePaykitStorage()
+        let (underWay, contact) = (PaykitActionsUnderWay.shared, PaykitActionsUnderWay.Subject.contact(UUID().uuidString))
+        defer { underWay.reset() }
+        try await withRingIdentity { manager, _ in
+            try await underWay.run(.propose, on: contact) {} isListed: { false }
+            await PaykitWalletService.shared.shutdown(identityLeaves: true, keepsPause: true)
+            await XCTAssertThrowsErrorAsync {
+                try await manager.signOut(performSessionCleanup: { throw KeychainError.failedToDelete })
+            }
+            XCTAssertEqual(underWay.action(on: contact), .propose, "The pubky stays signed in")
+
+            try await manager.signOut(performSessionCleanup: {})
+            XCTAssertNil(underWay.action(on: contact))
+        }
+        try await withRingIdentity { manager, _ in
+            try await underWay.run(.propose, on: contact) {} isListed: { false }
+            await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: {})
+            XCTAssertNil(underWay.action(on: contact), "Pubky Ring removed the app")
+        }
+    }
+
     @MainActor
     func testARemovalByRingDisconnectsTheProfileAndTellsOnce() async throws {
         try await withRingIdentity { manager, publicKey in

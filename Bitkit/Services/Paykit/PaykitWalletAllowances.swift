@@ -249,6 +249,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// The generation of the account in which each Allowance's executor last went on, by its record.
     private var resumedIn: [Data: UInt64] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
+    private var lastShown: (identity: Data?, allowances: [PaykitAllowance]) = (nil, [])
     private let pendingChanges = PaykitPendingWork()
 
     init(
@@ -292,16 +293,26 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         isAway()
     }
 
+    /// The Allowances as they were read last for the identity whose wallet is open.
+    var lastRead: [PaykitAllowance] {
+        guard let identity = identity() else { return [] }
+        return lock.withLock { lastShown.identity == identity ? lastShown.allowances : [] }
+    }
+
     func allowances() async throws -> [PaykitAllowance] {
         let wallet = try await openWallet()
+        // Another one can have been signed in while this waited for the wallet.
+        let identity = identity()
         let views = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
         let limits = pickedLimits()
-        return views.compactMap {
+        let allowances = views.compactMap {
             PaykitAllowance(
                 $0, limits: limits[$0.record.hex], canPayHere: $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
             )
         }
+        lock.withLock { lastShown = (identity, allowances) }
+        return allowances
     }
 
     /// The Allowances as the screens show them.
@@ -312,25 +323,26 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
     /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
-    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+    /// Returns its record, or nil for one that may have been sent.
+    @discardableResult
+    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws -> Data? {
         try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
     }
 
-    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws -> Data? {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
         let identity = identity()
         let sent: SentAllowance
         do {
             sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
-        } catch let error as WalletError {
-            guard case .OutcomeUnknown = error else { throw error }
+        } catch where Self.mayGoOut(error) {
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
             _ = try? await wallet.catchUp()
             await showRead(wallet)
             storeChanged()
             notifyChanged()
-            return
+            return nil
         }
         storeChanged()
         do {
@@ -342,6 +354,16 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         notifyChanged()
+        return sent.record
+    }
+
+    /// Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the proposal
+    /// there, as when iOS ends the background time during the call. A closed wallet never began the call.
+    private static func mayGoOut(_ error: Error) -> Bool {
+        if case WalletError.Storage = error {
+            return true
+        }
+        return PaykitWalletService.mayTakeEffect(error)
     }
 
     /// Returns once neither a proposal nor the user's answer to an Allowance is under way: they still write after their call.
@@ -533,6 +555,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         automaticPayments.clearNotResumed()
         lock.withLock {
             alarm = nil
+            lastShown = (nil, [])
             announcedOffers.removeAll()
             resumedIn.removeAll()
         }

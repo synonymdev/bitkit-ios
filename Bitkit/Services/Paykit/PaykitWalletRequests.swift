@@ -89,6 +89,17 @@ extension WalletReceiveReport {
             }
         }
     }
+
+    /// Whether the server refused for good something that Paykit had kept. What it only dropped may have gone through.
+    var hasRefusedKept: Bool {
+        events.contains {
+            if case .delivery(.batchRefused) = $0.data {
+                true
+            } else {
+                false
+            }
+        }
+    }
 }
 
 extension PaykitFeedReadEnd {
@@ -274,6 +285,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let locksReaders: @Sendable () -> PaykitLocksReaders
     private let resumes: PaykitPaymentResumes
     private let accountLoss: PaykitAccountLoss
+    /// Tells that the server refused for good something that Paykit had kept.
+    private let keptWasRefused: @Sendable () async -> Void
+    /// Tells when a read of the feed began that got to its end.
+    private let wholeReadEnded: @Sendable (_ start: ContinuousClock.Instant) async -> Void
     private let namePayers: @Sendable () async -> Bool
     private let now: @Sendable () -> Date
     private let lock = NSLock()
@@ -381,6 +396,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
         resumes: PaykitPaymentResumes = .shared,
         accountLoss: PaykitAccountLoss = .shared,
+        keptWasRefused: @escaping @Sendable () async -> Void = {
+            await MainActor.run { PaykitActionsUnderWay.shared.keptWasRefused() }
+        },
+        wholeReadEnded: @escaping @Sendable (_ start: ContinuousClock.Instant) async -> Void = { start in
+            await MainActor.run { PaykitActionsUnderWay.shared.feedWasRead(since: start) }
+        },
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -394,6 +415,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.locksReaders = locksReaders
         self.resumes = resumes
         self.accountLoss = accountLoss
+        self.keptWasRefused = keptWasRefused
+        self.wholeReadEnded = wholeReadEnded
         self.namePayers = namePayers
         self.now = now
         self.destinationWallet = destinationWallet
@@ -1800,6 +1823,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// also when the next read follows at once.
     func reading(_ wallet: PaykitRequestsWallet, _ read: () async throws -> WalletReceiveReport) async rethrows -> WalletReceiveReport {
         let id = ObjectIdentifier(wallet as AnyObject)
+        let start = ContinuousClock.now
         let (ended, cancelled) = lock.withLock {
             readsUnderWay[id, default: 0] += 1
             return (keptEnds, keptCancels)
@@ -1813,13 +1837,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let report = try await read()
         let end = PaykitFeedReadEnd(report)
         noteRead(wallet, end: end)
-        if [.complete, .deferred].contains(end) {
+        let isWhole = [.complete, .deferred].contains(end)
+        if isWhole {
             lock.withLock { keptEnds.subtract(ended) }
         }
         if end == .complete {
             lock.withLock { keptCancels.subtract(cancelled) }
         }
         await stopEndedPayments(wallet)
+        // Also in a read that leaves more of the feed, as what was kept goes out before it.
+        if report.hasRefusedKept {
+            await keptWasRefused()
+        }
+        if isWhole {
+            await wholeReadEnded(start)
+        }
         return report
     }
 
