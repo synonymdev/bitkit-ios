@@ -7318,7 +7318,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         canPay: @escaping @Sendable () -> Bool = { true },
         isListedDeleted: @escaping @Sendable (Data) -> Bool = { _ in false },
         openIdentity: String? = nil,
-        tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { _ in }
+        tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { _ in },
+        now: @escaping @Sendable () -> Date = { Date() }
     ) -> (host: PaykitWalletRequests, automatic: PaykitAutomaticPayments) {
         let (wallet, paying) = (wallet, OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil))
         let automatic = PaykitAutomaticPayments(
@@ -7326,7 +7327,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             isEnabled: isEnabled, isAppActive: { isAppActive() }, isSignedIn: { isSignedIn() }, canPay: { _ in canPay() },
             isListedDeleted: isListedDeleted,
             pay: { try await paying.withLock { $0 }?.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) },
-            tell: tell, sleep: { _ in }
+            tell: tell, now: now, sleep: { _ in }
         )
         let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
         let host = host(destinations: destinations, openIdentity: openIdentity, automaticPayments: automatic)
@@ -7339,9 +7340,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testADeletedContactIsntPaidAutomaticallyAfterAnAnswerToTheirOldRequest() async throws {
         let wallet = try XCTUnwrap(wallet)
         let (contact, me) = try (key(5), key(9))
+        let date = OSAllocatedUnfairLock(initialState: Date())
+        // Each a minute after the last.
         func request(_ hash: UInt8) -> OneTimeRequest {
             var request = oneTime(payee: contact.bytes)
             request.id = RequestId(payee: contact.bytes, requestHash: Data(repeating: hash, count: 32))
+            request.createdAtMs = date.withLock {
+                $0 += 60
+                return $0.paykitMs
+            }
             request.manualOnly = false
             return request
         }
@@ -7359,7 +7366,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(requests: old)
             let canPay = OSAllocatedUnfairLock(initialState: false)
             let (host, automatic) = app(
-                canPay: { canPay.withLock { $0 } }, isListedDeleted: { _ in isDeleted.withLock { $0 } }, openIdentity: me.publicKey
+                canPay: { canPay.withLock { $0 } }, isListedDeleted: { _ in isDeleted.withLock { $0 } }, openIdentity: me.publicKey,
+                now: { date.withLock { $0 } }
             )
             await automatic.afterReceive(wallet, isReconciled: true).value
             var listed = try await host.incomingRequests()
@@ -7384,6 +7392,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
             let isAdmitted = try await wallet.admits(peer: contact.bytes)
             XCTAssertTrue(isAdmitted, name)
+            date.withLock { $0 += 60 }
+            await wallet.set(requests: [old[1]])
+            await automatic.afterReceive(wallet, isReconciled: true).value
 
             let since = request(first + 3)
             await wallet.set(requests: [old[1], since])
@@ -7397,6 +7408,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             try await contacts.saveContact(publicKey: contact.publicKey)
             isDeleted.withLock { $0 = false }
+            date.withLock { $0 += 60 }
             await automatic.afterReceive(wallet, isReconciled: true).value
             let next = request(first + 4)
             await wallet.set(requests: [old[1], since, next])

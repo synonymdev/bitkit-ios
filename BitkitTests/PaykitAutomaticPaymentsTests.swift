@@ -1146,6 +1146,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 service = self.service()
             }
 
+            pass(minutes: 1)
             await read([], by: service)
             pass(minutes: 1)
             let since = try request()
