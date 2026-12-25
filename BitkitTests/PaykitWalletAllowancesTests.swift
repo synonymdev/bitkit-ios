@@ -1555,7 +1555,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAPauseSaysThatAnAllowanceMayHaveEndedOnlyWhereItsOfferDoes() async throws {
-        var restored = try view(1)
+        var restored = try view(1, confirmationNeeded: true)
         restored.resumeNeeded = true
         try await wallet.set(views: [restored, view(2, confirmationNeeded: true)])
         for mayHaveEnded in [false, true] {
@@ -1563,6 +1563,22 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let paused = try await host().pausedPayments()
             XCTAssertEqual(paused?.pause, .walletRestored(mayHaveEnded: mayHaveEnded))
         }
+    }
+
+    /// There may be no backup it could have ended after.
+    func testAPauseAfterALossSaysNothingOfABackupAndOneYesStillCoversBoth() async throws {
+        var beforeLoss = try view(1, consented: true)
+        beforeLoss.resumeNeeded = true
+        await wallet.set(views: [beforeLoss])
+        await wallet.set(resumes: [Data([1]): resumeOffer(1)])
+        let host = host()
+
+        let paused = try await host.pausedPayments()
+        XCTAssertEqual(paused?.pause, .walletRestored(mayHaveEnded: false))
+
+        try await host.resumeAutomaticPayments(XCTUnwrap(paused))
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["resume true"])
     }
 
     func testOneAllowanceThatCantBeResumedDoesntStopTheOthersAndIsReported() async throws {

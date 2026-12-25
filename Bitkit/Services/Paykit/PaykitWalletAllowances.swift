@@ -168,8 +168,8 @@ extension AllowanceView {
 
 /// Why nothing is paid automatically although this wallet pays under an Allowance.
 enum PaykitAllowancePause: Equatable {
-    /// The wallet was restored from a backup, until the user resumes. `mayHaveEnded` where the backup may be older than the
-    /// end of an Allowance, which resuming would bring back.
+    /// The wallet was restored from a backup, or its account started again after the server lost it, until the user resumes.
+    /// `mayHaveEnded` where the backup may be older than the end of an Allowance, which resuming would bring back.
     case walletRestored(mayHaveEnded: Bool)
     /// Paykit asks for the user's yes again, until the user resumes.
     case needsConfirmation
@@ -454,7 +454,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private static func pause(of allowance: AllowanceView, resume: AllowanceResume?) -> PaykitAllowancePause {
         var mayHaveEnded = false
         switch resume {
-        case let .offered(offer): mayHaveEnded = offer.confirmsAllowance
+        // An offer after a loss can confirm the Allowance too, but only a restore has its view ask for that.
+        case let .offered(offer): mayHaveEnded = offer.confirmsAllowance && allowance.confirmationNeeded
         case .notOffered(.notHeld) where allowance.confirmationNeeded: break
         case .notOffered: return .unavailable
         case nil: break
