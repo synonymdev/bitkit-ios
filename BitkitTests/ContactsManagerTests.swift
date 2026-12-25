@@ -1881,6 +1881,21 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    /// Another phone can have added them back since, which takes them out of the backup but not off the list here.
+    func testDeletingAContactWhoIsOnTheListAlreadyIsBackedUp() async throws {
+        try DeletedContacts().add(aliceKey, of: ownerKey)
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+        var changes = 0
+        let backup = DeletedContacts.changedPublisher.sink { changes += 1 }
+        defer { backup.cancel() }
+
+        try await manager.removeContact(publicKey: aliceKey)
+
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]])
+        XCTAssertEqual(changes, 1)
+    }
+
     func testNobodyIsDeletedWhileThatCantBeNoted() async throws {
         let suite = "unwritable-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UnwritableDefaults(suiteName: suite))

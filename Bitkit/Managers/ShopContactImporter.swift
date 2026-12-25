@@ -184,12 +184,12 @@ struct DeletedContacts {
     /// Throws when it can't be stored, and the contact mustn't be deleted then.
     func add(_ publicKey: String, of owner: String) throws {
         Self.countAddition()
-        guard update([owner], { _, keys in keys.insert(Self.normalized(publicKey)) }) else { return }
-        // A read answers from memory, so only this tells.
-        guard defaults.synchronize() else {
+        // A read answers from memory, so only `synchronize` tells.
+        if update([owner], { _, keys in keys.insert(Self.normalized(publicKey)) }), !defaults.synchronize() {
             _ = update([owner]) { _, keys in keys.remove(Self.normalized(publicKey)) }
             throw StorageError.Unavailable
         }
+        // Also for one listed before: the backup may not have them, as when another device added them back since.
         Self.changed.send()
     }
 
