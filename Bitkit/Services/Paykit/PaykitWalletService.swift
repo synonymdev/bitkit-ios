@@ -156,6 +156,8 @@ final class PaykitWalletService: Sendable {
     private static let listWithdrawalLimit: Duration = .seconds(3)
     /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
     static let leaveLimit: Duration = .seconds(5)
+    /// How long the deletion of a profile waits for its wallet to open, and then for the read of its feed.
+    static let deletionLimit: Duration = .seconds(30)
     /// What Paykit said as the app was to leave its identity.
     private static let leaveAnswer = OSAllocatedUnfairLock<LeaveOutcome?>(initialState: nil)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
@@ -604,21 +606,72 @@ final class PaykitWalletService: Sendable {
         await PaykitPublicEndpoints.shared.sync(wallet, in: attempt)
     }
 
-    /// Opens the wallet before its profile is deleted, as only the open one tells which subscriptions still run. Throws while
-    /// one that opened on this phone before stays closed just because a server can't be reached or the notification extension
-    /// has its store, or doesn't open in time. One that can't be opened here for another reason keeps nobody from deleting the
-    /// profile.
+    /// Opens the wallet before its profile is deleted, as only the open one tells which subscriptions still run. Throws while the
+    /// one this phone has can't be opened or doesn't open in time.
     static func openBeforeProfileDeletion(
-        isEnrolled: () -> Bool = { heldIdentity().flatMap { enrollment(of: $0) }?.appId != nil },
-        within timeout: Duration = .seconds(30),
+        hasWallet: () throws -> Bool = { try holdsWallet() },
+        within timeout: Duration = deletionLimit,
         start: @escaping () async -> Error? = { await shared.start() }
     ) async throws {
         let answer = await withDeadline(timeout) { await start() }
-        guard isEnrolled() else { return }
+        guard try hasWallet() else { return }
         guard let answer else { throw PaykitRequestsError.walletUnavailable }
-        if let failure = answer, couldNotReach(failure) || PaykitWalletWake.isInUse(failure) {
+        if let failure = answer {
             throw failure
         }
+    }
+
+    /// When each subscription that still runs ends, for the deletion of the profile: by a read of the feed made for it, and none
+    /// without a wallet here. Throws while the one this phone has is closed, can't be read to its end in time, or stands still as
+    /// another phone took over.
+    static func subscriptionEndsBeforeProfileDeletion(
+        isOpen: () async -> Bool = { await shared.nativeWallet != nil },
+        hasWallet: () throws -> Bool = { try holdsWallet() },
+        isOfRing: () -> Bool = { AdoptedPubkyReference.current != nil },
+        within timeout: Duration = deletionLimit,
+        readNow: @escaping () async throws -> [Date?] = { try await readSubscriptionEnds() },
+        held: () async throws -> [Date?] = { try await PaykitWalletRequests.shared.activeSubscriptionEnds() }
+    ) async throws -> [Date?] {
+        guard await isOpen() else {
+            guard try !hasWallet() else { throw PaykitRequestsError.walletUnavailable }
+            return []
+        }
+        let read: Result<[Date?], Error>? = await withDeadline(timeout) {
+            do {
+                return try await .success(readNow())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let read else { throw PaykitRequestsError.walletUnavailable }
+        do {
+            return try read.get()
+        } catch where isRemoved(error) && isOfRing() {
+            // Pubky Ring removed the app, so no read gets further. A pubky made in Bitkit gets a new app, which reads on.
+            return try await held()
+        }
+    }
+
+    private static func readSubscriptionEnds() async throws -> [Date?] {
+        do {
+            return try await PaykitWalletRequests.shared.activeSubscriptionEndsNow()
+        } catch {
+            if isRemoved(error) {
+                // Its next read ends the feed.
+                feedWaker.wake()
+            }
+            throw error
+        }
+    }
+
+    /// Whether this phone has a Paykit wallet for its pubky, open or not. Neither one that Pubky Ring removed nor any while payments
+    /// are switched off counts.
+    static func holdsWallet(
+        isPaykitOn: Bool = PaykitFeatureFlags.isUIEnabled, identity: String? = heldIdentity(),
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) throws -> Bool {
+        guard isPaykitOn, let identity, let state = try store.load(), PubkyPublicKeyFormat.matches(state.identity, identity) else { return false }
+        return state.appId != nil && !state.isRemoved
     }
 
     /// Carries on here with the wallet another phone took over. Only the user's tap calls it.

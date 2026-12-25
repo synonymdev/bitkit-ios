@@ -44,6 +44,8 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
     /// Reads the feed once.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
+    /// Whether another phone took over, known without a request.
+    func paused() async throws -> WalletPause?
 }
 
 extension PaykitRequestsWallet {
@@ -65,6 +67,8 @@ enum PaykitFeedReadEnd {
     case stopped
     /// Something else still waits, so what the wallet's records lack may yet come.
     case incomplete
+    /// The account is gone for good, so no read shows anything more.
+    case accountGone
 }
 
 extension NativeWallet: PaykitRequestsWallet {
@@ -90,9 +94,11 @@ extension PaykitFeedReadEnd {
             }
         }
         // Entries a refused certificate or a missing key holds back aren't in the records either. A key can come with the next
-        // read, but an account that is gone shows nothing more.
-        let isHeldBack = report.certificateRefused != nil || report.accountGone
-        self = if report.stopped || (report.more && isHeldBack) {
+        // read.
+        let isHeldBack = report.certificateRefused != nil
+        self = if report.accountGone {
+            .accountGone
+        } else if report.stopped || (report.more && isHeldBack) {
             .stopped
         } else if report.more {
             .more
@@ -512,6 +518,31 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         let date = now()
         return running.map(\.recurrence.endDate).filter { $0.map { $0 > date } ?? true }
+    }
+
+    /// As `activeSubscriptionEnds`, by a read of the feed to its end that begins now, as the contact or another phone may have
+    /// changed a subscription since the last one. Throws when that doesn't get to the end, or finds that another phone took over.
+    func activeSubscriptionEndsNow() async throws -> [Date?] {
+        let wallet = try await openWallet()
+        let end = try await readWholeFeed(wallet)
+        // The read that finds it out still answers.
+        guard try await wallet.paused() == nil else { throw PaykitRequestsError.walletPaused }
+        switch end {
+        case .complete:
+            // Until then nothing the user sent shows.
+            guard try !awaitsFirstRead() else { throw PaykitRequestsError.walletUnavailable }
+            try await orderWork {
+                try await decideUnclearSends(wallet)
+                try await followOrders(wallet)
+            }
+            await showRead(of: wallet)
+        case .accountGone:
+            // What the wallet holds is all there will be.
+            break
+        case .more, .deferred, .stopped, .incomplete:
+            throw PaykitRequestsError.walletUnavailable
+        }
+        return try await activeSubscriptionEnds()
     }
 
     @discardableResult
@@ -1429,17 +1460,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// What this wallet sold, once its feed was read to the end; nil while something may still be missing.
     private func activityOfWholeFeed(_ wallet: PaykitRequestsWallet) async throws -> Activity? {
+        guard try await readWholeFeed(wallet) == .complete else { return nil }
+        return try await ownActivity(wallet)
+    }
+
+    /// Reads the feed until a read has nothing more to go on with, `more` when it still has after `maxFeedReads`.
+    private func readWholeFeed(_ wallet: PaykitRequestsWallet) async throws -> PaykitFeedReadEnd {
         for _ in 0 ..< Self.maxFeedReads {
             let end = try await wallet.catchUp()
             await stopEndedPayments(wallet)
-            switch end {
-            case .complete:
-                return try await ownActivity(wallet)
-            case .deferred, .stopped, .incomplete: return nil
-            case .more: continue
-            }
+            guard end == .more else { return end }
         }
-        return nil
+        return .more
     }
 
     private func dropOrder(_ id: UUID) throws {
@@ -1564,7 +1596,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock {
             guard readsUnderWay[ObjectIdentifier(wallet as AnyObject)] == nil else { return true }
             guard let lastRead, lastRead.wallet === wallet as AnyObject else { return false }
-            return lastRead.end == .more || lastRead.end == .stopped
+            return [.more, .stopped, .accountGone].contains(lastRead.end)
         }
     }
 

@@ -896,6 +896,50 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAPhoneAnotherOneTookOverFromDeletesNothing() async throws {
+        let savedOpen = PubkyProfileManager.openPaykitWallet
+        defer {
+            PubkyProfileManager.openPaykitWallet = savedOpen
+            PaykitWalletPause.shared.set(false)
+        }
+        try await withEmptyIdentityStorage {
+            for isKnown in [true, false] {
+                PaykitWalletPause.shared.set(isKnown)
+                PubkyProfileManager.openPaykitWallet = { XCTAssertFalse(isKnown, "Nothing is asked for") }
+                let manager = PubkyProfileManager(
+                    profileDeleter: { _ in
+                        XCTFail("The other phone goes on with the profile")
+                        throw CancellationError()
+                    },
+                    activeSubscriptionEnds: {
+                        XCTAssertFalse(isKnown, "Nothing is asked for")
+                        // The feed finds it out meanwhile.
+                        PaykitWalletPause.shared.set(true)
+                        return []
+                    }
+                )
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+                let session = try XCTUnwrap(manager.currentSession)
+
+                // A retry is refused as the first try was.
+                for _ in 0 ..< 2 {
+                    do {
+                        try await manager.performProfileDeletion {
+                            try await manager.deleteProfile(expectedSession: session) { XCTFail("The contacts stay") }
+                        }
+                        XCTFail("Expected the deletion to be refused")
+                    } catch {
+                        XCTAssertEqual(error as? PaykitRequestsError, .walletPaused)
+                    }
+                    XCTAssertEqual(manager.currentSession, session)
+                    XCTAssertFalse(manager.isDeletingProfile)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testARefusedAdoptionLeavesTheSessionOfTheSignedInPubkyAlone() async throws {
         try await withEmptyIdentityStorage {
             let manager = PubkyProfileManager()

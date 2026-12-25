@@ -164,8 +164,8 @@ class PubkyProfileManager: ObservableObject {
     private let savedProfile: SavedProfile
     private let avatarUploader: AvatarUploader
     private let profileDeleter: ProfileDeleter
-    /// When each subscription that still runs ends, nil for one without an end; none while no Paykit wallet is open, which
-    /// `performProfileDeletion` allows only for one that can't be opened here.
+    /// When each subscription that still runs ends, nil for one without an end; none without a Paykit wallet here. Throws when it
+    /// can't tell that for now.
     private let activeSubscriptionEnds: ActiveSubscriptionEnds
     /// Bumped whenever a profile save starts, `profile` is written or the identity changes, so a remote read that started
     /// earlier is dropped.
@@ -248,8 +248,7 @@ class PubkyProfileManager: ObservableObject {
             )
         },
         activeSubscriptionEnds: @escaping ActiveSubscriptionEnds = {
-            guard await PaykitWalletService.shared.nativeWallet != nil else { return [] }
-            return try await PaykitWalletRequests.shared.activeSubscriptionEnds()
+            try await PaykitWalletService.subscriptionEndsBeforeProfileDeletion()
         }
     ) {
         self.remoteProfileResolver = remoteProfileResolver
@@ -1459,6 +1458,7 @@ class PubkyProfileManager: ObservableObject {
     }
 
     func performProfileDeletion(_ operation: () async throws -> Void) async throws {
+        try Self.requireNotTakenOver()
         // Only an open wallet tells which subscriptions still run, and none opens once the deletion is under way.
         try await Self.openPaykitWallet()
         try Task.checkCancellation()
@@ -1478,7 +1478,13 @@ class PubkyProfileManager: ObservableObject {
         try await operation()
     }
 
-    /// Refused before anything goes while a subscription still runs, which neither side could end afterwards.
+    /// While another phone goes on with the Paykit wallet, the profile is that one's until the user goes on with this phone.
+    private static func requireNotTakenOver() throws {
+        guard !PaykitWalletPause.shared.stands else { throw PaykitRequestsError.walletPaused }
+    }
+
+    /// Refused before anything goes while a subscription still runs, which neither side could end afterwards, or another phone
+    /// took over.
     /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
     /// sign-out; a failed profile delete never reaches it.
     func deleteProfile(
@@ -1501,6 +1507,7 @@ class PubkyProfileManager: ObservableObject {
     private func deleteProfile(for session: SignedInSession, afterProfileDeleted: @MainActor () async -> Void) async throws {
         try requireCurrentSession(session)
         try await PaykitContactsError.requireNoActiveSubscription(activeSubscriptionEnds())
+        try Self.requireNotTakenOver()
         try requireCurrentSession(session)
         let delete = profileDeleter
         try await Task.detached {
