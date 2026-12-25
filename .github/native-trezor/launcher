@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+artifacts="$PWD/artifacts/attempt-${ATTEMPT:-1}"
 cd "$RUNNER_TEMP/native-trezor"
 stop() {
+  if [[ -f bridge.pid && -n "${ATTEMPT:-}" ]]; then
+    mkdir -p "$artifacts"
+    {
+      date -u
+      for service in bridge emulator; do
+        if kill -0 "$(cat "$service.pid")" 2>/dev/null; then
+          echo "$service running"
+        else
+          echo "$service stopped"
+        fi
+      done
+      grep -Eo 'ButtonRequest (sent|acked): confirm_[a-z_]+' emulator.log || true
+      grep -Eo 'messageType: [0-9]+|transfer error|session not found' bridge.log || true
+    } >> "$artifacts/trezor-events.log"
+  fi
   for pidfile in bridge.pid emulator.pid; do
     [[ -f "$pidfile" ]] || continue
     pid=$(cat "$pidfile")
@@ -30,6 +46,6 @@ case "$1" in
     venv/bin/python device.py start
     ;;
   status) venv/bin/python device.py status ;;
-  send-json) venv/bin/python device.py send-json "$2" ;;
+  approve-send) exec venv/bin/python device.py approve-send ;;
   *) exit 2 ;;
 esac

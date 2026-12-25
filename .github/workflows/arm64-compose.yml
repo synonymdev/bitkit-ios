@@ -219,8 +219,7 @@ jobs:
           path: gate.noindex
       - name: Install native backend on this runner
         run: |
-          brew install uv ffmpeg
-          ffmpeg -hide_banner -encoders | grep -w libx264
+          brew install uv
           if [[ "$SHARD" == channels ]]; then brew install sdl3 sdl3_image jpeg-turbo; fi
           mkdir -p "$RUNNER_TEMP/regtest"
           tar -xf regtest.tar -C "$RUNNER_TEMP/regtest"
@@ -292,16 +291,12 @@ jobs:
           install -m 755 "$native/launcher" scripts/trezor-emulator
           trap './scripts/trezor-emulator stop' EXIT
           TREZOR_SIGNING_SMOKE_TEST=1 ./scripts/trezor-emulator start --json
-          "$native/venv/bin/python" "$native/device.py" check-app-transport
           ./scripts/trezor-emulator status --json
           "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
-          ./scripts/trezor-emulator send-json '{"type":"emulator-press-yes"}'
 
       - name: Run E2E Tests (${{ matrix.shard }})
         id: gate
         timeout-minutes: 120
-        env:
-          RECORD_VIDEO: "true"
         shell: bash
         run: |
           gate=.ci/.github/ios-gate/shards.mjs
@@ -311,7 +306,11 @@ jobs:
             log="$RUNNER_TEMP/ios-gate-$attempt.log"
             logs+=("$log")
             echo "$SHARD attempt $attempt: $filter"
-            if ATTEMPT="$attempt" ./ci_run_ios.sh --mochaOpts.grep "$filter" 2>&1 | tee "$log"; then
+            if [[ "$attempt" == 2 ]]; then
+              brew install ffmpeg
+              ffmpeg -hide_banner -encoders | grep -w libx264
+            fi
+            if ATTEMPT="$attempt" bash .ci/.github/ios-gate/run-attempt.sh "$filter" 2>&1 | tee "$log"; then
               node "$gate" check "$SHARD" "${logs[@]}" | tee "$RUNNER_TEMP/$SHARD.json"
               exit 0
             fi
@@ -360,7 +359,6 @@ jobs:
         if: failure()
         timeout-minutes: 2
         run: |
-          tail -50 "$RUNNER_TEMP/native-trezor/"*.log || true
           tail -n 30 "$RUNNER_TEMP/regtest/logs/"*.log || true
 
       - name: Stop native Trezor

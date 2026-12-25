@@ -56,11 +56,39 @@ def wait_for(child, name, check):
     raise TimeoutError(f"{name} not ready after 120 seconds")
 
 
-def electrum_ready():
+def electrum_rpc(method, params):
     with socket.create_connection((loopback, 60001), timeout=3) as sock:
-        sock.sendall(b'{"jsonrpc":"2.0","id":1,"method":"blockchain.headers.subscribe","params":[]}\n')
+        request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        sock.sendall(json.dumps(request).encode() + b"\n")
         response = json.loads(sock.makefile().readline())
-        return (response.get("result") or {}).get("height", 0) >= 101
+        if response.get("error") or response.get("result") is None:
+            raise ValueError(f"{method} failed")
+        return response["result"]
+
+
+def electrum_ready():
+    return electrum_rpc("blockchain.headers.subscribe", []).get("height", 0) >= 101
+
+
+def check_fees():
+    for attempt in range(1, 4):
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:23080/btc-fee-estimates.json", timeout=3) as response:
+                if not json.load(response).get("fee_by_block_target"):
+                    raise ValueError("Missing fee fixture")
+            relay = electrum_rpc("blockchain.relayfee", [])
+            estimate = electrum_rpc("blockchain.estimatefee", [2])
+            # A fresh regtest chain can legitimately report -1 (insufficient history).
+            if not isinstance(estimate, (int, float)) or not isinstance(relay, (int, float)):
+                raise ValueError("Invalid Electrum fee response")
+            print(f"Fee probes ready in {time.monotonic() - started:.2f}s: relay={relay}, estimate={estimate}")
+            return
+        except (OSError, ValueError) as error:
+            print(f"Fee probe {attempt} failed: {error}", flush=True)
+            if attempt == 3:
+                raise
+            time.sleep(1)
 
 
 def up(stack, backup):
@@ -144,7 +172,9 @@ def up(stack, backup):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "stop":
+    if sys.argv[1] == "check-fees":
+        check_fees()
+    elif sys.argv[1] == "stop":
         stop()
     elif sys.argv[1] == "start":
         up(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())

@@ -233,6 +233,107 @@ index cc15972..ff26aab 100644
    await withIosTransientFeedback(() => tapAndExpect(target, outcome));
  }
 
+diff --git a/test/helpers/hardware-wallet.ts b/test/helpers/hardware-wallet.ts
+index 1c931ed..e3bc80a 100644
+--- a/test/helpers/hardware-wallet.ts
++++ b/test/helpers/hardware-wallet.ts
+@@ -1,7 +1,7 @@
+ import { actAndExpect, tapAndExpect, typeAndExpect } from './outcome';
+ import { enterGateAddress, confirmGateAction } from './gate-actions';
+-import { execFileSync } from 'node:child_process';
++import { execFileSync, spawn } from 'node:child_process';
+ import fs from 'node:fs';
+ import path from 'node:path';
+
+ import {
+@@ -62,15 +62,8 @@ function runTrezorEmulator(args: string[]) {
+     stdio: 'inherit',
+   });
+ }
+
+-function runTrezorEmulatorQuiet(args: string[]) {
+-  execFileSync('./scripts/trezor-emulator', args, {
+-    cwd: E2E_ROOT,
+-    stdio: 'ignore',
+-  });
+-}
+-
+ function writeFixture(fixture: TrezorEmulatorFixture): TrezorEmulatorFixture {
+   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+   fs.writeFileSync(TREZOR_FIXTURE_PATH, `${JSON.stringify(fixture, null, 2)}\n`);
+   return fixture;
+@@ -346,10 +339,19 @@ export async function sendOnchainFromHardwareWallet({
+   await elementById('HardwareSendOpenTrezorConnect').waitForDisplayed({ timeout: 120_000 });
+   await actAndExpect(
+     'approve hardware send',
+     async () => {
+-      await tap('HardwareSendOpenTrezorConnect');
+-      await approveTrezorPromptsUntil(['SendSuccess']);
++      const approval = spawn('./scripts/trezor-emulator', ['approve-send'], {
++        cwd: E2E_ROOT,
++        stdio: 'inherit',
++      });
++      approval.on('error', (error) => console.error('Trezor approval failed:', error.message));
++      try {
++        await tap('HardwareSendOpenTrezorConnect');
++        await elementById('SendSuccess').waitForDisplayed({ timeout: 180_000 });
++      } finally {
++        approval.kill();
++      }
+     },
+     { anyVisible: [{ id: 'SendSuccess' }], timeout: 180_000 }
+   );
+   await elementById('SendSuccess').waitForDisplayed();
+@@ -367,31 +369,8 @@ export async function removeHardwareWalletFromSettings(label: string) {
+   await tapAndExpect({ id: 'DialogConfirm' }, { all: [{ hidden: { text: label } }] });
+   await expectHardwareWalletInSettings(label, { visible: false });
+ }
+
+-async function approveTrezorPromptsUntil(testIds: string[]) {
+-  const started = Date.now();
+-  const timeout = 180_000;
+-
+-  while (Date.now() - started < timeout) {
+-    if (await isAnyDisplayed(testIds)) {
+-      return;
+-    }
+-    pressTrezorYes();
+-    await sleep(500);
+-  }
+-
+-  throw new Error(`Timed out waiting for Trezor approval (${testIds.join(', ')})`);
+-}
+-
+-function pressTrezorYes() {
+-  try {
+-    runTrezorEmulatorQuiet(['send-json', JSON.stringify({ type: 'emulator-press-yes' })]);
+-  } catch {
+-    // The prompt may not be ready on every polling tick.
+-  }
+-}
+-
+ async function displayedHardwareReceiveTabId(): Promise<string | undefined> {
+   for (const testId of HARDWARE_RECEIVE_TAB_IDS) {
+     if (await isDisplayed(testId)) {
+       return testId;
+@@ -399,17 +378,8 @@ async function displayedHardwareReceiveTabId(): Promise<string | undefined> {
+   }
+   return undefined;
+ }
+
+-async function isAnyDisplayed(testIds: string[]): Promise<boolean> {
+-  for (const testId of testIds) {
+-    if (await isDisplayed(testId)) {
+-      return true;
+-    }
+-  }
+-  return false;
+-}
+-
+ async function isDisplayed(testId: string): Promise<boolean> {
+   try {
+     return await elementById(testId).isDisplayed();
+   } catch {
 diff --git a/test/helpers/send-validation.ts b/test/helpers/send-validation.ts
 index ea96e41..0d09f93 100644
 --- a/test/helpers/send-validation.ts
@@ -282,10 +383,33 @@ index d746c46..610020f 100644
  export function getRnAppPath(): string {
    const appFileName = driver.isIOS ? 'bitkit_rn_regtest_ios.app' : 'bitkit_rn_regtest.apk';
 diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
-index 69b56e5..768799f 100644
+index 69b56e5..3ce78d3 100644
 --- a/test/specs/boost.e2e.ts
 +++ b/test/specs/boost.e2e.ts
-@@ -31,9 +31,9 @@ describe('@boost @ios_gate - Boost', () => {
+@@ -1,4 +1,5 @@
++import { execFileSync } from 'node:child_process';
+ import { waitAndExpect, tapAndExpect } from '../helpers/outcome';
+ import { enterGateAddress, confirmGateAction } from '../helpers/gate-actions';
+ import {
+   completeOnboarding,
+@@ -21,8 +22,16 @@ import { ensureLocalFunds, getExternalAddress, mineBlocks } from '../helpers/reg
+
+ describe('@boost @ios_gate - Boost', () => {
+   let electrum: { waitForSync: any; stop: any };
+
++  async function confirmBoost() {
++    await electrum.waitForSync();
++    execFileSync('python3', ['.ci/.github/native-regtest/backend.py', 'check-fees'], {
++      stdio: 'inherit',
++    });
++    await confirmGateAction({ appeared: [{ id: 'BoostSuccessToast' }] });
++  }
++
+   before(async () => {
+     await ensureLocalFunds();
+     electrum = await initElectrum();
+   });
+@@ -31,9 +40,9 @@ describe('@boost @ios_gate - Boost', () => {
      electrum?.stop();
    });
 
@@ -296,7 +420,7 @@ index 69b56e5..768799f 100644
    });
 
    ciIt('@boost_1 - Can do CPFP', async () => {
-@@ -54,8 +54,9 @@ describe('@boost @ios_gate - Boost', () => {
+@@ -54,13 +63,14 @@ describe('@boost @ios_gate - Boost', () => {
 
      // boost
      await tapAndExpect({ id: 'BoostButton' }, { all: [{ visible: { id: 'CPFPBoost' } }] });
@@ -306,7 +430,13 @@ index 69b56e5..768799f 100644
      await tap('Plus');
      await tap('Minus');
      await tap('RecommendedFeeButton');
-@@ -173,8 +174,9 @@ describe('@boost @ios_gate - Boost', () => {
+-    await confirmGateAction({ appeared: [{ id: 'BoostSuccessToast' }] });
++    await confirmBoost();
+     await waitAndExpect({ all: [{ hidden: { id: 'BoostSuccessToast' } }] });
+
+     // check Activity
+     await elementById('BoostingIcon').waitForDisplayed();
+@@ -173,13 +183,14 @@ describe('@boost @ios_gate - Boost', () => {
 
      // boost
      await tapAndExpect({ id: 'BoostButton' }, { all: [{ visible: { id: 'RBFBoost' } }] });
@@ -316,6 +446,12 @@ index 69b56e5..768799f 100644
      await tap('Plus');
      await tap('Minus');
      await tap('RecommendedFeeButton');
+-    await confirmGateAction({ appeared: [{ id: 'BoostSuccessToast' }] });
++    await confirmBoost();
+     await waitAndExpect({ all: [{ hidden: { id: 'BoostSuccessToast' } }] });
+
+     // check Activity
+     await elementById('BoostingIcon').waitForDisplayed();
 diff --git a/test/specs/lnurl.e2e.ts b/test/specs/lnurl.e2e.ts
 index bcd2553..03f0c0f 100644
 --- a/test/specs/lnurl.e2e.ts

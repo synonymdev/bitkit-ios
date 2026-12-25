@@ -90,9 +90,18 @@ index 1419a59..6b46d97 100644
 -    collect(args.output, args.udid, args.app_id, args.app_only)
 +    collect(args.output, args.udid, args.app_id, args.app_only, failure=args.failure)
 diff --git a/test/helpers/ios-diagnostics.ts b/test/helpers/ios-diagnostics.ts
-index 1daccc8..f9e8a27 100644
+index 1daccc8..869e34b 100644
 --- a/test/helpers/ios-diagnostics.ts
 +++ b/test/helpers/ios-diagnostics.ts
+@@ -122,7 +122,7 @@ export function createIOSDiagnostics({
+     if (current.recording) {
+       await safe('stop recording', async () => {
+         const video = await command('POST', 'appium/stop_recording_screen', {});
+-        if (error || saveAll) {
++        if (error || saveAll || process.env.KEEP_RETRY_VIDEO === 'true') {
+           fs.mkdirSync(current.dir, { recursive: true });
+           fs.writeFileSync(
+             path.join(current.dir, 'recording.mp4'),
 @@ -288,6 +288,7 @@ function collectNative(dir: string, appOnly: boolean) {
        '--app-id',
        process.env.APP_ID_IOS ?? 'to.bitkit',

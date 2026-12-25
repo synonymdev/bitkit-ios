@@ -34,6 +34,26 @@ def check_app_transport():
         post(f"release/{session}")
 
 
+def approve_send():
+    debug = debuglink.DebugLink(UdpTransport("127.0.0.1:21325"))
+    try:
+        previous = None
+        while True:
+            layout = debug.read_layout(wait=False)
+            title = layout.title()
+            if (
+                "ButtonPage" in layout.all_components()
+                and title in ("Recipient #1", "Amount #1", "Summary")
+                and title != previous
+            ):
+                print(f"Approving emulator prompt: {title}", flush=True)
+                debug.press_yes(wait=False)
+                previous = title
+            time.sleep(0.2)
+    finally:
+        debug.close()
+
+
 def fixture(start):
     for _ in range(60 if start else 1):
         devices = list(BridgeTransport.enumerate())
@@ -70,17 +90,13 @@ def fixture(start):
     }))
 
 
-if sys.argv[1] == "check-app-transport":
-    check_app_transport()
-elif sys.argv[1] == "send-json":
-    signal.alarm(3)
-    if json.loads(sys.argv[2])["type"] != "emulator-press-yes":
-        raise ValueError("Unsupported DebugLink command")
-    debug = debuglink.DebugLink(UdpTransport("127.0.0.1:21325"))
-    try:
-        debug.press_yes()
-    finally:
-        debug.close()
-else:
+if sys.argv[1] == "approve-send":
+    signal.alarm(180)
+    approve_send()
+elif sys.argv[1] in ("start", "status"):
     signal.alarm(45)
     fixture(sys.argv[1] == "start")
+    if sys.argv[1] == "start":
+        check_app_transport()
+else:
+    raise SystemExit("Unknown emulator command")

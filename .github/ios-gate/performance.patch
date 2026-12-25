@@ -138,10 +138,18 @@ index 45fbb24..e3c96a3 100644
          updateSettings: async (value: typeof original) => {
            updates++;
 diff --git a/wdio.conf.ts b/wdio.conf.ts
-index e0c3636..0dd2724 100644
+index e0c3636..52a3ac3 100644
 --- a/wdio.conf.ts
 +++ b/wdio.conf.ts
-@@ -113,8 +113,8 @@ export const config: WebdriverIO.Config = {
+@@ -49,6 +49,7 @@ export const config: WebdriverIO.Config = {
+   tsConfigPath: './tsconfig.json',
+
+   port: appiumPort,
++  ...(process.env.EXTERNAL_APPIUM === 'true' ? { hostname: '127.0.0.1', path: '/' } : {}),
+   //
+   // ==================
+   // Specify Test Files
+@@ -113,8 +114,8 @@ export const config: WebdriverIO.Config = {
        : {
            platformName: 'iOS',
            'appium:automationName': 'XCUITest',
@@ -152,3 +160,12 @@ index e0c3636..0dd2724 100644
            ...(process.env.IOS_WDA_LOCAL_PORT
              ? { 'appium:wdaLocalPort': Number(process.env.IOS_WDA_LOCAL_PORT) }
              : {}),
+@@ -197,7 +198,7 @@ export const config: WebdriverIO.Config = {
+   // Services take over a specific job you don't want to take care of. They enhance
+   // your test setup with almost no effort. Unlike plugins, they don't add new
+   // commands. Instead, they hook themselves up into the test process.
+-  services: [
++  services: process.env.EXTERNAL_APPIUM === 'true' ? [] : [
+     [
+       'appium',
+       {
