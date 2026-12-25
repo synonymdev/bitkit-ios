@@ -970,6 +970,55 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
     }
 
+    func testAContactWhoWasDeletedIsPaidAgainOnlyOnceSavedAndNoMessageOfTheirsWaitsToBeJudged() async throws {
+        let contact = try peer()
+        let service = try await service(paying: [allowance()])
+        try await delete(contact, by: service)
+        await wallet.grantReply(to: contact.bytes)
+        pass(minutes: 1)
+        let whileDeleted = try request(1)
+        await read([whileDeleted], by: service)
+        XCTAssertEqual(payer.payments, [], "No message waits, but they are deleted")
+
+        unjudged.withLock { $0 = [contact.bytes] }
+        try await save(contact, by: service)
+        await read([whileDeleted], by: service)
+        pass(minutes: 1)
+        let whileWaiting = try request(2)
+        await read([whileDeleted, whileWaiting], by: service)
+        XCTAssertEqual(payer.payments, [], "They are a contact, but a message waits")
+
+        unjudged.withLock { $0 = [] }
+        pass(minutes: 1)
+        await read([whileDeleted, whileWaiting], by: service)
+        XCTAssertEqual(payer.payments, [], "It starts only now")
+        pass(minutes: 1)
+        let after = try request(3)
+        await read([whileDeleted, whileWaiting, after], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    func testAnAllowanceDoesntStartWithAContactDeletedWhileTheirMessagesAreAskedAbout() async throws {
+        let contact = try peer()
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        await wallet.set(allowances: [accepted])
+        let service = service()
+        let contacts = contacts(service)
+        whileAskedForMessages.withLock { [wallet] in
+            $0 = { _ in
+                try Self.deletedContacts.add(contact.publicKey, of: Self.owner)
+                try await contacts.removeContact(publicKey: contact.publicKey)
+                await wallet?.grantReply(to: contact.bytes)
+            }
+        }
+
+        try await read([request()], by: service)
+
+        XCTAssertEqual(payer.payments, [])
+    }
+
     func testWhatWasAskedForBeforeTheAcceptanceStaysTheUsersAlsoWhenItArrivesLater() async throws {
         for isAcceptedHere in [true, false] {
             let older = try request(1)
