@@ -185,6 +185,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Whose deletion is under way here, and how many of them are. The wallet has them until it ends.
     private var leaving: [Data: Int] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
+    /// The wallet whose contacts' messages were asked about since it opened.
+    private weak var askedWallet: AnyObject?
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
 
@@ -771,6 +773,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
+    /// Before each read of the feed: it can judge a message that waited since the last one, and maybe no pass has looked meanwhile.
+    func noteWaiting(_ wallet: PaykitAutomaticPaymentsWallet) async {
+        guard isEnabled(), !PaykitWalletPause.shared.stands else { return }
+        do {
+            _ = try await awaitingMessages(unstarted(payingAllowances(wallet)), of: wallet)
+        } catch {
+            Logger.warn("Not known whether an Allowance has to wait: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
     /// Those whose start isn't noted yet.
     private func unstarted(_ paying: Paying) throws -> [AllowanceView] {
         let state = try lock.withLock { try file.load() }
@@ -781,23 +793,32 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// that looks newer, as the contact's clock can be ahead. So each counts as stopped until none waits, also after a restart, and
     /// what the contact asks for until then is the user's to pay. An Allowance that pays already isn't asked about: Paykit pays
     /// nothing by itself while a message waits. Throws, deciding nothing, once the wallet closes or iOS took its store.
+    ///
+    /// One the user accepted before this wallet opened starts anew too: a push wake may have judged a message since, and this phone's
+    /// clock made the acceptance. One the contact accepted has the time of their own clock, as their requests do.
     private func awaitingMessages(_ allowances: [AllowanceView], of wallet: PaykitAutomaticPaymentsWallet) async throws -> Set<Data> {
+        let isNewWallet = lock.withLock { askedWallet !== wallet as AnyObject }
         var records: Set<Data> = []
         for allowance in allowances {
+            var waits = true
             do {
-                guard try await wallet.hasUnjudgedMessageFrom(counterparty: allowance.counterparty) else { continue }
+                waits = try await wallet.hasUnjudgedMessageFrom(counterparty: allowance.counterparty)
             } catch where !Task.isCancelled && !isStoreLost() {
                 let reason = PaykitWalletService.describe(error)
                 Logger.warn("Not known whether a contact's message waits: \(reason)", context: Self.context)
             }
+            guard waits || (isNewWallet && !allowance.proposedHere) else { continue }
             var isNew = false
             try mutateState { isNew = $0.stoppedAllowances.insert(allowance.record.hex).inserted }
             if isNew {
                 // Until now it covered what they asked for since its acceptance.
                 Self.notifyHandedBack()
             }
-            records.insert(allowance.record)
+            if waits {
+                records.insert(allowance.record)
+            }
         }
+        lock.withLock { askedWallet = wallet as AnyObject }
         return records
     }
 

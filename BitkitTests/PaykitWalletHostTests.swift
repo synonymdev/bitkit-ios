@@ -3761,7 +3761,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             XCTAssertTrue(PaykitWalletPause.shared.stands, paused.name)
             XCTAssertEqual(wallet.receives, paused.receives, paused.name)
             XCTAssertEqual(wallet.paymentResumes, 0, paused.name)
-            XCTAssertEqual(wallet.allowanceReads, 0, "No automatic payment is looked for: \(paused.name)")
+            XCTAssertEqual(wallet.allowanceReads, paused.receives, "Before the read, but no automatic payment is looked for: \(paused.name)")
             XCTAssertEqual(wallet.flushCount, 0, paused.name)
             XCTAssertFalse(PaykitStoreBackups.shared.isReady, paused.name)
             XCTAssertNil(PaykitWalletService.lastFeedReadIdentity, paused.name)
@@ -3792,7 +3792,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         wallet.release()
         await feed.value
         XCTAssertEqual(wallet.acknowledged.count, acknowledged + 1)
-        XCTAssertEqual(wallet.allowanceReads, allowanceReads, "No automatic payment is looked for")
+        XCTAssertEqual(wallet.allowanceReads, allowanceReads + 1, "Before the read, but no automatic payment is looked for")
     }
 
     /// Paykit holds the wallet for seconds while it resumes.
@@ -4069,6 +4069,26 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(isKept, [true])
         wallet.release()
         _ = try await read.value
+    }
+
+    func testAReadFirstNotesAnAllowanceWhoseContactsMessageItMayJudge() async throws {
+        try isolatePaykitStorage()
+        let payee = Data(repeating: 7, count: 32)
+        addTeardownBlock { PaykitAutomaticPayments.shared.reset() }
+        PaykitAutomaticPayments.shared.noteKept(payee)
+        let wallet = FeedWallet(allowance: AllowanceView(
+            record: Data([1]), counterparty: payee, role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), acceptanceCreatedAtMs: 1, status: .accepted,
+            consented: true
+        ))
+        wallet.isAdmitting = true
+        wallet.hasUnjudgedMessage = true
+
+        _ = try await wallet.readFeed()
+
+        XCTAssertFalse(wallet.hasUnjudgedMessage)
+        let state = try PaykitStateFile<PaykitAutomaticPaymentState>.live.load()
+        XCTAssertEqual(state.stoppedAllowances, [Data([1]).hex])
     }
 
     /// Looking up contacts who can't be reached takes seconds, and longer without a network.
@@ -5069,8 +5089,8 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAutomaticPaymentsStartOnlyAfterAReadThatReachedTheEndOfTheFeed() async throws {
-        // The feed reads the Allowances once itself, and each pass once more.
-        for (isStopped, reads) in [(false, 2), (true, 1)] {
+        // The feed reads the Allowances before a read and after it, and each pass once more.
+        for (isStopped, reads) in [(false, 3), (true, 2)] {
             let wallet = FeedWallet(isStopped: isStopped, hasMore: isStopped)
             let attempt = PaykitOpenAttempt()
             // Also when it stopped, so what it brought is listed.
@@ -5677,8 +5697,12 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var eventsError: Error?
     /// What each read of the feed brings.
     var feed: [WalletEvent] = []
-    /// Whether another call holds the wallet until released.
+    /// Whether another call holds the wallet from its first read of the feed on until released.
     var isHeld = false
+    /// Whether a message waits, which the next read of the feed judges.
+    var hasUnjudgedMessage = false
+    /// Whether it admits whoever it is asked about.
+    var isAdmitting = false
     var events: [WalletEvent] = []
     private(set) var acknowledged: [Data] = []
     private(set) var receives = 0
@@ -5755,6 +5779,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         receives += 1
+        hasUnjudgedMessage = false
         calls.withLock { $0.append("receive") }
         if holdsReceives {
             await waitForRelease()
@@ -5912,14 +5937,18 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func appId() async throws -> Data {
-        if isHeld {
+        if isHeld, receives > 0 {
             await waitForRelease()
         }
         return Data(repeating: 1, count: 16)
     }
 
     override func admits(peer _: Data) async throws -> Bool {
-        false
+        isAdmitting
+    }
+
+    override func hasUnjudgedMessageFrom(counterparty _: Data) async throws -> Bool {
+        hasUnjudgedMessage
     }
 
     override func allowances() async throws -> AllowanceList {

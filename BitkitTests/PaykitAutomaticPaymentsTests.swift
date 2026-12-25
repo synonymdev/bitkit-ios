@@ -949,6 +949,65 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testWhatWaitedAfterTheLastReadStaysTheUsersThoughTheNextOneJudgesItBeforeAPassLooks() async throws {
+        for (hasWaited, isRestarted) in [(true, false), (true, true), (false, false)] {
+            var accepted = try allowance()
+            accepted.acceptanceCreatedAtMs = nowMs
+            let payee = accepted.counterparty
+            await wallet.set(allowances: [accepted])
+            var service = service()
+            await service.noteWaiting(wallet)
+            if hasWaited {
+                unjudged.withLock { $0 = [payee] }
+            }
+            if isRestarted {
+                service = self.service()
+            }
+            await service.noteWaiting(wallet)
+            unjudged.withLock { $0 = [] }
+
+            // As far ahead as a clock may be.
+            let judged = try request(1, madeAt: nowMs + 5 * 60000)
+            await read([judged], by: service)
+            pass(minutes: 6)
+            let after = try request(2)
+            await read([judged, after], by: service)
+
+            XCTAssertEqual(
+                payer.payments.map(\.request), hasWaited ? [after.id] : [judged.id, after.id], "waited: \(hasWaited), restarted: \(isRestarted)"
+            )
+            startOver()
+        }
+    }
+
+    /// A push wake reads the feed as well, while the app is closed.
+    func testAnAllowanceAcceptedHereThatNoPassStartedStartsAnewInTheNextWallet() async throws {
+        let cases: [(isAcceptedHere: Bool, isWalletSame: Bool)] = [(true, false), (true, true), (false, false)]
+        for (isAcceptedHere, isWalletSame) in cases {
+            let service = service()
+            if isWalletSame {
+                await service.noteWaiting(wallet)
+            }
+            var accepted = try allowance()
+            accepted.proposedHere = !isAcceptedHere
+            accepted.acceptanceCreatedAtMs = nowMs
+            await wallet.set(allowances: [accepted])
+            await service.noteWaiting(wallet)
+
+            let judged = try request(1, madeAt: nowMs + 60000)
+            await read([judged], by: service)
+            pass(minutes: 2)
+            let after = try request(2)
+            await read([judged, after], by: service)
+
+            let isLeft = isAcceptedHere && !isWalletSame
+            XCTAssertEqual(
+                payer.payments.map(\.request), isLeft ? [after.id] : [judged.id, after.id], "here: \(isAcceptedHere), same: \(isWalletSame)"
+            )
+            startOver()
+        }
+    }
+
     func testAPassThatStopsWhileItAsksAboutMessagesLeavesTheStartOpen() async throws {
         for isClosing in [true, false] {
             var accepted = try allowance()
