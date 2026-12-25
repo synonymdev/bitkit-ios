@@ -1328,6 +1328,10 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
+            keepsRemoval: { appId in
+                guard let adopted else { return false }
+                return try await keepRemoval(of: appId, adopted: adopted)
+            },
             removeStore: { endedApp in
                 try clear(
                     StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true), of: stateStore.load(), endedApp: endedApp, attempt: attempt
@@ -1951,12 +1955,15 @@ final class PaykitWalletService: Sendable {
 
     /// Keeps that Pubky Ring removed this app, closes the wallet, whose feed ends with this, and ends the session Ring granted.
     /// A pubky made in Bitkit, which signs for it itself, gets a new app at once instead. While the Dispatch may still list the app,
-    /// `mayBeListed`, what it sent can be paid and stays open. `adopted` stands in for the pubky that is linked now.
+    /// `mayBeListed`, what it sent can be paid and stays open. A sign-in that still brings the app ends too, unless `endsSignIn` is false,
+    /// as where that one asks. `adopted` stands in for the pubky that is linked now.
     static func keepRemoval(
-        of appId: Data, mayBeListed: Bool = false, adopted: (sourceApp: String, pubky: String)? = nil,
+        of appId: Data, mayBeListed: Bool = false, endsSignIn: Bool = true, adopted: (sourceApp: String, pubky: String)? = nil,
         close: (PaykitEnrollmentState) -> Void = PaykitWalletService.closeRemoved
     ) async throws -> Bool {
-        await shared.ringSignIn.end(appId: appId)
+        if endsSignIn {
+            await shared.ringSignIn.end(appId: appId)
+        }
         let adopted = adopted ?? AdoptedPubkyReference.current
         PaykitWalletRequests.shared.appWasRemoved(appId, endsSent: !mayBeListed)
         if !mayBeListed, adopted == nil {
@@ -1983,7 +1990,7 @@ final class PaykitWalletService: Sendable {
     /// Keeps that the homeserver ended Bitkit's session of a pubky that Pubky Ring manages, which was that of the app `asked` names. That
     /// is a removal too, also while the Dispatch still lists the app, as when Ring couldn't reach it. An app Ring approved meanwhile stays.
     static func keepEndedSession(
-        of asked: PaykitEnrollmentState, adopted: (sourceApp: String, pubky: String)? = nil,
+        of asked: PaykitEnrollmentState, endsSignIn: Bool = true, adopted: (sourceApp: String, pubky: String)? = nil,
         close: (PaykitEnrollmentState) -> Void = PaykitWalletService.closeRemoved
     ) async throws {
         let store = KeychainPaykitEnrollmentStateStore()
@@ -1993,7 +2000,7 @@ final class PaykitWalletService: Sendable {
         }
         guard let marker = try store.load(), marker.reference == asked.reference else { return }
         if let appId = marker.appId {
-            _ = try await keepRemoval(of: appId, mayBeListed: true, adopted: adopted, close: close)
+            _ = try await keepRemoval(of: appId, mayBeListed: true, endsSignIn: endsSignIn, adopted: adopted, close: close)
             return
         }
         if let replaced = marker.replaced {
@@ -2022,7 +2029,8 @@ final class PaykitWalletService: Sendable {
         guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
               PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return }
-        try await keepEndedSession(of: marker, adopted: (SharedPubkyKeychain.ringSourceApp, pubky), close: close)
+        // The sign-in that asks goes on to end by itself.
+        try await keepEndedSession(of: marker, endsSignIn: false, adopted: (SharedPubkyKeychain.ringSourceApp, pubky), close: close)
     }
 
     /// Tells that the removal of the app `removed` named is kept, closes its wallet and ends the session Ring granted it.

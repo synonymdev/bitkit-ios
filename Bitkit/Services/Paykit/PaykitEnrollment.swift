@@ -35,8 +35,10 @@ protocol PaykitEnrollmentSteps {
 /// What the feed of a restored app tells about it.
 enum PaykitRestoredFeed {
     case current
-    /// It ended for good: the identity's signer removed it, or it left.
-    case ended
+    /// The identity's signer removed it.
+    case removed
+    /// It left its identity for good.
+    case left
     /// Nothing more comes, which an app that left reads too until the identity's signer took it off the list.
     case stopped
     /// More waits to be read.
@@ -116,7 +118,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
             }
             return .unread
         } catch where Self.hasEnded(error) {
-            return .ended
+            return Self.hasLeft(error) ? .left : .removed
         }
     }
 
@@ -377,7 +379,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             throw error
         }
         try signerIds.save(resumed.signerId)
-        return try await steps.readFeed(wallet) == .ended
+        return try await [.left, .removed].contains(steps.readFeed(wallet))
     }
 
     /// Brings the signer back and ends the restore. Without `identitySecret`, as for an identity Pubky Ring signs for, there is
@@ -415,6 +417,9 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     /// The backup to restore, if this device has no wallet of the identity. Throws when it can't be read now, and then
     /// nothing opens: a new wallet in its place would lose what it holds.
     let backup: () async throws -> PaykitStoreBackup.Store?
+    /// Keeps that Pubky Ring removed the app, so the wallet stays closed until Ring approves another. False for a pubky made in Bitkit,
+    /// which gets its next app at once.
+    let keepsRemoval: (_ appId: Data) async throws -> Bool
     /// Clears the way for the next app of the pubky, in the place of `endedApp`, which was removed or left.
     let removeStore: (_ endedApp: Data?) throws -> Void
 
@@ -454,12 +459,13 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             await flow.steps.close(wallet)
             throw error
         }
-        var isSignerBack = false
+        var (isSignerBack, isRemoved) = (false, false)
         do {
             switch try await flow.steps.readFeed(wallet) {
             case .current: return Opened(wallet: wallet, unfinished: flow)
             case .unread: return Opened(wallet: wallet, unfinished: nil)
-            case .ended: break
+            case .removed: isRemoved = true
+            case .left: break
             case .stopped where !signsItself:
                 // Whether the app left shows once Ring did its signer's work, so the next opening asks again.
                 return Opened(wallet: wallet, unfinished: nil)
@@ -475,9 +481,13 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             Logger.warn("A restored Paykit wallet's first read failed: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
             return Opened(wallet: wallet, unfinished: nil)
         }
-        Logger.warn("The restored Paykit app was removed from its identity, enrolling a new one", context: "PaykitWalletService")
         await flow.steps.close(wallet)
-        try removeStore(flow.stateStore.load()?.appId)
+        let endedApp = try flow.stateStore.load()?.appId
+        if isRemoved, let endedApp, try await keepsRemoval(endedApp) {
+            throw PaykitRingRemoval.RemovedByRing()
+        }
+        Logger.warn("The restored Paykit app is no longer one of its identity, enrolling a new one", context: "PaykitWalletService")
+        try removeStore(endedApp)
         // The signer this opening brought back went with the store, so bringing it back once more takes signing from nobody.
         return try await enroll(isSignerBack ? { try await $0() } : restoringSigner)
     }

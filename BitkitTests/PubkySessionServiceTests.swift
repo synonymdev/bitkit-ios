@@ -786,6 +786,23 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
     }
 
+    /// The sign-in that found it ended goes by itself, as nothing can wait for its own end.
+    func testAnApprovalThatEndedLeavesItsSignInToItself() async throws {
+        try isolatePaykitStorage()
+        try isolateKeychain(.paykitRingSignIn)
+        let identity = try linkFromRing { $0.appId = Data([4]); $0.ringSession = "ring" }
+        let signIn = PaykitRingSignInState(
+            pubky: identity, reference: Data([1]), appId: Data([4]), returnNonce: "n", openedAt: Date(), capabilities: "", clientKey: Data(),
+            clientSecretKey: "", authSecret: Data(), link: ""
+        )
+        try Keychain.upsert(key: .paykitRingSignIn, data: JSONEncoder().encode(signIn))
+
+        try await PaykitWalletService.keepEndedApproval(for: identity) { _ in }
+
+        XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load()?.isRemoved, true)
+        XCTAssertTrue(try Keychain.exists(key: .paykitRingSignIn))
+    }
+
     /// As without a connection, or on a phone whose clock is wrong: that one is refused like an ended session, and so is ending it.
     func testWithoutProofThatTheSessionEndedItStaysAndNothingSignsIn() async throws {
         let unproven = PubkyError.Identity(reason: "restore Pubky grant before revocation (HTTP 401)")
