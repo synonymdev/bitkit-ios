@@ -4018,6 +4018,24 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual([first, again, next], [1, 1, 2])
     }
 
+    /// A call that Paykit kept has the feed read at once, which sends it. That read can begin before the action is marked.
+    @MainActor
+    func testAnActionThatPaykitKeptIsOverWithTheNextReadThoughOneBeganBeforeIt() async throws {
+        let (wallet, underWay, subject) = (FeedWallet(), PaykitActionsUnderWay.shared, PaykitActionsUnderWay.Subject.allowance(Data([1])))
+        defer { underWay.reset() }
+        let kept = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport", keptBatch: Data([1])))
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives == 1 }
+            try await underWay.run(.accept, on: subject) {
+                PaykitWalletService.callEnded(kept)
+                try await self.waitUntil { wallet.receives == 2 }
+            } isListed: { false }
+
+            try await waitUntil { underWay.action(on: subject) == nil }
+            XCTAssertEqual(wallet.receives, 3)
+        }
+    }
+
     /// A stopped node can't say whether the public invoice was paid, so that is asked for once it runs.
     func testAStartedNodeBringsThePublicEndpointsUpToDateWithoutAReadOfTheFeed() async throws {
         let wallet = FeedWallet()

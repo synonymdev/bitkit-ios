@@ -111,6 +111,21 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         }
     }
 
+    /// The read that the call itself asks for can begin before the call returns, and then doesn't count for it.
+    func testOnlyWhatTheListDoesntShowYetHasTheFeedReadOnceMore() async throws {
+        var reads = 0
+        let underWay = PaykitActionsUnderWay { reads += 1 }
+        for (isListed, count) in [(true, 0), (false, 1)] {
+            reads = 0
+            try await underWay.run(.accept, on: subjects[0]) { XCTAssertEqual(reads, 0) } isListed: { isListed }
+            XCTAssertEqual(reads, count, "listed: \(isListed)")
+            underWay.reset()
+        }
+        reads = 0
+        _ = try? await underWay.run(.accept, on: subjects[0]) { throw Refused() } isListed: { false }
+        XCTAssertEqual(reads, 0, "It is over")
+    }
+
     /// The list says how it ended. A new Allowance could have gone out all the same, and its sheet would send a second one.
     func testASheetOpenedAgainStaysWhenPaykitRefusedWhatItHadKeptUnlessItIsForANewAllowance() async throws {
         var told = 0

@@ -6,7 +6,7 @@ import Paykit
 /// made in, which can be closed and opened again meanwhile: Paykit's call takes 40 seconds and more while its server doesn't answer.
 @Observable @MainActor
 final class PaykitActionsUnderWay {
-    static let shared = PaykitActionsUnderWay()
+    static let shared = PaykitActionsUnderWay { PaykitWalletService.readFeedNow() }
 
     enum Action {
         case propose, accept, decline, end
@@ -35,6 +35,12 @@ final class PaykitActionsUnderWay {
     let wentThrough = PassthroughSubject<(action: Action, subject: Subject), Never>()
 
     private var underWay: [Subject: UnderWay] = [:]
+    /// Has the feed read without waiting for something new.
+    private let readFeed: () -> Void
+
+    init(readFeed: @escaping () -> Void = {}) {
+        self.readFeed = readFeed
+    }
 
     /// What is under way for `subject`, whose button shows it.
     func action(on subject: Subject) -> Action? {
@@ -60,7 +66,12 @@ final class PaykitActionsUnderWay {
         guard underWay[subject]?.id == started.id else { return answer }
         underWay[subject]?.sentAt = .now
         wentThrough.send((action, subject))
-        if await isListed(answer), end(started, on: subject) {
+        guard await isListed(answer) else {
+            // The read that the call had asked for can have begun before `sentAt`, and the next one comes up to a minute later.
+            readFeed()
+            return answer
+        }
+        if end(started, on: subject) {
             wentThrough.send((action, subject))
         }
         return answer
