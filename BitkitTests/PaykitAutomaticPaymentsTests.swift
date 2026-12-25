@@ -1100,6 +1100,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// Paykit lists nothing before it has all records, as in a wallet that was just restored. Nothing is forgotten until then, also
+    /// when the user answers another Allowance meanwhile.
+    func testTheAllowancesOfAContactSavedAgainStartAnewThoughPaykitHasntListedThemYet() async throws {
+        _ = try await service(paying: [allowance()])
+        let older = try request()
+        let service = service()
+        try await leave(blocked: false)
+        try await contacts(service).saveContact(publicKey: peer().publicKey)
+        let noted = try file.load()
+
+        for resuming in [nil, Data([9])] {
+            await wallet.failNextRead()
+            await read([older], by: service)
+            await wallet.failNextRead()
+            do {
+                try await service.leaveOpenRequests(resuming: resuming)
+                XCTFail("The user's yes would be given")
+            } catch {}
+            let state = try file.load()
+            XCTAssertEqual(state.goneAtMs, noted.goneAtMs)
+            XCTAssertEqual(state.startedAtMs, noted.startedAtMs)
+            XCTAssertEqual(state.manualRequests, noted.manualRequests)
+        }
+
+        try await assertOnlyNewRequestsArePaid(older, by: service)
+    }
+
     func testTheAllowancesOfAContactSavedAgainStartAnewAlsoWhileTheirWalletIsClosed() async throws {
         let service = try await service(paying: [allowance()])
         let older = try request()
