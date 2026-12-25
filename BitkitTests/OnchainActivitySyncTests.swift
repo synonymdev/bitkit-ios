@@ -62,6 +62,30 @@ final class OnchainActivitySyncTests: XCTestCase {
         }
     }
 
+    func testSentTransactionsCompareAddressesAsEverywhere() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        for (index, address) in ["bcrt1qsaved", legacy, "Loading..."].enumerated() {
+            let txid = String(repeating: String(index + 1), count: 64)
+            try await activity.insert(.onchain(OnchainActivity(
+                walletId: WalletScope.default, id: txid, txType: .sent, txId: txid, value: 5000,
+                fee: 0, feeRate: 1, address: address, confirmed: false, timestamp: 1000,
+                isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: true, confirmTimestamp: nil,
+                channelId: nil, transferTxId: nil, contact: nil, createdAt: 1000, updatedAt: 1000, seenAt: nil
+            )))
+        }
+        let details = BitkitCore.TransactionDetails(
+            walletId: WalletScope.default, txId: String(repeating: "3", count: 64), amountSats: 5000, inputs: [],
+            outputs: [TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: "bcrt1qdetails", value: 5000, n: 0)]
+        )
+        try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
+
+        for (address, isSame) in [("BCRT1QSAVED", true), ("BCRT1QDETAILS", true), (legacy, true), (legacy.lowercased(), false)] {
+            let hasSent = try await activity.hasSentOnchain(to: address)
+            XCTAssertEqual(hasSent, isSame, address)
+        }
+    }
+
     func testAddressUsageIncludesEveryStoredBatchOutputAcrossWallets() async throws {
         let utility = Bitkit.CoreService.shared.utility
         for (index, walletId) in [WalletScope.default, "trezor:wallet"].enumerated() {
