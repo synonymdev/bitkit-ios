@@ -1404,19 +1404,25 @@ final class FakeSettings: @unchecked Sendable {
         OnchainWalletEnvironment(
             isRestorePending: { self.isRestorePending },
             mnemonic: { _ in
-                if let error = self.mnemonicError { throw error }
+                if let error = self.mnemonicError {
+                    throw error
+                }
                 return self.hasMnemonic ? Self.mnemonic : nil
             },
             passphrase: { _ in self.passphrase },
             addressTypes: { self.addressTypes },
             watchOnlyAccounts: { _ in
-                if let error = self.accountsError { throw error }
+                if let error = self.accountsError {
+                    throw error
+                }
                 return self.accounts
             },
             electrumUrl: { self.electrumUrl },
             storeUrl: { self.directory.appendingPathComponent("wallet\($0)/onchain") },
             prepareStoreDirectory: {
-                if let error = self.prepareError { throw error }
+                if let error = self.prepareError {
+                    throw error
+                }
                 self.log.add("prepare \($0.path)")
             }
         )
@@ -1491,7 +1497,9 @@ final class FakeOnchainCore: @unchecked Sendable {
                 switch outcome {
                 case let .wallet(wallet, hold):
                     await hold?.wait()
-                    if let error = wallet.failsOpen { throw error }
+                    if let error = wallet.failsOpen {
+                        throw error
+                    }
                     wallet.open(config: config, electrumUrl: electrumUrl)
                     return wallet
                 case let .failure(error):
@@ -1504,7 +1512,9 @@ final class FakeOnchainCore: @unchecked Sendable {
                 self.log.add("delete \(storagePath)")
                 self.lock.withLock { self.storedDeletes.append(storagePath) }
                 self.onDelete?()
-                if let error = self.deleteError { throw error }
+                if let error = self.deleteError {
+                    throw error
+                }
             },
             storeExists: { _ in self.storeExists }
         )
@@ -1607,7 +1617,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     func sync() async throws -> OnchainSyncResult {
         await syncHold?.wait()
         return try call("sync") { _ in
-            if let syncError { throw syncError }
+            if let syncError {
+                throw syncError
+            }
             return OnchainSyncResult(syncedAccounts: [], tipHeight: 0, joined: false)
         }
     }
@@ -1615,7 +1627,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     func fullScan(stopGap: UInt32?) async throws -> OnchainSyncResult {
         await fullScanHold?.wait()
         return try call("fullScan(\(stopGap.map(String.init) ?? "nil"))", logsAcrossWallets: true) { _ in
-            if let fullScanError { throw fullScanError }
+            if let fullScanError {
+                throw fullScanError
+            }
             return OnchainSyncResult(syncedAccounts: [], tipHeight: 0, joined: false)
         }
     }
@@ -1624,7 +1638,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         await setServerHold?.wait()
         setServerHold = nil
         try call("setServer \(electrumUrl)") { state in
-            if let setServerError { throw setServerError }
+            if let setServerError {
+                throw setServerError
+            }
             state.electrumUrl = electrumUrl
         }
     }
@@ -1638,7 +1654,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         log.add("stop \(name)")
         try lock.withLock {
             storedCalls.append("stop")
-            if let stopError { throw stopError }
+            if let stopError {
+                throw stopError
+            }
             state.isStopped = true
         }
     }
@@ -1691,7 +1709,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     /// One call goes 10,000 addresses past the last revealed one, as in bitkit-core.
     func revealReceiveAddressesToAccount(addressType: OnchainAddressType, accountIndex: UInt32, index: UInt32) async throws {
         try call("reveal \(Self.label(addressType, accountIndex)) to \(index)", logsAcrossWallets: true) { state in
-            if let revealError { throw revealError }
+            if let revealError {
+                throw revealError
+            }
             try requireLoaded(state, addressType, accountIndex)
             let account = OnchainWalletAccount(addressType: addressType, accountIndex: accountIndex)
             let maxIndex = state.revealed[account].map { $0 + 10000 } ?? 9999
@@ -1734,7 +1754,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func addOnchainWalletAccount(addressType: OnchainAddressType, accountIndex: UInt32, xpub _: String) async throws {
         try call("addAccount \(Self.label(addressType, accountIndex))") { state in
-            if let error = addAccountErrors[accountIndex] { throw error }
+            if let error = addAccountErrors[accountIndex] {
+                throw error
+            }
             let account = OnchainWalletAccount(addressType: addressType, accountIndex: accountIndex)
             if !state.accounts.contains(account) {
                 state.accounts.append(account)

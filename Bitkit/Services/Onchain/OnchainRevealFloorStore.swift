@@ -150,7 +150,9 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
                 var offset = 0
                 while offset < buffer.count {
                     let written = Darwin.write(descriptor, buffer.baseAddress?.advanced(by: offset), buffer.count - offset)
-                    if written < 0, errno == EINTR { continue }
+                    if written < 0, errno == EINTR {
+                        continue
+                    }
                     guard written > 0 else { throw Self.posixError() }
                     offset += written
                 }

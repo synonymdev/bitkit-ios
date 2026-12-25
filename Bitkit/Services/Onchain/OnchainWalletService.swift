@@ -182,7 +182,11 @@ actor OnchainWalletService: OnchainBackend {
             let open = try requireOpenForNewAddresses()
             // Named, so that the floor is written for the account the address came from even when the primary type
             // changes meanwhile
-            let target: OnchainAccount = if let account { account } else { try await Self.primaryAccount(open.wallet) }
+            let target: OnchainAccount = if let account {
+                account
+            } else {
+                try await Self.primaryAccount(open.wallet)
+            }
             let info = try await open.wallet.newAddressInfoForAccount(
                 addressType: target.addressType.core, accountIndex: target.accountIndex
             )
