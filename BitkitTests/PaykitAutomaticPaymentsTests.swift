@@ -316,6 +316,15 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// How often what waits to be sent was asked to go out.
     private let asks = OSAllocatedUnfairLock(initialState: 0)
     private let date = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
+    private let contactListsUrl = FileManager.default.temporaryDirectory.appendingPathComponent("contact-lists-\(UUID().uuidString).json")
+    /// For no open wallet, so nothing is given out or sent.
+    private lazy var contactLists: PaykitContactLists = {
+        var sources = PaykitContactLists.Sources.live
+        sources.enrollment = { nil }
+        sources.isReady = { false }
+        sources.sendQueued = {}
+        return PaykitContactLists(sources: sources, file: PaykitContactListFile(url: contactListsUrl))
+    }()
 
     override func setUp() {
         super.setUp()
@@ -338,6 +347,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: file.url)
+        try? FileManager.default.removeItem(at: contactListsUrl)
         UserDefaults.standard.removePersistentDomain(forName: Self.defaultsSuite)
         super.tearDown()
     }
@@ -1684,7 +1694,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         PaykitWalletContacts(
             wallet: { [wallet] in wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
             contactGone: { try service.noteGone($0) }, contactKept: { service.noteKept($0) },
-            contactLeaving: { service.noteLeaving($0, isUnderWay: $1) }, requestsLeft: { _ in }
+            contactLeaving: { service.noteLeaving($0, isUnderWay: $1) }, requestsLeft: { _ in }, lists: contactLists
         )
     }
 
