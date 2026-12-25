@@ -1287,7 +1287,6 @@ final class PaykitWalletService: Sendable {
             removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true), endedApp: $0, attempt: attempt) }
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
-            defer { keepSentRequests(of: state?.replaced, stateStore) }
             do {
                 return try await opening.open(
                     identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner
@@ -1339,15 +1338,7 @@ final class PaykitWalletService: Sendable {
               try SharedPubkyKeychain.readSecret(sourceApp: adopted.sourceApp, pubky: adopted.pubky) == nil
         else { return false }
         try setAside(for: state, attempt: attempt)
-        defer { keepSentRequests(of: state.replaced, stateStore) }
         return try stateStore.waitForRing()
-    }
-
-    /// Once `replaced` doesn't come back: the identity still lists it, so what it sent can be paid. What it was still sending never
-    /// goes out.
-    private static func keepSentRequests(of replaced: PaykitEnrollmentState.ReplacedApp?, _ stateStore: PaykitEnrollmentStateStore) {
-        guard let replaced, let state = try? stateStore.load(), state.hasReplaced(replaced) else { return }
-        PaykitWalletRequests.shared.appWasRemoved(replaced.appId, endsSent: false)
     }
 
     private static func setAside(for state: PaykitEnrollmentState?, attempt: PaykitOpenAttempt) throws {
