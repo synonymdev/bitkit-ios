@@ -966,6 +966,7 @@ struct PaymentRequestDetailsView: View {
                 app.toast(type: .error, title: t("common__error"))
                 return
             }
+            await SwipeBackState.swipeEnded()
             onSent(request)
         } catch {
             tell(error)

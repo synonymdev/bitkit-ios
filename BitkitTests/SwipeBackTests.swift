@@ -65,6 +65,29 @@ final class SwipeBackTests: XCTestCase {
         XCTAssertTrue(try beginsSwipeBack(window), "A screen with Back after one without")
     }
 
+    /// One pushed while the user still swipes gets lost.
+    func testAScreenThatWaitsForTheSwipeToEndShowsAfterIt() async throws {
+        let flow = Flow()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UIHostingController(rootView: Stack(flow: flow))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await show([.withBack], in: flow, window)
+        await SwipeBackState.swipeEnded()
+        XCTAssertEqual(flow.path, [.withBack], "Nothing to wait for")
+
+        XCTAssertTrue(try beginsSwipeBack(window))
+        let stack = try XCTUnwrap(navigationController(in: window))
+        stack.popViewController(animated: true)
+        XCTAssertNotNil(stack.transitionCoordinator)
+        await SwipeBackState.swipeEnded()
+
+        XCTAssertNil(stack.transitionCoordinator)
+        try await show(flow.path + [.withoutBack], in: flow, window)
+        XCTAssertEqual(flow.path, [.withoutBack])
+    }
+
     /// Returns once `path` is shown and `leaving`, the screen it replaces, has disappeared.
     private func show(_ path: [Screen], in flow: Flow, _ window: UIWindow, leaving: Screen? = nil) async throws {
         flow.left = []
