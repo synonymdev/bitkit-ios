@@ -387,7 +387,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private func acceptNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
         if allowance.isAllower {
-            try await automaticPayments.leaveOpenRequests()
+            try await automaticPayments.leaveOpenRequests(accepting: allowance)
             _ = try await sending { try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true) }
         } else {
             _ = try await sending { try await wallet.acceptAllowance(record: allowance.record) }

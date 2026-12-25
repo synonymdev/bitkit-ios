@@ -437,6 +437,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.afterReceive(wallet, isReconciled: isReconciled, gone: gone).value
     }
 
+    /// What a read of the feed does before it and as it ends.
+    private func look(by service: PaykitAutomaticPayments) async {
+        await service.beginRead(of: wallet)
+        service.endRead()
+    }
+
     private func peer(_ seed: UInt8 = 3) throws -> (publicKey: String, bytes: Data) {
         let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: String(format: "%02x", seed), count: 32))
         let publicKey = try BitkitCore.normalizePubkyPublicKey(value: raw)
@@ -956,14 +962,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             let payee = accepted.counterparty
             await wallet.set(allowances: [accepted])
             var service = service()
-            await service.noteWaiting(wallet)
+            await look(by: service)
             if hasWaited {
                 unjudged.withLock { $0 = [payee] }
             }
             if isRestarted {
                 service = self.service()
             }
-            await service.noteWaiting(wallet)
+            await look(by: service)
             unjudged.withLock { $0 = [] }
 
             // As far ahead as a clock may be.
@@ -986,13 +992,13 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         for (isAcceptedHere, isWalletSame) in cases {
             let service = service()
             if isWalletSame {
-                await service.noteWaiting(wallet)
+                await look(by: service)
             }
             var accepted = try allowance()
             accepted.proposedHere = !isAcceptedHere
             accepted.acceptanceCreatedAtMs = nowMs
             await wallet.set(allowances: [accepted])
-            await service.noteWaiting(wallet)
+            await look(by: service)
 
             let judged = try request(1, madeAt: nowMs + 60000)
             await read([judged], by: service)
@@ -1006,6 +1012,203 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             )
             startOver()
         }
+    }
+
+    /// What a read judged after a look that didn't see everything can be from before the acceptance.
+    func testAfterALookBeforeAReadThatDidntCountANewAllowanceStartsAnew() async throws {
+        enum Miss: CaseIterable {
+            case deletedOnceAndUnclear, leftOut, failed, besideAnotherRead, beforeAnotherRead
+        }
+        for miss in Miss.allCases {
+            for looksAgain in [false, true] {
+                var accepted = try allowance()
+                accepted.acceptanceCreatedAtMs = nowMs
+                let service = service()
+                await look(by: service)
+                await wallet.set(allowances: [accepted])
+                switch miss {
+                case .deletedOnceAndUnclear:
+                    try listFromBackup(peer())
+                    await look(by: service)
+                case .leftOut:
+                    await wallet.leaveOut(allowances: [1])
+                    await look(by: service)
+                    await wallet.leaveOut()
+                case .failed:
+                    await wallet.failNextRead()
+                    await look(by: service)
+                case .besideAnotherRead:
+                    await wallet.set(allowances: [])
+                    await service.beginRead(of: wallet)
+                    await service.beginRead(of: wallet)
+                    await wallet.set(allowances: [accepted])
+                    service.endRead()
+                    service.endRead()
+                case .beforeAnotherRead:
+                    await wallet.set(allowances: [])
+                    await service.beginRead(of: wallet)
+                    await wallet.set(allowances: [accepted])
+                    await service.beginRead(of: wallet)
+                    service.endRead()
+                    service.endRead()
+                }
+                if looksAgain {
+                    await look(by: service)
+                }
+
+                // As far ahead as a clock may be.
+                let judged = try request(1, madeAt: nowMs + 5 * 60000)
+                await read([judged], by: service)
+                pass(minutes: 6)
+                let after = try request(2)
+                await read([judged, after], by: service)
+                XCTAssertEqual(payer.payments.map(\.request), [after.id], "\(miss), looks again: \(looksAgain)")
+
+                // Once a look counted, the next one starts with its acceptance.
+                await look(by: service)
+                var next = try allowance(2)
+                next.counterparty = try peer(4).bytes
+                next.acceptanceCreatedAtMs = nowMs
+                await wallet.set(allowances: [accepted, next])
+                await look(by: service)
+                pass(minutes: 1)
+                let covered = try request(3, from: 4)
+                await read([judged, after, covered], by: service)
+                XCTAssertEqual(payer.payments.map(\.request), [after.id, covered.id], "\(miss), looks again: \(looksAgain)")
+                startAfresh()
+            }
+        }
+    }
+
+    func testANewAllowanceStartsWithAPassThoughPaykitLeavesAnotherOneOutForGood() async throws {
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        try await wallet.set(allowances: [accepted, allowance(9)])
+        await wallet.leaveOut(allowances: [9])
+        let service = service()
+        await look(by: service)
+        pass(minutes: 1)
+        let before = try request(1)
+        await service.beginRead(of: wallet)
+        await read([before], by: service)
+        let during = try request(2)
+        await read([before, during], by: service)
+        XCTAssertEqual(payer.payments, [], "Another read is under way")
+        service.endRead()
+        await read([before, during], by: service)
+        pass(minutes: 1)
+        await look(by: service)
+        let after = try request(3)
+        await read([before, during, after], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    func testAMessageFoundWaitingSinceAPassAskedKeepsItsAllowanceStoppedUntilTheNextOne() async throws {
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        let payee = accepted.counterparty
+        await wallet.set(allowances: [accepted])
+        let service = service()
+        unjudged.withLock { $0 = [payee] }
+        await look(by: service)
+        unjudged.withLock { $0 = [] }
+        whileAskedForMessages.withLock { [wallet, unjudged, whileAskedForMessages] in
+            $0 = { _ in
+                whileAskedForMessages.withLock { $0 = nil }
+                await wallet?.setWhileAdmitting {
+                    unjudged.withLock { $0 = [payee] }
+                    await self.look(by: service)
+                }
+            }
+        }
+        await read([], by: service)
+        XCTAssertEqual(unjudged.withLock { $0 }, [payee])
+
+        unjudged.withLock { $0 = [] }
+        // As far ahead as a clock may be.
+        let judged = try request(1, madeAt: nowMs + 5 * 60000)
+        await read([judged], by: service)
+        pass(minutes: 6)
+        let after = try request(2)
+        await read([judged, after], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    func testAnAcceptanceStillCheckedIsLookedAtToo() async throws {
+        for hasWaited in [true, false] {
+            var (checked, accepted) = try (allowance(status: .awaitingConflictCheck), allowance())
+            (checked.acceptanceCreatedAtMs, accepted.acceptanceCreatedAtMs) = (nowMs, nowMs)
+            await wallet.set(allowances: [checked])
+            let service = service()
+            let payee = checked.counterparty
+            unjudged.withLock { $0 = hasWaited ? [payee] : [] }
+            await look(by: service)
+            unjudged.withLock { $0 = [] }
+            await read([], by: service)
+            await wallet.set(allowances: [accepted])
+
+            // As far ahead as a clock may be.
+            let judged = try request(1, madeAt: nowMs + 5 * 60000)
+            await read([judged], by: service)
+            pass(minutes: 6)
+            let after = try request(2)
+            await read([judged, after], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.request), hasWaited ? [after.id] : [judged.id, after.id], "waited: \(hasWaited)")
+            startOver()
+        }
+    }
+
+    func testAnAllowanceAcceptedWhileAMessageWaitsOrAReadIsUnderWayStartsAnew() async throws {
+        for (waits, isReading) in [(true, false), (false, true), (false, false)] {
+            var proposed = try allowance(status: .proposed)
+            proposed.proposedHere = false
+            await wallet.set(allowances: [proposed])
+            let service = service()
+            await look(by: service)
+            let payee = proposed.counterparty
+            unjudged.withLock { $0 = waits ? [payee] : [] }
+            if isReading {
+                await service.beginRead(of: wallet)
+            }
+            try await service.leaveOpenRequests(accepting: XCTUnwrap(PaykitAllowance(proposed)))
+            var accepted = proposed
+            accepted.status = .accepted
+            accepted.acceptanceCreatedAtMs = nowMs
+            await wallet.set(allowances: [accepted])
+            unjudged.withLock { $0 = [] }
+            if isReading {
+                service.endRead()
+            }
+
+            // As far ahead as a clock may be.
+            let judged = try request(1, madeAt: nowMs + 5 * 60000)
+            await read([judged], by: service)
+            pass(minutes: 6)
+            let after = try request(2)
+            await read([judged, after], by: service)
+
+            XCTAssertEqual(
+                payer.payments.map(\.request), waits || isReading ? [after.id] : [judged.id, after.id], "waits: \(waits), reading: \(isReading)"
+            )
+            startOver()
+        }
+    }
+
+    /// As in a wipe, which removes the file.
+    func testAClosedWalletDecidesAndWritesNothing() async throws {
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        await wallet.set(allowances: [accepted])
+        whileAskedForMessages.withLock { $0 = { _ in throw WalletError.Closed } }
+        let service = service()
+
+        await look(by: service)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path), "before a read")
+        await read([], by: service)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path), "in a pass")
     }
 
     func testAPassThatStopsWhileItAsksAboutMessagesLeavesTheStartOpen() async throws {
