@@ -96,12 +96,11 @@ final class OnchainFundingReleaseServiceTests: XCTestCase {
         let wallet = ReleaseWalletMock()
         wallet.spentElsewhere = true
         // The app dies after the approval is saved: the attempt deletion never runs.
-        wallet.onSpentCheck = { attempts.failSave = true }
+        attempts.failsAfterNextSave = true
         do {
             try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
             XCTFail("The attempt deletion was expected to fail")
         } catch {}
-        wallet.onSpentCheck = nil
         attempts.failSave = false
         let leftover = try XCTUnwrap(attempts.snapshot().first)
         XCTAssertEqual(leftover.releaseApproved, true)
@@ -274,7 +273,6 @@ final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
     let releaseTxid = String(repeating: "77", count: 32)
     var neverReached = true
     var spentElsewhere = false
-    var onSpentCheck: (() -> Void)?
     var knownTxids: Set<String> = []
     lazy var result: OnchainSendResult = .accepted(txid: releaseTxid)
     var prepared = 0
@@ -289,8 +287,7 @@ final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
     }
 
     func originalCoinSpentElsewhere(_: OnchainSendAttempt) async throws -> Bool {
-        onSpentCheck?()
-        return spentElsewhere
+        spentElsewhere
     }
 
     func prepareRelease(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSendDispatch {
