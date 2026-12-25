@@ -1600,6 +1600,30 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(journal.note(forPaymentHash: preimageHash.uppercased()), note, "A hash matches in either case")
     }
 
+    /// An invoice whose payment failed can be paid again for something else.
+    func testAPaidRequestsNoteIsThatOfTheLatestAttemptToSendItsInvoice() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.balances = (1_000_000, 0)
+        func pay(_ note: String, attemptId: String) async throws -> MethodOutcome {
+            rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, note: note)
+            return try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: attemptId))
+        }
+        rails.lightningSendError = PaykitRailError.notSent("no route")
+        _ = try await pay("First", attemptId: "attempt-1")
+        _ = try await pay("Second", attemptId: "attempt-2")
+        XCTAssertEqual(journal.note(forPaymentHash: preimageHash), "Second", "Both failed")
+
+        rails.lightningSendError = nil
+        rails.lightningGate = { [rails = rails!, paid = lightningPaid()] in rails.lightningPaymentStatus = paid }
+        let third = try await pay("Third", attemptId: "attempt-3")
+        XCTAssertEqual(third, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+        XCTAssertEqual(journal.note(forPaymentHash: preimageHash), "Third")
+
+        let fourth = try await pay("Fourth", attemptId: "attempt-4")
+        XCTAssertEqual(fourth, .failed)
+        XCTAssertEqual(journal.note(forPaymentHash: preimageHash), "Third", "The invoice was paid, so nothing was sent")
+    }
+
     func testALightningSendNothingLeftFailsTheAttempt() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningSendError = PaykitRailError.notSent("no route")

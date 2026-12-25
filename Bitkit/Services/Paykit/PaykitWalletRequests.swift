@@ -1210,21 +1210,28 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 Logger.warn("Paykit can't tell whether a payment went out: \(PaykitWalletService.describe(error))", context: Self.context)
                 return .unknown
             }
-            if case let .Recovery(failure) = error {
-                return .refused(code: failure.code())
-            }
-            guard let failure = Self.failure(of: error) else { throw error }
-            Logger.warn("Paykit refused paying a request: code=\(failure.code())", context: Self.context)
-            let refusal = failure.refusal()
-            if case .mayBePaid = (refusal?.attemptedFailure() ?? refusal)?.kind() {
-                return .mayBePaid
-            }
-            // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
-            if case .destination = refusal?.attemptedFailure()?.kind() {
-                return .refused(code: "destination_changed")
-            }
+            guard let refusal = Self.refusal(error) else { throw error }
+            return refusal
+        }
+    }
+
+    /// How a payment ends that Paykit refused with `error`; nil for an error that names no refusal, as when it can't tell what
+    /// went out.
+    static func refusal(_ error: WalletError) -> PaykitPayResult? {
+        if case let .Recovery(failure) = error {
             return .refused(code: failure.code())
         }
+        guard let failure = failure(of: error) else { return nil }
+        Logger.warn("Paykit refused paying a request: code=\(failure.code())", context: context)
+        let refusal = failure.refusal()
+        if case .mayBePaid = (refusal?.attemptedFailure() ?? refusal)?.kind() {
+            return .mayBePaid
+        }
+        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
+        if case .destination = refusal?.attemptedFailure()?.kind() {
+            return .refused(code: "destination_changed")
+        }
+        return .refused(code: failure.code())
     }
 
     /// Whether a request may have gone out despite `error`. After any other answer Paykit kept none, and sends none later.

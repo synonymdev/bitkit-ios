@@ -85,13 +85,14 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         contacts.forget(payment: id)
     }
 
-    /// What the user is told about `outcome`; nil while it can still change on its own, and for an automatic payment that
-    /// failed, whose request opens for the user instead.
+    /// What the user is told about `outcome`; nil while it can still change on its own, for an automatic payment that failed,
+    /// whose request opens for the user instead, and for one a restore brought back, whose request says that it may be paid.
     static func notice(for outcome: PaymentOutcome, payment: PaymentEntry? = nil, attempt: PaykitMethodAttempt?) -> Notice? {
         switch PaykitOutcomeRank(outcome) {
         case .paid: paidNotice(payment: payment, attempt: attempt)
         case .failed where payment?.allowance != nil: nil
         case .failed: attempt?.allowance == nil ? attempt?.refusal.map { .refused($0) } ?? .failed : nil
+        case .needsCheck where payment?.restored == true && payment?.requestHash != nil: nil
         case .needsCheck: .needsCheck
         case .open: nil
         }

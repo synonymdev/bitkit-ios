@@ -1286,10 +1286,7 @@ class ActivityService {
             )
         }
 
-        // A note already on the row, one from a request this wallet sent or another device's, stays once its source is gone.
-        let message = if let existingLightning, Self.takesStoredNote(existingLightning.message, over: description ?? "") {
-            existingLightning.message
-        } else {
+        let message = Self.rowMessage(description ?? "", existing: existingLightning) {
             Self.requestMessage(description ?? "", paymentHash: payment.id, direction: payment.direction)
         }
         var ln = LightningActivity(
@@ -1721,6 +1718,16 @@ class ActivityService {
               let note = direction == .inbound ? sentRequestNote(paymentHash) : paidRequestNote(paymentHash)
         else { return description }
         return note
+    }
+
+    /// The message of a Lightning payment's row, `requestMessage` unless the row has a note already. That note, one from a
+    /// request this wallet sent or another device's, stays once its source is gone. An invoice that isn't paid yet can be sent
+    /// again for something else, whose note then replaces it.
+    static func rowMessage(_ description: String, existing: LightningActivity?, requestMessage: () -> String) -> String {
+        guard let existing, takesStoredNote(existing.message, over: description) else { return requestMessage() }
+        guard existing.status != .succeeded else { return existing.message }
+        let message = requestMessage()
+        return takesStoredNote(existing.message, over: message) ? existing.message : message
     }
 
     /// A stored note replaces only an empty message or the description hash LDK reports as a description-hash invoice's

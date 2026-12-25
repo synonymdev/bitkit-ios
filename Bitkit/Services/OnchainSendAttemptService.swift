@@ -319,7 +319,7 @@ struct OnchainSendAttempt: Codable, Equatable {
     var recoveryContext: OnchainSendRecoveryContext? = nil
     /// Set on an attempt restored from a backup, which may not hold evidence that its transaction was broadcast.
     var restoredFromBackup: Bool? = nil
-    /// Set once its request was found ended, so a release cut short after its proof was removed can finish.
+    /// Set once its release was approved, so one cut short after its proof was removed can finish.
     var releaseApproved: Bool? = nil
     /// The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     var releaseTxid: String? = nil
@@ -1371,7 +1371,7 @@ actor OnchainSendAttemptService {
                                           amountSats: activity.value, contact: activity.contact, activity: activity)
     }
 
-    /// Records that the payment's request has ended before its proof is removed.
+    /// Records that the payment's release was approved, before its proof is removed.
     func approveRelease(_ expected: OnchainSendAttempt) throws -> OnchainSendAttempt {
         guard nativeDispatchInProgress == nil, var attempt = try currentAttempt(), attempt == expected,
               attempt.canBeAbandoned

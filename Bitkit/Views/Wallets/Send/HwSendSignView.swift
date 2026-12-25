@@ -145,8 +145,8 @@ struct HwSendSignView: View {
                 return
             }
             let contact = send.contact
-            // Where a Paykit payment that may have gone out is followed, once its broadcast had no clear answer, or what says that
-            // its request was paid before.
+            // Where a Paykit payment that may have gone out is followed, once its broadcast had no clear answer, or what says why its
+            // request is over.
             var openRoute: SendRoute?
 
             do {
@@ -220,7 +220,7 @@ struct HwSendSignView: View {
 
     /// Hands the signed transaction to Paykit, which broadcasts it as the payment's only one. Throws
     /// `PreparedOnchainSendNotSubmitted` when nothing went out, and another error after `onOpen` when it may have, also once the
-    /// screen is gone: the hardware send has to end either way. One refused as paid before never went out, and opens its end too.
+    /// screen is gone: the hardware send has to end either way. One whose request is over never went out, and opens its end too.
     static func pay(
         _ signed: HwFundingSignedTx, wasHandedOver: Bool, with send: PaykitSend, walletId: String, sats: UInt64, satsPerVbyte: UInt32,
         destination: PaykitDestination?, tags: [String], isShown: () -> Bool, onOpen: (SendRoute) -> Void
@@ -240,7 +240,7 @@ struct HwSendSignView: View {
         } catch {
             throw PreparedOnchainSendNotSubmitted(underlying: error)
         }
-        if send.isPaidBefore(payment) {
+        if send.isRequestOver(payment) {
             await onOpen(send.route(after: payment))
             throw PreparedOnchainSendNotSubmitted(underlying: CancellationError())
         }
