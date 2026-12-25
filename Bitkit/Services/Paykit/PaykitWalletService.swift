@@ -1363,7 +1363,7 @@ final class PaykitWalletService: Sendable {
     /// Has Paykit compare the wallet with what the identity's other apps did before the server lost the account, once `read` has all
     /// their records. Paykit does that by itself only in a wallet that saw the loss, not in one that joined later. It asks the server
     /// for every payment there was, so it is made once for each start of the account, and while nobody waits for the wallet. After a
-    /// failure the next read asks again.
+    /// failure the next read asks again. What a read deferred is a contact's message, never a record of another app.
     private static func reconcileSinceLoss(_ wallet: NativeWallet, after read: FeedRead, _ passes: PaykitSendPasses) async {
         let loss = PaykitAccountLoss.shared
         guard read.isReconciled, [.complete, .deferred].contains(read.end),
