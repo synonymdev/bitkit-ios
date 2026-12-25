@@ -46,6 +46,11 @@ struct PubkyChoiceView: View {
         isLookingUp && !hasProfile && !isAdoptingRow
     }
 
+    /// The row being adopted can be tapped too: that opens Ring again for a user who closed it without an answer.
+    static func isRowEnabled(_ pubky: String, adopting: String?, hasIdentity: Bool) -> Bool {
+        !hasIdentity && (adopting == nil || adopting == pubky)
+    }
+
     /// Only the other rows' lookups stop, since they would compete with sign-in while the tapped row's can still land in
     /// time to be reused. A failed adopt reloads the rows so none is left on a bare key.
     @MainActor
@@ -261,15 +266,30 @@ struct PubkyChoiceView: View {
             lookupAccessibilityId: "PubkyChoiceRingLookup_\(pubky)",
             accessibilityId: "PubkyChoiceRing_\(pubky)"
         ) {
-            startAdopting(pubky)
+            if isAdoptingRow {
+                reopenRing(for: pubky)
+            } else {
+                startAdopting(pubky)
+            }
         }
-        .disabled(adoptingPubky != nil || pubkyProfile.publicKey != nil)
+        .disabled(!Self.isRowEnabled(pubky, adopting: adoptingPubky, hasIdentity: pubkyProfile.publicKey != nil))
     }
 
     private func startAdopting(_ pubky: String) {
         guard adoptingPubky == nil else { return }
         adoptingPubky = pubky
         Task { [visit, shownAt = navigation.pathGeneration] in await adopt(pubky, visit: visit, shownAt: shownAt) }
+    }
+
+    /// Does nothing unless Ring's answer is awaited.
+    private func reopenRing(for pubky: String) {
+        Task {
+            do {
+                try await PaykitWalletService.shared.ringSignIn.reopenRing(for: pubky)
+            } catch {
+                showFailure(error)
+            }
+        }
     }
 
     private func adopt(_ pubky: String, visit: PaykitOpenAttempt, shownAt: Int) async {
@@ -285,8 +305,12 @@ struct PubkyChoiceView: View {
         } catch is CancellationError {
             return
         } catch {
-            app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
+            showFailure(error)
         }
+    }
+
+    private func showFailure(_ error: Error) {
+        app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
     }
 
     private func reloadIdentities() {

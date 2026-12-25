@@ -757,6 +757,29 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.installs, 1)
     }
 
+    /// The user closed Ring without an answer and taps the row that waits.
+    func testATapWhileRingHasNotAnsweredOpensItAgainWithTheSameRequest() async throws {
+        XCTAssertTrue(PubkyChoiceView.isRowEnabled(Self.pubky, adopting: Self.pubky, hasIdentity: false))
+        XCTAssertFalse(PubkyChoiceView.isRowEnabled(Self.otherPubky, adopting: Self.pubky, hasIdentity: false))
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.after(30) { [world] in
+            try? await signIn.reopenRing(for: Self.otherPubky)
+            XCTAssertEqual(world.openedLinks.count, 1, "Nothing waits for that one")
+            world.ring = { url in world.approve(url) }
+            try? await signIn.reopenRing(for: Self.pubky)
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 2)
+        XCTAssertEqual(world.openedLinks.first, world.openedLinks.last)
+        XCTAssertEqual(world.requests.count, 1)
+
+        try await signIn.reopenRing(for: Self.pubky)
+        XCTAssertEqual(world.openedLinks.count, 2, "Ring has answered")
+    }
+
     /// A sign-in the user leaves in the moment its grant arrives.
     private func leavingAtTheGrant(
         _ world: World,

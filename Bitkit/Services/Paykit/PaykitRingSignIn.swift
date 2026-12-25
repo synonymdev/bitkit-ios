@@ -161,6 +161,14 @@ actor PaykitRingSignIn {
         return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
     }
 
+    /// Opens Ring again for the request that `signIn` waits with for `pubky`. It makes no new one and ends none.
+    func reopenRing(for pubky: String) async throws {
+        guard run != nil, let state = openState(for: pubky), case .waiting = state.step,
+              let url = PaykitRingLink.request(authUrl: state.link, pubky: state.pubky, nonce: state.returnNonce)
+        else { return }
+        guard await calls.openRing(url) else { throw Failed() }
+    }
+
     /// Goes on with a sign-in an earlier launch, a wait the user left or a failure Ring may still turn around left open. Nil
     /// when there is none, when it is running already, when it is left again before it ended, or when this phone has another
     /// identity by now, which ends it.
