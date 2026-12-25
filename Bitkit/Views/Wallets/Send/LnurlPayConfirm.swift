@@ -239,6 +239,7 @@ struct LnurlPayConfirm: View {
         if settings.requirePinForPayments && settings.pinEnabled {
             if settings.useBiometrics && BiometricAuth.isAvailable {
                 let result = await BiometricAuth.authenticate()
+                try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
                 switch result {
                 case .success:
                     break
