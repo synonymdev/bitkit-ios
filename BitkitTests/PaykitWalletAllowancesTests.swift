@@ -796,10 +796,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAnExecutorRefusedForGoodIsNotAskedAgain() async throws {
-        for (error, asked) in [
-            (WalletError.Permanent(failure: PaykitFakeFailure(code: "not_automatic")), 1),
-            (WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held")), 3),
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        for (error, asked, told) in [
+            (WalletError.Permanent(failure: PaykitFakeFailure(code: "not_automatic")), 1, 1),
+            (WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held")), 3, 0),
         ] {
+            handedBack.withLock { $0 = 0 }
             let before = await wallet.resumed.count
             try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): error])
             let host = host()
@@ -808,6 +812,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             }
             let after = await wallet.resumed.count
             XCTAssertEqual(after - before, asked, "\(error)")
+            XCTAssertEqual(handedBack.withLock { $0 }, told, "\(error)")
         }
     }
 

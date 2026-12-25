@@ -1732,6 +1732,50 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(afterwards, .init())
     }
 
+    /// Before a read finds the loss, and while the account that started again lists its records.
+    func testARequestWaitsWhileTheAccountIsLostOrItsRecordsAreNotListedYet() async throws {
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        var refusals: [(name: String, answer: Result<PaykitPayResult?, Error>)] = [
+            "records_unlisted", "records_not_listed", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
+        ].map { ($0, .success(.refused(code: $0))) }
+        refusals.append(("thrown", .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: "recovery_required")))))
+        for (name, answer) in refusals {
+            startOver()
+            payer.answer(answer)
+            let service = try await service(paying: [allowance()])
+            let request = try request()
+
+            await read([request], by: service)
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(hidden: [request.id]), name)
+
+            await read([request], by: service)
+            XCTAssertEqual(try store.load().map(\.state), [.paid], name)
+        }
+        XCTAssertEqual(handedBack.withLock { $0 }, 0, "None opens for the user")
+    }
+
+    /// Another app of the user's may have paid it, and Paykit leaves it to them.
+    func testARequestThatWaitedSinceBeforeALossIsNotPaidByItselfAfterIt() async throws {
+        for (status, manualOnly) in [(OneTimeRequestStatus.mayBePaid, false), (.open, true)] {
+            startOver()
+            payer.answer(.success(.refused(code: "recovery_required")))
+            let service = try await service(paying: [allowance()])
+            try await read([request()], by: service)
+
+            let since = try request(status: status, manualOnly: manualOnly)
+            for _ in 0 ..< 2 {
+                await read([since], by: service)
+            }
+
+            XCTAssertEqual(payer.payments.count, 1, "\(status)")
+            let covered = await service.covered(among: [since])
+            XCTAssertEqual(covered, .init(), "\(status)")
+        }
+    }
+
     func testARequestThatWaitsAMinuteForTheContactsPaymentListShowsAndIsStillPaid() async throws {
         let refused = Result<PaykitPayResult?, Error>.success(.refused(code: "waiting_for_list"))
         payer.answer(refused, refused, refused)
@@ -1888,6 +1932,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         await fulfillment(of: [handedBack], timeout: 5)
         subscription.cancel()
+    }
+
+    func testWhatAnAllowanceCoveredMayOpenOnceWhenItPaysNothingAnyMore() async throws {
+        canPay.withLock { $0 = false }
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await read([request], by: service)
+        let waiting = await service.covered(among: [request])
+        XCTAssertEqual(waiting, .init(waiting: [request.id]))
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+
+        for _ in 0 ..< 2 {
+            service.setNotResumed(Data([1]))
+        }
+
+        await fulfillment(of: [told], timeout: 5)
+        XCTAssertEqual(handedBack.withLock { $0 }, 1)
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init())
     }
 
     @MainActor
