@@ -895,6 +895,187 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// A phone with a pubky made in Bitkit, whose wallet is asked before the profile goes.
+    private final class AskedPhone: PaykitEnrollmentStateStore, @unchecked Sendable {
+        let pubky = "pubky" + String(repeating: "y", count: 52)
+        var marker: PaykitEnrollmentState?
+        var isSwitchOn = true
+        var isOpen = false
+        var startFailure: Error?
+        var deletions = 0
+
+        func load() -> PaykitEnrollmentState? {
+            marker
+        }
+
+        func save(_ state: PaykitEnrollmentState) {
+            marker = state
+        }
+
+        private func hasWallet() async throws -> Bool {
+            try await PaykitWalletService.mayHaveWallet(
+                isAvailable: true, isSwitchOn: isSwitchOn, ringPubky: nil, signedIn: { (pubky, true) }, hasBackup: { _ in false },
+                store: self
+            )
+        }
+
+        /// What refuses the deletion of the profile. Nothing of it goes then.
+        @MainActor
+        func refusal() async throws -> Error? {
+            let savedOpen = PubkyProfileManager.openPaykitWallet
+            defer { PubkyProfileManager.openPaykitWallet = savedOpen }
+            PubkyProfileManager.openPaykitWallet = { [self] in
+                try await PaykitWalletService.openBeforeProfileDeletion(hasWallet: hasWallet, start: { self.startFailure })
+            }
+            let manager = PubkyProfileManager(
+                profileDeleter: { [self] _ in deletions += 1 },
+                activeSubscriptionEnds: { [self] in
+                    try await PaykitWalletService.subscriptionEndsBeforeProfileDeletion(
+                        isOpen: { self.isOpen }, hasWallet: hasWallet, isOfRing: { false },
+                        readNow: { throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, wakeFeed: {}
+                    )
+                }
+            )
+            manager.publicKey = pubky
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+            let deleted = deletions
+            var isContactsTurn = false
+            do {
+                try await manager.performProfileDeletion {
+                    try await manager.deleteProfile(expectedSession: session) { isContactsTurn = true }
+                }
+                XCTAssertTrue(isContactsTurn)
+                return nil
+            } catch {
+                XCTAssertEqual(deletions, deleted, "The profile stays")
+                XCTAssertFalse(isContactsTurn, "The contacts stay")
+                XCTAssertEqual(manager.currentSession, session)
+                XCTAssertFalse(manager.isDeletingProfile)
+                return error
+            }
+        }
+    }
+
+    /// A pubky made in Bitkit gets a new app at once, but not while that can't be enrolled, as without a connection.
+    @MainActor
+    func testAProfileWhoseAppWasRemovedStaysUntilTheNextOneOpens() async throws {
+        try await withEmptyIdentityStorage {
+            let (phone, appId) = (AskedPhone(), Data([4]))
+            phone.marker = PaykitEnrollmentState(
+                reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: appId, identity: phone.pubky, scopes: "s"
+            )
+            phone.isOpen = true
+
+            let first = try await phone.refusal()
+            XCTAssertEqual(first.map(PaykitWalletService.isRemoved), true)
+            // The feed ends with that read, and the wallet closes.
+            XCTAssertTrue(try phone.enrollAnew(insteadOf: appId))
+            phone.isOpen = false
+            for failure in [WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")), .NotSigner] {
+                phone.startFailure = failure
+                let retry = try await phone.refusal()
+                XCTAssertNotNil(retry, "\(failure)")
+            }
+
+            XCTAssertEqual(phone.deletions, 0)
+        }
+    }
+
+    /// As one restored from the recovery phrase whose wallet didn't open yet: the phone it comes from may use the profile.
+    @MainActor
+    func testAProfileStaysUntilThisPhonesFirstWalletOpens() async throws {
+        try await withEmptyIdentityStorage {
+            let phone = AskedPhone()
+            let failures: [Error?] = [WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")), URLError(.timedOut), nil]
+            for failure in failures {
+                phone.startFailure = failure
+                let refusal = try await phone.refusal()
+                XCTAssertNotNil(refusal, "\(String(describing: failure))")
+            }
+            XCTAssertEqual(phone.deletions, 0)
+
+            // None ever opens here while another installation signs.
+            phone.startFailure = WalletError.NotSigner
+            let refusal = try await phone.refusal()
+            XCTAssertNil(refusal)
+            XCTAssertEqual(phone.deletions, 1)
+        }
+    }
+
+    /// Nothing opens the wallet then, so nobody can tell which subscriptions of an app that was set up here run.
+    @MainActor
+    func testWithPaykitSwitchedOffOnlyAProfileWithoutAnAppHereGoes() async throws {
+        try await withEmptyIdentityStorage {
+            let phone = AskedPhone()
+            phone.isSwitchOn = false
+            func marker(appId: Data? = nil, removed: Data? = nil) -> PaykitEnrollmentState {
+                PaykitEnrollmentState(
+                    reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: appId, identity: phone.pubky, scopes: "s",
+                    removedAppId: removed
+                )
+            }
+
+            for state in [marker(appId: Data([4])), marker(removed: Data([4]))] {
+                phone.marker = state
+                let refusal = try await phone.refusal()
+                XCTAssertEqual(refusal as? PaykitRequestsError, .walletUnavailable)
+            }
+            XCTAssertEqual(phone.deletions, 0)
+
+            phone.marker = nil
+            let refusal = try await phone.refusal()
+            XCTAssertNil(refusal)
+            XCTAssertEqual(phone.deletions, 1)
+        }
+    }
+
+    @MainActor
+    func testAPhoneAnotherOneTookOverFromDeletesNothing() async throws {
+        let savedOpen = PubkyProfileManager.openPaykitWallet
+        defer {
+            PubkyProfileManager.openPaykitWallet = savedOpen
+            PaykitWalletPause.shared.set(false)
+        }
+        try await withEmptyIdentityStorage {
+            for isKnown in [true, false] {
+                PaykitWalletPause.shared.set(isKnown)
+                var openings = 0
+                PubkyProfileManager.openPaykitWallet = { openings += 1 }
+                let manager = PubkyProfileManager(
+                    profileDeleter: { _ in
+                        XCTFail("The other phone goes on with the profile")
+                        throw CancellationError()
+                    },
+                    activeSubscriptionEnds: {
+                        XCTAssertFalse(isKnown, "Nothing is asked for")
+                        // The feed finds it out meanwhile.
+                        PaykitWalletPause.shared.set(true)
+                        return []
+                    }
+                )
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+                let session = try XCTUnwrap(manager.currentSession)
+
+                // A retry is refused as the first try was.
+                for _ in 0 ..< 2 {
+                    do {
+                        try await manager.performProfileDeletion {
+                            try await manager.deleteProfile(expectedSession: session) { XCTFail("The contacts stay") }
+                        }
+                        XCTFail("Expected the deletion to be refused")
+                    } catch {
+                        XCTAssertEqual(error as? PaykitRequestsError, .walletPaused)
+                    }
+                    XCTAssertEqual(openings, isKnown ? 0 : 1, "Once it is known, nothing is asked for")
+                    XCTAssertEqual(manager.currentSession, session)
+                    XCTAssertFalse(manager.isDeletingProfile)
+                }
+            }
+        }
+    }
+
     @MainActor
     func testARefusedAdoptionLeavesTheSessionOfTheSignedInPubkyAlone() async throws {
         try await withEmptyIdentityStorage {

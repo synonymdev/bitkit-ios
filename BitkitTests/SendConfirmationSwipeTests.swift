@@ -345,6 +345,23 @@ final class SendConfirmationSwipeTests: XCTestCase {
         }
     }
 
+    func testTheSwipeWaitsForTheNewestRouteOfItsSource() {
+        let (first, second) = (UUID(), UUID())
+        var question = ConfirmRouteQuestion()
+        XCTAssertFalse(question.isOpen(for: .lightning))
+
+        question.ask(first, from: .lightning)
+        XCTAssertTrue(question.isOpen(for: .lightning))
+        XCTAssertFalse(question.isOpen(for: .onchain), "The payer can pay from another source meanwhile")
+
+        question.ask(second, from: .lightning)
+        question.end(first)
+        XCTAssertTrue(question.isOpen(for: .lightning), "The router drops the older answer")
+
+        question.end(second)
+        XCTAssertFalse(question.isOpen(for: .lightning))
+    }
+
     func testAFailedHardwarePreviewLeavesConfirmOnlyForItsInitialSource() {
         XCTAssertTrue(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: false, afterFundingSwitch: false))
         // A switch to a device that cannot pay keeps Confirm, so another source can be picked.

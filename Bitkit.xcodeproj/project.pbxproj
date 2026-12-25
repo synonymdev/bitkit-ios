@@ -193,6 +193,7 @@
 				Utilities/LightningAmountConversion.swift,
 				Utilities/LocalizeHelpers.swift,
 				Utilities/Logger.swift,
+				Utilities/OnchainAddress.swift,
 				Utilities/StateLocker.swift,
 			);
 			target = 96FE1F712C2DE6AC006D0C8B /* BitkitTests */;
@@ -236,6 +237,7 @@
 				Utilities/LocalizeHelpers.swift,
 				Utilities/Logger.swift,
 				Utilities/NetworkValidationHelper.swift,
+				Utilities/OnchainAddress.swift,
 				Utilities/StateLocker.swift,
 			);
 			target = 961058DB2C355B5500E1F1D8 /* BitkitNotification */;
