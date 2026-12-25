@@ -7902,6 +7902,37 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(uploads.withLock { $0 }, 0)
     }
 
+    func testAProposalTheUserLeftAsTheWalletOpenedUploadsNoIcon() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let sending = PaykitRequestSend()
+        let uploads = OSAllocatedUnfairLock(initialState: 0)
+        let over = expectation(description: "The proposal goes no further")
+        let service = host(
+            uploadIcon: { _, _ in
+                uploads.withLock { $0 += 1 }
+                return "pubky://creator/icon"
+            },
+            openWallet: {
+                sending.leave()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                return wallet
+            }
+        )
+
+        do {
+            _ = try await run(sending) {
+                defer { over.fulfill() }
+                return try await service.sendSubscription(self.proposal(iconData: Data([1])), to: self.key(2).publicKey, as: sending)
+            }
+            XCTFail("The user believes it was stopped")
+        } catch is CancellationError {}
+
+        await fulfillment(of: [over], timeout: 5)
+        XCTAssertEqual(uploads.withLock { $0 }, 0)
+    }
+
     func testANamePaykitRefusesAsksToShortenItAndLeavesNoOrder() async throws {
         await wallet.set(sendResult: .failure(WalletError.InvalidInput(field: "payment_reference")))
 

@@ -1516,6 +1516,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The wallet itself refuses only the proposal, when the icon is public already.
             guard !PaykitWalletPause.shared.stands else { throw PaykitRequestsError.walletPaused }
             let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
+            // The user can have left while the wallet opened.
+            try Task.checkCancellation()
             metadata = try await draft.metadataJson(iconURI: uploadIcon(icon, identity))
             guard draft.expiresAt > now() else { throw PaykitRequestsError.requestExpired }
         }
