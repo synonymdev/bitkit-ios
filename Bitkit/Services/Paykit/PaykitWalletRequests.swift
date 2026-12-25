@@ -2365,9 +2365,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The close of the wallet cancels the pass, but waits for this.
             try await orderWork {
                 let ended = try await keptDeliveries(wallet).compactMapValues { $0.map(Self.status(sending:)) }.filter { $0.value != .sending }
-                try mutateOrders { orders in
-                    for index in orders.indices where orders[index].status == .sending {
-                        orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
+                if !ended.isEmpty {
+                    try mutateOrders { orders in
+                        for index in orders.indices where orders[index].status == .sending {
+                            orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
+                        }
                     }
                 }
                 try await followReceipts(wallet)

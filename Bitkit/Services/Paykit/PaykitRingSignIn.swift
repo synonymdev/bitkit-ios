@@ -59,10 +59,11 @@ struct PaykitRingSignInCalls {
     var install: (PaykitRingSignInState, _ session: String) async throws -> Void
     /// Closes the wallet, then calls `then` before anything can open it again.
     var closeWallet: (_ then: @escaping @Sendable () throws -> Void) async throws -> Void
-    /// Makes the sign-in's store the wallet's, and fails when that one is gone.
+    /// Makes the store of the app the marker names the wallet's, if that is still to come.
     var adoptStore: () throws -> Void
-    /// Deletes what a sign-in that didn't enroll left in its own store.
-    var discardStore: () -> Void
+    /// Deletes what a sign-in that didn't enroll left in its own store. One the marker's app still waits for moves in instead, and stays
+    /// where it is when that fails.
+    var discardStore: () throws -> Void
     var startGrant: (_ capabilities: String, _ clientSecretKey: String?, _ authSecret: Data?) async throws -> PubkyGrantAuthRequest
     var awaitGrant: (_ requestId: String, _ seconds: UInt64) async throws -> PubkyGrantSession
     var cancelGrant: (_ requestId: String) async -> Void
@@ -198,6 +199,15 @@ actor PaykitRingSignIn {
         return (state.pubky, ending)
     }
 
+    /// Moves in the store of the app `marker` names, where that is still to come, as after Bitkit was closed in between. False while a
+    /// sign-in under way does it, which then starts the wallet too.
+    func bringStore(of marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws -> Bool {
+        guard marker.awaitsStore == true else { return true }
+        guard run == nil, left == nil else { return false }
+        try attempt.write { try calls.adoptStore() }
+        return true
+    }
+
     /// Takes note of a return from Ring, and reports whether it is the open sign-in's.
     @discardableResult
     func receive(_ url: URL) -> Bool {
@@ -296,7 +306,11 @@ actor PaykitRingSignIn {
             }
         }
         if self.starts == starts {
-            calls.discardStore()
+            // Once more, where it couldn't be deleted before the wait.
+            if let state, loadState()?.reference == state.reference {
+                deleteState()
+            }
+            discardStore()
         }
     }
 
@@ -335,7 +349,7 @@ actor PaykitRingSignIn {
     /// Bitkit while Ring is in front. Paykit names what the app asks the homeserver for. Nil when Ring didn't open.
     private func request(pubky: String, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
         try attempt.check()
-        calls.discardStore()
+        try calls.discardStore()
         let reference = try calls.random(16)
         let app = try await calls.begin(reference)
         try attempt.check()
@@ -464,7 +478,7 @@ actor PaykitRingSignIn {
             }
         }
         deleteState()
-        calls.discardStore()
+        discardStore()
         return false
     }
 
@@ -490,8 +504,8 @@ actor PaykitRingSignIn {
             try attempt.write {
                 try calls.saveEnrollment(PaykitEnrollmentState(
                     reference: state.reference, clientKey: state.clientKey, authSecret: state.authSecret,
-                    appId: state.appId, identity: state.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey,
-                    ringSession: session, awaitsFirstRead: true, awaitsReconciliation: true
+                    appId: state.appId, identity: PubkyPublicKeyFormat.normalized(state.pubky), scopes: PaykitSdkEnrollmentSteps.scopes.recordKey,
+                    ringSession: session, awaitsFirstRead: true, awaitsReconciliation: true, awaitsStore: true
                 ))
                 try calls.adoptStore()
                 try calls.saveState(state)
@@ -532,7 +546,16 @@ actor PaykitRingSignIn {
     private func discard(_ attempt: PaykitOpenAttempt) {
         guard attempt.isCurrent else { return }
         deleteState()
-        calls.discardStore()
+        discardStore()
+    }
+
+    /// One that can't move in now does with the next start or sign-in.
+    private func discardStore() {
+        do {
+            try calls.discardStore()
+        } catch {
+            Logger.warn("Store of a sign-in that ended not moved: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     /// Core would go on listening and take a grant nobody waits for. It ends a request only once a delivery under way is

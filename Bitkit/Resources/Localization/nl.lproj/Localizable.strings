@@ -1733,6 +1733,7 @@
 "wallet__activity_invoice_comment" = "Opmerking";
 "wallet__activity_invoice" = "Factuur";
 "wallet__activity_all" = "Alle Activiteiten";
+"wallet__activity_error_load_failed" = "Activiteit laden mislukt";
 "wallet__activity_tabs__all" = "Alle";
 "wallet__activity_tabs__sent" = "Verstuurd";
 "wallet__activity_tabs__received" = "Ontvangen";
