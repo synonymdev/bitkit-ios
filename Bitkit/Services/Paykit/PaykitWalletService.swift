@@ -1941,10 +1941,11 @@ final class PaykitWalletService: Sendable {
             _ = try await keepRemoval(of: appId, mayBeListed: true)
             return
         }
+        let attempt = PaykitOpenAttempt()
         let isKept = if marker.replaced == nil {
             try PaykitRingRemoval.keepWithoutApp(store: store)
         } else {
-            try waitForRing(for: marker, store, attempt: PaykitOpenAttempt())
+            try waitForRing(for: marker, PaykitAttemptStateStore(base: store, attempt: attempt), attempt: attempt)
         }
         guard isKept else { return }
         Logger.warn("Pubky Ring took back Bitkit's access, wallet closed", context: context)
