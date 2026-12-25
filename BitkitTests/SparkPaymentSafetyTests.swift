@@ -88,7 +88,7 @@ final class SparkPaymentSafetyTests: XCTestCase {
             lightningPayment(type: .send, status: .completed),
             record: { _ in steps.append("record") },
             emit: { event in
-                if case .paymentSuccessful = event {
+                if case .successful = event {
                     steps.append("emit")
                 }
             },
@@ -101,10 +101,10 @@ final class SparkPaymentSafetyTests: XCTestCase {
         XCTAssertEqual(steps, ["record", "emit", "refresh"])
     }
 
-    func testReceivedPaymentEmitsItsNodeEvent() {
-        let event = SparkManager.nodeEvent(for: lightningPayment(type: .receive, status: .completed))
+    func testReceivedPaymentEmitsItsPaymentEvent() {
+        let event = SparkManager.paymentEvent(for: lightningPayment(type: .receive, status: .completed))
 
-        guard case let .paymentReceived(_, paymentHash, amountMsat, _) = event else {
+        guard case let .received(_, paymentHash, amountMsat) = event else {
             return XCTFail("Expected a receive, got \(String(describing: event))")
         }
         XCTAssertEqual(paymentHash, "hash")

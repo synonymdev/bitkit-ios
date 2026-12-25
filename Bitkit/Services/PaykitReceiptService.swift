@@ -2,7 +2,6 @@ import BitkitCore
 import Combine
 import CryptoKit
 import Foundation
-import LDKNode
 import Observation
 import Paykit
 
@@ -157,7 +156,7 @@ enum PaykitReceiptMatcher {
         lightningReceives: [String: PaykitRecordedReceive],
         onchainReceives: [PaykitRecordedReceive],
         usdtReceives: [PaykitVerifiedUsdtReceive],
-        network: LDKNode.Network = Env.network
+        network: Network = Env.network
     ) -> [PaykitReceiptCandidate] {
         let onchainByTxid = Dictionary(onchainReceives.map { ($0.paymentId, $0) }, uniquingKeysWith: { first, _ in first })
         var found: [PaykitReceiptCandidate] = []
@@ -255,7 +254,7 @@ enum PaykitReceiptMatcher {
         _ terms: Paykit.PaymentRequestTerms,
         _ lightningReceives: [String: PaykitRecordedReceive],
         _ onchainReceives: [PaykitRecordedReceive],
-        _ network: LDKNode.Network
+        _ network: Network
     ) -> [(String, PaykitRecordedReceive)] {
         var matches: [(String, PaykitRecordedReceive)] = []
         for (identifier, data) in terms.paymentEndpoints ?? [:] {
@@ -264,7 +263,7 @@ enum PaykitReceiptMatcher {
                   let payload = PaykitIssuerInterop.parseEndpointPayload(data)
             else { continue }
             if method == .bitcoinLightningBolt11,
-               let hash = try? Bolt11Invoice.fromStr(invoiceStr: payload.value).paymentHash().lowercased(),
+               let hash = try? Bolt11.parse(payload.value).paymentHash.lowercased(),
                let receive = lightningReceives[hash]
             {
                 matches.append((identifier, receive))
@@ -282,13 +281,13 @@ enum PaykitReceiptMatcher {
         return matches
     }
 
-    private static func onchainAddresses(_ terms: Paykit.PaymentRequestTerms, _ network: LDKNode.Network) -> [String] {
+    private static func onchainAddresses(_ terms: Paykit.PaymentRequestTerms, _ network: Network) -> [String] {
         onchainEndpoints(terms, network).map(\.address)
     }
 
     private static func onchainEndpoints(
         _ terms: Paykit.PaymentRequestTerms,
-        _ network: LDKNode.Network
+        _ network: Network
     ) -> [(identifier: String, address: String)] {
         (terms.paymentEndpoints ?? [:]).compactMap { identifier, data -> (identifier: String, address: String)? in
             guard terms.acceptedPaymentEndpointIdentifiers.contains(identifier),

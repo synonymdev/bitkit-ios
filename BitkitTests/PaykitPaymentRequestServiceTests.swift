@@ -1182,7 +1182,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         record.terms?.acceptedPaymentEndpointIdentifiers = ["btc-lightning-bolt11"]
         record.terms?.paymentEndpoints = try ["btc-lightning-bolt11": PublicPaykitService.serializePayload(value: invoice)]
         let contacts = PaykitReceivedPaymentContacts(records: [record], network: .regtest)
-        let paymentHash = try Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash()
+        let paymentHash = try Bolt11.parse(invoice).paymentHash
         XCTAssertEqual(contacts.contact(paymentHash: paymentHash.uppercased()), record.counterparty)
         XCTAssertNil(contacts.contact(paymentHash: String(repeating: "0", count: 64)))
         let payment = LightningActivity(
@@ -2747,7 +2747,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
 
     func testRefreshMapsSupportedOneTimeBitcoinRequest() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let currentOnchain = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh)
+        let currentOnchain = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
         let otherOnchain: PublicPaykitService.MethodId = Env.network == .bitcoin ? .testnetOnchainP2wpkh : .bitcoinOnchainP2wpkh
         let record = try paymentRequestRecord(
             amount: "0.00100000000",
@@ -3556,7 +3556,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     func testCreatorProposalBuildsRecurringTermsAndStaysQueuedUntilDelivery() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-15T08:00:00Z"))
         let expiresAt = now.addingTimeInterval(60)
-        let savings = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh).rawValue
+        let savings = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh).rawValue
         let publicKey = "pubky\(String(repeating: "y", count: 52))"
         let sdk = PaymentRequestSdkMock(records: [])
         await sdk.configureRecipients(
@@ -6204,7 +6204,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     func testBelowMinimumOnchainRequestShowsMinimumAndRemainsRetryable() async throws {
         for nodeIsRunning in [false, true] {
             for amount in ["0.00000001", "0.000001", "0.00000546"] {
-                let method = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh)
+                let method = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
                 let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord(amount: amount, endpoints: [method.rawValue])])
                 let manager = paymentRequestManager(sdk: sdk)
                 await manager.refresh()
@@ -6379,7 +6379,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
 
     func testBelowMinimumQuotedRequestWaitsForSyncBeforeFallback() async throws {
         snapshotAppDefaults("channelCount")
-        let onchainMethod = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh)
+        let onchainMethod = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
         let sdk = try PaymentRequestSdkMock(records: [paymentRequestRecord(
             amount: "0.10", asset: "usd", conversion: .fixed(rates: [ConversionRate(asset: "btc", value: "0.00001")]),
             endpoints: [onchainMethod.rawValue, PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue]
@@ -6458,7 +6458,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     }
 
     func testMinimumOnchainRequestCanOpenPayment() async throws {
-        let method = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh)
+        let method = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
         let request = try XCTUnwrap(PaykitPaymentRequest(
             record: paymentRequestRecord(amount: "0.00000547", endpoints: [method.rawValue]), now: Date()
         ))
@@ -6532,7 +6532,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
 
     func testUnaffordableRequestUsesRequestedAmountAndStopsAutomaticPresentation() async throws {
         let clock = PaymentRequestTestClock(Date())
-        let onchainMethod = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh)
+        let onchainMethod = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh)
         let sdk = try PaymentRequestSdkMock(records: [
             paymentRequestRecord(amount: "0.00001", endpoints: [onchainMethod.rawValue]),
         ])
@@ -10793,7 +10793,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue
         ) == true)
         XCTAssertTrue(snapshot.proposedRequests.first?.endpointIdentifiers.allSatisfy {
-            PublicPaykitService.MethodId(rawValue: $0)?.onchainNetwork.map { $0 == Env.network } ?? true
+            PublicPaykitService.MethodId(rawValue: $0)?.onchainNetwork.map { $0 == Bitkit.Env.network } ?? true
         } == true)
         XCTAssertEqual(snapshot.processCallCount, 0)
         XCTAssertEqual(snapshot.processedCounterparties, [publicKey])
@@ -11489,7 +11489,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         UserDefaults.standard.set(true, forKey: PublicPaykitService.lightningPaymentOptionEnabledKey)
         UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         let publicKey = "pubky\(String(repeating: "y", count: 52))"
-        let onchain = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh).rawValue
+        let onchain = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh).rawValue
         let lightning = PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue
         let expiresAt = Date(timeIntervalSince1970: 1_900_000_000)
         for (canReceiveLightning, restriction) in [(false, nil), (true, nil), (true, [onchain])] as [(Bool, [String]?)] {

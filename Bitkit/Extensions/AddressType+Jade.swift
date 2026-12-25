@@ -1,7 +1,6 @@
 import BitkitCore
-import LDKNode
 
-extension LDKNode.Network {
+extension Network {
     /// The network a Jade is asked to use. Jade has no signet; its regtest is named "localtest" on
     /// the wire, which bitkit-core maps.
     func toJadeNetwork() throws -> JadeNetwork {

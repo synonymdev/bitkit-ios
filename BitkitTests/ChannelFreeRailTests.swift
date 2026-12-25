@@ -49,12 +49,12 @@ final class ChannelFreeRailTests: XCTestCase {
     func testRailEventsBeforeTheNodeCallbackAreDeliveredOnceItIsSet() {
         let hash = "aa"
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
-            .paymentReceived(paymentId: hash, paymentHash: hash, amountMsat: 1000, customRecords: [])
+            .received(paymentId: hash, paymentHash: hash, amountMsat: 1000)
         )
         var received: [String] = []
 
         Bitkit.LightningService.shared.setEventCallback { event in
-            if case let .paymentReceived(_, paymentHash, _, _) = event {
+            if case let .payment(.received(_, paymentHash, _)) = event {
                 received.append(paymentHash)
             }
         }
@@ -718,7 +718,7 @@ extension ChannelFreeRailTests {
         final class Failures: @unchecked Sendable { var hashes: [String] = [] }
         let failures = Failures()
         service.setEventCallback { event in
-            if case let .paymentFailed(_, paymentHash?, _) = event {
+            if case let .payment(.failed(_, paymentHash?, _)) = event {
                 failures.hashes.append(paymentHash)
             }
         }
@@ -747,7 +747,7 @@ extension ChannelFreeRailTests {
         final class Failures: @unchecked Sendable { var hashes: [String] = [] }
         let failures = Failures()
         service.setEventCallback { event in
-            if case let .paymentFailed(_, paymentHash?, _) = event {
+            if case let .payment(.failed(_, paymentHash?, _)) = event {
                 failures.hashes.append(paymentHash)
             }
         }
@@ -797,7 +797,7 @@ extension ChannelFreeRailTests {
         final class Failures: @unchecked Sendable { var hashes: [String] = [] }
         let failures = Failures()
         service.setEventCallback { event in
-            if case let .paymentFailed(_, paymentHash?, _) = event {
+            if case let .payment(.failed(_, paymentHash?, _)) = event {
                 failures.hashes.append(paymentHash)
             }
         }
@@ -865,7 +865,7 @@ extension ChannelFreeRailTests {
 
     func testASparkRetryOfASendInDoubtAfterALeafFailureGoesOutUnderItsKey() async throws {
         try await sendInDoubtAfterALeafFailure()
-        try rail.keyedSends.insert(String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash()).lowercased())
+        try rail.keyedSends.insert(Bolt11.parse(Self.invoice).paymentHash.lowercased())
 
         _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
 
@@ -1006,7 +1006,7 @@ extension ChannelFreeRailTests {
         // Spark's syncs keep failing, but it resumes the send and reports that it failed.
         rail.syncedAfter = { ($0 ?? 0) < 1000 }
         rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
-        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil))
+        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.failed(paymentId: hash, paymentHash: hash, reason: nil))
         rail.balanceSats = 0
 
         await assertReachesTheNode()
@@ -1244,7 +1244,7 @@ extension ChannelFreeRailTests {
     func testASendSparkReportedFailedIsNotHeldFromTheNodeWhileSparkCannotList() async throws {
         try await sendOverSpark()
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
-        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil))
+        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.failed(paymentId: hash, paymentHash: hash, reason: nil))
         rail.listError = NSError(domain: "spark", code: 1)
         rail.balanceSats = 0
 
@@ -1440,7 +1440,7 @@ extension ChannelFreeRailTests {
         }
         XCTAssertNotNil(release, "The Spark send never started")
 
-        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil))
+        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.failed(paymentId: hash, paymentHash: hash, reason: nil))
         release?.resume()
         _ = try await send.value
         rail.listError = NSError(domain: "spark", code: 1)
@@ -1957,12 +1957,12 @@ extension ChannelFreeRailTests {
 
         // A failure Spark dates before the send is an earlier attempt's; one dated at the send is its own and ends it.
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
-            .paymentFailed(paymentId: hash, paymentHash: hash, reason: nil),
+            .failed(paymentId: hash, paymentHash: hash, reason: nil),
             paymentCreatedAt: 100
         )
         await assertRefusedAsDuplicate()
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
-            .paymentFailed(paymentId: hash, paymentHash: hash, reason: nil),
+            .failed(paymentId: hash, paymentHash: hash, reason: nil),
             paymentCreatedAt: Self.sparkNow()
         )
         await assertReachesTheNode()
@@ -1991,7 +1991,7 @@ extension ChannelFreeRailTests {
         // While the expired send's row is written, its own failure ends it and a retry of the invoice goes to Spark.
         service.railSendExpired = { [self] _ in
             service.railSendExpired = nil
-            service.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil), paymentCreatedAt: Self.sparkNow())
+            service.emitChannelFreeRailEvent(.failed(paymentId: hash, paymentHash: hash, reason: nil), paymentCreatedAt: Self.sparkNow())
             service.now = { Date(timeIntervalSince1970: expiresAt + 5) }
             try? await sendOverSpark()
             return .failed
@@ -2022,7 +2022,7 @@ extension ChannelFreeRailTests {
         final class Failures: @unchecked Sendable { var count = 0 }
         let failures = Failures()
         Bitkit.LightningService.shared.setEventCallback { event in
-            if case .paymentFailed = event {
+            if case .payment(.failed) = event {
                 failures.count += 1
             }
         }
@@ -2030,7 +2030,7 @@ extension ChannelFreeRailTests {
         // Spark lists only A's failure, then A's failure event arrives late.
         await assertRefusedAsDuplicate()
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
-            .paymentFailed(paymentId: hash, paymentHash: hash, reason: nil),
+            .failed(paymentId: hash, paymentHash: hash, reason: nil),
             paymentCreatedAt: startedAt - 5
         )
         XCTAssertEqual(failures.count, 0, "A's failure reached B's screen")
@@ -2039,7 +2039,7 @@ extension ChannelFreeRailTests {
 
         // B's own failure ends it.
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
-            .paymentFailed(paymentId: hash, paymentHash: hash, reason: nil),
+            .failed(paymentId: hash, paymentHash: hash, reason: nil),
             paymentCreatedAt: startedAt
         )
         await assertReachesTheNode()
@@ -2256,14 +2256,14 @@ extension ChannelFreeRailTests {
         final class Failures: @unchecked Sendable { var count = 0 }
         let failures = Failures()
         Bitkit.LightningService.shared.setEventCallback { event in
-            if case .paymentFailed = event {
+            if case .payment(.failed) = event {
                 failures.count += 1
             }
         }
         // The earlier attempt's failure arrives while the retry is in Spark's send call, before it is submitted.
         rail.beforeSubmit = {
             Bitkit.LightningService.shared.emitChannelFreeRailEvent(
-                .paymentFailed(paymentId: hash, paymentHash: hash, reason: nil),
+                .failed(paymentId: hash, paymentHash: hash, reason: nil),
                 paymentCreatedAt: 100
             )
         }
@@ -2894,7 +2894,7 @@ extension ChannelFreeRailTests {
         let wallet = WalletViewModel()
         var failures = 0
         wallet.addOnEvent(id: "failures") { event in
-            if case .paymentFailed = event {
+            if case .payment(.failed) = event {
                 failures += 1
             }
         }
@@ -2908,8 +2908,8 @@ extension ChannelFreeRailTests {
             waited += 1
         }
         XCTAssertNotNil(wallet.watchSendContinuations[hash], "The send watch never started")
-        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .unexpectedError))
-        wallet.notifyEventHandlers(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000))
+        Bitkit.LightningService.shared.emitChannelFreeRailEvent(.failed(paymentId: hash, paymentHash: hash, reason: .unexpectedError))
+        wallet.notifyEventHandlers(.payment(.successful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000)))
         let settled = try await wait.value
 
         XCTAssertEqual(settled.paymentHash, hash)
@@ -2922,13 +2922,13 @@ extension ChannelFreeRailTests {
         Bitkit.LightningService.shared.noteAttempt(on: .channelFree, paymentHash: hash)
         let wallet = WalletViewModel()
         Bitkit.LightningService.shared.setEventCallback { wallet.notifyEventHandlers($0) }
-        let staleLdkFailure = LDKNode.Event.paymentFailed(paymentId: hash, paymentHash: hash, reason: .retriesExhausted)
+        let staleLdkFailure = Bitkit.PaymentEvent.failed(paymentId: hash, paymentHash: hash, reason: .retriesExhausted)
 
         XCTAssertTrue(Bitkit.LightningService.shared.isStaleFailure(staleLdkFailure, from: .ldk), "The node loop drops it")
         let wait = Task { try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 5) }
         try await Task.sleep(nanoseconds: 200_000_000)
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
-            .paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 1000)
+            .successful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 1000)
         )
         let settled = try await wait.value
 

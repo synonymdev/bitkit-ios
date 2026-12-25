@@ -9,7 +9,7 @@ import Observation
 /// Lightning without channels, through the Breez SDK on Spark. Savings to Spending funds this wallet,
 /// receives fall back to it when no channel has the inbound capacity, and sends fall back to it when no
 /// channel has the outbound capacity. Its keys derive from the Bitkit seed on Spark's own path (`m/8797555'`).
-/// Its payments reach the app as LDK events through `LightningService.emitChannelFreeRailEvent`, so the
+/// Its payments reach the app as payment events through `LightningService.emitChannelFreeRailEvent`, so the
 /// receive and send flows built on node events work for both rails.
 @Observable @MainActor
 final class SparkManager: ChannelFreeLightningRail {
@@ -172,7 +172,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// On mainnet both read Bitcoin; Spark's default regtest is its own chain, so a regtest deposit reaches Spark only
     /// when Spark reads Bitkit's chain through `chainServiceUrl`.
-    nonisolated static func readsBitkitChain(network: LDKNode.Network, chainServiceUrl: String?) -> Bool {
+    nonisolated static func readsBitkitChain(network: Network, chainServiceUrl: String?) -> Bool {
         network == .bitcoin || chainServiceUrl != nil
     }
 
@@ -399,7 +399,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// The network name an exit backup carries: Spark's, which names Bitcoin's main network `mainnet`.
-    nonisolated static func exitBackupNetworkName(_ network: LDKNode.Network) -> String {
+    nonisolated static func exitBackupNetworkName(_ network: Network) -> String {
         network == .bitcoin ? "\(BreezSdkSpark.Network.mainnet)" : "\(network)"
     }
 
@@ -2625,16 +2625,16 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// Records a settled payment and delivers its node event before reading the balance again, so a failed read
+    /// Records a settled payment and delivers its payment event before reading the balance again, so a failed read
     /// never drops the payment the send and receive flows wait for.
     static func handleSettledPayment(
         _ payment: Payment,
         record: (Payment) async -> Void,
-        emit: (Event) -> Void,
+        emit: (PaymentEvent) -> Void,
         refresh: () async throws -> Void
     ) async {
         await record(payment)
-        if let event = nodeEvent(for: payment) {
+        if let event = paymentEvent(for: payment) {
             emit(event)
         }
         do {
@@ -2784,21 +2784,21 @@ final class SparkManager: ChannelFreeLightningRail {
         )
     }
 
-    static func nodeEvent(for payment: Payment) -> Event? {
+    static func paymentEvent(for payment: Payment) -> PaymentEvent? {
         guard case let .lightning(_, _, _, htlcDetails, _, _, _, _) = payment.details else { return nil }
         let hash = htlcDetails.paymentHash
         switch (payment.paymentType, payment.status) {
         case (.receive, .completed):
-            return .paymentReceived(paymentId: hash, paymentHash: hash, amountMsat: sats(payment.amount) * 1000, customRecords: [])
+            return .received(paymentId: hash, paymentHash: hash, amountMsat: sats(payment.amount) * 1000)
         case (.send, .completed):
-            return .paymentSuccessful(
+            return .successful(
                 paymentId: hash,
                 paymentHash: hash,
                 paymentPreimage: htlcDetails.preimage,
                 feePaidMsat: sats(payment.fees) * 1000
             )
         case (.send, .failed):
-            return .paymentFailed(paymentId: hash, paymentHash: hash, reason: .unexpectedError)
+            return .failed(paymentId: hash, paymentHash: hash, reason: .unexpectedError)
         default:
             return nil
         }

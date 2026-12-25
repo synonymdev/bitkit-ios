@@ -2,7 +2,6 @@ import BitkitCore
 import Combine
 import CryptoKit
 import Foundation
-import LDKNode
 import P256K
 
 enum WatchOnlyAccountSetupState: String, Codable {
@@ -1030,7 +1029,7 @@ enum WatchOnlyAccountClaimCodec {
     /// `network`. bitkit-core always serializes with mainnet `xpub` bytes; ldk-node's
     /// `exportOnchainWalletAccountXpub` uses `tpub` on every test network, and `addOnchainWalletAccount` compares
     /// the strings exactly.
-    static func accountXpub(fromDescriptor descriptor: String, network: LDKNode.Network) throws -> String {
+    static func accountXpub(fromDescriptor descriptor: String, network: Network) throws -> String {
         guard let start = descriptor.firstIndex(of: "]") else {
             throw WatchOnlyAccountError.invalidExtendedPublicKey
         }

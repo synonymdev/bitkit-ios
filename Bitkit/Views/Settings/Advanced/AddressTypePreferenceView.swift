@@ -1,4 +1,3 @@
-import LDKNode
 import SwiftUI
 
 struct AddressTypeOption: View {

@@ -1,6 +1,5 @@
 import BitkitCore
 import Foundation
-import LDKNode
 
 /// Watcher-related service calls, extracted as a protocol so unit tests can
 /// substitute a mock.
@@ -196,7 +195,7 @@ extension OnChainHwService {
         if network == .regtest, let trezorElectrumUrl = Env.trezorElectrumUrl {
             return trezorElectrumUrl
         }
-        return Env.electrumServerUrl(for: network.ldkNetwork)
+        return Env.electrumServerUrl(for: network.appNetwork)
     }
 
     /// The app's configured Electrum server (falls back to the default).
@@ -217,8 +216,8 @@ extension TrezorCoinType {
         }
     }
 
-    /// The `LDKNode.Network` this coin type maps to, used to resolve the Electrum URL from `Env`.
-    var ldkNetwork: LDKNode.Network {
+    /// The app's `Network` this coin type maps to, used to resolve the Electrum URL from `Env`.
+    var appNetwork: Network {
         switch self {
         case .bitcoin: .bitcoin
         case .testnet: .testnet

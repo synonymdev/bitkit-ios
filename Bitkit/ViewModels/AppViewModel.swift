@@ -1132,7 +1132,7 @@ extension AppViewModel {
             ).amount.atomic
             // Check network first - treat wrong network as decoding error
             let addressValidation = try? validateBitcoinAddress(address: invoice.address)
-            let addressNetwork: LDKNode.Network? = addressValidation.map { NetworkValidationHelper.convertNetworkType($0.network) }
+            let addressNetwork: Network? = addressValidation.map { NetworkValidationHelper.convertNetworkType($0.network) }
             if NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: Env.network) {
                 toast(
                     type: .error,
@@ -1919,7 +1919,7 @@ extension AppViewModel {
         case let .onChain(invoice):
             // Priority 0: Check network first - treat wrong network as invalid
             let addressValidation = try? validateBitcoinAddress(address: invoice.address)
-            let addressNetwork: LDKNode.Network? = addressValidation.map { NetworkValidationHelper.convertNetworkType($0.network) }
+            let addressNetwork: Network? = addressValidation.map { NetworkValidationHelper.convertNetworkType($0.network) }
             if NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: Env.network) {
                 result = .invalid
                 break
@@ -2198,9 +2198,9 @@ extension AppViewModel {
         }
     }
 
-    func handleLdkNodeEvent(_ event: Event) {
+    func handleNodeEvent(_ event: NodeEvent) {
         switch event {
-        case let .paymentReceived(paymentId, paymentHash, amountMsat, _):
+        case let .payment(.received(paymentId, paymentHash, amountMsat)):
             Task {
                 if let paymentId {
                     if await CoreService.shared.activity.isActivitySeen(id: paymentId) {
@@ -2221,10 +2221,10 @@ extension AppViewModel {
                     await PaykitReceiptService.shared.reconcile()
                 }
             }
-        case .channelPending(channelId: _, userChannelId: _, formerTemporaryChannelId: _, counterpartyNodeId: _, fundingTxo: _):
+        case .ldk(.channelPending(channelId: _, userChannelId: _, formerTemporaryChannelId: _, counterpartyNodeId: _, fundingTxo: _)):
             // Only relevant for channels to external nodes
             break
-        case .channelReady(channelId: _, userChannelId: _, counterpartyNodeId: _, fundingTxo: _):
+        case .ldk(.channelReady(channelId: _, userChannelId: _, counterpartyNodeId: _, fundingTxo: _)):
             _ = Task {
                 if await shouldShowFirstChannelReadyToast() {
                     toast(
@@ -2236,9 +2236,9 @@ extension AppViewModel {
                     )
                 }
             }
-        case .channelClosed(channelId: _, userChannelId: _, counterpartyNodeId: _, reason: _):
+        case .ldk(.channelClosed(channelId: _, userChannelId: _, counterpartyNodeId: _, reason: _)):
             break
-        case let .paymentSuccessful(paymentId, paymentHash, paymentPreimage, feePaidMsat):
+        case let .payment(.successful(paymentId, paymentHash, paymentPreimage, feePaidMsat)):
             Task {
                 await PaykitPaymentProofService.shared.completeLightningPayment(
                     paymentHash: paymentHash,
@@ -2271,7 +2271,7 @@ extension AppViewModel {
                     accessibilityIdentifier: "PaymentSuccessToast"
                 )
             }
-        case let .paymentFailed(paymentId, paymentHash, reason):
+        case let .payment(.failed(paymentId, paymentHash, reason)):
             let outcome = QuickPayPaymentCoordinator.shared.complete(
                 paymentId: paymentId,
                 paymentHash: paymentHash,
@@ -2298,23 +2298,26 @@ extension AppViewModel {
                     accessibilityIdentifier: "PaymentFailedToast"
                 )
             }
-        case .paymentClaimable:
+        case .ldk(.paymentReceived), .ldk(.paymentSuccessful), .ldk(.paymentFailed):
+            // Delivered as `.payment`.
             break
-        case .paymentForwarded:
+        case .ldk(.paymentClaimable):
             break
-        case .probeSuccessful(paymentId: _, paymentHash: _, routeFeeMsat: _):
+        case .ldk(.paymentForwarded):
             break
-        case .probeFailed(paymentId: _, paymentHash: _, shortChannelId: _, routeFeeMsat: _):
+        case .ldk(.probeSuccessful(paymentId: _, paymentHash: _, routeFeeMsat: _)):
+            break
+        case .ldk(.probeFailed(paymentId: _, paymentHash: _, shortChannelId: _, routeFeeMsat: _)):
             break
 
         // MARK: New Onchain Transaction Events
 
-        case let .onchainTransactionReceived(txid, details):
+        case let .ldk(.onchainTransactionReceived(txid, details)):
             // Show notification for incoming transactions seen in the mempool, once any restore hold lifts
             if !holdReceiveDuringRestore(txid: txid, amountSats: details.amountSats) {
                 presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: details.amountSats)
             }
-        case let .onchainTransactionConfirmed(txid, _, blockHeight, confirmationTime, details):
+        case let .ldk(.onchainTransactionConfirmed(txid, _, blockHeight, confirmationTime, details)):
             Logger.info("Transaction confirmed: \(txid) at block \(blockHeight)")
             // Also notify when a tx goes straight to confirmed without a prior received event
             if holdReceiveDuringRestore(
@@ -2330,7 +2333,7 @@ extension AppViewModel {
             } else {
                 Logger.debug("Skipping received sheet for confirmed-only tx \(txid) confirmed at \(confirmationTime), height \(blockHeight)")
             }
-        case let .onchainTransactionReplaced(txid, conflicts):
+        case let .ldk(.onchainTransactionReplaced(txid, conflicts)):
             Logger.info("Transaction replaced: \(txid) by \(conflicts.count) conflict(s)")
             Task {
                 if await CoreService.shared.activity.isReceivedTransaction(txid: txid) {
@@ -2353,7 +2356,7 @@ extension AppViewModel {
                     }
                 }
             }
-        case let .onchainTransactionReorged(txid):
+        case let .ldk(.onchainTransactionReorged(txid)):
             Logger.warn("Transaction reorged: \(txid)")
             toast(
                 type: .warning,
@@ -2361,7 +2364,7 @@ extension AppViewModel {
                 description: t("wallet__toast_transaction_unconfirmed_description"),
                 accessibilityIdentifier: "TransactionUnconfirmedToast"
             )
-        case let .onchainTransactionEvicted(txid):
+        case let .ldk(.onchainTransactionEvicted(txid)):
             Task {
                 let wasReplaced = await CoreService.shared.activity.wasTransactionReplaced(txid: txid)
 
@@ -2383,14 +2386,14 @@ extension AppViewModel {
 
         // MARK: Splice Events
 
-        case .splicePending, .spliceFailed:
+        case .ldk(.splicePending), .ldk(.spliceFailed):
             break
 
         // MARK: Sync Events
 
-        case let .syncProgress(syncType, progressPercent, _, _):
+        case let .ldk(.syncProgress(syncType, progressPercent, _, _)):
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
-        case let .syncCompleted(syncType, syncedBlockHeight):
+        case let .ldk(.syncCompleted(syncType, syncedBlockHeight)):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
             dropRestoreScanReceivesIfNeeded(syncType: syncType, syncedBlockHeight: syncedBlockHeight)
             // Restore work waits for every on-chain wallet: the extra wallets sync in their own pass.
@@ -2422,7 +2425,7 @@ extension AppViewModel {
 
         // MARK: Balance Events
 
-        case let .balanceChanged(oldSpendableOnchain, newSpendableOnchain, _, _, oldLightning, newLightning):
+        case let .ldk(.balanceChanged(oldSpendableOnchain, newSpendableOnchain, _, _, oldLightning, newLightning)):
             Logger.debug("Balance changed: onchain \(oldSpendableOnchain)->\(newSpendableOnchain) lightning \(oldLightning)->\(newLightning)")
         }
     }

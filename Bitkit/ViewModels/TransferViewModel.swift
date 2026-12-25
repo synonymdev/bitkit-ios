@@ -96,7 +96,7 @@ class TransferViewModel: ObservableObject {
     func openManualChannel(
         peer: LnPeer,
         amountSats: UInt64,
-        onEvent: @escaping (String, @escaping (Event) -> Void) -> Void,
+        onEvent: @escaping (String, @escaping (NodeEvent) -> Void) -> Void,
         removeEvent: @escaping (String) -> Void
     ) async throws -> (channelId: String, fundingTxId: String?) {
         // Open the channel - this returns the user channel ID
@@ -154,20 +154,20 @@ class TransferViewModel: ObservableObject {
     /// - Returns: Tuple with actual channel ID and funding transaction ID (both nil if timeout)
     private static func waitForChannelPendingEvent(
         userChannelId: String,
-        onEvent: @escaping (String, @escaping (Event) -> Void) -> Void,
+        onEvent: @escaping (String, @escaping (NodeEvent) -> Void) -> Void,
         removeEvent: @escaping (String) -> Void
     ) async -> (channelId: String?, fundingTxId: String?) {
         let channelCapture = ChannelPendingCapture()
         let eventId = "manual-channel-funding-\(userChannelId)"
 
         onEvent(eventId) { event in
-            if case let .channelPending(
+            if case let .ldk(.channelPending(
                    eventChannelId,
                    eventUserChannelId,
                    _,
                    _,
                    fundingTxo
-               ) = event,
+               )) = event,
                // Match by user channel ID
                eventUserChannelId.description == userChannelId
             {

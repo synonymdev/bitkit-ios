@@ -1452,7 +1452,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
             let write = PublicationGate("Older public endpoint write")
             var published: [String] = []
             wallet.applyPublicEndpoints = { endpoints in
-                let address = endpoints.first { $0.methodId.onchainNetwork == Env.network }?.value ?? ""
+                let address = endpoints.first { $0.methodId.onchainNetwork == Bitkit.Env.network }?.value ?? ""
                 if published.isEmpty {
                     await write.wait()
                 }
@@ -1489,7 +1489,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
             }
             var published: [String] = []
             wallet.applyPublicEndpoints = { endpoints in
-                published.append(endpoints.first { $0.methodId.onchainNetwork == Env.network }?.value ?? "")
+                published.append(endpoints.first { $0.methodId.onchainNetwork == Bitkit.Env.network }?.value ?? "")
             }
             let older = Task {
                 try await wallet.publishPublicPaykitEndpoints(
@@ -1526,7 +1526,7 @@ final class ReceiveInvoiceRefreshTests: XCTestCase {
                 var published: [String] = []
                 var older: Task<Void, Error>?
                 wallet.applyPublicEndpoints = { endpoints in
-                    let address = endpoints.first { $0.methodId.onchainNetwork == Env.network }?.value ?? ""
+                    let address = endpoints.first { $0.methodId.onchainNetwork == Bitkit.Env.network }?.value ?? ""
                     published.append(address)
                     if address == "bcrt1qolder" {
                         if cancelAfterWrite {

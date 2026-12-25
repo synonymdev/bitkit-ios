@@ -5,7 +5,7 @@ These journeys cover the received sheet for onchain deposits (issue #455, Androi
 
 ldk-node emits `onchainTransactionReceived` when the wallet sync finds a transaction in the mempool
 and `onchainTransactionConfirmed` when it confirms. A transaction that is mined before any sync sees
-it in the mempool produces only the confirmed event. `AppViewModel.handleLdkNodeEvent` routes both to
+it in the mempool produces only the confirmed event. `AppViewModel.handleNodeEvent` routes both to
 `presentReceivedSheetForOnchainTransaction`, which reserves the txid in-session and checks the
 persisted seen state, so a tx shows one sheet whichever event reaches it first.
 

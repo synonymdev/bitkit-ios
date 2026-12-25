@@ -1,6 +1,5 @@
 import Combine
 import Foundation
-import LDKNode
 import os
 
 actor PrivatePaykitAddressReservationStore {

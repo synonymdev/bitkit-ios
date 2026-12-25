@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 @MainActor
@@ -127,11 +126,11 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         lightning.resetOnchainSyncs()
 
         lightning.recordOnchainSync(.onchainWallet, height: 100, hasAdditionalWallets: true)
-        app.handleLdkNodeEvent(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 100))
+        app.handleNodeEvent(.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 100)))
         XCTAssertNil(app.postMigrationSyncTask)
 
         lightning.recordOnchainSync(.additionalOnchainWallets, height: 98, hasAdditionalWallets: true)
-        app.handleLdkNodeEvent(.syncCompleted(syncType: .additionalOnchainWallets, syncedBlockHeight: 98))
+        app.handleNodeEvent(.ldk(.syncCompleted(syncType: .additionalOnchainWallets, syncedBlockHeight: 98)))
         XCTAssertNotNil(app.postMigrationSyncTask)
         // Stops the task before its cleanup, which would touch the host's RN files.
         migrations.invalidatePendingRetries()
@@ -177,12 +176,12 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
             sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
             migrations: migrations, postMigrationSyncOperations: operations
         )
-        let event = Event.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1)
-        app.handleLdkNodeEvent(event)
+        let event = Bitkit.NodeEvent.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1))
+        app.handleNodeEvent(event)
         let completion = try XCTUnwrap(app.postMigrationSyncTask)
-        app.handleLdkNodeEvent(event)
+        app.handleNodeEvent(event)
         await fulfillment(of: [gate.entered], timeout: 2)
-        app.handleLdkNodeEvent(event)
+        app.handleNodeEvent(event)
         XCTAssertEqual(syncCount, 1)
         XCTAssertTrue(migrations.needsPostMigrationSync)
         gate.resume()
@@ -201,10 +200,10 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         ))
 
         seen["new-receive"] = false
-        app.handleLdkNodeEvent(event)
+        app.handleNodeEvent(event)
         XCTAssertNil(app.postMigrationSyncTask, "sync events during backoff must not start a pass")
         now.addTimeInterval(120)
-        app.handleLdkNodeEvent(event)
+        app.handleNodeEvent(event)
         let retry = try XCTUnwrap(app.postMigrationSyncTask)
         await retry.value
         XCTAssertEqual(syncCount, 1, "metadata retries must not rebuild payment history or trigger its backup")
@@ -233,8 +232,8 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
                 }
             )
         )
-        let event = Event.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1)
-        app.handleLdkNodeEvent(event)
+        let event = Bitkit.NodeEvent.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1))
+        app.handleNodeEvent(event)
         await fulfillment(of: [gate.entered], timeout: 2)
         let reset = Task {
             await app.cancelMigrationSyncForWipe()
@@ -245,7 +244,7 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertFalse(resetReturned)
-        app.handleLdkNodeEvent(event)
+        app.handleNodeEvent(event)
         gate.resume()
         await reset.value
         XCTAssertTrue(resetReturned)
@@ -279,8 +278,8 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
                 }
             )
         )
-        let event = Event.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1)
-        app.handleLdkNodeEvent(event)
+        let event = Bitkit.NodeEvent.ldk(.syncCompleted(syncType: .onchainWallet, syncedBlockHeight: 1))
+        app.handleNodeEvent(event)
         await fulfillment(of: [gate.entered], timeout: 2)
         let wipeEntered = expectation(description: "wipe started after cancelled task drained")
         let reset = Task {
@@ -296,14 +295,14 @@ final class RNMigrationSyncLifecycleTests: XCTestCase {
         while app.postMigrationSyncTask?.isCancelled == false {
             await Task.yield()
         }
-        app.handleLdkNodeEvent(event)
+        app.handleNodeEvent(event)
         XCTAssertEqual(syncCount, 1)
         gate.resume()
         await reset.value
         await fulfillment(of: [wipeEntered], timeout: 2)
         XCTAssertEqual(retryCount, 0)
         XCTAssertEqual(migrations.pendingMetadata?.tags, ["missing": ["retained"]])
-        app.handleLdkNodeEvent(event)
+        app.handleNodeEvent(event)
         let retry = try XCTUnwrap(app.postMigrationSyncTask)
         await retry.value
         XCTAssertEqual(syncCount, 2)

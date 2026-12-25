@@ -305,7 +305,7 @@ final class QuickPayPaymentCoordinator {
 
         let invoiceHash: String
         do {
-            invoiceHash = try String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash())
+            invoiceHash = try Bolt11.parse(bolt11).paymentHash
         } catch {
             fail(presentation, error: error, bolt11: bolt11)
             return

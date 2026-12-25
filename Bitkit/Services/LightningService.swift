@@ -111,7 +111,7 @@ protocol NodeLifecycleService: AnyObject {
     /// A restart asked of the service itself (a server change) has not finished; it builds a node outside the caller's lock.
     var hasPendingRestart: Bool { get }
     func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?, channelMigration: ChannelDataMigration?) async throws
-    func start(onEvent: (@MainActor (Event) -> Void)?) async throws
+    func start(onEvent: (@MainActor (NodeEvent) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
     func isNodeRunning() async -> Bool
     func hasStoppedNode() async -> Bool
@@ -254,9 +254,9 @@ class LightningService: NodeLifecycleService {
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
-    private var storedEventCallback: (@MainActor (Event) -> Void)?
+    private var storedEventCallback: (@MainActor (NodeEvent) -> Void)?
     /// Rail events that arrived before the node's event callback was set, delivered once it is.
-    private var pendingChannelFreeRailEvents: [Event] = []
+    private var pendingChannelFreeRailEvents: [PaymentEvent] = []
     /// The rail each payment hash's latest attempt went out on, so a stale failure from the other rail can't settle a
     /// retry of the same invoice.
     private var attemptRails: [String: LightningPaymentRail] = [:]
@@ -622,7 +622,7 @@ class LightningService: NodeLifecycleService {
 
     /// Pass onEvent when being used in the background to listen for payments, channels, closes, etc
     /// - Parameter onEvent: Triggered on any LDK node event
-    func start(onEvent: (@MainActor (Event) -> Void)? = nil) async throws {
+    func start(onEvent: (@MainActor (NodeEvent) -> Void)? = nil) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
@@ -2435,7 +2435,7 @@ class LightningService: NodeLifecycleService {
         // Reported as failed, so a send screen left on Pending resolves; a retry in flight reports its own outcome, and
         // a send Spark lists paid or pending reports by Spark's own event.
         if didEnd, status == .failed, !isRailSendInFlight(paymentHash: hash) {
-            deliverChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil))
+            deliverChannelFreeRailEvent(.failed(paymentId: hash, paymentHash: hash, reason: nil))
         }
         // A hold kept for a retry, or a retry's own, still holds the invoice.
         return didEnd || eventCallbackLock.withLock { uncertainRailSendFailedAt()[hash] == nil }
@@ -3038,7 +3038,7 @@ extension LightningService {
     static func nodeConfig(walletIndex: Int) -> Config {
         var config = defaultConfig()
         config.storageDirPath = Env.ldkStorage(walletIndex: walletIndex).path
-        config.network = Env.network
+        config.network = Env.network.ldk
         config.probingLiquidityLimitMultiplier = 1
         config.trustedPeers0conf = []
         config.anchorChannelsConfig = .init(
@@ -3072,9 +3072,9 @@ extension LightningService {
 // MARK: Events
 
 extension LightningService {
-    /// Delivers a channel-free rail's payment as an LDK event, so flows that wait on node events cover both rails.
+    /// Delivers a channel-free rail's payment as the node's own payments are, so flows that wait on node events cover both rails.
     /// Sets the callback node and rail events are delivered to, and delivers the rail events that arrived before it.
-    func setEventCallback(_ onEvent: @escaping @MainActor (Event) -> Void) {
+    func setEventCallback(_ onEvent: @escaping @MainActor (NodeEvent) -> Void) {
         let pending = eventCallbackLock.withLock {
             storedEventCallback = onEvent
             defer { pendingChannelFreeRailEvents = [] }
@@ -3084,12 +3084,12 @@ extension LightningService {
     }
 
     /// The node's event callback runs on the main actor; rail events from elsewhere hop there, in order.
-    private static func deliverOnMainActor(_ events: [Event], to callback: @escaping @MainActor (Event) -> Void) {
+    private static func deliverOnMainActor(_ events: [PaymentEvent], to callback: @escaping @MainActor (NodeEvent) -> Void) {
         guard !events.isEmpty else { return }
         if Thread.isMainThread {
-            MainActor.assumeIsolated { events.forEach(callback) }
+            MainActor.assumeIsolated { events.forEach { callback(.payment($0)) } }
         } else {
-            Task { @MainActor in events.forEach(callback) }
+            Task { @MainActor in events.forEach { callback(.payment($0)) } }
         }
     }
 
@@ -3103,9 +3103,9 @@ extension LightningService {
 
     /// Spark runs before the node starts, so its events wait until the node's event callback is set rather than being lost.
     /// `paymentCreatedAt` is when Spark created the payment the event is about, in seconds since 1970.
-    func emitChannelFreeRailEvent(_ event: Event, paymentCreatedAt: UInt64? = nil) {
+    func emitChannelFreeRailEvent(_ event: PaymentEvent, paymentCreatedAt: UInt64? = nil) {
         switch event {
-        case let .paymentFailed(_, paymentHash?, _):
+        case let .failed(_, paymentHash?, _):
             // An attempt before the send Spark hasn't settled yet ended: that send may still pay, so nothing changes.
             // Otherwise the event settles a send whose outcome was unknown, so retries of its invoice are no longer held.
             guard endRailSendByFailure(paymentHash: paymentHash, createdAt: paymentCreatedAt) else {
@@ -3114,7 +3114,7 @@ extension LightningService {
             }
             // The failure of the send itself, which may arrive while its send call is still returning.
             releaseRailAttempt(paymentHash: paymentHash, unlessInFlight: false)
-        case let .paymentSuccessful(_, paymentHash, _, _):
+        case let .successful(_, paymentHash, _, _):
             endRailSendUncertainty(paymentHash: paymentHash)
         default:
             break
@@ -3135,7 +3135,7 @@ extension LightningService {
     }
 
     /// Passes `event` to the app without settling any hold, as for a send whose hold already ended.
-    private func deliverChannelFreeRailEvent(_ event: Event) {
+    private func deliverChannelFreeRailEvent(_ event: PaymentEvent) {
         let callback = eventCallbackLock.withLock {
             if storedEventCallback == nil {
                 pendingChannelFreeRailEvents.append(event)
@@ -3168,8 +3168,8 @@ extension LightningService {
         return current != rail
     }
 
-    func isStaleFailure(_ event: Event, from rail: LightningPaymentRail) -> Bool {
-        guard case let .paymentFailed(paymentId, paymentHash, _) = event, let hash = paymentHash ?? paymentId else { return false }
+    func isStaleFailure(_ event: PaymentEvent, from rail: LightningPaymentRail) -> Bool {
+        guard case let .failed(paymentId, paymentHash, _) = event, let hash = paymentHash ?? paymentId else { return false }
         return isStaleFailure(paymentHash: hash, from: rail)
     }
 
@@ -3229,7 +3229,7 @@ extension LightningService {
         return []
     }
 
-    func deliverEvent(_ event: Event, onEvent: (@MainActor (Event) -> Void)?) async -> OnchainActivityCompletion? {
+    func deliverEvent(_ event: Event, onEvent: (@MainActor (NodeEvent) -> Void)?) async -> OnchainActivityCompletion? {
         let completion: OnchainActivityCompletion? = switch event {
         case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
              .onchainTransactionReorged, .onchainTransactionEvicted:
@@ -3238,7 +3238,7 @@ extension LightningService {
         default:
             nil
         }
-        await onEvent?(event)
+        await onEvent?(NodeEvent(ldk: event))
         return completion
     }
 
@@ -3293,7 +3293,7 @@ extension LightningService {
                     await refreshChannelCache()
                 }
 
-                if self.isStaleFailure(event, from: .ldk) {
+                if case let .payment(payment) = NodeEvent(ldk: event), self.isStaleFailure(payment, from: .ldk) {
                     Logger.info("Ignored an LDK failure for a payment retried over Spark: \(event)", context: "LightningService")
                     continue
                 }
@@ -3823,6 +3823,19 @@ extension LightningService {
 }
 
 /// The attempts recorded and the sends in flight on each rail when a listing was about to be read.
+// MARK: - Network conversion
+
+extension Network {
+    var ldk: LDKNode.Network {
+        switch self {
+        case .bitcoin: .bitcoin
+        case .testnet: .testnet
+        case .signet: .signet
+        case .regtest: .regtest
+        }
+    }
+}
+
 // MARK: - Address type conversion
 
 extension AddressType {

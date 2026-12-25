@@ -192,6 +192,6 @@ final class RestoreSyncGateTests: XCTestCase {
         if OnchainSyncTracker.isOnchain(syncType) {
             Bitkit.LightningService.shared.recordOnchainSync(syncType, height: height, hasAdditionalWallets: true)
         }
-        app.handleLdkNodeEvent(.syncCompleted(syncType: syncType, syncedBlockHeight: height))
+        app.handleNodeEvent(.ldk(.syncCompleted(syncType: syncType, syncedBlockHeight: height)))
     }
 }

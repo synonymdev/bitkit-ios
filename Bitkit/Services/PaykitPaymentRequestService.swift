@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import ImageIO
-import LDKNode
 import Paykit
 import UIKit
 
@@ -90,12 +89,12 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
         )
     }
 
-    init?(record: Paykit.PaymentRequestRecord, now: Date, network: LDKNode.Network = Env.network) {
+    init?(record: Paykit.PaymentRequestRecord, now: Date, network: Network = Env.network) {
         guard case let .success(request) = Self.parseIncoming(record: record, now: now, network: network) else { return nil }
         self = request
     }
 
-    init?(historyRecord: Paykit.PaymentRequestRecord, now: Date, network: LDKNode.Network = Env.network) {
+    init?(historyRecord: Paykit.PaymentRequestRecord, now: Date, network: Network = Env.network) {
         guard let localRole = historyRecord.localRole else { return nil }
         switch localRole {
         case .payer, .payee:
@@ -115,7 +114,7 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
     static func parseIncoming(
         record: Paykit.PaymentRequestRecord,
         now: Date,
-        network: LDKNode.Network = Env.network
+        network: Network = Env.network
     ) -> Result<PaykitPaymentRequest, ParseFailure> {
         parse(record: record, expectedRole: .payer, now: now, network: network, requiresActionableRequest: true)
     }
@@ -124,7 +123,7 @@ struct PaykitPaymentRequest: Identifiable, Hashable {
         record: Paykit.PaymentRequestRecord,
         expectedRole: Paykit.PaymentRequestLocalRole,
         now: Date,
-        network: LDKNode.Network,
+        network: Network,
         requiresActionableRequest: Bool
     ) -> Result<PaykitPaymentRequest, ParseFailure> {
         guard let localRole = record.localRole else { return .failure(.missingLocalRole) }

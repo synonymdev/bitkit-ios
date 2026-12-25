@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class JadeDeviceIdentityTests: XCTestCase {
@@ -91,13 +90,13 @@ final class JadeDeviceIdentityTests: XCTestCase {
     // MARK: - Network and address variants
 
     func testNetworksMapToTheirJadeNetwork() throws {
-        XCTAssertEqual(try LDKNode.Network.bitcoin.toJadeNetwork(), .mainnet)
-        XCTAssertEqual(try LDKNode.Network.testnet.toJadeNetwork(), .testnet)
-        XCTAssertEqual(try LDKNode.Network.regtest.toJadeNetwork(), .regtest)
+        XCTAssertEqual(try Bitkit.Network.bitcoin.toJadeNetwork(), .mainnet)
+        XCTAssertEqual(try Bitkit.Network.testnet.toJadeNetwork(), .testnet)
+        XCTAssertEqual(try Bitkit.Network.regtest.toJadeNetwork(), .regtest)
     }
 
     func testSignetIsNotSupportedByJade() {
-        XCTAssertThrowsError(try LDKNode.Network.signet.toJadeNetwork()) { error in
+        XCTAssertThrowsError(try Bitkit.Network.signet.toJadeNetwork()) { error in
             XCTAssertEqual((error as? Bitkit.AppError)?.message, "Signet is not supported by Jade")
         }
     }

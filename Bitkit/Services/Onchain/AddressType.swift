@@ -1,5 +1,4 @@
 import BitkitCore
-import LDKNode
 
 /// The script type of an on-chain account. The wallet engine's own type is converted at its boundary.
 enum AddressType: Hashable, Sendable {
@@ -153,7 +152,7 @@ extension AddressType {
 
     /// Returns true if the address has the expected prefix for this address type on the given network.
     /// Defensive check only; not a full script/checksum validation.
-    func matchesAddressFormat(_ address: String, network: LDKNode.Network) -> Bool {
+    func matchesAddressFormat(_ address: String, network: Network) -> Bool {
         let trimmed = address.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return false }
         let isMainnet = network == .bitcoin

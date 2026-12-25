@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import LDKNode
 import XCTest
 
 final class NetworkValidationHelperTests: XCTestCase {
@@ -57,28 +56,28 @@ final class NetworkValidationHelperTests: XCTestCase {
     func testMainnetAddressOnRegtest_ShouldMismatch() {
         let address = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
         let validation = try? validateBitcoinAddress(address: address)
-        let addressNetwork: LDKNode.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
+        let addressNetwork: Bitkit.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
         XCTAssertTrue(NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: .regtest))
     }
 
     func testTestnetAddressOnRegtest_ShouldNotMismatch() {
         let address = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
         let validation = try? validateBitcoinAddress(address: address)
-        let addressNetwork: LDKNode.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
+        let addressNetwork: Bitkit.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
         XCTAssertFalse(NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: .regtest))
     }
 
     func testRegtestAddressOnMainnet_ShouldMismatch() {
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         let validation = try? validateBitcoinAddress(address: address)
-        let addressNetwork: LDKNode.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
+        let addressNetwork: Bitkit.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
         XCTAssertTrue(NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: .bitcoin))
     }
 
     func testLegacyTestnetAddressOnRegtest_ShouldNotMismatch() {
         let address = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn" // m-prefix testnet
         let validation = try? validateBitcoinAddress(address: address)
-        let addressNetwork: LDKNode.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
+        let addressNetwork: Bitkit.Network? = validation.map { NetworkValidationHelper.convertNetworkType($0.network) }
         XCTAssertFalse(NetworkValidationHelper.isNetworkMismatch(addressNetwork: addressNetwork, currentNetwork: .regtest))
     }
 }

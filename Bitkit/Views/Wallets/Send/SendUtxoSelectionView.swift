@@ -1,4 +1,3 @@
-import LDKNode
 import SwiftUI
 
 struct SendUtxoSelectionView: View {

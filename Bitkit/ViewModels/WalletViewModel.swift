@@ -142,7 +142,7 @@ class WalletViewModel: ObservableObject {
     @Published var balanceDetails: BalanceDetails?
     @Published var peers: [PeerDetails]?
     @Published var channels: [ChannelDetails]?
-    private var eventHandlers: [String: (Event) -> Void] = [:]
+    private var eventHandlers: [String: (NodeEvent) -> Void] = [:]
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
     private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
@@ -353,11 +353,11 @@ class WalletViewModel: ObservableObject {
         walletExists = try Keychain.exists(key: .bip39Mnemonic(index: 0))
     }
 
-    func addOnEvent(id: String, handler: @escaping (Event) -> Void) {
+    func addOnEvent(id: String, handler: @escaping (NodeEvent) -> Void) {
         eventHandlers[id] = handler
     }
 
-    func notifyEventHandlers(_ event: Event) {
+    func notifyEventHandlers(_ event: NodeEvent) {
         for handler in eventHandlers.values {
             handler(event)
         }
@@ -468,7 +468,7 @@ class WalletViewModel: ObservableObject {
 
                 // Handle specific events for targeted UI updates
                 switch event {
-                case let .probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat):
+                case let .ldk(.probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat)):
                     self.cacheProbeOutcome(
                         success: true,
                         paymentId: paymentId,
@@ -476,7 +476,7 @@ class WalletViewModel: ObservableObject {
                         shortChannelId: nil,
                         routeFeeMsat: routeFeeMsat
                     )
-                case let .probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat):
+                case let .ldk(.probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat)):
                     self.cacheProbeOutcome(
                         success: false,
                         paymentId: paymentId,
@@ -484,7 +484,7 @@ class WalletViewModel: ObservableObject {
                         shortChannelId: shortChannelId.map(String.init),
                         routeFeeMsat: routeFeeMsat
                     )
-                case let .paymentReceived(_, paymentHash, _, _):
+                case let .payment(.received(_, paymentHash, _)):
                     self.invalidateReceiveInvoice()
                     let rotatedPublicInvoice = self.isPaykitUIActive && self.rotatePublicPaykitInvoiceIfNeeded(paymentHash: paymentHash)
                     let isSessionCurrent = self.publicPaykitPublicationAdmission()
@@ -493,7 +493,7 @@ class WalletViewModel: ObservableObject {
                             paymentHash: paymentHash, rotatedPublicInvoice: rotatedPublicInvoice, isSessionCurrent: isSessionCurrent
                         )
                     }
-                case .channelReady:
+                case .ldk(.channelReady):
                     self.invalidateReceiveInvoice()
                     Task {
                         await self.refreshAndSyncState()
@@ -509,7 +509,7 @@ class WalletViewModel: ObservableObject {
                         )
                     }
 
-                case let .channelClosed(channelId, _, _, reason):
+                case let .ldk(.channelClosed(channelId, _, _, reason)):
                     self.invalidateReceiveInvoice()
                     Task {
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
@@ -517,7 +517,7 @@ class WalletViewModel: ObservableObject {
 
                 // MARK: Onchain Transaction Events
 
-                case let .onchainTransactionReceived(_, details):
+                case let .ldk(.onchainTransactionReceived(_, details)):
                     Task {
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
@@ -528,7 +528,7 @@ class WalletViewModel: ObservableObject {
                         }
                     }
 
-                case let .onchainTransactionConfirmed(_, _, _, _, details):
+                case let .ldk(.onchainTransactionConfirmed(_, _, _, _, details)):
                     Task {
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
@@ -539,7 +539,7 @@ class WalletViewModel: ObservableObject {
                         }
                     }
 
-                case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
+                case .ldk(.onchainTransactionReplaced), .ldk(.onchainTransactionReorged), .ldk(.onchainTransactionEvicted):
                     Task {
                         await self.refreshAndSyncState()
                         if self.isPaykitUIActive {
@@ -549,11 +549,11 @@ class WalletViewModel: ObservableObject {
 
                 // MARK: Sync Events
 
-                case let .syncProgress(syncType, progressPercent, syncCurrentBlockHeight, _):
+                case let .ldk(.syncProgress(syncType, progressPercent, syncCurrentBlockHeight, _)):
                     self.applySyncProgress(syncType, blockHeight: syncCurrentBlockHeight)
                     Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
 
-                case let .syncCompleted(syncType, syncedBlockHeight):
+                case let .ldk(.syncCompleted(syncType, syncedBlockHeight)):
                     self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
                     Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
                     let isSessionCurrent = self.publicPaykitPublicationAdmission()
@@ -568,7 +568,7 @@ class WalletViewModel: ObservableObject {
 
                 // MARK: Balance Events
 
-                case .balanceChanged:
+                case .ldk(.balanceChanged):
                     Task {
                         await self.refreshAndSyncState()
                     }
@@ -1195,7 +1195,7 @@ class WalletViewModel: ObservableObject {
             addOnEvent(id: eventId) { event in
                 guard !resumed else { return }
                 switch event {
-                case let .probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat):
+                case let .ldk(.probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat)):
                     guard pendingPaymentIds.contains(paymentId) else { return }
                     resumed = true
                     self.removeOnEvent(id: eventId)
@@ -1206,7 +1206,7 @@ class WalletViewModel: ObservableObject {
                         shortChannelId: nil,
                         routeFeeMsat: routeFeeMsat
                     ))
-                case let .probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat):
+                case let .ldk(.probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat)):
                     guard pendingPaymentIds.remove(paymentId) != nil else { return }
                     lastFailure = .init(
                         success: false,
@@ -1322,14 +1322,14 @@ class WalletViewModel: ObservableObject {
                 watchSendContinuations[eventId] = continuation
                 addOnEvent(id: eventId) { [weak self] event in
                     switch event {
-                    case let .paymentSuccessful(_, paymentHash, _, feePaidMsat):
+                    case let .payment(.successful(_, paymentHash, _, feePaidMsat)):
                         if paymentHash == hash {
                             self?.finishWatchSend(id: eventId, result: .success(SettledLightningPayment(
                                 paymentHash: paymentHash,
                                 feePaidSats: (feePaidMsat ?? 0) / 1000
                             )))
                         }
-                    case .paymentFailed(paymentId: _, let paymentHash, let reason):
+                    case let .payment(.failed(_, paymentHash, reason)):
                         if paymentHash == hash {
                             self?.finishWatchSend(id: eventId, result: .failure(AppError(paymentFailureReason: reason)))
                         }

@@ -32,9 +32,9 @@ final class PrivatePaykitBolt11EndpointTests: XCTestCase {
 
     func testInvoiceWithoutRouteHintsIsPayable() async throws {
         let invoice = Self.invoiceWithoutRouteHints
-        let parsed = try Bolt11Invoice.fromStr(invoiceStr: invoice)
-        XCTAssertTrue(parsed.routeHints().isEmpty)
-        XCTAssertEqual(String(parsed.paymentHash()), Self.paymentHash)
+        let parsed = try Bolt11.parse(invoice)
+        XCTAssertFalse(parsed.hasRouteHints)
+        XCTAssertEqual(parsed.paymentHash, Self.paymentHash)
         Bitkit.LightningService.shared.nodePayments = { [] }
         let service = PrivatePaykitService()
         let endpoint = try bolt11Endpoint(invoice)

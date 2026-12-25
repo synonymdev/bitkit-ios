@@ -1,5 +1,4 @@
 import BitkitCore
-import LDKNode
 import SwiftUI
 
 struct LnurlPayConfirm: View {
@@ -365,8 +364,7 @@ struct LnurlPayConfirm: View {
             )
             bolt11Invoice = bolt11
 
-            let parsedInvoice = try Bolt11Invoice.fromStr(invoiceStr: bolt11)
-            let paymentHash = String(describing: parsedInvoice.paymentHash())
+            let paymentHash = try Bolt11.parse(bolt11).paymentHash
             if let incomingPaymentRequest {
                 try await PaykitPaymentProofService.shared.associateLightningPayment(
                     incomingPaymentRequest,

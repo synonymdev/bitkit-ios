@@ -130,7 +130,7 @@ enum Env {
         isLocalE2EBackend ? e2eLocalHost : nil
     }
 
-    private static var e2eNetwork: LDKNode.Network {
+    private static var e2eNetwork: Network {
         switch (infoPlistValue("E2E_NETWORK") ?? "regtest").lowercased() {
         case "bitcoin", "mainnet":
             return .bitcoin
@@ -162,7 +162,7 @@ enum Env {
 
     // MARK: wallet services
 
-    static let network: LDKNode.Network = {
+    static let network: Network = {
         if isUnitTest {
             return .regtest
         }
@@ -179,7 +179,7 @@ enum Env {
 
     static let walletSyncIntervalSecs: UInt64 = 10 // TODO: play around with this
 
-    /// Converts the LDKNode.Network to BitkitCore.Network for use with bitkitcore functions
+    /// Converts `network` to BitkitCore.Network for use with bitkitcore functions
     static var bitkitCoreNetwork: BitkitCore.Network {
         switch network {
         case .bitcoin: .bitcoin
@@ -195,7 +195,7 @@ enum Env {
     }
 
     /// Lowercase storage/display name for a network.
-    static func networkName(for network: LDKNode.Network) -> String {
+    static func networkName(for network: Network) -> String {
         switch network {
         case .bitcoin: "bitcoin"
         case .testnet: "testnet"
@@ -210,7 +210,7 @@ enum Env {
 
     // MARK: Server URLs
 
-    static func electrumServerUrl(for network: LDKNode.Network) -> String {
+    static func electrumServerUrl(for network: Network) -> String {
         switch network {
         case .bitcoin: return "ssl://bitkit.to:9999"
         case .signet: return "ssl://mempool.space:60602"
@@ -223,7 +223,7 @@ enum Env {
     /// (mempool.space with blockstream as fallback on mainnet); nil keeps the default. A local E2E build uses its
     /// pinned regtest fixture for both deposits and exits.
     static func sparkChainServiceUrl(
-        for network: LDKNode.Network,
+        for network: Network,
         localRegtestURL: String? = localSparkSettings.chainURL,
         configuredURL: String? = configValue("SPARK_CHAIN_SERVICE_URL")
     ) -> String? {
@@ -405,7 +405,7 @@ enum Env {
     }
 
     /// The deployed gateway for `network`, or nil where none runs.
-    static func wakeGatewayUrl(for network: LDKNode.Network) -> String? {
+    static func wakeGatewayUrl(for network: Network) -> String? {
         switch network {
         case .bitcoin: "https://wake.bitkit.to"
         case .regtest: "https://wake.staging.bitkit.to"

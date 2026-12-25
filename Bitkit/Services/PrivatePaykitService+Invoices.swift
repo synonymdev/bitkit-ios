@@ -1,6 +1,5 @@
 import BitkitCore
 import Foundation
-import LDKNode
 import UIKit
 
 // MARK: - Invoice Rotation
