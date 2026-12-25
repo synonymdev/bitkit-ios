@@ -774,28 +774,52 @@ final class PaykitSendTests: XCTestCase {
         var paykitAttempt = attempt(.onchain)
         paykitAttempt.paysFor = "period"
         try PaykitMethodJournalFile.live.save([paykitAttempt])
-        let cases: [(name: String, isRetried: Bool, isSparkFunding: Bool, paysFor: String?, opensSent: Bool)] = [
-            ("retried here", true, false, nil, true),
-            ("found again without a retry", false, false, nil, false),
-            ("a Spark funding retried here", true, true, nil, false),
-            ("a subscription's period, found again without a retry", false, false, "period", true),
+        let sentTxid = String(repeating: "cd", count: 32)
+        let sent = OnchainSendResult.accepted(txid: sentTxid)
+        let refused = OnchainSendResult.rejected(txid: sentTxid, reason: "min relay fee not met")
+        let cases: [(name: String, retry: OnchainSendResult?, isSparkFunding: Bool, paysFor: String?, opensSent: Bool)] = [
+            ("retried here", sent, false, nil, true),
+            ("found again without a retry", nil, false, nil, false),
+            ("found again after the node refused a retry", refused, false, nil, false),
+            ("a Spark funding retried here", sent, true, nil, false),
+            ("a subscription's period, found again without a retry", nil, false, "period", true),
         ]
-        for (name, isRetried, isSparkFunding, paysFor, opensSent) in cases {
+        for (name, retry, isSparkFunding, paysFor, opensSent) in cases {
             let walletId = OnchainSendAttemptService.walletId(index: LightningService.shared.currentWalletIndex)
-            var original = OnchainSendAttempt(
-                id: UUID(), walletId: walletId, requestId: paysFor.map { _ in PaykitLivePaymentRails.requestId("a1") }, orderId: nil,
-                address: "bcrt1qoriginal", amountSats: 1000,
-                isMaxAmount: false, status: .accepted, txid: txid
-            )
-            original.sparkFunding = isSparkFunding ? true : nil
             let store = MemoryAttemptStore()
-            try store.save([original])
+            let service = OnchainSendAttemptService(store: store, localFollowup: SentFollowup())
+            let node = PreparedAttemptNodeMock()
+            node.currentWalletIndex = LightningService.shared.currentWalletIndex
+            _ = try await service.send(
+                using: node, address: "bcrt1qoriginal", amountSats: node.amount, satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false,
+                requestId: paysFor.map { _ in PaykitLivePaymentRails.requestId("a1") }
+            )
+            let original = try XCTUnwrap(store.snapshot().first)
+            let context = OnchainSendPendingContext(attemptId: original.id, walletId: walletId, txid: original.txid)
+
+            let retrySubmission = OSAllocatedUnfairLock(initialState: false)
+            if let retry {
+                (node.txid, node.result) = (sentTxid, retry)
+                try await SendPendingScreen.noting(retrySubmission, check: {}) { beforeSubmission in
+                    try await service.retrySamePayment(
+                        using: node, context: context, satsPerVbyte: 2, beforeSubmission: beforeSubmission, authorize: { _, _ in }
+                    )
+                }
+            }
+            var found = try XCTUnwrap(store.snapshot().first)
+            if found.status != .accepted {
+                (found.status, found.txid) = (.accepted, original.txid)
+            }
+            found.sparkFunding = isSparkFunding ? true : nil
+            try store.save([found])
+            let paidTxid = try XCTUnwrap(found.txid)
+
             var path: [SendRoute] = []
             let screen = SendPendingScreen(
                 paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, routingCacheResetAttempted: false,
                 attemptService: OnchainSendAttemptService(store: store, localFollowup: SentFollowup()),
-                ordinaryPendingContext: OnchainSendPendingContext(attemptId: original.id, walletId: walletId, txid: txid),
-                retrySubmission: OSAllocatedUnfairLock(initialState: isRetried),
+                ordinaryPendingContext: context,
+                retrySubmission: retrySubmission,
                 navigationPath: Binding(get: { path }, set: { path = $0 })
             )
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
@@ -816,7 +840,7 @@ final class PaykitSendTests: XCTestCase {
             try await Task.sleep(for: .seconds(1))
 
             XCTAssertEqual(
-                path, opensSent ? [.recoveredSuccess(paymentId: txid, walletId: WalletScope.default, paysFor: paysFor)] : [], name
+                path, opensSent ? [.recoveredSuccess(paymentId: paidTxid, walletId: WalletScope.default, paysFor: paysFor)] : [], name
             )
         }
     }

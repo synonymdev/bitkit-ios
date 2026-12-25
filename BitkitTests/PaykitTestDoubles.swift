@@ -171,10 +171,12 @@ extension PriorPaymentDoubt {
 /// A refusal with no Rust object behind it: every method is overridden, so none reaches the FFI.
 final class PaykitFakeRefusal: PaymentRefusal, @unchecked Sendable {
     private let fakeKind: RefusalKind
+    private let fakeCode: String
     private let underlying: PaymentRefusal?
 
-    init(_ kind: RefusalKind, underlying: PaymentRefusal? = nil) {
+    init(_ kind: RefusalKind, code: String = "fake", underlying: PaymentRefusal? = nil) {
         fakeKind = kind
+        fakeCode = code
         self.underlying = underlying
         super.init(noPointer: NoPointer())
     }
@@ -192,7 +194,7 @@ final class PaykitFakeRefusal: PaymentRefusal, @unchecked Sendable {
     }
 
     override func reason() -> String {
-        "fake refusal"
+        "\(fakeCode): what its case means"
     }
 }
 

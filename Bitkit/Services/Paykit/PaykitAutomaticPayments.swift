@@ -75,13 +75,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private static let context = "PaykitAutomaticPayments"
 
-    /// Refusals a later read can lift: the contact's private list, a record or its key hasn't arrived yet, or Paykit waits for one.
-    /// Also while the server lost the account or contradicts what it showed before, and until all records are listed after it
-    /// started again. What was asked for before the loss Paykit never pays by itself then.
-    private static let waitingCodes: Set<String> = [
+    /// Refusals a later read can lift: the contact's private list, a record or its key hasn't arrived yet, Paykit waits for one, or
+    /// an identity or the server can't be reached or read just now, as in an outage. Also while the server lost the account, doesn't
+    /// take this app or contradicts what it showed before, and until all records are listed after it started again. What was asked for
+    /// before the loss Paykit never pays by itself then. With each, nothing was paid.
+    static let waitingCodes: Set<String> = [
         "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
         "floor_unreadable", "stopped", "alarm", "chain", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
-        "dispatch_not_found", "dispatch_stale_generation",
+        "dispatch_not_found", "dispatch_stale_generation", "identity_unavailable", "dispatch_unavailable", "dispatch_not_current",
+        "gone", "transport", "homeserver",
+        // Refused or thrown, it came before the payment began. One that may have gone out is `unknown` instead.
+        "transport_no_answer",
     ]
     /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
@@ -166,12 +170,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Since when contacts were gone as the last read of the feed began, for the pass after it. Empty unless that read brought all there
     /// is, as Paykit can still lack an Allowance with one of them before.
     private var goneBeforeRead: [String: UInt64] = [:]
-    /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since.
+    /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since. Another phone
+    /// can have deleted them after that, so a payment asks the wallet again.
     private var isKept: [Data: Bool] = [:]
-    /// `DeletedContacts.additions` as `isKept` was last used.
-    private var keptAsOf = 0
-    /// Whose deletion is under way here. The wallet has them until it ends.
-    private var leaving: Set<Data> = []
+    /// Whose deletion is under way here, and how many of them are. The wallet has them until it ends.
+    private var leaving: [Data: Int] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
@@ -429,7 +432,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 notifyAfterHiddenWait()
             }
             // However it ended, as a payment can take long enough for the contact to be gone and back before the next pass.
-            await noteRemoval(of: candidate.request.id.payee)
+            if await noteRemoval(of: candidate.request.id.payee) {
+                // What a deleted contact asks for is the user's to pay.
+                Self.handBacks.send()
+            }
         }
         return hasBegun
     }
@@ -510,7 +516,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 case nil, .mayBePaid:
                     break
                 }
-            } catch let WalletError.Recovery(failure) where Self.waitingCodes.contains(failure.code()) {
+            } catch let error as WalletError where Self.isWait(error) {
                 return .deferred
             } catch {
                 let isPaused = PaykitWalletPause.shared.isTold(by: error, at: pauseVersion)
@@ -525,6 +531,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard candidate.usable.count == candidate.allowances.count, await isOpen(candidate.request.id) else { return .notPaid }
         await reachLimit(candidate)
         return .notPaid
+    }
+
+    /// Whether a later read can lift what `error` names. Only what comes before Paykit is told to pay is thrown.
+    private static func isWait(_ error: WalletError) -> Bool {
+        switch error {
+        case let .Recovery(failure), let .RetryLater(failure), let .OutcomeUnknown(failure): waitingCodes.contains(failure.code())
+        default: false
+        }
     }
 
     /// Whether the wallet closes, iOS took its store or Paykit refused for a pause, with no payment of the request begun, so its
@@ -552,7 +566,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                   await openRequest() != id
             else { return false }
             // Last, as the user can delete the contact while the rest waits for the wallet.
-            return try await wallet.admits(peer: id.payee) && isDeleted(id.payee) == false
+            guard try await wallet.admits(peer: id.payee) else { return false }
+            return try await isContactNow(id.payee, wallet)
         } catch {
             let reason = PaykitWalletService.describe(error)
             Logger.warn("A covered request not checked again: \(reason)", context: Self.context)
@@ -601,30 +616,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// The wallet saved them as a contact.
     func noteKept(_ peer: Data) {
-        withKept { $0[peer] = true }
+        lock.withLock { isKept[peer] = true }
     }
 
     /// Before the user's deletion of a contact and after it, however it ended. Paykit would send the removal ahead of a payment
     /// made meanwhile, so what they ask for waits.
     func noteLeaving(_ peer: Data, isUnderWay: Bool) {
         lock.withLock {
-            if isUnderWay {
-                leaving.insert(peer)
-            } else {
-                leaving.remove(peer)
-            }
-        }
-    }
-
-    /// Who was known as a contact is asked for again once a deletion was added, here or by another phone, as it may be theirs.
-    private func withKept<T>(_ body: (inout [Data: Bool]) -> T) -> T {
-        let additions = DeletedContacts.additions
-        return lock.withLock {
-            if keptAsOf != additions {
-                isKept = isKept.filter { !$0.value }
-                keptAsOf = additions
-            }
-            return body(&isKept)
+            let others = (leaving[peer] ?? 0) + (isUnderWay ? 1 : -1)
+            leaving[peer] = others > 0 ? others : nil
         }
     }
 
@@ -633,20 +633,29 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// those who were saved again.
     private func isDeleted(_ peer: Data) -> Bool? {
         guard isListedDeleted(peer) else { return false }
-        return withKept { $0[peer].flatMap { isKept in isKept && leaving.contains(peer) ? nil : !isKept } }
+        return lock.withLock { isKept[peer].flatMap { $0 && leaving[peer] != nil ? nil : !$0 } }
     }
 
-    /// Reads which of `peers` are contacts of the open wallet, and again only once a deletion was added. After a read that fails,
-    /// their requests wait for the next pass, and as long as Paykit has something to send again: the wallet has a contact until it
-    /// sent the removal.
+    /// Asks the wallet, right before a payment, whether someone on the list of deleted contacts is a contact still.
+    private func isContactNow(_ peer: Data, _ wallet: PaykitAutomaticPaymentsWallet) async throws -> Bool {
+        guard isListedDeleted(peer) else { return true }
+        guard try await wallet.allowList().peers.contains(where: { $0.pubky == peer && $0.kept }) else {
+            try noteGone(peer)
+            return false
+        }
+        // The user can have deleted them here meanwhile.
+        return isDeleted(peer) == false
+    }
+
+    /// Reads which of `peers` are contacts of the open wallet, once for each. After a read that fails, their requests wait for the
+    /// next pass, and as long as Paykit has something to send again: the wallet has a contact until it sent the removal.
     private func readKept(_ peers: Set<Data>, _ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
-        guard !lock.withLock({ keepsBatches }) else { return false }
-        let additions = DeletedContacts.additions
+        guard lock.withLock({ !keepsBatches && peers.contains { isKept[$0] == nil } }) else { return false }
         do {
             let kept = try await Set(wallet.allowList().peers.filter(\.kept).map(\.pubky))
-            return withKept { isKept in
-                // The wallet closed or a deletion was added meanwhile.
-                guard !Task.isCancelled, keptAsOf == additions else { return false }
+            return lock.withLock {
+                // The wallet closed meanwhile.
+                guard !Task.isCancelled else { return false }
                 // What changed here meanwhile is newer than the answer.
                 isKept.merge(peers.map { ($0, kept.contains($0)) }) { changed, _ in changed }
                 return true

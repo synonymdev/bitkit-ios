@@ -1306,9 +1306,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 Logger.warn("Paykit can't tell whether a payment went out: \(PaykitWalletService.describe(error))", context: Self.context)
                 return .unknown
             }
+            // Nobody looks at an automatic payment, so it waits when its attempt failed for something that a later read can lift.
+            if !isShown, let cause = Self.attemptedFailure(error)?.code, PaykitAutomaticPayments.waitingCodes.contains(cause) {
+                return .refused(code: cause)
+            }
             guard let refusal = Self.refusal(error) else { throw error }
             return refusal
         }
+    }
+
+    /// Why Paykit closed the attempt it had written, with nothing paid; nil when `error` is no such failure.
+    private static func attemptedFailure(_ error: WalletError) -> PaymentRefusal? {
+        if case let .Recovery(failure) = error {
+            return failure.refusal()?.attemptedFailure()
+        }
+        return failure(of: error)?.refusal()?.attemptedFailure()
     }
 
     /// How a payment ends that Paykit refused with `error`; nil for an error that names no refusal, as when it can't tell what

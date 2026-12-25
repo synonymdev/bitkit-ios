@@ -392,6 +392,22 @@ struct SendPendingScreen: View {
         ))
     }
 
+    /// Notes in `submission` that `retry` goes to the node, right after `check`, and takes that back once the node refused it: what is
+    /// found later is an earlier payment then.
+    static func noting(
+        _ submission: OSAllocatedUnfairLock<Bool>, check: @escaping () throws -> Void,
+        retry: (_ beforeSubmission: @escaping () throws -> Void) async throws -> OnchainSendResult
+    ) async throws {
+        let wasSubmitted = submission.withLock { $0 }
+        let result = try await retry {
+            try check()
+            submission.withLock { $0 = true }
+        }
+        if case .rejected = result {
+            submission.withLock { $0 = wasSubmitted }
+        }
+    }
+
     @MainActor
     private func retryOriginalPayment(feeRate: UInt32) async {
         guard !ordinarySendResolved, !retryingOnchain, let original = onchainAttempt, original.canRetrySamePayment else { return }
@@ -411,41 +427,40 @@ struct SendPendingScreen: View {
                 return
             }
             let check = try await paykitRetry.submissionCheck(original)
-            _ = try await attemptService.retrySamePayment(
-                using: LightningService.shared, context: context, satsPerVbyte: feeRate,
-                beforeSubmission: { [retrySubmission] in
-                    try check()
-                    retrySubmission.withLock { $0 = true }
-                },
-                approvePrepared: { prepared in
-                    guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
-                    let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
-                        t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
-                    guard await requestRetryApproval(message) else { throw CancellationError() }
-                    if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
-                        guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
-                    }
-                    if fee > original.amountSats / 2 {
-                        guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
-                    }
-                },
-                authorize: { attempt, _ in
-                    if settings.requirePinForPayments && settings.pinEnabled {
-                        if settings.useBiometrics && BiometricAuth.isAvailable {
-                            isAuthenticatingRecovery = true
-                            defer { isAuthenticatingRecovery = false }
-                            guard case .success = await BiometricAuth.authenticate() else { throw CancellationError() }
-                        } else {
-                            guard await requestPinCheck() else { throw CancellationError() }
+            try await Self.noting(retrySubmission, check: check) { beforeSubmission in
+                try await attemptService.retrySamePayment(
+                    using: LightningService.shared, context: context, satsPerVbyte: feeRate,
+                    beforeSubmission: beforeSubmission,
+                    approvePrepared: { prepared in
+                        guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
+                        let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
+                            t("wallet__send_fee_total", variables: ["feeSats": String(fee)])
+                        guard await requestRetryApproval(message) else { throw CancellationError() }
+                        if let usd = currency.convert(sats: fee, to: "USD"), usd.value > 10 {
+                            guard await requestRetryApproval(t("wallet__send_dialog4")) else { throw CancellationError() }
+                        }
+                        if fee > original.amountSats / 2 {
+                            guard await requestRetryApproval(t("wallet__send_dialog3")) else { throw CancellationError() }
+                        }
+                    },
+                    authorize: { attempt, _ in
+                        if settings.requirePinForPayments && settings.pinEnabled {
+                            if settings.useBiometrics && BiometricAuth.isAvailable {
+                                isAuthenticatingRecovery = true
+                                defer { isAuthenticatingRecovery = false }
+                                guard case .success = await BiometricAuth.authenticate() else { throw CancellationError() }
+                            } else {
+                                guard await requestPinCheck() else { throw CancellationError() }
+                            }
+                        }
+                        // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
+                        try await SparkExitFundingRelease.authorizePayAgain(attempt)
+                        if attempt.requestId != nil {
+                            try await paykitRetry.authorize(attempt)
                         }
                     }
-                    // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
-                    try await SparkExitFundingRelease.authorizePayAgain(attempt)
-                    if attempt.requestId != nil {
-                        try await paykitRetry.authorize(attempt)
-                    }
-                }
-            )
+                )
+            }
             try await refreshOriginalOutcome(context: context)
         } catch is CancellationError {
             // A positive original observation may have won while authentication awaited.
