@@ -230,10 +230,10 @@ struct SendFailure: View {
         """
     }
 
-    /// The Bitcoin invoice or LNURL found before USDT was picked stays set.
+    /// The invoice or LNURL of a contact that takes other ways too stays set when one of those is paid.
     static func supportPaymentRequest(in app: AppViewModel) -> String {
-        if app.paykitUsesUsdt {
-            return app.contactPaymentContext?.destination(.usdt)?.value ?? "Unavailable"
+        if app.paykitUsesUsdt || app.contactPaymentContext != nil && app.paykitPaymentMethod == .onchain {
+            return app.paykitDestination?.value ?? "Unavailable"
         }
 
         if let invoice = app.scannedLightningInvoice {

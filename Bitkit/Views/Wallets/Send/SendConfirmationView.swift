@@ -1273,7 +1273,7 @@ struct SendConfirmationView: View {
                 error: error,
                 retryRoute: .confirm,
                 routingCacheResetAttempted: routingCacheResetAttempted,
-                paymentRequest: app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice?.bolt11 : nil,
+                paymentRequest: app.paykitPaymentMethod == .bolt11 ? app.scannedLightningInvoice?.bolt11 : nil,
                 contactPaymentContext: context
             )))
         }

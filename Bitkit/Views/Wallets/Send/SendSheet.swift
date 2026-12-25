@@ -1027,8 +1027,8 @@ struct SendSheet: View {
             isEnabled: !isPreparingRequest && !flow.isResumingAcceptedOrdinarySend
         )
         .onChange(of: shouldDismissUnavailableRequest) { _, shouldDismiss in
-            guard shouldDismiss else { return }
-            sheets.hideSheetIfActive(.send, reason: "Incoming payment request is no longer available")
+            guard shouldDismiss, let request = flow.incomingPaymentRequest else { return }
+            closeReview(of: request)
         }
         .onChange(of: isMissingLnurlPayData, initial: true) { _, isMissing in
             guard isMissing, isCurrentPresentation else { return }
@@ -1313,7 +1313,7 @@ struct SendSheet: View {
             }
             guard !paymentRequests.isOver(request.id) else {
                 app.resetSendState(ownerID: config.presentationID)
-                sheets.hideSheetIfActive(.send, reason: "Incoming payment request is no longer available")
+                closeReview(of: request)
                 return
             }
             if let identity = PaykitWalletService.openWalletIdentity {
@@ -1488,6 +1488,14 @@ struct SendSheet: View {
                 validatePaymentAfterSync(ignoreChannelWait: ignoresChannelWait)
             }
         }
+    }
+
+    /// Closes the review of a request that can't be paid any more, and says why. Once the user closed Send there is nothing
+    /// to close or say.
+    private func closeReview(of request: PaykitIncomingRequest) {
+        guard isCurrentPresentation else { return }
+        paymentRequests.obstacleClosingReview(of: request).toast(in: app)
+        sheets.hideSheetIfActive(.send, reason: "Incoming payment request is no longer available")
     }
 
     private func showHeldPayment(at route: SendRoute) {

@@ -213,6 +213,15 @@ final class PaymentRequestsModel {
         }
     }
 
+    /// Why the review of `request`, which is over, closes. One the wallet no longer lists expired when its expiry passed.
+    func obstacleClosingReview(of request: PaykitIncomingRequest) -> PaymentRequestObstacle {
+        if !incoming.contains(where: { $0.id == request.id }), request.isExpired(at: now()) {
+            reportedExpirations.insert(request.id)
+            return .expired
+        }
+        return obstacle(toPaying: request.id) ?? .unavailable
+    }
+
     func open(_ request: PaykitIncomingRequest) {
         opening = prepareOpening(of: request)
     }
