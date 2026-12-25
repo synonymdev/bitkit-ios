@@ -1131,12 +1131,28 @@ final class PaykitSendTests: XCTestCase {
             description: nil, networkType: .regtest, payeeNodeId: nil
         )
         app.contactPaymentContext = ContactPaymentContext(publicKey: "contact", destinations: destinations + [usdt])
+        app.selectedWalletToPayFrom = .lightning
         XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "lnbcrt1")
 
         app.paykitUsesUsdt = true
         XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), usdt.payload)
         app.contactPaymentContext = nil
         XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "Unavailable")
+    }
+
+    func testAFailedPaymentToTheAddressOfAContactTellsSupportThatAddress() {
+        let app = AppViewModel()
+        app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "lnbcrt1", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.contactPaymentContext = contact
+
+        app.selectedWalletToPayFrom = .onchain
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), address)
+        app.selectedWalletToPayFrom = .lightning
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "lnbcrt1")
     }
 
     // MARK: Warnings
