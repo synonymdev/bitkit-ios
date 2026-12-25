@@ -187,7 +187,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
 
     private func report(_ events: WalletEventData...) -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil,
+            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, sendersAwaited: 0,
             events: events.map { WalletEvent(id: nil, owners: [], data: $0) }, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
@@ -799,6 +799,64 @@ final class PaykitStoreUploadTests: XCTestCase {
         stores.closed()
         await service.backUpChangedPaykitStore()
         XCTAssertEqual(server.writes, 1)
+    }
+
+    /// Which copy this phone stored last, as a store that can't be read any more no longer tells whether another phone took over.
+    func testThisPhoneKnowsTheCopyItStoredLast() async throws {
+        func stored() throws -> PaykitStoreBackup.Store {
+            try XCTUnwrap(PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+        }
+        let stores = try await open()
+        let service = service(stores)
+        _ = await service.triggerBackup(category: .paykitStore)
+        let first = try stored()
+        XCTAssertTrue(stores.isLast(first))
+        XCTAssertTrue(PaykitStoreBackups(directory: directory).isLast(first), "Also in the next start")
+
+        // The other phone went on with the same app, whose feed brought nothing yet.
+        let others = PaykitStoreBackup.Store(appId: Data([0xC1]), cursor: first.cursor, data: Data([8]))
+        XCTAssertFalse(stores.isLast(others))
+
+        // A copy that made way for a further one says nothing.
+        server.stored = try entry(sequence: 900, of: identity)
+        stores.changed()
+        _ = await service.triggerBackup(category: .paykitStore)
+        try XCTAssertFalse(stores.isLast(stored()))
+
+        stores.forgetLast()
+        XCTAssertFalse(stores.isLast(first), "Another phone goes on with the wallet")
+    }
+
+    func testACopyWhoseAnswerWasLostIsThisPhonesToo() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        _ = await service.triggerBackup(category: .paykitStore)
+        let first = try XCTUnwrap(PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+        stores.changed()
+        server.writeError = URLError(.networkConnectionLost)
+
+        _ = await service.triggerBackup(category: .paykitStore)
+
+        // Whichever of the two the server has.
+        XCTAssertTrue(stores.isLast(first))
+        XCTAssertTrue(stores.isLast(.init(appId: Data([0xC1]), cursor: first.cursor, data: Data([2]))))
+    }
+
+    func testAStoreThatDidNotOpenLeavesTheLastBackupAsItIs() async throws {
+        let backup = try entry(sequence: 900, of: identity)
+        server.stored = backup
+        let stores = PaykitStoreBackups(directory: directory)
+        let service = service(stores)
+
+        // Also once something beside the store changed.
+        stores.changed()
+        await service.backUpChangedPaykitStore()
+        _ = await service.triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(server.writes, 0)
+        XCTAssertEqual(server.stored, backup)
+        let stored = try await service.storedPaykitStore(of: identity)
+        XCTAssertEqual(stored?.sequence, 900, "The next sign-in finds it")
     }
 
     /// As the app does on its way to the background, before it closes the wallet.

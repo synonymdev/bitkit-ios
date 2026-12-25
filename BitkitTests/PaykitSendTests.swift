@@ -144,7 +144,8 @@ final class PaykitSendTests: XCTestCase {
 
         for (sats, destination) in [(1499, destination), (1500, nil)] as [(UInt64, PaykitDestination?)] {
             XCTAssertThrowsError(try send(request).plan(rail: .onchain, sats: sats, destination: destination)) {
-                XCTAssertTrue($0 is PaykitSendRefused)
+                let messageKey = destination == nil ? "wallet__payment_request_refused" : "wallet__payment_request_mismatch"
+                XCTAssertEqual(($0 as? PaykitSendRefused)?.message, t(messageKey))
             }
         }
     }
@@ -701,13 +702,11 @@ final class PaykitSendTests: XCTestCase {
             ),
             (["deadline_passed", "payment_time_outside"], "wallet__payment_request_expired", refused),
             (
-                [
-                    "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found", "blocked",
-                    "counterparty_blocked",
-                ],
+                ["transfer", "destination", "cancelled", "rejected", "not_found", "blocked", "counterparty_blocked"],
                 "wallet__payment_request_unavailable", refused
             ),
-            (["transport", "anything_else"], "wallet__payment_request_refused", refused),
+            // The request stays open.
+            (["no_destination", "unsupported_endpoint", "transport", "anything_else"], "wallet__payment_request_refused", refused),
         ]
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
 

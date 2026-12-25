@@ -600,6 +600,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// Its files go on beside a new app's store, while the Allowance was the old app's to pay under.
+    func testAnAllowanceOfAStoreThatCantBeReadPaysNothingInTheNextApp() async throws {
+        _ = try await service(paying: [allowance()])
+        let state = try file.load()
+        XCTAssertFalse(state.startedAtMs.isEmpty)
+        var old = try allowance()
+        old.executorAppId = Data(repeating: 8, count: 16)
+        for listed in [[], [old]] {
+            try file.save(state)
+            await wallet.set(requests: [])
+            let service = await service(paying: listed)
+            let request = try request()
+
+            await read([request], by: service)
+            await read([request], by: service)
+
+            XCTAssertEqual(payer.payments, [])
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(), "It is the user's to pay")
+        }
+    }
+
     func testARequestThatWaitedWhenTheUserAcceptedStaysTheirs() async throws {
         // By its contact's clock it was made after the acceptance.
         let waiting = try request(1, madeAt: nowMs + 60000)

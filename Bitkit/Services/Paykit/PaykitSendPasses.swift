@@ -12,17 +12,20 @@ final class PaykitSendPasses: @unchecked Sendable {
     private static let longestPause: Duration = .seconds(5 * 60)
 
     let screenReads: PaykitScreenReads
+    private let patience: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let lock = NSLock()
     private var starts: AsyncStream<Start>.Continuation?
     /// Where the last read of the feed ended. Nil when the next one asks for a pass wherever it ends.
     private var lastRead: PaykitStoreBackup.Cursor?
 
+    /// `patience` is how long a pass has the next one wait for its end.
     init(
-        screenReads: PaykitScreenReads = .shared,
+        screenReads: PaykitScreenReads = .shared, patience: Duration = .seconds(3),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.screenReads = screenReads
+        self.patience = patience
         self.sleep = sleep
     }
 
@@ -37,35 +40,52 @@ final class PaykitSendPasses: @unchecked Sendable {
         return passes
     }
 
-    /// Runs one pass after the other, each when asked for or after a pause, until the task is cancelled.
-    func run(_ passes: AsyncStream<Start>, _ flush: () async -> Void) async {
-        var pause = Self.firstPause
-        var timer: Task<Void, Never>?
-        defer { timer?.cancel() }
-        for await start in passes {
-            timer?.cancel()
-            pause = start == .asked ? Self.firstPause : min(pause * 2, Self.longestPause)
-            // A flush holds the wallet, and what changed would show only after it.
-            await screenReads.areDone()
-            guard !Task.isCancelled else { return }
-            await flush()
-            guard !Task.isCancelled else { return }
-            timer = Task { [sleep, pause] in
-                guard await (try? sleep(pause)) != nil, !Task.isCancelled else { return }
-                self.start(.pauseOver)
+    /// Runs a pass when asked for or after a pause, until the task is cancelled. One that takes long, as it waits for a contact who
+    /// can't be reached, goes on beside the next, which has what others wait for.
+    func run(_ passes: AsyncStream<Start>, _ flush: @escaping @Sendable () async -> Void) async {
+        await withTaskGroup(of: Void.self) { running in
+            var pause = Self.firstPause
+            var timer: Task<Void, Never>?
+            defer { timer?.cancel() }
+            for await start in passes {
+                timer?.cancel()
+                pause = start == .asked ? Self.firstPause : min(pause * 2, Self.longestPause)
+                // What changed shows before the pass takes its turn with the wallet.
+                await screenReads.areDone()
+                guard !Task.isCancelled else { return }
+                let (passEnds, passEnd) = AsyncStream<Void>.makeStream()
+                running.addTask {
+                    await flush()
+                    passEnd.finish()
+                }
+                _ = await withDeadline(patience) { for await _ in passEnds {} }
+                guard !Task.isCancelled else { return }
+                timer = Task { [sleep, pause] in
+                    guard await (try? sleep(pause)) != nil, !Task.isCancelled else { return }
+                    self.start(.pauseOver)
+                }
             }
         }
     }
 
-    /// One pass: Paykit tries a few messages at a time and says whether some are left that this pass hasn't tried.
-    static func sendAll(screenReads: PaykitScreenReads = .shared, _ flush: () async throws -> Bool) async throws {
-        while try await flush() {
-            await screenReads.areDone()
-            try Task.checkCancellation()
+    /// One pass: Paykit tries every message once, and ends only with the last one, also where a contact can't be reached. `partSent`
+    /// runs beside it every `pause`, as some of them can be with their contacts long before.
+    static func sendAll(
+        every pause: Duration = .seconds(1), partSent: @escaping @Sendable () async -> Void, _ flush: () async throws -> Void
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                while true {
+                    try await Task.sleep(for: pause)
+                    await partSent()
+                }
+            }
+            defer { group.cancelAll() }
+            try await flush()
         }
     }
 
-    /// Has all that waits go out once no other pass runs. Nothing happens while no wallet follows its feed.
+    /// Has all that waits go out. Nothing happens while no wallet follows its feed.
     func ask() {
         start(.asked)
     }

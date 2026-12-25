@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import Paykit
 
@@ -184,6 +185,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
     private static let context = "PaykitStoreBackups"
 
     private let savedUrl: URL
+    private let lastUrl: URL
     private let lock = NSLock()
     private var open: Open?
     private var changes: UInt64 = 0
@@ -193,6 +195,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
     /// `directory` is the one of Paykit's store.
     init(directory: URL = Env.paykitStorage) {
         savedUrl = PaykitWalletStore.backedUpUrl(in: directory)
+        lastUrl = PaykitWalletStore.lastBackupUrl(in: directory)
     }
 
     /// Asks for a backup of the store.
@@ -287,6 +290,33 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
+    /// `taken` is about to go to the wallet backup, which then has this copy or the one before when no answer comes.
+    func willStore(_ taken: Taken) {
+        lock.withLock {
+            let copy = Self.digest(of: taken.store)
+            last = last.filter { $0 != copy } + [copy]
+        }
+    }
+
+    func stored(_ taken: Taken) {
+        lock.withLock { last = [Self.digest(of: taken.store)] }
+    }
+
+    /// Whether this phone stored `store`, and no other phone replaced it since. A cursor doesn't tell: that of another phone which
+    /// goes on with the app is the same until its feed brings something.
+    func isLast(_ store: PaykitStoreBackup.Store) -> Bool {
+        lock.withLock { last.contains(Self.digest(of: store)) }
+    }
+
+    /// Another phone goes on with the wallet, so the stored copy is its from now on.
+    func forgetLast() {
+        lock.withLock { last = [] }
+    }
+
+    private static func digest(of store: PaykitStoreBackup.Store) -> String {
+        Data(SHA256.hash(data: store.data)).hex
+    }
+
     /// `taken` needs no further backup, unless something changed since.
     func settled(_ taken: Taken) {
         lock.withLock {
@@ -304,6 +334,19 @@ final class PaykitStoreBackups: @unchecked Sendable {
             }
             try await wallet.acknowledgeEvents(through: through)
             return try await wallet.backup()
+        }
+    }
+
+    /// The SHA-256 of each copy this phone may have stored last. Read and written under the lock.
+    private var last: [String] {
+        get { (try? Data(contentsOf: lastUrl)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [] }
+        set {
+            // Without the file no copy counts as this phone's, and the user is asked.
+            if !newValue.isEmpty, let data = try? JSONEncoder().encode(newValue) {
+                try? data.write(to: lastUrl, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: lastUrl)
+            }
         }
     }
 

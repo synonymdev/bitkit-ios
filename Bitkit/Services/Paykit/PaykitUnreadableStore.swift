@@ -1,0 +1,135 @@
+import Foundation
+import Paykit
+
+/// A store of Paykit's that never opens again: its database is damaged, or another version of Paykit wrote it in a way this one
+/// doesn't read. Bitkit then goes on by itself as after a reinstall, and keeps the old store until the wallet is wiped.
+///
+/// Whatever can pass counts for nothing, however often it comes: a store in use, files or a keychain still locked, a full disk, no
+/// connection. Only opening the wallet's own app tells, and only when it says the same twice in a row.
+enum PaykitUnreadableStore {
+    private static let context = "PaykitUnreadableStore"
+
+    /// What opening the wallet's app found. An enrollment or a restore can fail with the same error over something else.
+    struct Unreadable: Error {
+        let cause: Error
+    }
+
+    private static func isFinal(_ error: Error) -> Bool {
+        switch error {
+        case WalletError.Storage(failure: .Corrupt), StorageError.Corrupt: true
+        default: false
+        }
+    }
+
+    static func opening<Wallet>(_ open: () async throws -> Wallet) async throws -> Wallet {
+        do {
+            return try await open()
+        } catch where isFinal(error) {
+            throw Unreadable(cause: error)
+        }
+    }
+
+    static func store(in directory: URL) throws -> PaykitWalletStore {
+        do {
+            return try PaykitWalletStore(directory: directory)
+        } catch where isFinal(error) {
+            throw Unreadable(cause: error)
+        }
+    }
+
+    /// Opens the wallet, and at once a second time when its store can't be read. When that says the same, `marker` names an app to
+    /// come in its place, which `open` then opens. `leaving` gets the old marker.
+    static func replacing<Wallet>(
+        marker: PaykitEnrollmentStateStore, leaving: (PaykitEnrollmentState) -> Void = { _ in }, _ open: () async throws -> Wallet?
+    ) async throws -> Wallet? {
+        do {
+            do {
+                return try await open()
+            } catch is Unreadable {
+                return try await open()
+            }
+        } catch let unreadable as Unreadable {
+            guard let old = try replace(marker) else { throw unreadable.cause }
+            Logger.warn(
+                "Paykit's store can't be read, tried twice, and is set aside: \(PaykitWalletService.describe(unreadable.cause))", context: context
+            )
+            leaving(old)
+        }
+        do {
+            return try await open()
+        } catch let unreadable as Unreadable {
+            throw unreadable.cause
+        }
+    }
+
+    /// Answers with the marker it replaced. Nil when it names no app, one that Pubky Ring removed, or one whose store took the place
+    /// of another and never opened since: a store that can't be read from the start would have every opening enroll one more app.
+    private static func replace(_ marker: PaykitEnrollmentStateStore) throws -> PaykitEnrollmentState? {
+        guard let old = try marker.load(), let appId = old.appId, !old.isRemoved, old.isReplacement != true,
+              let identity = old.identity, let scopes = old.scopes
+        else { return nil }
+        var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+        next.replaced = .init(reference: old.reference, appId: appId)
+        next.isReplacement = true
+        // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
+        try marker.save(next)
+        return old
+    }
+
+    /// Moves the store of the app that `state` replaces to where it is kept, and copies what Bitkit itself keeps beside it back.
+    /// Goes on wherever an earlier call was cut short.
+    static func setAside(
+        for state: PaykitEnrollmentState?, storage: URL = Env.paykitStorage, ended: URL = PaykitRingRemoval.endedStorage
+    ) throws {
+        guard let replaced = state?.replaced else { return }
+        let fileManager = FileManager.default
+        let old = ended.appendingPathComponent(replaced.reference.hex)
+        if !fileManager.fileExists(atPath: old.path), fileManager.fileExists(atPath: storage.path) {
+            try fileManager.createDirectory(at: ended, withIntermediateDirectories: true)
+            try fileManager.moveItem(at: storage, to: old)
+        }
+        try fileManager.createDirectory(at: storage, withIntermediateDirectories: true)
+        for file in PaykitRingRemoval.ownFiles + [PaykitWalletStore.lastBackupUrl(in: storage).lastPathComponent] {
+            let (source, copy) = (old.appendingPathComponent(file), storage.appendingPathComponent(file))
+            guard fileManager.fileExists(atPath: source.path), !fileManager.fileExists(atPath: copy.path) else { continue }
+            try fileManager.copyItem(at: source, to: copy)
+        }
+        try keepUnfinishedPayments(in: storage)
+    }
+
+    /// Paykit knows nothing of the old app's payments and can list their requests as open again. So a payment whose end Paykit never
+    /// told keeps its request from being paid once more, like any payment to check.
+    private static func keepUnfinishedPayments(in storage: URL) throws {
+        func url(_ live: URL) -> URL {
+            storage.appendingPathComponent(live.lastPathComponent)
+        }
+        let checks = PaykitPaymentChecks(url: url(PaykitPaymentChecks.live.url))
+        do {
+            let told = try PaykitOutcomeLedgerFile(url: url(PaykitOutcomeLedgerFile.live.url)).load()
+            let checked = try Set(checks.stored().map(\.attemptId))
+            for attempt in try PaykitMethodJournalFile(url: url(PaykitMethodJournalFile.live.url)).load() {
+                guard attempt.state != .failed, told[attempt.attemptId] ?? .open == .open, !checked.contains(attempt.attemptId),
+                      let paid = attempt.paysFor.flatMap(PaykitIncomingRequest.ID.paid(journalKey:))
+                else { continue }
+                try checks.save(PaykitPaymentCheck(
+                    attemptId: attempt.attemptId, requestHash: paid.requestHash, periodStart: paid.periodStart,
+                    activity: PaykitAppOutcomeEffects.activity(attempt)
+                ))
+            }
+        } catch let error as DecodingError {
+            // It can't be read later either, and must not keep the wallet closed.
+            Logger.error("The payments of a store that was set aside can't be read: \(type(of: error))", context: context)
+        }
+    }
+
+    /// What of the wallet backup comes in the place of `replaced`, or nil for a new app. Another phone that goes on with the same app
+    /// keeps it, unless the user asked for this phone: that one paused this phone, which only the old store knew.
+    static func backup(
+        _ stored: PaykitStoreBackup.Store?, for replaced: PaykitEnrollmentState.ReplacedApp, usesThisPhone: Bool,
+        isLast: (PaykitStoreBackup.Store) -> Bool
+    ) throws -> PaykitStoreBackup.Store? {
+        guard let stored, stored.appId == replaced.appId.hex else { return nil }
+        guard usesThisPhone || isLast(stored) else { throw PaykitRequestsError.walletPaused }
+        return stored
+    }
+}

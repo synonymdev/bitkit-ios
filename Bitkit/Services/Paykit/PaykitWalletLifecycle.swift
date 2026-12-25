@@ -249,14 +249,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    /// After a return unless another installation signs or only a newer Bitkit can open it, after a start only while something
-    /// can't be reached or the notification extension reads a push.
+    /// After a return unless another installation signs, another phone goes on with it or only a newer Bitkit can open it, after a
+    /// start only while something can't be reached or the notification extension reads a push.
     private func mayOpenLater(after failure: Error) -> Bool {
         guard isAway else { return PaykitWalletService.couldNotReach(failure) || PaykitWalletWake.isInUse(failure) }
         if case WalletError.UpdateRequired = failure {
             return false
         }
-        return !PaykitWalletService.isManagedElsewhere(failure)
+        return !PaykitWalletService.isManagedElsewhere(failure) && !PaykitWalletPause.isRefusal(failure)
     }
 
     private func comesBack(_ isAway: Bool) {

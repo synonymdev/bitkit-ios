@@ -34,6 +34,9 @@ final class PaykitWalletPause: Sendable {
             return state.stands != stands
         }
         if isChanged {
+            if stands {
+                PaykitStoreBackups.shared.forgetLast()
+            }
             NotificationCenter.default.post(name: Self.changedNotification, object: nil)
         }
     }

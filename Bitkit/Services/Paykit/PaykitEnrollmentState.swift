@@ -25,9 +25,20 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var removedAppId: Data?
     /// Set by an enrollment until the new app first read its feed to the end: only then does it know whom the user blocked.
     var awaitsFirstRead: Bool?
+    /// Set by an enrollment until Paykit compared the new app once with what the identity's other apps did.
+    var awaitsReconciliation: Bool?
+    /// The app whose store can't be read any more, until another store has a wallet of the identity (`PaykitUnreadableStore`).
+    var replaced: ReplacedApp?
+    /// Set with `replaced`, and until that other store opened once more.
+    var isReplacement: Bool?
     /// Set once a sign-out, or the app's removal, ended `ringSession`. The app stays the one Ring approved, and writes through the
     /// identity's own session.
     var ringSessionEnded: Bool?
+
+    struct ReplacedApp: Codable, Equatable {
+        let reference: Data
+        let appId: Data
+    }
 
     /// Whether Pubky Ring approved the app, so Ring signs for its identity.
     var isRingApproved: Bool {
@@ -79,12 +90,30 @@ extension PaykitEnrollmentStateStore {
         return true
     }
 
+    /// Pubky Ring signs for the identity, so without a backup nothing but its approval brings the app that is to come in the place of
+    /// one whose store can't be read. Until then the marker is that of an app Ring removed. False when no app is to be replaced.
+    func waitForRing() throws -> Bool {
+        guard var state = try load(), let replaced = state.replaced else { return false }
+        state.appId = replaced.appId
+        state.removedAppId = replaced.appId
+        state.replaced = nil
+        try save(state)
+        return true
+    }
+
     /// Forgets the session Pubky Ring granted the app, and answers with it.
     func endRingSession() throws -> String? {
         guard var state = try load(), let session = state.ringSession else { return nil }
         state.forgetRingSession()
         try save(state)
         return session
+    }
+
+    /// Paykit compared the new app with what the identity's other apps did.
+    func wasReconciled() throws {
+        guard var state = try load(), state.awaitsReconciliation == true else { return }
+        state.awaitsReconciliation = nil
+        try save(state)
     }
 
     /// The app read its feed to the end.

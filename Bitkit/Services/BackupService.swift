@@ -837,11 +837,17 @@ class BackupService {
     /// can't be reached, which says nothing about what it holds.
     func storedPaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
         do {
-            return try await storedPaykitStores().store(of: identity)
+            return try await readablePaykitStore(of: identity)
         } catch let refusal as PaykitStoreBackup.Refusal {
             Logger.warn("Paykit's store not read from the backup: \(refusal)", context: "BackupService")
             return nil
         }
+    }
+
+    /// As `storedPaykitStore`, but also throws for a backup that a later version of the app wrote, which this one can only read once
+    /// it is updated.
+    func readablePaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
+        try await storedPaykitStores().store(of: identity)
     }
 
     /// Adds what another phone keeps for Paykit in the wallet backup, such as the signer ID it carries on with.
@@ -859,11 +865,13 @@ class BackupService {
     private func backUpPaykitStore(wipeGeneration: UInt64) async throws {
         guard putMerged != nil, let taken = try await paykitStores.take() else { return }
         do {
-            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) {
+            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) { [paykitStores] in
                 // Another phone took over meanwhile, so the stored copy is its.
                 guard !PaykitWalletPause.shared.stands else { throw CancellationError() }
                 try $0.set(taken.store, of: taken.identity)
+                paykitStores.willStore(taken)
             }
+            paykitStores.stored(taken)
         } catch let refusal as PaykitStoreBackup.Refusal where refusal != .tooLarge {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
         }
