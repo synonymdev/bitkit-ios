@@ -2375,7 +2375,13 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     func testARetryAsksRingOnlyWhileAnotherInstallationSignsForItsPubky() async {
         let savedReference = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = savedReference }
+        let savedRenew = PubkyProfileManager.renewSession
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            PubkyProfileManager.renewSession = savedRenew
+        }
+        var renewals = 0
+        PubkyProfileManager.renewSession = { _ in renewals += 1 }
         let key = String(repeating: "y", count: 52)
         func retry(_ failure: Error?, isRing: Bool = true, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
             AdoptedPubkyReference.current = isRing ? (SharedPubkyKeychain.ringSourceApp, key) : nil
@@ -2419,6 +2425,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
         let failed = await retry(WalletError.NotSigner, ending: .failed)
         XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+        XCTAssertEqual(renewals, 2, "Only once Ring approved Bitkit, which leaves no session stored")
     }
 
     @MainActor
@@ -2516,10 +2523,12 @@ final class PubkyProfileManagerTests: XCTestCase {
     /// Ring answered after a retry whose wait had ended: Bitkit was closed, or the user left Contacts.
     @MainActor
     func testAnApprovalForThePubkySignedInOpensItsWallet() async throws {
-        let savedStart = PubkyProfileManager.startPaykitWallet
-        defer { PubkyProfileManager.startPaykitWallet = savedStart }
+        let (savedStart, savedRenew) = (PubkyProfileManager.startPaykitWallet, PubkyProfileManager.renewSession)
+        defer { (PubkyProfileManager.startPaykitWallet, PubkyProfileManager.renewSession) = (savedStart, savedRenew) }
         var starts = 0
+        var renewed: [String] = []
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        PubkyProfileManager.renewSession = { renewed.append($0) }
         let pubky = "pubky" + String(repeating: "y", count: 52)
         let manager = PubkyProfileManager()
         manager.isInitialized = true
@@ -2536,6 +2545,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTFail("A failure must reach the user")
         } catch is PaykitRingSignIn.Failed {}
         XCTAssertEqual(starts, 1)
+        XCTAssertEqual(renewed, [pubky])
     }
 
     @MainActor

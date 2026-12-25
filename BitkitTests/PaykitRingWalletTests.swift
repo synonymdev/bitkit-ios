@@ -207,7 +207,7 @@ final class PaykitRingWalletTests: XCTestCase {
 
     /// Bitkit enrolled it itself before Ring took over, or a sign-in left open was approved after all. Its identity still lists it.
     func testAnApprovalGoesOnWithWhatAnAppThatWasNotRemovedLeft() async throws {
-        let keys: [KeychainEntryType] = [.paykitEnrollment, .paykitWalletBackup]
+        let keys: [KeychainEntryType] = [.paykitEnrollment, .paykitWalletBackup, .paykitSession]
         let saved = try keys.map { try ($0, Keychain.load(key: $0)) }
         addTeardownBlock {
             try await PaykitWalletService.shared.wipe()
@@ -247,12 +247,13 @@ final class PaykitRingWalletTests: XCTestCase {
             old.replaced = isStoreDamaged ? .init(reference: Data([9]), appId: Data([4])) : nil
             old.isSignedElsewhere = true
             try KeychainPaykitEnrollmentStateStore().save(old)
+            try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
             var next = try PaykitEnrollmentState.fresh(identity: Self.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
             next.appId = Data([5])
             next.ringSession = "session"
 
             // A sign-in that goes on after Bitkit was closed comes here again.
-            for _ in 1 ... 2 {
+            for start in 1 ... 2 {
                 try calls.saveEnrollment(next)
 
                 XCTAssertEqual(try PaykitMethodJournalFile(url: file(PaykitMethodJournalFile.live.url)).load(), [unfinished])
@@ -261,6 +262,12 @@ final class PaykitRingWalletTests: XCTestCase {
                 XCTAssertEqual(requests.map(\.status), [.requested, .cancelled], "What was still being sent never goes out")
                 XCTAssertEqual(requests.first?.appId, nil, "The next app would end those of another one")
                 XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load(), next)
+                if start == 1 {
+                    XCTAssertNil(try Keychain.loadString(key: .paykitSession), "It belongs to the app before")
+                    try Keychain.upsert(key: .paykitSession, data: Data("next".utf8))
+                } else {
+                    XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "next")
+                }
             }
             try calls.adoptStore()
             XCTAssertEqual(try PaykitMethodJournalFile.live.load(), [unfinished])

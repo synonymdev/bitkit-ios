@@ -1958,11 +1958,11 @@ final class PaykitWalletService: Sendable {
         return true
     }
 
-    /// Keeps that the homeserver ended Bitkit's session of `pubky`, which Pubky Ring manages. That is a removal too, also while the
-    /// Dispatch still lists the app, as when Ring couldn't reach it.
-    static func keepEndedSession(of pubky: String) async throws {
+    /// Keeps that the homeserver ended Bitkit's session of a pubky that Pubky Ring manages, which was that of the app `asked` names. That
+    /// is a removal too, also while the Dispatch still lists the app, as when Ring couldn't reach it. An app Ring approved meanwhile stays.
+    static func keepEndedSession(of asked: PaykitEnrollmentState) async throws {
         let store = KeychainPaykitEnrollmentStateStore()
-        guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky) else { return }
+        guard let marker = try store.load(), marker.reference == asked.reference else { return }
         if let appId = marker.appId {
             _ = try await keepRemoval(of: appId, mayBeListed: true)
             return

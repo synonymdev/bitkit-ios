@@ -806,6 +806,7 @@ class PubkyProfileManager: ObservableObject {
             return
         }
         let session = currentSession
+        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
         // A sign-out or another sign-in ends the retry, and so does leaving the screen: there is nothing to say then.
         func check() throws {
             guard isCurrent(session) else { throw CancellationError() }
@@ -814,7 +815,14 @@ class PubkyProfileManager: ObservableObject {
             _ = try await signInWithRingIdentity(
                 pubky: pubky, visit: visit, check: check, isRequestOpen: isRequestOpen,
                 // The pubky is signed in, and its wallet says whether Ring is still needed.
-                needsApproval: { try PaykitRingRemoval.stands(for: $0) }, askRing: askRing
+                needsApproval: { try PaykitRingRemoval.stands(for: $0) },
+                askRing: {
+                    let ending = await askRing($0)
+                    if ending == .signedIn {
+                        Self.renewSession($0)
+                    }
+                    return ending
+                }
             ) { _ in
                 try check()
                 guard await !PaykitWalletService.isManagedElsewhere(start()) else { throw RingManagesIdentity() }
@@ -942,6 +950,7 @@ class PubkyProfileManager: ObservableObject {
             guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else {
                 // Asked by a retry: the pubky is signed in already, and its wallet opens with Ring's approval now.
                 Self.startPaykitWallet()
+                Self.renewSession(pubky)
                 return .walletOpened
             }
             // A sign-out, a wipe or another identity the user set up meanwhile stands.
@@ -2205,6 +2214,19 @@ class PubkyProfileManager: ObservableObject {
     static var startPaykitWallet: @MainActor () -> Void = {
         guard !Env.isUnitTest else { return }
         Task.detached { await PaykitWalletService.shared.start() }
+    }
+
+    /// Signs the pubky in anew once Pubky Ring approved Bitkit while it was signed in, as the session from before isn't kept with that
+    /// approval and would stay on the homeserver after the next launch; a test seam.
+    static var renewSession: @MainActor (_ pubky: String) -> Void = { pubky in
+        guard !Env.isUnitTest else { return }
+        Task.detached {
+            do {
+                try await PubkyService.reauthenticate(expectedIdentity: pubky)
+            } catch {
+                Logger.warn("Pubky session not renewed after Pubky Ring's approval: \(error)", context: "PubkyProfileManager")
+            }
+        }
     }
 
     /// Opens the Paykit wallet before the profile is deleted, see `PaykitWalletService.openBeforeProfileDeletion`; a test seam.

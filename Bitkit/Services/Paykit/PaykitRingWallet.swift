@@ -178,6 +178,8 @@ extension PaykitRingSignInCalls {
                     // The store `adoptStore` replaces next holds the records of whoever the marker still names.
                     PaykitWalletService.keepBackedUpRecords()
                     try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
+                    // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
+                    try Keychain.delete(key: .paykitSession)
                 }
                 try marker.save(next)
             }
