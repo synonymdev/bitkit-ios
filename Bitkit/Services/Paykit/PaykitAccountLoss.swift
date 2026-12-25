@@ -110,6 +110,8 @@ final class PaykitAccountLoss: Sendable {
             return (result, current.state != earlier)
         }
         if isChanged {
+            // What may be paid from before a loss goes by this too, and a read of the feed that failed changes nothing else.
+            PaykitWalletReads.shared.expire()
             NotificationCenter.default.post(name: Self.changedNotification, object: nil)
         }
         return result
