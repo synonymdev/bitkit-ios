@@ -23,6 +23,7 @@ final class PaykitAllowancesModel {
     private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
+    @ObservationIgnored private var latestLoad: Task<Void, Never>?
 
     init(
         host: PaykitWalletAllowances = .shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil
@@ -34,10 +35,21 @@ final class PaykitAllowancesModel {
         self.walletStarts = walletStarts ?? .shared
     }
 
+    /// Loads the list. A load that a newer one replaces ends with that one, so whoever waits for the list has it then.
     func load() async {
         loads += 1
         let load = loads
         listRead.loadStarts()
+        var latest = Task { await read(load) }
+        latestLoad = latest
+        await latest.value
+        while let newer = latestLoad, newer != latest {
+            latest = newer
+            await newer.value
+        }
+    }
+
+    private func read(_ load: Int) async {
         var listRead = PaykitListRead.read
         do {
             let entries = try await host.allowances()
@@ -57,7 +69,7 @@ final class PaykitAllowancesModel {
             listRead = .noWallet
         } catch {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
-            guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
+            guard load == loads, !(error is CancellationError) else { return }
             Logger.warn("Allowances not loaded: \(PaykitWalletService.describe(error))", context: "PaykitAllowancesModel")
             listRead = PaykitListRead(failure: error)
         }

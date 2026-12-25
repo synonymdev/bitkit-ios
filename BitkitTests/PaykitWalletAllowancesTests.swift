@@ -56,7 +56,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         private var holdsNextRead = false
-        private var heldRead: CheckedContinuation<Void, Never>?
+        private(set) var heldReads: [CheckedContinuation<Void, Never>] = []
         private(set) var reads = 0
         private var failure: (afterReads: Int, error: WalletError)?
 
@@ -69,9 +69,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             holdsNextRead = true
         }
 
+        /// The one held first goes on.
         func releaseRead() {
-            heldRead?.resume()
-            heldRead = nil
+            heldReads.removeFirst().resume()
         }
 
         func allowances() async throws -> AllowanceList {
@@ -86,7 +86,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let missing = UInt64(views.count - answer.count)
             if holdsNextRead {
                 holdsNextRead = false
-                await withCheckedContinuation { heldRead = $0 }
+                await withCheckedContinuation { heldReads.append($0) }
             }
             return AllowanceList(entries: answer, leftOut: missing)
         }
@@ -738,6 +738,37 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try await wallet.set(views: [view(1, status: .proposed)])
         try await PaykitAllowancesModel(host: host, underWay: underWay).propose(to: contact, terms: Self.terms, limits: Self.limits)
         XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
+    }
+
+    /// As when the wallet tells of the change while the list loads for it.
+    @MainActor
+    func testAnAnswerIsOverOnceTheListShowsItAlsoWhenAnotherLoadReplacesItsOwn() async throws {
+        try await wallet.set(views: [view(2, role: .allowee, status: .proposed, proposedHere: false)])
+        let underWay = PaykitActionsUnderWay()
+        let model = PaykitAllowancesModel(host: host(), underWay: underWay)
+        await model.load()
+        let offered = try XCTUnwrap(model.entry(id: Data([2])))
+
+        await wallet.holdNextRead()
+        let accepting = Task { @MainActor in try await model.accept(offered) }
+        await waitForHeldReads(1)
+        await wallet.holdNextRead()
+        let newer = Task { @MainActor in await model.load() }
+        await waitForHeldReads(2)
+        await wallet.releaseRead()
+        // The first load ends now.
+        try await Task.sleep(for: .milliseconds(50))
+        await wallet.releaseRead()
+        try await accepting.value
+        await newer.value
+
+        XCTAssertNil(underWay.action(on: .allowance(offered.record)))
+    }
+
+    private func waitForHeldReads(_ count: Int) async {
+        while await wallet.heldReads.count < count {
+            await Task.yield()
+        }
     }
 
     @MainActor
