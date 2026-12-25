@@ -1333,7 +1333,7 @@ final class SparkManager: ChannelFreeLightningRail {
     func hasWithdrawn(to address: String) async -> Bool? {
         let isListed = isReady ? await (try? listPaymentsKeepingWithdrawals()) != nil : false
         let known = [Self.pendingContactWithdrawal?.address].compactMap { $0 } + Self.keptWithdrawals.values
-        if known.contains(where: { $0.caseInsensitiveCompare(address) == .orderedSame }) {
+        if known.contains(where: { OnchainAddress.isSame($0, address) }) {
             return true
         }
         return isListed ? false : nil
@@ -1526,7 +1526,7 @@ final class SparkManager: ChannelFreeLightningRail {
     nonisolated static func withdrawalIds(to address: String, amountSats: UInt64, in payments: [Payment]) -> [String] {
         payments.compactMap { payment in
             guard payment.paymentType == .send, case let .withdraw(_, _, destination) = payment.details,
-                  destination == address, sats(payment.amount) == amountSats
+                  OnchainAddress.isSame(destination, address), sats(payment.amount) == amountSats
             else { return nil }
             return payment.id
         }
@@ -2018,6 +2018,7 @@ final class SparkManager: ChannelFreeLightningRail {
             else { return }
             if !SparkCrossChain.mayHaveDelivered(payment) {
                 UsdtSendAttempts.shared.release(crossChainSendID)
+                crossChainSendID = nil
             }
             // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
             if current.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
@@ -2036,6 +2037,7 @@ final class SparkManager: ChannelFreeLightningRail {
             Logger.info("Closed a cross-chain send Spark never listed", context: "SparkManager")
             Self.pendingCrossChainSend = nil
             UsdtSendAttempts.shared.release(crossChainSendID)
+            crossChainSendID = nil
         case .wait:
             break
         }

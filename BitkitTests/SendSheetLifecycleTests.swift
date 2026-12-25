@@ -711,6 +711,28 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(flow.hwSend?.isActive, true, "The hardware wallet pays what Savings can't")
     }
 
+    func testFeeRatesThatComeLateLeaveTheSpeedThePayerPicked() async throws {
+        let rates = Gate()
+        let (app, sheets, _, window, wallet) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
+        defer {
+            rates.open()
+            close(sheets, window)
+        }
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        let flow = try await openRequest(on: [("btc-regtest-p2wpkh", "bcrt1qrequest")], app: app, sheets: sheets)
+        XCTAssertTrue(flow.isSetupPending)
+
+        wallet.selectedSpeed = .custom(satsPerVByte: 7)
+        wallet.selectedFeeRateSatsPerVByte = 7
+        rates.open()
+
+        try await waitUntil { !flow.isSetupPending }
+        XCTAssertFalse(flow.isSetupPending)
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 7)
+        XCTAssertEqual(flow.hwSend?.isActive, true, "The request is checked all the same")
+    }
+
     /// The hardware wallet is picked by what it can pay at the fee rate.
     func testARequestThatFallsBackToSavingsWaitsForTheFeeRates() async throws {
         let rates = Gate()
@@ -1041,6 +1063,110 @@ final class SendSheetLifecycleTests: XCTestCase {
         await eventually("the result can be dragged away") { sheet()?.isModalInPresentation == false }
     }
 
+    func testAReviewThatClosesAsItsRequestEndedSaysWhy() async throws {
+        let ended: [(name: String, list: [PaykitIncomingRequest], elapsed: TimeInterval, toast: PaymentRequestObstacle)] = [
+            ("expired", [oneTimeRequest()], 3601, .expired),
+            ("canceled", [oneTimeRequest(status: .cancelled)], 0, .unavailable),
+            ("no longer listed, as once its subscription is deleted", [], 0, .unavailable),
+            ("no longer listed once it expired", [], 3601, .expired),
+            ("paid", [oneTimeRequest(status: .paid)], 0, .alreadyPaid),
+            ("may have been paid", [oneTimeRequest(status: .mayBePaid)], 0, .mayBePaid),
+            ("taken by another wallet", [oneTimeRequest(status: .beingHandledByOtherWallet)], 0, .beingPaid),
+        ]
+        for (name, list, elapsed, obstacle) in ended {
+            let review = try await openListedRequest()
+            defer { close(review.sheets, review.window) }
+
+            review.host.incoming = list
+            review.clock.elapsed = elapsed
+            await review.requests.load()
+
+            await eventually("\(name): Send closes") { review.sheets.activeSheetConfiguration == nil }
+            assertToast(of: obstacle, name)
+            XCTAssertEqual(review.requests.expired, [], "\(name): no other notice of it waits")
+        }
+    }
+
+    func testARequestThatEndedBeforeItsReviewWasSetUpSaysWhy() async throws {
+        let review = try await openListedRequest(endingAs: [oneTimeRequest(status: .cancelled)])
+        defer { close(review.sheets, review.window) }
+
+        await eventually("Send closes") { review.sheets.activeSheetConfiguration == nil }
+        assertToast(of: .unavailable, "canceled")
+    }
+
+    func testARequestThatEndsAfterTheUserClosedItsReviewSaysNothing() async throws {
+        let review = try await openListedRequest()
+        defer { close(review.sheets, review.window) }
+
+        review.sheets.hideSheet(reason: "The user closes Send")
+        review.host.incoming = []
+        await review.requests.load()
+        try await Task.sleep(for: .seconds(1))
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+    }
+
+    private final class Clock {
+        let start = Date()
+        var elapsed: TimeInterval = 0
+    }
+
+    /// Opens the review of a listed request that expires in an hour. With `endingAs` the list changes before Send is set up.
+    private func openListedRequest(endingAs ended: [PaykitIncomingRequest]? = nil) async throws
+        -> (host: AnsweringHost, requests: PaymentRequestsModel, clock: Clock, sheets: SheetViewModel, window: UIWindow)
+    {
+        let clock = Clock()
+        let host = AnsweringHost()
+        host.incoming = [oneTimeRequest()]
+        let checks = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let requests = PaymentRequestsModel(
+            host: host, checks: PaykitPaymentChecks(url: checks), isWalletPaused: { false },
+            now: { clock.start.addingTimeInterval(clock.elapsed) }
+        )
+        await requests.load()
+        let (app, sheets, _, window, _) = makeHost(requests: requests)
+        ToastWindowManager.shared.hideToast()
+        let listed = try XCTUnwrap(requests.incoming.first)
+        app.contactPaymentContext = ContactPaymentContext(
+            publicKey: listed.payee, incomingPaymentRequest: listed, destinations: requestContext(sats: 1500).destinations
+        )
+        if let ended {
+            host.incoming = ended
+            await requests.load()
+            sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        } else {
+            sheets.showSheet(.send, data: SendConfig(view: .confirm))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            try await waitUntil { flow.incomingPaymentRequest != nil }
+            XCTAssertNotNil(flow.incomingPaymentRequest, "Send shows the request")
+        }
+        return (host, requests, clock, sheets, window)
+    }
+
+    private func oneTimeRequest(status: OneTimeRequestStatus = .open) -> PaykitIncomingRequest {
+        PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil,
+                proposalExpiresAtMs: Date().addingTimeInterval(3600).paykitMs, status: status, held: nil, manualOnly: true,
+                divergent: false, receipt: nil
+            ),
+            payee: "payee"
+        )
+    }
+
+    private func assertToast(of obstacle: PaymentRequestObstacle, _ name: String, line: UInt = #line) {
+        let shown = ToastWindowManager.shared.currentToast
+        ToastWindowManager.shared.hideToast()
+        obstacle.toast(in: AppViewModel())
+        let expected = ToastWindowManager.shared.currentToast
+        ToastWindowManager.shared.hideToast()
+        XCTAssertNotNil(expected, name, line: line)
+        XCTAssertEqual(shown?.title, expected?.title, name, line: line)
+        XCTAssertEqual(shown?.description, expected?.description, name, line: line)
+    }
+
     private func makeLnurlData() -> LnurlPayData {
         LnurlPayData(uri: "https://example.com/current", callback: "https://example.com/callback",
                      minSendable: 222_222, maxSendable: 222_222, metadataStr: "[]",
@@ -1049,7 +1175,7 @@ final class SendSheetLifecycleTests: XCTestCase {
 
     private func makeHost(
         scanPaymentOperations: ScanPaymentOperations? = nil, hardware: HwWalletManager? = nil, tags: TagManager? = nil,
-        feeRatesAfter feeRates: Gate? = nil
+        feeRatesAfter feeRates: Gate? = nil, requests: PaymentRequestsModel? = nil
     ) -> (AppViewModel, SheetViewModel, ScanPromptState, UIWindow, WalletViewModel) {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1075,7 +1201,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let prompt = ScanPromptState()
         let root = SendPresentationHarness(sheets: sheets, prompt: prompt)
             .environment(hardware ?? HwWalletManager())
-            .environment(PaymentRequestsModel())
+            .environment(requests ?? PaymentRequestsModel())
             .environment(TrezorManager())
             .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
             .environment(camera)

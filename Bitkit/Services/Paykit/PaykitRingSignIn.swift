@@ -128,6 +128,12 @@ actor PaykitRingSignIn {
         openState(for: pubky) != nil
     }
 
+    /// Whether Ring approved Bitkit for `pubky` and the wallet isn't installed yet. Throws when that can't be read.
+    func isApproved(for pubky: String) async throws -> Bool {
+        guard let state = try calls.loadState(), PubkyPublicKeyFormat.matches(state.pubky, pubky) else { return false }
+        return state.unusedSession != nil
+    }
+
     /// Asks Ring to approve Bitkit for `pubky` and waits for the answer. A sign-in for it that is still open goes on, and
     /// Ring opens with the same link again unless it answered already. `pause` can only end a wait that runs, so a `visit`
     /// that ended before starts none.

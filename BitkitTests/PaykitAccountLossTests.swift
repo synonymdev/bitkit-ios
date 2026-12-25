@@ -26,12 +26,15 @@ final class PaykitAccountLossTests: XCTestCase {
             url: FileManager.default.temporaryDirectory.appendingPathComponent("reconciled-\(UUID().uuidString).json")
         )
         addTeardownBlock { try? FileManager.default.removeItem(at: file.url) }
-        PaykitAccountLoss(reconciledFile: file).accountWasReconciled(at: PaykitAccountLoss.firstGeneration)
+        func opened() -> PaykitAccountLoss {
+            PaykitAccountLoss(reconciledFile: file, appId: { Data([4]) })
+        }
+        opened().accountWasReconciled(at: PaykitAccountLoss.firstGeneration)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path), "Nothing was lost")
-        XCTAssertFalse(PaykitAccountLoss(reconciledFile: file).isReconciled(since: 2))
+        XCTAssertFalse(opened().isReconciled(since: 2))
 
-        PaykitAccountLoss(reconciledFile: file).accountWasReconciled(at: 3)
-        let restarted = PaykitAccountLoss(reconciledFile: file)
+        opened().accountWasReconciled(at: 3)
+        let restarted = opened()
         // One that began at an earlier generation ended last.
         restarted.accountWasReconciled(at: 2)
         XCTAssertEqual([2, 3, 4].map(restarted.isReconciled(since:)), [true, true, false])
@@ -39,6 +42,27 @@ final class PaykitAccountLossTests: XCTestCase {
             restarted.found(state, at: restarted.version)
             XCTAssertFalse(restarted.isReconciled(since: 3), "\(state)")
         }
+    }
+
+    /// As after the app was removed from its identity, when a new one is set up in the same store.
+    func testAReconciliationCountsOnlyForTheAppThatMadeIt() throws {
+        let file = PaykitStateFile<PaykitAccountLoss.Reconciled>(
+            url: FileManager.default.temporaryDirectory.appendingPathComponent("reconciled-\(UUID().uuidString).json")
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: file.url) }
+        let appId = OSAllocatedUnfairLock<Data?>(initialState: Data([4]))
+        let accountLoss = PaykitAccountLoss(reconciledFile: file, appId: { appId.withLock { $0 } })
+        try Data(#"{"generation":2}"#.utf8).write(to: file.url)
+        XCTAssertFalse(accountLoss.isReconciled(since: 2), "It doesn't say which app that was")
+        accountLoss.accountWasReconciled(at: 2)
+        XCTAssertTrue(accountLoss.isReconciled(since: 2))
+
+        for next in [nil, Data([5])] {
+            appId.withLock { $0 = next }
+            XCTAssertFalse(accountLoss.isReconciled(since: 2), "\(String(describing: next))")
+        }
+        accountLoss.accountWasReconciled(at: 2)
+        XCTAssertTrue(accountLoss.isReconciled(since: 2))
     }
 
     // MARK: Asking the user
@@ -181,6 +205,35 @@ final class PaykitAccountLossTests: XCTestCase {
             )
             XCTFail("The user has to hear of it")
         } catch WalletError.Closed {}
+    }
+
+    func testAStartThatWentThroughAfterASignOutOrWipeTellsOfNoSuccess() async throws {
+        for (isLeaving, isReset) in [(true, false), (false, true)] {
+            let accountLoss = accountLoss(.lost(loss))
+            let isMade = try await PaykitWalletService.startAccountAgain(accountLoss, start: { _ in
+                if isReset {
+                    accountLoss.reset()
+                }
+            }, isLeaving: { isLeaving })
+            XCTAssertFalse(isMade, "leaving: \(isLeaving)")
+            XCTAssertEqual(accountLoss.state, .none)
+        }
+    }
+
+    func testAStartOfAnIdentityThatLeftTellsNoErrorThoughTheNextOneLostItsAccountToo() async throws {
+        let next = AccountLoss(dispatchOrigin: loss.dispatchOrigin, generation: 7, reason: .dataLost)
+        for error in [WalletError.Closed, nil] {
+            let accountLoss = accountLoss(.lost(loss))
+            let isMade = try await PaykitWalletService.startAccountAgain(accountLoss, start: { _ in
+                accountLoss.reset()
+                accountLoss.found(.lost(next), at: accountLoss.version)
+                if let error {
+                    throw error
+                }
+            }, isLeaving: { false })
+            XCTAssertFalse(isMade)
+            XCTAssertEqual(accountLoss.state, .lost(next))
+        }
     }
 
     func testAnAnswerFromBeforeAStartOrOfAnotherIdentityCountsNoMore() async throws {

@@ -190,6 +190,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
     private var open: Open?
     private var changes: UInt64 = 0
     private var isPaying = false
+    private var payScreenClosed: (@Sendable () -> Void)?
     private let changedSubject = PassthroughSubject<Void, Never>()
 
     /// `directory` is the one of Paykit's store.
@@ -215,7 +216,25 @@ final class PaykitStoreBackups: @unchecked Sendable {
 
     var isPayScreenOpen: Bool {
         get { lock.withLock { isPaying } }
-        set { lock.withLock { isPaying = newValue } }
+        set {
+            let closed: (@Sendable () -> Void)? = lock.withLock {
+                isPaying = newValue
+                guard !newValue else { return nil }
+                defer { payScreenClosed = nil }
+                return payScreenClosed
+            }
+            closed?()
+        }
+    }
+
+    /// Whether a payment screen is open, and then `closed` runs once it isn't any more. Only the last one asked for does.
+    func isPayScreenOpen(closed: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            if isPaying {
+                payScreenClosed = closed
+            }
+            return isPaying
+        }
     }
 
     /// The open wallet's feed was read to its end, up to `cursor`.

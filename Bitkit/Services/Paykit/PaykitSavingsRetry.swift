@@ -46,8 +46,8 @@ struct PaykitSavingsRetry {
         }
     }
 
-    func paysRequest(_ attempt: OnchainSendAttempt) -> Bool {
-        payment(attempt)?.paysFor != nil
+    func paysFor(_ attempt: OnchainSendAttempt) -> String? {
+        payment(attempt)?.paysFor
     }
 
     private func payment(_ attempt: OnchainSendAttempt) -> PaykitMethodAttempt? {

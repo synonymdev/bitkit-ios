@@ -33,6 +33,9 @@ final class PaykitAccountLoss: Sendable {
     /// Goes with the store, as another wallet has to reconcile the account itself.
     struct Reconciled: PaykitStoredState {
         var generation: UInt64 = 0
+        /// The app that reconciled it. One set up after that was removed takes over its store, and has reconciled nothing yet. Nil as
+        /// an earlier version kept it, which counts for no app.
+        var appId: Data?
     }
 
     /// The generation of an account that never started again.
@@ -42,16 +45,20 @@ final class PaykitAccountLoss: Sendable {
 
     private let defaults: @Sendable () -> UserDefaults
     private let reconciledFile: PaykitStateFile<Reconciled>
+    /// This installation's app.
+    private let appId: @Sendable () -> Data?
     private let current = OSAllocatedUnfairLock(initialState: (state: State.none, version: 0))
 
     init(
         defaults: @escaping @Sendable () -> UserDefaults = { .standard },
         reconciledFile: PaykitStateFile<Reconciled> = PaykitStateFile(
             url: Env.paykitStorage.appendingPathComponent("account-loss-reconciled.json")
-        )
+        ),
+        appId: @escaping @Sendable () -> Data? = { (try? KeychainPaykitEnrollmentStateStore().load())?.appId }
     ) {
         self.defaults = defaults
         self.reconciledFile = reconciledFile
+        self.appId = appId
     }
 
     /// Stays as it is while the wallet is closed, as `PaykitWalletPause.stands` does.
@@ -89,11 +96,13 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
-    /// The start begun at `version` ended.
-    func ended(_ state: State, at version: Int) {
+    /// The start begun at `version` ended. False where the identity left meanwhile, as nothing of the start counts any more then.
+    @discardableResult
+    func ended(_ state: State, at version: Int) -> Bool {
         change { current in
-            guard current.version == version else { return }
+            guard current.version == version else { return false }
             current = (state, version + 1)
+            return true
         }
     }
 
@@ -110,7 +119,10 @@ final class PaykitAccountLoss: Sendable {
             return (result, current.state != earlier)
         }
         if isChanged {
+            // What may be paid from before a loss goes by this too, and a read of the feed that failed changes nothing else.
+            PaykitWalletReads.shared.expire()
             NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         }
         return result
     }
@@ -123,16 +135,21 @@ final class PaykitAccountLoss: Sendable {
         state == .none && generation <= reconciledGeneration
     }
 
-    /// The last generation at which the account was reconciled; 0 before that, also when that can't be read.
+    /// The last generation at which this app reconciled the account; 0 before that, also when that can't be read.
     var reconciledGeneration: UInt64 {
-        (try? reconciledFile.load())?.generation ?? 0
+        appId().map { reconciledGeneration(of: $0) } ?? 0
+    }
+
+    private func reconciledGeneration(of appId: Data) -> UInt64 {
+        guard let reconciled = try? reconciledFile.load(), reconciled.appId == appId else { return 0 }
+        return reconciled.generation
     }
 
     /// All records of the account were listed at `generation`, and reconciled after that.
     func accountWasReconciled(at generation: UInt64) {
-        guard generation > max(Self.firstGeneration, reconciledGeneration) else { return }
+        guard generation > Self.firstGeneration, let appId = appId(), generation > reconciledGeneration(of: appId) else { return }
         do {
-            try reconciledFile.save(Reconciled(generation: generation))
+            try reconciledFile.save(Reconciled(generation: generation, appId: appId))
         } catch {
             Logger.warn("Not kept that a Paykit account that started again was reconciled: \(error)", context: "PaykitAccountLoss")
         }

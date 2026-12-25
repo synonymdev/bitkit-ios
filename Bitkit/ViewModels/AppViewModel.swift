@@ -810,6 +810,13 @@ extension AppViewModel {
         return true
     }
 
+    /// As above, before the call: whether another phone goes on with the Paykit wallet as far as this one knows.
+    func showWalletPaused() -> Bool {
+        guard PaykitWalletPause.shared.stands else { return false }
+        toastWalletPaused()
+        return true
+    }
+
     /// The session a contact change starts in. Without one it says why, so a tap on Save, Edit or Delete is never ignored
     /// silently.
     func sessionForContactChange(

@@ -517,6 +517,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         var feed: [PaykitRestoredFeed] = []
         var onApprove: () -> Void = {}
         var onComplete: () async -> Void = {}
+        /// Paykit gives each enrollment another one.
+        var appId = Data([0xA1])
         /// The enrollments whose app joined the identity, which Paykit prepares no more.
         var joined: Set<Data> = []
         let account: Account
@@ -542,7 +544,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         func begin(reference: Data) async throws -> EnrollmentInfo {
             references.insert(reference)
             try run(.begin)
-            return EnrollmentInfo(appId: Data([0xA1]), capabilities: Self.capabilities)
+            return EnrollmentInfo(appId: appId, capabilities: Self.capabilities)
         }
 
         func prepare(reference: Data, clientId _: String, clientKey: Data, capabilities: String, authSecret: Data) async throws
@@ -553,7 +555,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             authValues.insert([clientKey, authSecret])
             try run(.prepare)
             guard !joined.contains(reference) else { throw WalletError.EnrollmentUnavailable }
-            return EnrollmentRequest(appId: Data([0xA1]), requestHash: Data([1]), signedRequest: Data([2]))
+            return EnrollmentRequest(appId: appId, requestHash: Data([1]), signedRequest: Data([2]))
         }
 
         func approveOwn(
@@ -1110,16 +1112,20 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertTrue(try stateStore.enrollAnew(insteadOf: Data([0xA1])))
 
         let state = stateStore.state
+        XCTAssertNil(state?.appId)
+        XCTAssertEqual(state?.removedAppId, Data([0xA1]), "This phone had an app before")
         XCTAssertEqual(
             PaykitWalletService.storeReset(state: state, identity: "pubkyA", storeExists: true, databaseExists: true), .init(),
             "The store stays, with the signer and what Bitkit keeps beside it"
         )
         XCTAssertFalse(PaykitWalletService.restoresBackup(state: state, identity: "pubkyA", databaseExists: true))
         steps.calls = []
+        steps.appId = Data([0xA2])
         _ = try await open(flow(steps, stateStore))
         XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .accept, .complete], "Its signer is still here")
         XCTAssertEqual(steps.references.count, 2, "The first reference would open the removed app again")
-        XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
+        XCTAssertEqual(stateStore.state?.appId, Data([0xA2]))
+        XCTAssertEqual(stateStore.state?.isRemoved, false)
         XCTAssertEqual(stateStore.state?.awaitsFirstRead, true)
     }
 
@@ -2879,39 +2885,202 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
-    func testAProfileIsDeletedWithoutItsWalletOnlyWhenThatCantBeOpenedHere() async {
-        let later: [Error] = [
+    private struct FixedMarker: PaykitEnrollmentStateStore {
+        let state: Result<PaykitEnrollmentState?, Error>
+
+        func load() throws -> PaykitEnrollmentState? {
+            try state.get()
+        }
+
+        func save(_: PaykitEnrollmentState) throws {}
+    }
+
+    private struct Unreadable: Error {}
+
+    private static let deletedPubky = "pubky" + String(repeating: "y", count: 52)
+
+    private func marker(appId: Data? = nil, removed: Data? = nil, of identity: String = deletedPubky) -> PaykitEnrollmentState {
+        PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: appId, identity: identity, scopes: "s",
+            removedAppId: removed
+        )
+    }
+
+    func testAProfileStaysWhileItsWalletCantBeOpened() async {
+        let mayPass: [Error] = [
             WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
             WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
-            PubkyError.Transport(reason: "offline"), WalletError.Storage(failure: .InUse),
+            PubkyError.Transport(reason: "offline"), PubkyError.AuthFailed(reason: "expired"), URLError(.notConnectedToInternet),
+            WalletError.Storage(failure: .InUse), WalletError.Storage(failure: .Corrupt), WalletError.UpdateRequired,
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "certificate_refused")),
+            // The signer's ID can still come with the wallet backup, and the next launch may bring it back once more.
+            WalletError.SignerRestoreRequired, PaykitSignerRestoreUsed(),
+            PubkyServiceError.identityChanged, CancellationError(),
         ]
-        let never: [Error?] = [
-            nil, WalletError.UpdateRequired, WalletError.NotSigner, WalletError.Storage(failure: .Corrupt),
-            WalletError.Recovery(failure: PaykitFakeFailure(code: "certificate_refused")), PaykitRingRemoval.RemovedByRing(),
-        ]
-        func isRefused(isEnrolled: Bool = true, _ start: @escaping () async -> Error?) async -> Bool {
+        // Whether a deletion is refused whose start answers so, before it or by its check.
+        func isRefused(
+            _ marker: PaykitEnrollmentState?, backup: Result<Bool, Error> = .success(false), _ start: @escaping () async -> Error?
+        ) async -> Bool {
+            let hasWallet = {
+                try await PaykitWalletService.mayHaveWallet(
+                    isAvailable: true, isSwitchOn: true, ringPubky: nil, signedIn: { (Self.deletedPubky, true) },
+                    hasBackup: { _ in try backup.get() }, store: FixedMarker(state: .success(marker))
+                )
+            }
             do {
-                try await PaykitWalletService.openBeforeProfileDeletion(isEnrolled: { isEnrolled }, within: .milliseconds(200), start: start)
+                try await PaykitWalletService.openBeforeProfileDeletion(hasWallet: hasWallet, within: .milliseconds(200), start: start)
+                let ends = try await PaykitWalletService.subscriptionEndsBeforeProfileDeletion(isOpen: { false }, hasWallet: hasWallet)
+                XCTAssertEqual(ends, [])
                 return false
             } catch {
                 return true
             }
         }
+        let installed = marker(appId: Data([4]))
+        let notSigner = { () async -> Error? in WalletError.NotSigner }
 
-        for failure in later {
-            let isRefused = await (isRefused { failure }, isRefused(isEnrolled: false) { failure })
+        let isFreeToGo = await !isRefused(nil, notSigner)
+        XCTAssertTrue(isFreeToGo, "No opening ever gets a wallet here")
+        let isInstalledRefused = await isRefused(installed, notSigner)
+        XCTAssertTrue(isInstalledRefused, "The other signer can be the phone that uses the profile")
+        let backups: [Result<Bool, Error>] = [.success(true), .failure(Unreadable())]
+        for backup in backups {
+            let isRefused = await isRefused(nil, backup: backup, notSigner)
+            XCTAssertTrue(isRefused, "Another phone of this wallet may have an app: \(backup)")
+        }
+        // Each goes by its own start, whatever the one before was told.
+        for failure in mayPass {
+            let isRefused = await (isRefused(installed) { failure }, isRefused(nil) { failure })
             XCTAssertTrue(isRefused.0, "Its subscriptions are told once it opens: \(failure)")
-            XCTAssertFalse(isRefused.1, "A wallet never opened here has none")
+            XCTAssertTrue(isRefused.1, "Another phone may use the profile: \(failure)")
         }
-        for failure in never {
-            let isRefused = await isRefused { failure }
-            XCTAssertFalse(isRefused, "\(String(describing: failure))")
-        }
-        let isRefusedWithoutAnswer = await isRefused {
+        let isRefusedWithoutWallet = await isRefused(nil) { nil }
+        XCTAssertTrue(isRefusedWithoutWallet, "Nothing opened, as while a wallet restore isn't over")
+        let isRefusedWithoutAnswer = await isRefused(nil) {
             try? await Task.sleep(for: .seconds(5))
             return nil
         }
         XCTAssertTrue(isRefusedWithoutAnswer)
+    }
+
+    func testADeletionGoesOnWithoutAWalletOnlyWhereThisPhoneCanHaveNone() async throws {
+        func hasWallet(
+            _ state: PaykitEnrollmentState?, isAvailable: Bool = true, isSwitchOn: Bool = true, ringPubky: String? = nil,
+            isKeyHere: Bool = true, foundOtherSigner: Bool = false, isApprovedByRing: Bool = false
+        ) async throws -> Bool {
+            try await PaykitWalletService.mayHaveWallet(
+                isAvailable: isAvailable, isSwitchOn: isSwitchOn, ringPubky: ringPubky, signedIn: { (Self.deletedPubky, isKeyHere) },
+                foundOtherSigner: foundOtherSigner, isApprovedByRing: { $0 == Self.deletedPubky && isApprovedByRing },
+                hasBackup: { _ in false }, store: FixedMarker(state: .success(state))
+            )
+        }
+        let (app, next) = (Data([4]), Data([5]))
+
+        // For a pubky made in Bitkit, Bitkit enrolls an app by itself, also after one that was removed.
+        let cases: [(name: String, state: PaykitEnrollmentState?, hadApp: Bool, ofRing: Bool)] = [
+            ("never set up", nil, false, false),
+            ("asked for, never installed", marker(), false, false),
+            ("installed for another pubky", marker(appId: app, of: "pubky" + String(repeating: "o", count: 52)), false, false),
+            ("installed", marker(appId: app), true, true),
+            ("removed", marker(appId: app, removed: app), true, false),
+            ("removed, the next one asked for", marker(removed: app), true, false),
+            ("removed, the next one installed", marker(appId: next, removed: app), true, true),
+        ]
+        for (name, state, hadApp, ofRing) in cases {
+            let ofBitkit = try await hasWallet(state)
+            XCTAssertTrue(ofBitkit, "Made in Bitkit: \(name)")
+            let withOtherSigner = try await hasWallet(state, foundOtherSigner: true)
+            XCTAssertEqual(withOtherSigner, hadApp, "Another installation signs: \(name)")
+            let withoutKey = try await hasWallet(state, isKeyHere: false)
+            XCTAssertEqual(withoutKey, hadApp, "Only its session is here: \(name)")
+            let ofRingHere = try await hasWallet(state, ringPubky: Self.deletedPubky)
+            XCTAssertEqual(ofRingHere, ofRing, "Managed by Pubky Ring: \(name)")
+            let approved = try await hasWallet(state, ringPubky: Self.deletedPubky, isApprovedByRing: true)
+            XCTAssertTrue(approved, "Approved by Pubky Ring, not installed yet: \(name)")
+            for ringPubky in [nil, Self.deletedPubky] {
+                let switchedOff = try await hasWallet(state, isSwitchOn: false, ringPubky: ringPubky, isApprovedByRing: true)
+                XCTAssertEqual(switchedOff, hadApp, "Switched off, so nobody can ask it: \(name), \(ringPubky ?? "made in Bitkit")")
+            }
+            let withoutPayments = try await hasWallet(state, isAvailable: false)
+            XCTAssertFalse(withoutPayments, "A build without payments: \(name)")
+        }
+    }
+
+    /// Neither says that nobody is signed in or that no wallet is here.
+    func testADeletionWaitsForAKeyStoreThatCantBeRead() async throws {
+        let stores: [(key: Result<String?, Error>, marker: Result<PaykitEnrollmentState?, Error>)] = [
+            (.failure(Unreadable()), .success(marker(appId: Data([4])))), (.success(nil), .failure(Unreadable())),
+        ]
+        for (key, marker) in stores {
+            do {
+                _ = try await PaykitWalletService.mayHaveWallet(
+                    isAvailable: true, isSwitchOn: true, ringPubky: nil,
+                    signedIn: { try await PaykitWalletService.signedInPubky(storedKey: { try key.get() }, session: { Self.deletedPubky }) },
+                    foundOtherSigner: false, store: FixedMarker(state: marker)
+                )
+                XCTFail("Expected no answer")
+            } catch is Unreadable {}
+        }
+        let secret = String(repeating: "01", count: 32)
+        let withKey = try await PaykitWalletService.signedInPubky(storedKey: { secret }, session: { throw Unreadable() })
+        XCTAssertEqual(withKey.pubky, try PubkyProfileManager.publicKeyFromSecretKey(secret))
+        XCTAssertTrue(withKey.isKeyHere)
+        let withSession = try await PaykitWalletService.signedInPubky(storedKey: { nil }, session: { Self.deletedPubky })
+        XCTAssertEqual(withSession.pubky, Self.deletedPubky)
+        XCTAssertFalse(withSession.isKeyHere)
+    }
+
+    func testADeletionJudgesSubscriptionsOnlyByItsOwnRead() async throws {
+        let paused = PaykitRequestsError.walletPaused
+        var events: [String] = []
+        func ends(
+            isOpen: Bool = true, hasWallet: Bool = true, isOfRing: Bool = false, held: [Date?] = [],
+            _ readNow: @escaping () async throws -> [Date?]
+        ) async -> Result<[Date?], Error> {
+            do {
+                return try await .success(PaykitWalletService.subscriptionEndsBeforeProfileDeletion(
+                    isOpen: { isOpen }, hasWallet: { hasWallet }, isOfRing: { isOfRing }, within: .milliseconds(200), readNow: readNow,
+                    held: {
+                        events.append("held")
+                        return held
+                    }, wakeFeed: { events.append("wake") }
+                ))
+            } catch {
+                return .failure(error)
+            }
+        }
+        func refusal(_ result: Result<[Date?], Error>) -> PaykitRequestsError? {
+            guard case let .failure(error) = result else { return nil }
+            return error as? PaykitRequestsError
+        }
+
+        let accepted = await ends { [nil] }
+        XCTAssertEqual(try accepted.get(), [nil], "The other phone accepted it")
+        let none = await ends(held: [nil]) { [] }
+        XCTAssertEqual(try none.get(), [])
+        let isPaused = await ends { throw paused }
+        XCTAssertEqual(refusal(isPaused), .walletPaused)
+        let isEndless = await ends {
+            try? await Task.sleep(for: .seconds(5))
+            return []
+        }
+        XCTAssertEqual(refusal(isEndless), .walletUnavailable)
+
+        // Closed since, as for the background.
+        let isClosed = await ends(isOpen: false) { [] }
+        XCTAssertEqual(refusal(isClosed), .walletUnavailable)
+        let isWithoutWallet = await ends(isOpen: false, hasWallet: false) { throw paused }
+        XCTAssertEqual(try isWithoutWallet.get(), [], "A pubky without a Paykit wallet")
+        XCTAssertEqual(events, [])
+
+        // No read gets further once Pubky Ring removed the app. A pubky made in Bitkit gets a new one.
+        let removed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed"))
+        let isRemovedByRing = await ends(isOfRing: true, held: [nil]) { throw removed }
+        XCTAssertEqual(try isRemovedByRing.get(), [nil], "What the wallet holds")
+        XCTAssertEqual(events, ["held"], "The feed's next read closes the wallet")
+        let isRemoved = await ends { throw removed }
+        XCTAssertThrowsError(try isRemoved.get()) { XCTAssertTrue(PaykitWalletService.isRemoved($0), "\($0)") }
+        XCTAssertEqual(events, ["held", "wake"], "The feed's next read enrolls the new app")
     }
 
     func testOnlyANewSignInAllowsAnotherSignerRestore() async {
@@ -4246,7 +4415,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     private static let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
 
     func testAReadThatStoppedAsTheServerLostTheAccountTellsSo() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
+        try isolateLoss()
         for reason in [AccountLossReason.dataLost, .dataContradicts] {
             PaykitAccountLoss.shared.reset()
             let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: reason)
@@ -4260,8 +4429,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAServerThatDoesntKnowTheAccountAnyMoreTellsOfALossToo() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
-        PaykitAccountLoss.shared.reset()
+        try isolateLoss()
         let wallet = FeedWallet()
         wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
 
@@ -4271,10 +4439,8 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testNeitherAHealthyAccountNorAnOutageNorAPauseTellsOfALoss() async throws {
-        defer {
-            PaykitAccountLoss.shared.reset()
-            PaykitWalletPause.shared.set(false)
-        }
+        try isolateLoss()
+        defer { PaykitWalletPause.shared.set(false) }
         let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "unreachable"))
         let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
         // A read that stops at a pause ends the feed before it would ask, as one another phone took over has nothing to start.
@@ -4319,8 +4485,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testALossShowsUntilAReadWorksAgain() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
-        PaykitAccountLoss.shared.reset()
+        try isolateLoss()
         PaykitAccountLoss.shared.found(.lost(Self.loss), at: PaykitAccountLoss.shared.version)
         let offline = FeedWallet()
         offline.receiveError = URLError(.notConnectedToInternet)
@@ -4354,8 +4519,7 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     /// Until then no payment is made by itself, and what was on its way when the loss came is settled, never sent again.
     func testAnAccountThatStartedAgainIsReadAtOnceAndReconcilesAnew() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
-        PaykitAccountLoss.shared.reset()
+        try isolateLoss()
         let wallet = FeedWallet()
         try await whileTheFeedRuns(wallet) {
             try await waitUntil { wallet.count(of: "finish reconciliation") == 1 }
@@ -4394,6 +4558,102 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Paykit would refuse it, and a request that is paid by itself a moment later would be the user's.
+    func testNothingIsTriedByItselfFromALossUntilTheAccountIsReconciledAnew() async throws {
+        try isolateLoss()
+        let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil("opened") { automatic.isReconciled(wallet) }
+
+            wallet.isStopped = true
+            wallet.loss = Self.loss
+            wallet.endWait()
+            try await waitUntil("lost") { !automatic.isReconciled(wallet) }
+
+            try await PaykitWalletService.startAccountAgain { _ in
+                wallet.isStopped = false
+                wallet.loss = nil
+                wallet.generation = 2
+            }
+            try await waitUntil("started again") { automatic.isReconciled(wallet) }
+
+            // As after Pubky Ring started it again, with no read in between.
+            wallet.generation = 3
+            wallet.recordsUnlisted = "records_unlisted"
+            wallet.endWait()
+            try await waitUntil("records unlisted") { !automatic.isReconciled(wallet) }
+            wallet.recordsUnlisted = nil
+            try await waitUntil("records listed") { automatic.isReconciled(wallet) }
+
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil("unknown to the server") { !automatic.isReconciled(wallet) }
+        }
+    }
+
+    /// What follows a read can take until after the account was lost, or go by it once more.
+    func testAReadFromBeforeALossTellsNoMoreThatTheAccountIsReconciled() async throws {
+        try isolateLoss()
+        let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
+        wallet.holdsOutcomes = true
+        try await whileTheFeedRuns(wallet) {
+            // The feed ends only then, also after a check that failed.
+            defer { wallet.releaseOutcomes() }
+            func followed(_ name: String, by follow: () -> Void) async throws {
+                let reads = wallet.allowanceReads
+                follow()
+                try await waitUntil(name) { wallet.allowanceReads > reads }
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertFalse(automatic.isReconciled(wallet), name)
+            }
+            try await waitUntil("read") { wallet.count(of: "payment outcomes") == 1 }
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil("lost") { PaykitAccountLoss.shared.state != .none }
+            try await followed("The read from before ends") { wallet.releaseOutcomes() }
+
+            wallet.receiveError = nil
+            PaykitWalletService.returned()
+            try await waitUntil("known again") { automatic.isReconciled(wallet) }
+
+            // As after another app started it again.
+            wallet.generation = 2
+            wallet.recordsUnlisted = "records_unlisted"
+            wallet.endWait()
+            try await waitUntil("records unlisted") { !automatic.isReconciled(wallet) }
+            try await followed("As once the node started") { PaykitWalletService.lastReads.followAgain() }
+            wallet.recordsUnlisted = nil
+            try await waitUntil("records listed") { automatic.isReconciled(wallet) }
+        }
+    }
+
+    /// As after a server that was wrong for a moment. Nothing started again, so the reconciliation from before still counts.
+    func testAutomaticPaymentsGoOnWithTheNextReadThatFindsTheAccountAsBefore() async throws {
+        try isolateLoss()
+        let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil("opened") { automatic.isReconciled(wallet) }
+
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil("unknown to the server") { !automatic.isReconciled(wallet) }
+            wallet.receiveError = nil
+            PaykitWalletService.returned()
+            try await waitUntil("known again") { automatic.isReconciled(wallet) }
+
+            wallet.isStopped = true
+            wallet.loss = Self.loss
+            wallet.endWait()
+            try await waitUntil("lost") { !automatic.isReconciled(wallet) }
+            wallet.isStopped = false
+            wallet.loss = nil
+            PaykitWalletService.returned()
+            try await waitUntil("not lost") { automatic.isReconciled(wallet) }
+
+            XCTAssertEqual(wallet.count(of: "finish reconciliation"), 1)
+        }
+    }
+
     private func requestFromBeforeTheLoss() -> OneTimeRequest {
         OneTimeRequest(
             id: RequestId(payee: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, requestHash: Data(repeating: 2, count: 32)),
@@ -4421,10 +4681,23 @@ final class PaykitWalletServiceTests: XCTestCase {
         return [request.isPayable, byHand != nil]
     }
 
+    /// First what each reset below removes, so it is put back last.
     private func isolateLoss() throws {
+        snapshotAppDefaults("paykitAccountLossAsked")
         try isolatePaykitStorage()
+        // No reconciliation runs while a pay screen is open, and a test before can leave one open.
+        PaykitStoreBackups.shared.isPayScreenOpen = false
+        try isolateKeychain(.paykitEnrollment)
+        try installApp(Data([4]))
         PaykitAccountLoss.shared.reset()
         addTeardownBlock { PaykitAccountLoss.shared.reset() }
+    }
+
+    /// The app this installation has from now on.
+    private func installApp(_ appId: Data) throws {
+        var state = try PaykitEnrollmentState.fresh(identity: "identity", scopes: "scopes")
+        state.appId = appId
+        try KeychainPaykitEnrollmentStateStore().save(state)
     }
 
     /// Paykit has nothing to finish there. Another app of the user's may have paid the request, which only the reconciliation finds.
@@ -4471,10 +4744,33 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(wallet.count(of: "resume allowance"), 0)
 
-            wallet.endReconcile()
-            try await waitUntil { PaykitAccountLoss.shared.isReconciled(since: 2) }
+            // The feed pauses after a read that failed.
+            let receives = wallet.receives
+            wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
             wallet.endWait()
-            try await waitUntil { wallet.count(of: "resume allowance") == 1 }
+            try await waitUntil { wallet.receives > receives }
+
+            wallet.endReconcile()
+            try await waitUntil("at once") { wallet.count(of: "resume allowance") == 1 }
+            XCTAssertTrue(PaykitAccountLoss.shared.isReconciled(since: 2))
+        }
+    }
+
+    func testTheReconciliationSinceTheLossWaitsNoLongerThanAPaymentScreenIsOpen() async throws {
+        try isolateLoss()
+        PaykitStoreBackups.shared.isPayScreenOpen = true
+        defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
+        let wallet = walletSinceLoss()
+        wallet.holdsReconcile = false
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            // The first wait ends at once, for the request.
+            try await waitUntil { wallet.receives == 2 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.count(of: "reconcile"), 0)
+
+            PaykitStoreBackups.shared.isPayScreenOpen = false
+            try await waitUntil("at once") { PaykitAccountLoss.shared.isReconciled(since: 2) }
+            XCTAssertEqual(wallet.receives, 2)
         }
     }
 
@@ -4524,6 +4820,50 @@ final class PaykitWalletServiceTests: XCTestCase {
             let offered = try await offers(requests(of: last))
             XCTAssertEqual(offered, [true, true])
             XCTAssertEqual(last.count(of: "reconcile"), 0, "Not at each start of the app")
+        }
+    }
+
+    /// It is set up in the same store. What the removed one reconciled says nothing of what this one knows.
+    func testAnAppThatReplacesARemovedOneReconcilesTheAccountItself() async throws {
+        try isolateLoss()
+        for (appId, reconciles) in [(Data([4]), 1), (Data([4]), 0), (Data([5]), 1)] {
+            try installApp(appId)
+            let wallet = walletSinceLoss()
+            wallet.holdsReconcile = false
+            try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+                try await waitUntil(appId.hex) { PaykitAccountLoss.shared.isReconciled(since: 2) }
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(wallet.count(of: "reconcile"), reconciles, appId.hex)
+            }
+        }
+    }
+
+    /// A read that fails tells the lists nothing itself.
+    func testARequestOnTheScreenIsOfferedNoMoreOnceTheAccountIsLostAgain() async throws {
+        try isolateLoss()
+        let wallet = walletSinceLoss()
+        let model = await PaymentRequestsModel(host: requests(of: wallet), screenReads: PaykitScreenReads())
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        func waitUntilOffered(_ isOffered: Bool, line: UInt = #line) async throws {
+            for _ in 0 ..< 300 {
+                guard await model.incoming.map(\.isPayable) != [isOffered] else { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("offered: \(!isOffered)", line: line)
+        }
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            try await waitUntil { wallet.count(of: "reconcile") == 1 }
+            wallet.endReconcile()
+            try await waitUntilOffered(true)
+            // Until the read that follows the reconciliation, and what comes after it, is over.
+            try await Task.sleep(for: .milliseconds(500))
+
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil { PaykitAccountLoss.shared.state == .lost(nil) }
+
+            try await waitUntilOffered(false)
         }
     }
 
@@ -4738,15 +5078,19 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testTheFeedNotesWhetherAReadLeftMore() async {
-        for (isStopped, hasMore, isBehind) in [(false, false, false), (true, false, true), (false, true, true)] {
+        for (isStopped, hasMore, isGone, isBehind) in [
+            (false, false, false, false), (true, false, false, true), (false, true, false, true), (true, false, true, true),
+            (false, false, true, true),
+        ] {
             let wallet = FeedWallet(isStopped: isStopped, hasMore: hasMore)
+            wallet.isAccountGone = isGone
             let attempt = PaykitOpenAttempt()
 
             let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
             await fulfillment(of: [wallet.noticesRead], timeout: 5)
 
             let noted = PaykitWalletRequests.shared.isBehind(wallet)
-            XCTAssertEqual(noted, isBehind, "stopped: \(isStopped), more: \(hasMore)")
+            XCTAssertEqual(noted, isBehind, "stopped: \(isStopped), more: \(hasMore), gone: \(isGone)")
             attempt.end()
             feed.cancel()
             wallet.release()
@@ -5316,6 +5660,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var receiveError: Error?
     /// Why a read of the feed couldn't list its records.
     var recordsUnlisted: String?
+    var isAccountGone = false
     /// What the read of the events that follows ends with.
     var eventsError: Error?
     /// What each read of the feed brings.
@@ -5410,7 +5755,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             events: feed, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: recordsUnlisted, scopeKeysAwaited: false, keyEpochsAwaited: [],
-            accountGone: false, divergent: [], appRecordOwed: nil
+            accountGone: isAccountGone, divergent: [], appRecordOwed: nil
         )
     }
 
@@ -5486,8 +5831,21 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return paymentEntries
     }
 
+    /// Whether what follows a read waits for `releaseOutcomes`.
+    var holdsOutcomes = false
+    private let outcomeEnds = AsyncStream<Void>.makeStream()
+
+    func releaseOutcomes() {
+        holdsOutcomes = false
+        outcomeEnds.continuation.finish()
+    }
+
     override func paymentOutcomes() async throws -> [PaymentOutcome] {
-        []
+        calls.withLock { $0.append("payment outcomes") }
+        if holdsOutcomes {
+            await Task { [outcomeEnds] in for await _ in outcomeEnds.stream {} }.value
+        }
+        return []
     }
 
     func count(of call: String) -> Int {

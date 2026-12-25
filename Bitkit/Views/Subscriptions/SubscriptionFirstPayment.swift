@@ -20,6 +20,11 @@ final class SubscriptionFirstPayment {
         context?.incomingPaymentRequest?.id == request
     }
 
+    /// Whether the payment that names `paysFor` is the one of the request approved.
+    func isPaid(by paysFor: String?) -> Bool {
+        paysFor == request.journalKey
+    }
+
     /// Makes the payment, once. One that `canPay` says needs its review, or that threw, is left to the user.
     func pay(if canPay: Bool, _ payment: () async throws -> Void) async {
         guard isAutomatic, !hasStarted else { return }

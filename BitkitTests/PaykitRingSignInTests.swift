@@ -346,6 +346,30 @@ final class PaykitRingSignInTests: XCTestCase {
         }
     }
 
+    func testAnApprovalCountsFromRingsGrantUntilTheAppIsInstalled() async throws {
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let ending = await signIn.signIn(pubky: Self.pubky)
+        XCTAssertEqual(ending, .signedIn)
+        await waitForAcknowledgment()
+        var state = try XCTUnwrap(world.requests.values.first)
+        let receipt = PaykitRingSignInState.Receipt(progress: Data([1]), retryAtMs: nil)
+        let steps: [(PaykitRingSignInState.Step, Bool)] = [
+            (.waiting, false), (.granted(session: "s"), true), (.accepted(session: "s", receipt: receipt), true),
+            (.acknowledging(receipt), false),
+        ]
+        for (step, expected) in steps {
+            state.step = step
+            world.saved = state
+            let isApproved = try await (signIn.isApproved(for: Self.pubky), signIn.isApproved(for: Self.otherPubky))
+            XCTAssertEqual(isApproved.0, expected, "\(step)")
+            XCTAssertFalse(isApproved.1)
+        }
+        world.saved = nil
+        let isApproved = try await signIn.isApproved(for: Self.pubky)
+        XCTAssertFalse(isApproved)
+    }
+
     func testTheRequestIsSavedBeforeRingOpensAndNothingListensMeanwhile() async {
         let signIn = PaykitRingSignIn(calls: world.calls())
         world.ring = { [world] url in

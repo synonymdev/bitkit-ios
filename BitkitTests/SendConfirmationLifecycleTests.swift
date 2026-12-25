@@ -1131,6 +1131,39 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testAPaymentFromSpendingWaitsForItsRouteAndFee() async throws {
+        requirePinForPayments()
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.totalLightningSats = 100_000
+        let app = AppViewModel()
+        let setup = SendConfirmationTestSetup()
+        let router = HeldRouter()
+        let window = try hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: firstPayment(), router: router.route)
+        defer { close(window) }
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
+        setup.isPending = false
+        await waitUntil { router.asks == 1 }
+        XCTAssertEqual(router.asks, 1)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+
+        // The review is prepared again while the first answer is still to come.
+        setup.isPending = true
+        try await Task.sleep(for: .milliseconds(100))
+        setup.isPending = false
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(setup.pinChecks.isEmpty, "There is no way to pay and no fee to approve yet")
+
+        router.answer(.success(.service(leg: ServiceRouteLeg(
+            service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(2500), debit: .sats(2800), atomicity: "trusted",
+            validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
+        ))))
+        await waitUntil { !setup.pinChecks.isEmpty }
+        XCTAssertEqual(setup.pinChecks, [false])
+        XCTAssertEqual(app.paykitRoute?.totalFeeSat, 300)
+    }
+
     func testAFirstPaymentThatPaysAnLnurlFromTheStartIsLeftToTheLnurlsScreen() async throws {
         requirePinForPayments()
         let wallet = ControlledSendWallet(operation: .fee)
@@ -1325,6 +1358,166 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testAFailedFaceIDShowsNothingOverALinkOpenedMeanwhile() async throws {
+        for opensLink in [false, true] {
+            requirePinForPayments()
+            SettingsViewModel.shared.useBiometrics = true
+            let wallet = savingsWallet()
+            let (app, setup, payment) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment())
+            var path: [SendRoute] = []
+            let window = hostSavingsRequest(
+                app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment,
+                biometrics: PaymentBiometrics(isAvailable: { true }, authenticate: { [self] in
+                    if opensLink {
+                        take(linkInvoice, in: app, wallet: wallet)
+                    }
+                    return .failed(message: "Not recognized")
+                })
+            )
+            defer { close(window) }
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await waitUntil { !payment.isAutomatic }
+            try await Task.sleep(for: .milliseconds(500))
+
+            XCTAssertEqual(shownAlert(window)?.message, opensLink ? nil : "Not recognized")
+            XCTAssertFalse(payment.isAutomatic, "The swipe is reset")
+            XCTAssertEqual(path, [])
+            XCTAssertEqual(wallet.paidInvoices, [])
+        }
+    }
+
+    func testASecondWarningDoesNotShowOverALinkOpenedDuringTheFirst() async throws {
+        for opensLink in [false, true] {
+            requirePinForPayments(false)
+            let wallet = savingsWallet()
+            // The 2,500 sats are more than half of Savings, and the fee is more than half of them.
+            (wallet.spendableOnchainBalanceSats, wallet.totalOnchainSats, wallet.feeSats) = (4500, 4500, 1300)
+            let (app, setup, payment) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment())
+            var path: [SendRoute] = []
+            let window = hostSavingsRequest(
+                app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment
+            )
+            defer { close(window) }
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await waitUntil { shownAlert(window) != nil }
+            XCTAssertEqual(shownAlert(window)?.message, t("wallet__send_dialog2"))
+            try await Task.sleep(for: .milliseconds(500))
+
+            if opensLink {
+                take(linkInvoice, in: app, wallet: wallet)
+            }
+            try press(t("wallet__send_yes"), in: XCTUnwrap(shownAlert(window)))
+            try await Task.sleep(for: .milliseconds(1000))
+
+            XCTAssertEqual(shownAlert(window)?.message, opensLink ? nil : t("wallet__send_dialog3"))
+            XCTAssertEqual(payment.isAutomatic, !opensLink, "The link's payment asks for a swipe")
+            XCTAssertEqual(path, [])
+            XCTAssertEqual(wallet.paidInvoices, [])
+        }
+    }
+
+    /// The first payment only starts the swipe here. Send then holds an invoice already paid, which opens again while its
+    /// earlier send is read.
+    func testAnInvoiceOpenedAgainWhileItsEarlierSendIsReadGetsItsOwnReview() async throws {
+        let (link, activity) = (linkInvoice, Bitkit.CoreService.shared.activity)
+        let id = link.paymentHash.hex
+        try await activity.insert(.lightning(LightningActivity(
+            walletId: WalletScope.default, id: id, txType: .sent, status: .succeeded, value: 7000, fee: nil, invoice: link.bolt11,
+            message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+        )))
+        addTeardownBlock { _ = try await activity.delete(id: id) }
+
+        for opensAgain in [false, true] {
+            requirePinForPayments(false)
+            let wallet = savingsWallet()
+            let (app, setup, payment) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment())
+            wallet.whileLoadingFeeRate = { [self] in
+                guard app.contactPaymentContext != nil else { return }
+                app.contactPaymentContext = nil
+                app.scannedOnchainInvoice = nil
+                app.scannedLightningInvoice = link
+                app.selectedWalletToPayFrom = .lightning
+                wallet.sendAmountSats = link.amountSatoshis
+                if opensAgain {
+                    // Runs once the read lets the main thread go.
+                    Task { take(link, in: app, wallet: wallet) }
+                }
+            }
+            var path: [SendRoute] = []
+            let window = hostSavingsRequest(
+                app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment,
+                ownsSend: {
+                    wallet.selectedFeeRateSatsPerVByte = nil
+                    return true
+                }
+            )
+            defer { close(window) }
+            // Without a destination of the contact, the swipe has none to compare with the invoice's.
+            app.contactPaymentContext?.destinations = []
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await waitUntil { !path.isEmpty || !payment.isAutomatic }
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertNil(app.contactPaymentContext, "Send holds the invoice")
+            XCTAssertEqual(path, opensAgain ? [] : [.success(paymentId: id)])
+            XCTAssertEqual(payment.isAutomatic, !opensAgain, "The invoice opened again asks for a swipe")
+            XCTAssertEqual(wallet.paidInvoices, [])
+        }
+    }
+
+    func testALinkOpenedWhileAHardwareWalletsEarlierSendIsReadIsNotTheOneSigned() async throws {
+        for opensLink in [false, true] {
+            requirePinForPayments()
+            let wallet = savingsWallet()
+            let (app, setup, payment) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment())
+            var isConfirmed = false
+            let hwSend = HwSendCoordinator(retainedSends: HwRetainedSendService(store: AnsweringRetainedSends { [self] in
+                // The warnings read it too, before the PIN.
+                guard isConfirmed, opensLink, app.contactPaymentContext != nil else { return }
+                app.resetSendState()
+                app.scannedOnchainInvoice = invoice
+                app.selectedWalletToPayFrom = .onchain
+                wallet.sendAmountSats = invoice.amountSatoshis
+            }))
+            setup.answerPin = {
+                isConfirmed = true
+                return true
+            }
+            var path: [SendRoute] = []
+            let window = hostSavingsRequest(
+                app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment, hwSend: hwSend,
+                ownsSend: {
+                    hwSend.selectWallet("hw1", initialAvailableSats: 1_000_000)
+                    return true
+                }
+            )
+            defer { close(window) }
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await waitUntil { !path.isEmpty || !payment.isAutomatic }
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertTrue(isConfirmed)
+            let signed = path.compactMap { route in
+                if case let .hardwareSign(send) = route {
+                    send.address
+                } else {
+                    nil
+                }
+            }
+            XCTAssertEqual(signed, opensLink ? [] : [realAddress])
+            XCTAssertEqual(path.count, signed.count)
+            XCTAssertEqual(payment.isAutomatic, !opensLink, "The link's payment asks for a swipe")
+        }
+    }
+
     func testAFirstPaymentThatEndsWithoutAScreenOfItsOwnIsLeftToTheUser() async throws {
         requirePinForPayments(false)
         let wallet = savingsWallet()
@@ -1487,6 +1680,34 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     /// The router takes only a real address.
     private let realAddress = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
 
+    private var linkInvoice: LightningInvoice {
+        LightningInvoice(
+            bolt11: "lnbcrt-link", paymentHash: Data(repeating: 9, count: 32), amountSatoshis: 7000, timestampSeconds: 0, expirySeconds: 0,
+            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+    }
+
+    /// Send as a link's invoice takes it over.
+    private func take(_ invoice: LightningInvoice, in app: AppViewModel, wallet: WalletViewModel) {
+        app.resetSendState()
+        app.scannedLightningInvoice = invoice
+        app.selectedWalletToPayFrom = .lightning
+        wallet.sendAmountSats = invoice.amountSatoshis
+    }
+
+    private func shownAlert(_ window: UIWindow) -> UIAlertController? {
+        let alert = window.rootViewController?.presentedViewController as? UIAlertController
+        return alert?.isBeingDismissed == true ? nil : alert
+    }
+
+    /// Does what a tap on the button does: the alert closes, then its action runs.
+    private func press(_ title: String, in alert: UIAlertController) throws {
+        let action = try XCTUnwrap(alert.actions.first { $0.title == title })
+        let handler = try XCTUnwrap(action.value(forKey: "handler"))
+        let run = unsafeBitCast(handler as AnyObject, to: (@convention(block) (UIAlertAction) -> Void).self)
+        alert.dismiss(animated: false) { run(action) }
+    }
+
     /// A payment shows that it goes out by asking for the PIN.
     private func requirePinForPayments(_ isRequired: Bool = true) {
         snapshotAppDefaultsDomain()
@@ -1517,7 +1738,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         firstPayment: SubscriptionFirstPayment?,
         hwSend: HwSendCoordinator? = nil,
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
+        biometrics: PaymentBiometrics = PaymentBiometrics(),
         onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         let (app, sheets) = (app ?? AppViewModel(), sheets ?? SheetViewModel())
@@ -1533,7 +1756,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         return host(
             app: app, wallet: wallet, sheets: sheets, path: path ?? Binding(get: { shownPath }, set: { shownPath = $0 }), setup: setup,
             isSubmittingPayment: isSubmittingPayment, hwSend: hwSend, firstPayment: firstPayment, paykit: paykit,
-            onDestinationChanged: onDestinationChanged, ownsSend: ownsSend
+            biometrics: biometrics, onDestinationChanged: onDestinationChanged, router: router, ownsSend: ownsSend
         )
     }
 
@@ -1557,7 +1780,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         hwSend: HwSendCoordinator? = nil,
         firstPayment: SubscriptionFirstPayment? = nil,
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
+        biometrics: PaymentBiometrics = PaymentBiometrics(),
         onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         // Confirm waits for a wallet that still starts.
@@ -1588,7 +1813,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 isSetupPending: isSetupPending,
                 firstPayment: firstPayment,
                 paykit: paykit,
+                biometrics: biometrics,
                 onDestinationChanged: onDestinationChanged,
+                router: router,
                 ownsSend: ownsSend
             )
         }
@@ -1831,6 +2058,7 @@ private final class ControlledSendWallet: WalletViewModel {
     private(set) var successfulCoinPreparations = 0
     private(set) var selectedAlgorithm: CoinSelectionAlgorithm?
     var feeUtxos: [SpendableUtxo]?
+    var feeSats: UInt64 = 10
     private(set) var routingAmounts: [UInt64?] = []
     private(set) var paidInvoices: [String] = []
     var whileCalculatingMax: () -> Void = {}
@@ -1899,7 +2127,7 @@ private final class ControlledSendWallet: WalletViewModel {
         if failsFeeCalculation {
             throw Bitkit.AppError(message: "Insufficient funds for fee", debugMessage: nil)
         }
-        return 10
+        return feeSats
     }
 
     override func refreshRoutingFeeEstimate(bolt11: String, amountSats: UInt64?) async {

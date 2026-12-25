@@ -224,13 +224,18 @@ struct SendFailure: View {
         Payment method: \(Self.paymentMethod(in: app))
         Routing cache reset attempted: \(context.routingCacheResetAttempted ? "Yes" : "No")
 
-        Payment request: \(context.paymentRequest ?? supportPaymentRequest())
+        Payment request: \(context.paymentRequest ?? Self.supportPaymentRequest(in: app))
 
         Please investigate this payment failure.
         """
     }
 
-    private func supportPaymentRequest() -> String {
+    /// The invoice or LNURL of a contact that takes other ways too stays set when one of those is paid.
+    static func supportPaymentRequest(in app: AppViewModel) -> String {
+        if app.paykitUsesUsdt || app.contactPaymentContext != nil && app.paykitPaymentMethod == .onchain {
+            return app.paykitDestination?.value ?? "Unavailable"
+        }
+
         if let invoice = app.scannedLightningInvoice {
             return invoice.bolt11
         }

@@ -823,6 +823,7 @@ final class PaykitOnchainRailTests: XCTestCase {
             ("no swap route", { $0.commitError = URLError(.timedOut) }),
             ("cancelled", { $0.commitError = CancellationError() }),
             ("swap pays another amount or address", { $0.deliveredSats = 1499 }),
+            ("swap pays another amount or address", { $0.destinationAddress = "bcrt1qother" }),
         ]
         for (index, (reason, prepare)) in refusals.enumerated() {
             let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
@@ -830,6 +831,26 @@ final class PaykitOnchainRailTests: XCTestCase {
             await assertNotSent(reason, attemptId: "attempt-\(index)") { _ = try await self.swap(swaps, attemptId: "attempt-\(index)") }
             XCTAssertFalse(swaps.steps.contains("pay"))
         }
+    }
+
+    func testASwapComparesAddressesAsEverywhere() async {
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+        swaps.destinationAddress = address.uppercased()
+
+        await assertInDoubt { _ = try await self.swap(swaps) }
+
+        XCTAssertEqual(swaps.steps.last, "pay")
+    }
+
+    func testAPaymentsOutputsCompareAddressesAsEverywhere() {
+        let legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        let outputs = [(address, 1500), (legacy, 700)].map {
+            LDKNode.TxOutput(scriptpubkey: "", scriptpubkeyType: nil, scriptpubkeyAddress: $0.0, value: $0.1, n: 0)
+        }
+
+        XCTAssertEqual(PaykitLivePaymentRails.paidSats(outputs, to: address.uppercased()), 1500)
+        XCTAssertEqual(PaykitLivePaymentRails.paidSats(outputs, to: legacy), 700)
+        XCTAssertEqual(PaykitLivePaymentRails.paidSats(outputs, to: legacy.lowercased()), 0)
     }
 
     func testASwapNeverCostsMoreThanTheReviewedFee() async {
@@ -1236,6 +1257,8 @@ private final class FakeSwaps: @unchecked Sendable {
     var isEnabled = true
     var providers: [String?] = []
     var deliveredSats: UInt64
+    /// The address the committed swap pays.
+    var destinationAddress: String
     var commitError: Error?
     var holdInvoice = "hold"
     var payError: Error?
@@ -1250,6 +1273,7 @@ private final class FakeSwaps: @unchecked Sendable {
     init(address: String, sats: UInt64, sends: PaykitRailOnchainSends) {
         self.address = address
         self.sends = sends
+        destinationAddress = address
         deliveredSats = sats
     }
 
@@ -1289,8 +1313,8 @@ private final class FakeSwaps: @unchecked Sendable {
                     throw commitError
                 }
                 return PubkySwapRoutePayment(
-                    swapId: "swap-1", invoice: holdInvoice, debitSat: debitSats ?? 0, deliveredSat: deliveredSats, destinationAddress: address,
-                    htlcAddress: "", timeoutBlockHeight: 1, providerTakesWake: false
+                    swapId: "swap-1", invoice: holdInvoice, debitSat: debitSats ?? 0, deliveredSat: deliveredSats,
+                    destinationAddress: destinationAddress, htlcAddress: "", timeoutBlockHeight: 1, providerTakesWake: false
                 )
             },
             payHoldInvoice: { [self] _, limit, onAdmitted in
