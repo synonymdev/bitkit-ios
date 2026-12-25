@@ -111,8 +111,6 @@ jobs:
   native-regtest:
     runs-on: macos-26
     timeout-minutes: 60
-    env:
-      ELECTRS_REV: 84c9a79cacc3cfb0131a75bd1d85f9bad27e6b45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -121,30 +119,9 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "26.6"
-      - run: bash .github/native-regtest/install.sh
-      - uses: actions/cache@v5
-        id: electrs
-        with:
-          path: ${{ runner.temp }}/regtest/bin/electrs
-          key: electrs-macos26-arm64-v1-${{ env.ELECTRS_REV }}
-      - uses: actions/checkout@v7
-        if: steps.electrs.outputs.cache-hit != 'true'
-        with:
-          repository: romanz/electrs
-          ref: ${{ env.ELECTRS_REV }}
-          path: .electrs
-          persist-credentials: false
-      - name: Build native Electrs with bundled RocksDB
-        if: steps.electrs.outputs.cache-hit != 'true'
+      - uses: ./.github/native-regtest
         timeout-minutes: 45
-        working-directory: .electrs
-        run: |
-          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
-          cargo build --locked --release --bin electrs
-          install -m 755 target/release/electrs "$RUNNER_TEMP/regtest/bin/electrs"
-      - run: |
-          electrs --version
-          tar -cf regtest.tar -C "$RUNNER_TEMP/regtest" bin
+      - run: tar -cf regtest.tar -C "$RUNNER_TEMP/regtest" bin
       - uses: actions/upload-artifact@v7
         with:
           name: native-regtest

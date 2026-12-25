@@ -115,22 +115,41 @@ index 8b0f1e7..7c3fb7e 100644
              timeoutMsg: `${name}: expected ${JSON.stringify(record.expected)}`,
            }
          ),
-@@ -281,6 +281,20 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
+@@ -281,6 +333,39 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
    await actAndExpect(
      `tap ${label(target)}`,
      async () => {
-+      if (driver.isIOS && 'id' in target && ['AddressContinue', 'DialogConfirm'].includes(target.id)) {
++      if (driver.isIOS && 'id' in target && [
++        'AddressContinue', 'DialogConfirm', 'HardwareWalletPairedFinish', 'UsdtRecipientContinue',
++      ].includes(target.id)) {
++        let triedDismissal = false;
++        let previous = '';
++        let ready: { click(): Promise<void> } | undefined;
 +        await browser.waitUntil(
 +          async () => {
++            const last = previous;
++            previous = '';
 +            const button = element(target);
-+            return (await button.isDisplayed()) &&
-+              (await button.isEnabled()) &&
-+              String(await button.getAttribute('hittable')) === 'true';
++            if (!(await button.isDisplayed()) || !(await button.isEnabled())) return false;
++            if (String(await button.getAttribute('hittable')) !== 'true') {
++              if (!triedDismissal && (await iosKeyboardVisible())) {
++                triedDismissal = true;
++                await dismissIosKeyboard();
++              }
++              return false;
++            }
++            const rect = await driver.getElementRect(await button.elementId);
++            if (rect.width <= 0 || rect.height <= 0) return false;
++            previous = JSON.stringify(rect);
++            if (previous !== last) return false;
++            ready = button;
++            return true;
 +          },
 +          { timeout: outcome.timeout ?? 30_000, interval: 200,
 +            timeoutMsg: `${target.id} did not become actionable` }
 +        );
-+        await element(target).click();
++        if (!ready) throw new Error(`${target.id} was not ready`);
++        await ready.click();
 +        return;
 +      }
        const current = element(target);
@@ -170,7 +189,7 @@ index 8b0f1e7..7c3fb7e 100644
                return false;
              }
              const stable = emptySeen;
-@@ -399,7 +460,30 @@ export async function typeAndExpect(
+@@ -399,7 +493,31 @@ export async function typeAndExpect(
  }
 
 +async function iosKeyboardVisible() {
@@ -181,23 +200,24 @@ index 8b0f1e7..7c3fb7e 100644
 +  return keyboards.length > 0;
 +}
 +
++async function dismissIosKeyboard() {
++  if (!(await iosKeyboardVisible())) return;
++  const key = $(
++    '-ios class chain:**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`label IN[c] {"return", "done", "go"} AND visible == 1`]'
++  );
++  if (await key.isDisplayed()) await key.click();
++  if (await iosKeyboardVisible()) {
++    try {
++      await driver.execute('mobile: hideKeyboard', { keys: ['done', 'return', 'go'] });
++    } catch (error) {
++      if (await iosKeyboardVisible()) throw error;
++    }
++  }
++}
++
  export async function dismissKeyboardAndExpect() {
 -  await actAndExpect('confirm keyboard input', confirmInputOnKeyboard, {
-+  const dismiss = async () => {
-+    if (!driver.isIOS) return confirmInputOnKeyboard();
-+    if (!(await iosKeyboardVisible())) return;
-+    const key = $(
-+      '-ios class chain:**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`label IN[c] {"return", "done", "go"} AND visible == 1`]'
-+    );
-+    if (await key.isDisplayed()) await key.click();
-+    if (await iosKeyboardVisible()) {
-+      try {
-+        await driver.execute('mobile: hideKeyboard', { keys: ['done', 'return', 'go'] });
-+      } catch (error) {
-+        if (await iosKeyboardVisible()) throw error;
-+      }
-+    }
-+  };
++  const dismiss = driver.isIOS ? dismissIosKeyboard : confirmInputOnKeyboard;
 +  await actAndExpect('confirm keyboard input', dismiss, {
      all: [{ keyboardShown: false }],
    });

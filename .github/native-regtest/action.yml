@@ -1,0 +1,39 @@
+name: Install native ARM64 regtest
+description: Install Bitcoin Core and cached Electrs with optional Lightning services
+inputs:
+  profile:
+    description: full or chain
+    default: full
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        bash "$GITHUB_ACTION_PATH/install.sh" "$PROFILE"
+        echo "platform=macos$(sw_vers -productVersion | cut -d. -f1)-$(uname -m)" >> "$GITHUB_OUTPUT"
+        echo "revision=84c9a79cacc3cfb0131a75bd1d85f9bad27e6b45" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v5
+      id: electrs
+      with:
+        path: ${{ runner.temp }}/regtest/bin/electrs
+        key: electrs-${{ steps.install.outputs.platform }}-v1-${{ steps.install.outputs.revision }}
+    - uses: actions/checkout@v7
+      if: steps.electrs.outputs.cache-hit != 'true'
+      with:
+        repository: romanz/electrs
+        ref: ${{ steps.install.outputs.revision }}
+        path: .electrs
+        persist-credentials: false
+    - name: Build native Electrs with bundled RocksDB
+      if: steps.electrs.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ github.workspace }}/.electrs
+      run: |
+        export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+        cargo build --locked --release --bin electrs
+        install -m 755 target/release/electrs "$RUNNER_TEMP/regtest/bin/electrs"
+    - shell: bash
+      run: electrs --version

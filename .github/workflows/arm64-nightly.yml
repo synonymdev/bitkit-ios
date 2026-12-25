@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/arm64-nightly.yml
       - .github/ios-nightly/**
+      - .github/ios-gate/**
+      - .github/native-regtest/**
   workflow_dispatch:
 
 permissions:
@@ -99,6 +101,7 @@ jobs:
           sparse-checkout: |
             .github/ios-gate
             .github/ios-nightly
+            .github/native-regtest
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -117,11 +120,17 @@ jobs:
           app="$RUNNER_TEMP/wda/WebDriverAgentRunner-Runner.app"
           test -x "$app/WebDriverAgentRunner-Runner"
           echo "IOS_PREBUILT_WDA_PATH=$app" >> "$GITHUB_ENV"
+      - name: Prepare pinned Bitcoin fixtures
+        run: ./scripts/local-backend prepare
+      - name: Install native Bitcoin Core and Electrs for USDT onboarding
+        if: matrix.suite == 'usdt'
+        uses: ./gate.noindex/.ci/.github/native-regtest
+        timeout-minutes: 45
+        with:
+          profile: chain
       - name: Prepare native Spark dependencies
         if: matrix.suite == 'spark'
-        run: |
-          ./scripts/local-backend prepare
-          brew install postgresql@16 nginx zeromq protobuf
+        run: brew install postgresql@16 nginx zeromq protobuf
       - uses: actions/cache/restore@v5
         if: matrix.suite == 'spark'
         id: spark
@@ -196,6 +205,13 @@ jobs:
         if: matrix.suite == 'spark'
         timeout-minutes: 45
         run: EXPECTED_CONFIG="$(cat spark-config.b64)" bash .ci/.github/ios-nightly/spark.sh
+      - name: Start Bitcoin Core and verify Electrum and fee estimates
+        id: chain
+        if: matrix.suite == 'usdt'
+        timeout-minutes: 10
+        env:
+          BITCOIN_FALLBACK_FEE: "0.00001"
+        run: python3 .ci/.github/native-regtest/backend.py start-chain "$(./scripts/local-backend path)"
       - name: Start local USDT fork
         if: matrix.suite == 'usdt'
         timeout-minutes: 10
@@ -209,6 +225,9 @@ jobs:
       - name: Stop prepared Appium
         if: always() && env.NODE_COMPILE_CACHE != ''
         run: ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --stop
+      - name: Stop local Bitcoin services
+        if: always() && matrix.suite == 'usdt' && steps.chain.outcome != 'skipped'
+        run: python3 .ci/.github/native-regtest/backend.py stop
       - name: Sample simulator log volume
         if: always() && steps.gate.outcome != 'skipped'
         continue-on-error: true

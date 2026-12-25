@@ -179,6 +179,23 @@ diff --git a/test/helpers/gate-actions.ts b/test/helpers/gate-actions.ts
 index cc15972..ff26aab 100644
 --- a/test/helpers/gate-actions.ts
 +++ b/test/helpers/gate-actions.ts
+@@ -85,6 +85,6 @@ export async function enterGateAddress(
+     { all: [{ enabled: { id: 'AddressContinue', value: true } }], timeout: addressTimeout },
+     { verifyClear: true }
+   );
+-  await dismissKeyboardAndExpect();
++  if (!driver.isIOS) await dismissKeyboardAndExpect();
+   await continueGateRecipient();
+ }
+@@ -113,7 +113,7 @@ export async function enterGateScanPrompt(address: string, { acceptCameraPermission = true } = {}) {
+   if (acceptCameraPermission) await handleAndroidAlert('permission_allow_foreground_only_button');
+   await tapAndExpect({ id: 'ScanPrompt' }, { anyVisible: [{ id: 'QRInput' }] });
+   await typeAndExpect('QRInput', address, {}, { verifyClear: true });
+-  await dismissKeyboardAndExpect();
++  if (!driver.isIOS) await dismissKeyboardAndExpect();
+   await tapAndExpect(
+     { id: 'DialogConfirm' },
+     {
 @@ -128,15 +128,14 @@ export async function enterGateAmount(amountSats: number, toast?: string) {
    const digits = String(amountSats);
    for (let index = 0; index < digits.length; index++) {
@@ -338,6 +355,13 @@ diff --git a/test/helpers/send-validation.ts b/test/helpers/send-validation.ts
 index ea96e41..0d09f93 100644
 --- a/test/helpers/send-validation.ts
 +++ b/test/helpers/send-validation.ts
+@@ -51,5 +51,5 @@ async function acceptedRecipient(value: string) {
+     { all: [{ enabled: { id: 'AddressContinue', value: true } }] },
+     { verifyClear: true }
+   );
+-  await dismissKeyboardAndExpect();
++  if (!driver.isIOS) await dismissKeyboardAndExpect();
+ }
 @@ -63,8 +63,9 @@ export async function runSendValidation({ negativeControl = false } = {}) {
    const expired =
      'lnbcrt1pn3zpqpdqqnp4qfh2x8nyvvzq4kf8j9wcaau2chr580l93pnyrh5027l8f7qtm48h6pp5lmwkulnpze4ek4zqwfepguahcr2ma3vfhwa6uepxfd378xlldprssp5wnq34d553g50suuvfy387csx5hx6mdv8zezem6f4tky7rhezycas9qyysgqcqpcxqrrssrzjqtr7pzpunxgwjddwdqucegdphm6776xcarz60gw9gxva0rhal5ntmapyqqqqqqqqpqqqqqlgqqqqqqgq2ql9zpeakxvff9cz5rd6ssc3cngl256u8htm860qv3r28vqkwy9xe3wp0l9ms3zcqvys95yf3r34ytmegz6zynuthh5s0kh7cueunm3mspg3uwpt';
@@ -534,7 +558,10 @@ diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
 index 90b04eb..bfa246b 100644
 --- a/test/specs/send.e2e.ts
 +++ b/test/specs/send.e2e.ts
-@@ -3,8 +3,9 @@ import {
+@@ -1,10 +1,12 @@
++import { execFileSync } from 'node:child_process';
+ import { runSendValidation } from '../helpers/send-validation';
+ import {
    enterGateAddress,
    confirmGateAction,
    enterGateAmount,
@@ -600,6 +627,17 @@ index 90b04eb..bfa246b 100644
      console.info('Trying to send ln amount over balance...');
      const { paymentRequest: invoice0 } = await lnd.addInvoice({});
      console.info({ invoice0 });
+@@ -162,6 +182,10 @@ describe('@send - Send', () => {
+     await tap('N1');
+     await multiTap('N0', 4);
+     await tapAndExpect({ id: 'ContinueAmount' }, { anyVisible: [{ id: 'GRAB' }] });
++    await electrum.waitForSync();
++    execFileSync('python3', ['.ci/.github/native-regtest/backend.py', 'check-fees'], {
++      stdio: 'inherit',
++    });
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+     await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
 @@ -303,13 +322,11 @@ describe('@send - Send', () => {
 
      await enterGateAddress(unified5, { acceptCameraPermission: false });

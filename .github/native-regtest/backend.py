@@ -91,11 +91,8 @@ def check_fees():
             time.sleep(1)
 
 
-def up(stack, backup):
-    import yaml
-
+def up(stack, backup=None):
     logs.mkdir(parents=True)
-    services = yaml.safe_load((stack / "docker-compose.yml").read_text())["services"]
     bitcoin = root / "bitcoin"
     bitcoin.mkdir()
     (bitcoin / "bitcoin.conf").write_text(
@@ -136,6 +133,14 @@ def up(stack, backup):
     fee_url = f"http://{loopback}:23080/{fixture}"
     wait_for(fees, "Fee server", lambda: urllib.request.urlopen(fee_url, timeout=2).status == 200)
 
+    if backup is None:
+        wait_for(electrs, "Electrum height >= 101", electrum_ready)
+        check_fees()
+        return
+
+    import yaml
+
+    services = yaml.safe_load((stack / "docker-compose.yml").read_text())["services"]
     keys = services["ldk-backup-server"]["environment"]
     server = start("backup", "node", "index.js", cwd=backup, HOST=loopback, PORT="23003",
                    SECRET_KEY=keys["SECRET_KEY"], PUBLIC_KEY=keys["PUBLIC_KEY"])
@@ -178,5 +183,7 @@ if __name__ == "__main__":
         stop()
     elif sys.argv[1] == "start":
         up(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
+    elif sys.argv[1] == "start-chain":
+        up(Path(sys.argv[2]).resolve())
     else:
-        raise SystemExit("Expected start or stop")
+        raise SystemExit("Expected start, start-chain, check-fees or stop")
