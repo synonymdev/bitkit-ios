@@ -111,6 +111,31 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         }
     }
 
+    /// The list says how it ended. A new Allowance could have gone out all the same, and its sheet would send a second one.
+    func testASheetOpenedAgainStaysWhenPaykitRefusedWhatItHadKeptUnlessItIsForANewAllowance() async throws {
+        var told = 0
+        let telling = underWay.wentThrough.sink { _ in told += 1 }
+        defer { telling.cancel() }
+        let cases: [(action: PaykitActionsUnderWay.Action, isRefused: Bool, told: Int)] = [
+            (.accept, false, 2), (.accept, true, 1), (.end, true, 1), (.propose, true, 2),
+        ]
+        for (action, isRefused, count) in cases {
+            told = 0
+            // That was something else.
+            underWay.keptWasRefused()
+            try await underWay.run(action, on: subjects[0]) {} isListed: { false }
+            if isRefused {
+                underWay.keptWasRefused()
+                XCTAssertEqual(underWay.action(on: subjects[0]), action, "Only the whole read says how things stand")
+            }
+
+            underWay.feedWasRead(since: .now)
+
+            XCTAssertNil(underWay.action(on: subjects[0]), "It can be made again")
+            XCTAssertEqual(told, count, "\(action), refused: \(isRefused)")
+        }
+    }
+
     func testAnActionFromBeforeASignOutTouchesNoneAfterIt() async throws {
         var told = 0
         let telling = underWay.wentThrough.sink { _ in told += 1 }

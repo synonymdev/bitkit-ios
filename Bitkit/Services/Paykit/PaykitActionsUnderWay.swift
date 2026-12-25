@@ -26,6 +26,8 @@ final class PaykitActionsUnderWay {
         let action: Action
         /// When its call went through. From then on it only waits for the list to show it.
         var sentAt: ContinuousClock.Instant?
+        /// Whether something that Paykit had kept was refused since this began.
+        var mayBeRefused = false
     }
 
     /// Tells of an action that went through, so that a sheet about the same closes: as its call did, and as it is over, for a sheet
@@ -64,12 +66,23 @@ final class PaykitActionsUnderWay {
         return answer
     }
 
-    /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then.
+    /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then. What may have been
+    /// refused instead tells nobody that it went through, so a sheet about it stays, and the lists say how it ended. The one for a new
+    /// Allowance closes all the same: left open, it could send a second one beside the first.
     func feedWasRead(since start: ContinuousClock.Instant) {
         for (subject, sent) in underWay {
             guard let sentAt = sent.sentAt, sentAt <= start else { continue }
             end(sent, on: subject)
-            wentThrough.send((sent.action, subject))
+            if !sent.mayBeRefused || sent.action == .propose {
+                wentThrough.send((sent.action, subject))
+            }
+        }
+    }
+
+    /// The server refused for good something that Paykit had kept, which can be any of what is under way.
+    func keptWasRefused() {
+        for subject in underWay.keys {
+            underWay[subject]?.mayBeRefused = true
         }
     }
 
