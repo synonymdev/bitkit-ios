@@ -4120,6 +4120,40 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// What follows a read can take until after the account was lost, or go by it once more.
+    func testAReadFromBeforeALossTellsNoMoreThatTheAccountIsReconciled() async throws {
+        try isolateLoss()
+        let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
+        wallet.holdsOutcomes = true
+        try await whileTheFeedRuns(wallet) {
+            func followed(_ name: String, by follow: () -> Void) async throws {
+                let reads = wallet.allowanceReads
+                follow()
+                try await waitUntil(name) { wallet.allowanceReads > reads }
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertFalse(automatic.isReconciled(wallet), name)
+            }
+            try await waitUntil("read") { wallet.count(of: "payment outcomes") == 1 }
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil("lost") { PaykitAccountLoss.shared.state != .none }
+            try await followed("The read from before ends") { wallet.releaseOutcomes() }
+
+            wallet.receiveError = nil
+            PaykitWalletService.returned()
+            try await waitUntil("known again") { automatic.isReconciled(wallet) }
+
+            // As after another app started it again.
+            wallet.generation = 2
+            wallet.recordsUnlisted = "records_unlisted"
+            wallet.endWait()
+            try await waitUntil("records unlisted") { !automatic.isReconciled(wallet) }
+            try await followed("As once the node started") { PaykitWalletService.lastReads.followAgain() }
+            wallet.recordsUnlisted = nil
+            try await waitUntil("records listed") { automatic.isReconciled(wallet) }
+        }
+    }
+
     /// As after a server that was wrong for a moment. Nothing started again, so the reconciliation from before still counts.
     func testAutomaticPaymentsGoOnWithTheNextReadThatFindsTheAccountAsBefore() async throws {
         try isolateLoss()
@@ -5321,8 +5355,21 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return paymentEntries
     }
 
+    /// Whether what follows a read waits for `releaseOutcomes`.
+    var holdsOutcomes = false
+    private let outcomeEnds = AsyncStream<Void>.makeStream()
+
+    func releaseOutcomes() {
+        holdsOutcomes = false
+        outcomeEnds.continuation.finish()
+    }
+
     override func paymentOutcomes() async throws -> [PaymentOutcome] {
-        []
+        calls.withLock { $0.append("payment outcomes") }
+        if holdsOutcomes {
+            await Task { [outcomeEnds] in for await _ in outcomeEnds.stream {} }.value
+        }
+        return []
     }
 
     func count(of call: String) -> Int {

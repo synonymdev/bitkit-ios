@@ -1301,6 +1301,8 @@ final class PaykitWalletService: Sendable {
         /// The account's, which rises when it starts again.
         let generation: UInt64
         let isReconciled: Bool
+        /// The `PaykitAutomaticPayments.reconciliationVersion` that `isReconciled` is from.
+        let reconciliationVersion: Int
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
     }
@@ -1317,7 +1319,10 @@ final class PaykitWalletService: Sendable {
             )
             guard !Task.isCancelled else { return }
             if read.isWhole {
-                PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: read.isReconciled, isDeferred: read.end == .deferred)
+                // The account can be lost since that read, or have started again.
+                PaykitAutomaticPayments.shared.afterReceive(
+                    wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, isDeferred: read.end == .deferred
+                )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
             guard !Task.isCancelled else { return }
@@ -1550,7 +1555,8 @@ final class PaykitWalletService: Sendable {
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
                     let isReconciled = reconciledGeneration == report.generation
                     wasRead(FeedRead(
-                        end: end, generation: report.generation, isReconciled: isReconciled, isWhole: step == .waitForMore
+                        end: end, generation: report.generation, isReconciled: isReconciled,
+                        reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore
                     ))
                 } else {
                     wasRead(nil)
