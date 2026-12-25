@@ -971,6 +971,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// Paykit shows a request whose record it couldn't write yet, and writes it later, as once there is room for it.
+    func testARequestThatIsntRecordedAsAnAllowanceStartsStaysTheUsers() async throws {
+        let service = service()
+        var accepted = try allowance()
+        accepted.proposedHere = false
+        accepted.acceptanceCreatedAtMs = nowMs
+        await wallet.set(allowances: [accepted])
+        await read([], by: service)
+        // As far ahead as a clock may be.
+        let aheadMs = nowMs + 5 * 60000
+        try await read([request(1, status: .unrecorded, madeAt: aheadMs)], by: service)
+        XCTAssertEqual(service.awaitingRead, [:], "It started")
+
+        pass(minutes: 6)
+        try await read([request(1, status: .unrecorded, madeAt: aheadMs), request(2, status: .unrecorded)], by: service)
+        XCTAssertEqual(payer.payments, [], "Paykit pays none before it is recorded")
+        let (older, newer) = try (request(1, madeAt: aheadMs), request(2))
+        await read([older, newer], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [newer.id])
+    }
+
     /// What follows a read can follow it again, as once the node started.
     func testAnAllowanceThatStoppedSinceAReadDoesntStartWhenThatReadIsFollowedAgain() async throws {
         let contact = try peer()

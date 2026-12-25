@@ -808,9 +808,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             let isHeld = { [paying] in !paying.isWhole || paying.listed.contains($0) }
             let contacts = Set(paying.contacts.map(\.hex))
             let last = state
-            // Those of a blocked contact are open again once it is unblocked.
+            // Those of a blocked contact are open again once it is unblocked, and one that isn't recorded yet once it is.
             let uncovered = requests.entries.filter { request in
-                [.open, .blocked].contains(request.status) && (paying.isWhole || paying.contacts.contains(request.id.payee))
+                [.open, .blocked, .unrecorded].contains(request.status) && (paying.isWhole || paying.contacts.contains(request.id.payee))
                     && !(paying.allowances + paying.leftOut).contains { Self.covers($0, request, in: last) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
