@@ -56,6 +56,11 @@ struct PaykitEnrollmentState: Codable, Equatable {
         try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity, scopes: scopes)
     }
 
+    /// Whether another app came in the place of `old`, or can come only with Pubky Ring's approval.
+    func hasReplaced(_ old: ReplacedApp) -> Bool {
+        replaced == nil && (appId != old.appId || isRemoved)
+    }
+
     func matches(identity: String, scopes: String) -> Bool {
         self.identity == identity && self.scopes == scopes
     }

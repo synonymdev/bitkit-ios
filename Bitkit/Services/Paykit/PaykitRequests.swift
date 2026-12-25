@@ -78,7 +78,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
     /// The App ID that sent a one-time request, whose payer's wallet pays only while the identity still lists that app. Nil when
-    /// not known here, as after a restore, and for a subscription, which is paid to what any app of the identity shares.
+    /// not known here, as after a restore, once another app came in its place while the identity still lists it, and for a
+    /// subscription, which is paid to what any app of the identity shares.
     var appId: Data?
     /// A subscription's frequency; nil for a one-time request.
     var frequency: SubscriptionFrequency?

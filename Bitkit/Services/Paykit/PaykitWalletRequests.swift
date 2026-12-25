@@ -1740,15 +1740,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Ends the open requests of an app that was removed from its identity, as nobody can pay them any more. Paykit's record of
     /// one reads requested to the identity's next app too. One paid before still shows it, and one whose send is unclear stays
     /// for the feed to decide. `endsUnknown` also ends those whose app isn't known here, once the whole profile goes. Without
-    /// `endsSent`, while its identity may still list the app, a request that went out can be paid and stays open.
+    /// `endsSent`, while its identity may still list the app, one that went out, or may have, can be paid and stays open, also for
+    /// the next app, which ends those of an app before it.
     func appWasRemoved(_ appId: Data, endsUnknown: Bool = false, endsSent: Bool = true) {
         let senders: [Data?] = endsUnknown ? [appId, nil] : [appId]
         let date = now()
         do {
             try mutateOrders { orders in
-                for index in orders.indices where senders.contains(orders[index].appId) && !orders[index].isSendUnclear {
-                    guard endsSent || orders[index].status == .sending else { continue }
-                    orders[index].endWithItsApp(at: date)
+                for index in orders.indices where senders.contains(orders[index].appId) {
+                    let isUnclear = orders[index].isSendUnclear
+                    if !endsSent, isUnclear || orders[index].status != .sending {
+                        orders[index].appId = nil
+                    } else if !isUnclear {
+                        orders[index].endWithItsApp(at: date)
+                    }
                 }
             }
             notifyChanged()

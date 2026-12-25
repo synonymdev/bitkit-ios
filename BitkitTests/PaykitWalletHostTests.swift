@@ -1247,9 +1247,12 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         for refusal in [WalletError.NotSigner, .SignerRestoreRequired] {
             let steps = FakeSteps()
             let stateStore = try await enrolled(steps)
+            var old: PaykitEnrollmentState.ReplacedApp?
 
             do {
                 _ = try await openReplacing(steps, stateStore, signsItself: false) {
+                    old = stateStore.state?.replaced
+                    XCTAssertEqual(try stateStore.state?.hasReplaced(XCTUnwrap(old)), false, "Its backup may bring it back")
                     steps.killAt = .approve
                     steps.killWith = refusal
                     return nil
@@ -1260,6 +1263,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertEqual(stateStore.state?.isRemoved, true)
             XCTAssertEqual(stateStore.state?.appId, Data([0xA1]), "As when Ring removed Bitkit")
             XCTAssertNil(stateStore.state?.replaced)
+            XCTAssertEqual(try stateStore.state?.hasReplaced(XCTUnwrap(old)), true)
         }
         // A sign-in with a pubky that Ring manages ends as before.
         let steps = FakeSteps()
