@@ -1083,6 +1083,7 @@ final class SendSheetLifecycleTests: XCTestCase {
 
             await eventually("\(name): Send closes") { review.sheets.activeSheetConfiguration == nil }
             assertToast(of: obstacle, name)
+            XCTAssertEqual(review.requests.expired, [], "\(name): no other notice of it waits")
         }
     }
 

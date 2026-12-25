@@ -1738,7 +1738,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
         defer { handBacks.cancel() }
         var refusals: [(name: String, answer: Result<PaykitPayResult?, Error>)] = [
-            "records_unlisted", "records_not_listed", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
+            "records_unlisted", "records_not_listed", "floor_unreadable", "stopped", "alarm", "chain", "recovery_required",
+            "own_recovery_required", "dispatch_recovery_required", "dispatch_not_found", "dispatch_stale_generation",
         ].map { ($0, .success(.refused(code: $0))) }
         refusals.append(("thrown", .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: "recovery_required")))))
         for (name, answer) in refusals {

@@ -75,11 +75,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private static let context = "PaykitAutomaticPayments"
 
     /// Refusals a later read can lift: the contact's private list, a record or its key hasn't arrived yet, or Paykit waits for one.
-    /// Also while the server lost the account, and until all records are listed after it started again. What was asked for before
-    /// the loss Paykit never pays by itself then.
+    /// Also while the server lost the account or contradicts what it showed before, and until all records are listed after it
+    /// started again. What was asked for before the loss Paykit never pays by itself then.
     private static let waitingCodes: Set<String> = [
         "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
-        "recovery_required", "own_recovery_required", "dispatch_recovery_required",
+        "floor_unreadable", "stopped", "alarm", "chain", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
+        "dispatch_not_found", "dispatch_stale_generation",
     ]
     /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
@@ -150,6 +151,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The wallet for which Paykit knows every payment made before it opened, as the feed settled after a restore or a loss of
     /// the service's data. Until then Paykit refuses to pay.
     private weak var reconciled: AnyObject?
+    /// How often `reconciled` stopped counting for a loss or a new start of the account.
+    private var reconciliationsAwaited = 0
     /// Whether a message waits in the feed that may be the answer to an Allowance.
     private var isAnswerDeferred = false
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
@@ -191,12 +194,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     // MARK: Feed
 
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
-    /// would hold up. One pass at a time, and none once another phone took over.
+    /// would hold up. One pass at a time, and none once another phone took over. `version` is the `reconciliationVersion` that
+    /// `isReconciled` is from, unless that is from now.
     @discardableResult
-    func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, isDeferred: Bool = false) -> Task<Void, Never> {
+    func afterReceive(
+        _ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, at version: Int? = nil, isDeferred: Bool = false
+    ) -> Task<Void, Never> {
         guard !PaykitWalletPause.shared.stands else { return Task {} }
         return lock.withLock {
-            reconciled = isReconciled ? wallet as AnyObject : nil
+            let isCurrent = version == nil || version == reconciliationsAwaited
+            reconciled = isReconciled && isCurrent ? wallet as AnyObject : nil
             isAnswerDeferred = isDeferred
             return startPass(wallet)
         }
@@ -231,9 +238,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         lock.withLock { reconciled === wallet as AnyObject }
     }
 
-    /// The server lost the account, or it started again: nothing is tried before a read finds it reconciled.
+    /// The server lost the account, or it started again: nothing is tried before a read that ends after this finds it reconciled.
     func awaitReconciliation() {
-        lock.withLock { reconciled = nil }
+        lock.withLock {
+            reconciled = nil
+            reconciliationsAwaited += 1
+        }
+    }
+
+    /// Rises with each `awaitReconciliation`.
+    var reconciliationVersion: Int {
+        lock.withLock { reconciliationsAwaited }
     }
 
     /// The payment sheet of a request opened or closed. While it is open the request is the user's, as in 3.2, and once it

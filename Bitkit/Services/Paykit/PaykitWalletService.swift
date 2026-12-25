@@ -1416,6 +1416,8 @@ final class PaykitWalletService: Sendable {
         /// The account's, which rises when it starts again.
         let generation: UInt64
         let isReconciled: Bool
+        /// The `PaykitAutomaticPayments.reconciliationVersion` that `isReconciled` is from.
+        let reconciliationVersion: Int
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
     }
@@ -1432,7 +1434,10 @@ final class PaykitWalletService: Sendable {
             )
             guard !Task.isCancelled else { return }
             if read.isWhole {
-                PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: read.isReconciled, isDeferred: read.end == .deferred)
+                // The account can be lost since that read, or have started again.
+                PaykitAutomaticPayments.shared.afterReceive(
+                    wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, isDeferred: read.end == .deferred
+                )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
             guard !Task.isCancelled else { return }
@@ -1488,7 +1493,7 @@ final class PaykitWalletService: Sendable {
               read.generation > max(PaykitAccountLoss.firstGeneration, loss.reconciledGeneration)
         else { return }
         await PaykitScreenReads.shared.areDone()
-        guard !Task.isCancelled, !PaykitStoreBackups.shared.isPayScreenOpen else { return }
+        guard !Task.isCancelled, !PaykitStoreBackups.shared.isPayScreenOpen(closed: { publications.followAgain() }) else { return }
         // It only queues what it has for contacts, also when it fails.
         defer { passes.ask() }
         do {
@@ -1497,10 +1502,8 @@ final class PaykitWalletService: Sendable {
             loss.accountWasReconciled(at: read.generation)
             PaykitStoreBackups.shared.changed()
             PaykitWalletRequests.shared.notifyChanged()
-            // The next read asks which Allowances still pay. Where it couldn't be kept, that one would reconcile again at once.
-            if loss.isReconciled(since: read.generation) {
-                feedWaker.wake()
-            }
+            // Which Allowances still pay can be asked now.
+            lastReads.followAgain()
         } catch {
             Logger.warn("A Paykit account that started again not reconciled: \(describe(error))", context: context)
         }
@@ -1667,7 +1670,8 @@ final class PaykitWalletService: Sendable {
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
                     let isReconciled = reconciledGeneration == report.generation
                     wasRead(FeedRead(
-                        end: end, generation: report.generation, isReconciled: isReconciled, isWhole: step == .waitForMore
+                        end: end, generation: report.generation, isReconciled: isReconciled,
+                        reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore
                     ))
                 } else {
                     wasRead(nil)

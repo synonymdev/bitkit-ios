@@ -739,7 +739,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     /// The account as it is once everything from before its loss is reconciled.
     private func reconciledSinceLoss(at generation: UInt64 = 2) -> PaykitAccountLoss {
-        let accountLoss = PaykitAccountLoss(reconciledFile: reconciledFile)
+        let accountLoss = PaykitAccountLoss(reconciledFile: reconciledFile, appId: { Data([4]) })
         accountLoss.accountWasReconciled(at: generation)
         return accountLoss
     }
@@ -2478,7 +2478,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(requests: [oneTime(payee: payee, status: .mayBePaid)])
         await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: start, unpaidPeriods: [period])])
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
-        let accountLoss = PaykitAccountLoss(reconciledFile: reconciledFile)
+        let accountLoss = PaykitAccountLoss(reconciledFile: reconciledFile, appId: { Data([4]) })
         let host = host(accountLoss: accountLoss, destinations: destinations)
         let lost = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 2, reason: .dataLost)
         let steps: [(name: String, generation: UInt64, isOffered: Bool, change: () -> Void)] = [
@@ -6370,6 +6370,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTFail("A failed acceptance is never a success")
         } catch let error as WalletError {
             XCTAssertEqual(PaykitWalletRequests.failure(of: error)?.code(), "expired")
+        }
+    }
+
+    func testAProposalThatWasCanceledOrDeclinedElsewhereCantBeSubscribedToAnyMore() async throws {
+        let payee = try key(3).bytes
+        await wallet.set(recurring: [recurring(status: .open, payee: payee)])
+        for code in ["cancelled", "rejected"] {
+            await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: code)))
+            // The screens read their lists again, so none shows it open any more.
+            let changed = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+            changed.assertForOverFulfill = false
+
+            do {
+                try await host().acceptSubscription(RequestId(payee: payee, requestHash: requestId.requestHash), isHoldShown: false)
+                XCTFail("\(code): a proposal that ended is never subscribed to")
+            } catch {
+                XCTAssertEqual(error as? PaykitRequestsError, .requestUnavailable, code)
+            }
+            await fulfillment(of: [changed], timeout: 1)
         }
     }
 

@@ -664,8 +664,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         _ error: Error, for allowance: AllowanceView, isComplete: Bool, wallet: PaykitAllowancesWallet
     ) async -> Bool {
         switch error as? WalletError {
-        case .Permanent:
-            return true
+        case let .Permanent(failure):
+            // An account that the server lost can start again.
+            return failure.code() != "dispatch_not_found"
         case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure):
             switch failure.code() {
             case "allowance_not_resumed_after_restore": return true
