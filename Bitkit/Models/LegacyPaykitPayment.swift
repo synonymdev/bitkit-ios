@@ -78,10 +78,13 @@ extension LegacyPaykitPayment {
         } + failed.compactMap { payment($0, .failed) }
     }
 
-    /// Those of `received`, each a payment hash, transaction ID or USDT transfer ID, that one of `receipts` is for. 3.2 didn't
-    /// keep the payment with a receipt it made, but made the receipt's ID from it.
-    static func payments(in received: Set<String>, with receipts: [LegacyPaykitReceipt]) -> [String] {
-        received.filter { payment in receipts.contains { $0.receiptId == receiptId(of: $0, for: payment) } }
+    /// Those of `received`, each a payment hash, transaction ID or USDT transfer ID, that one of `receipts` is for, by the
+    /// receipt's ID. 3.2 didn't keep the payment with a receipt it made, but made the receipt's ID from it.
+    static func payments(in received: Set<String>, with receipts: [LegacyPaykitReceipt]) -> [String: String] {
+        let found = received.compactMap { payment in
+            receipts.first { $0.receiptId == receiptId(of: $0, for: payment) }.map { ($0.receiptId, payment) }
+        }
+        return Dictionary(found) { first, _ in first }
     }
 
     private static func receiptId(of receipt: LegacyPaykitReceipt, for payment: String) -> String {

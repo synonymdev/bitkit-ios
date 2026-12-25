@@ -425,6 +425,53 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [String(repeating: "a1", count: 32)])
     }
 
+    /// Right after a restore the activity can still be empty, or hold a part.
+    func testAReceiptSentOn32IsLookedForAgainAtTheNextStartWhileItsPaymentIsMissing() async throws {
+        let (lightning, onchain) = (String(repeating: "a1", count: 32), String(repeating: "b2", count: 32))
+        receiveOn32()
+
+        received = .success([])
+        let firstStart = start()
+        try await run(firstStart)
+        now += 61
+        try await run(firstStart)
+        XCTAssertEqual(fetches.count, 1, "Only another start looks again")
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [])
+        XCTAssertFalse(try isDone)
+
+        received = .success([lightning])
+        try await run(start())
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [lightning])
+        XCTAssertFalse(try isDone)
+
+        received = .success([lightning, onchain])
+        try await run(start())
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [lightning, onchain])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAReceiptSentOn32WhosePaymentStaysMissingForADayHoldsTheImportUpNoLonger() async throws {
+        receiveOn32()
+
+        for hours in [0, 23, 1] {
+            XCTAssertFalse(try isDone)
+            now += TimeInterval(hours * 3600)
+            try await run(start())
+        }
+
+        XCTAssertTrue(try isDone)
+    }
+
+    /// Two payments of Alex, by Lightning and on-chain, for which 3.2.1 sent a receipt with these IDs.
+    private func receiveOn32() {
+        let ids = ["6f54dde8-aa4d-4f14-8f52-4bf3f0f19b67", "f7d75f37-f355-477f-aac2-79438646e4bc"]
+        state = .success(old(receipts: [
+            receipt(ids[0], for: "4f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", madeHere: true),
+            receipt(ids[1], for: "5a1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", madeHere: true, period: .june),
+        ]))
+        walletBackup = backupWithCopy(["sentReceipts": .object(["pubky\(Self.owner)": .array(ids.map(JSONValue.string))])])
+    }
+
     func testAPaymentPendingInTheBackupsCopyGoesOnceTheHomeserverSaysItFailed() async throws {
         walletBackup = backupWithCopy()
         copy = .success(old(attempts: [attempt("a1", for: "r1", .unresolved)]))

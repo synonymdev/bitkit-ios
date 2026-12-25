@@ -297,21 +297,27 @@ final class LegacyPaykitImport {
 
         let sent = Self.sentReceiptIds(in: paymentState, of: publicKey)
         let receipts = old.receipts.filter { $0.preparedLocally && sent.contains($0.receiptId) }
+        var isAll = old.isAll
         if !receipts.isEmpty {
             let received = try await Set(source.receivedPayments() + usdtPayments.keys)
             let payments = await Task.detached { LegacyPaykitPayment.payments(in: received, with: receipts) }.value
             try check()
-            sentReceipts.restore(payments)
+            sentReceipts.restore(Array(payments.values))
+            // After a restore the activity can still be empty, so the next start looks for the rest.
+            if !isOver, receipts.contains(where: { payments[$0.receiptId] == nil }) {
+                isAll = false
+                try saved.update { $0.setLegacyImportWaiting(since: currentDate(), of: identity) }
+            }
         }
 
         let hadPlans = Self.hadAllowance(in: paymentState, of: publicKey)
             || Self.hasAcceptedSubscription(in: paymentState, of: publicKey) || old.state.hadSubscription
         if try hadPlans && !saved.current().isLegacyNoticeShown(of: identity) {
-            dueNotice = (publicKey, identity, old.isAll)
-        } else if old.isAll {
+            dueNotice = (publicKey, identity, isAll)
+        } else if isAll {
             try saved.update { $0.setLegacyImportDone(of: identity) }
         }
-        Logger.info("Took over what Paykit v0.1 left, all: \(old.isAll)", context: Self.context)
+        Logger.info("Took over what Paykit v0.1 left, all: \(isAll)", context: Self.context)
         return isOver || !isMissing
     }
 
