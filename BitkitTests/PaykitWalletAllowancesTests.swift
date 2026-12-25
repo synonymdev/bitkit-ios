@@ -693,12 +693,17 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     func testAnAllowanceIsNotSentAgainAfterItsStoreFailed() async throws {
         let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
         let model = PaykitAllowancesModel(host: host(), underWay: underWay)
-        await wallet.failProposals(with: WalletError.Storage(failure: .Unavailable))
-        try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
-        XCTAssertEqual(underWay.action(on: .contact(contact)), .propose, "Nothing says yet whether it goes out")
+        // The second one names what it kept.
+        for error in [
+            WalletError.Storage(failure: .Unavailable), .Recovery(failure: PaykitFakeFailure(code: "recovery", keptBatch: Data([1]))),
+        ] {
+            await wallet.failProposals(with: error)
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTAssertEqual(underWay.action(on: .contact(contact)), .propose, "Nothing says yet whether it goes out: \(error)")
 
-        underWay.feedWasRead(since: .now)
-        XCTAssertNil(underWay.action(on: .contact(contact)))
+            underWay.feedWasRead(since: .now)
+            XCTAssertNil(underWay.action(on: .contact(contact)))
+        }
 
         await wallet.failProposals(with: WalletError.Closed)
         do {
@@ -751,13 +756,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         await wallet.holdNextRead()
         let accepting = Task { @MainActor in try await model.accept(offered) }
-        await waitForHeldReads(1)
+        try await waitUntil { await wallet.heldReads.count == 1 }
         await wallet.holdNextRead()
         let newer = Task { @MainActor in await model.load() }
-        await waitForHeldReads(2)
+        try await waitUntil { await wallet.heldReads.count == 2 }
+        let reads = await wallet.reads
         await wallet.releaseRead()
-        // The first load ends now.
-        try await Task.sleep(for: .milliseconds(50))
+        // The first load ends with its second read, for the payments that are paused.
+        try await waitUntil { await wallet.reads > reads }
         await wallet.releaseRead()
         try await accepting.value
         await newer.value
@@ -765,10 +771,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertNil(underWay.action(on: .allowance(offered.record)))
     }
 
-    private func waitForHeldReads(_ count: Int) async {
-        while await wallet.heldReads.count < count {
-            await Task.yield()
+    private func waitUntil(line: UInt = #line, _ condition: () async -> Bool) async throws {
+        for _ in 0 ..< 500 {
+            if await condition() {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
         }
+        XCTFail("It took longer than 5 seconds", line: line)
     }
 
     @MainActor
@@ -1749,6 +1759,31 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertTrue(tokens.first === seen)
         XCTAssertEqual(holds.count, 1)
         XCTAssertTrue(holds.first === held.hold)
+    }
+
+    /// The list resumes the pause it was drawn with, also where it loads again before the tap is handled or during Face ID.
+    @MainActor
+    func testResumingAShownPauseLeavesAnAllowanceThatPausedSince() async throws {
+        for isListedMeanwhile in [false, true] {
+            wallet = FakeWallet()
+            let (seen, later) = try (view(1, confirmationNeeded: true), view(2, confirmationNeeded: true))
+            await wallet.set(views: [seen])
+            let model = PaykitAllowancesModel(host: host())
+            await model.load()
+            let shown = try XCTUnwrap(model.paused)
+            await wallet.set(views: [seen, later])
+            if isListedMeanwhile {
+                await model.load()
+                XCTAssertEqual(model.paused?.offers.map(\.record), [Data([1]), Data([2])])
+            }
+
+            try await model.resumeAutomaticPayments(shown)
+
+            let holds = await wallet.confirmedHolds
+            XCTAssertEqual(holds.count, 1)
+            XCTAssertTrue(holds.first === seen.hold)
+            XCTAssertEqual(model.paused?.offers.contains { $0.record == Data([2]) }, true, "It still waits for the user's yes")
+        }
     }
 
     @MainActor
