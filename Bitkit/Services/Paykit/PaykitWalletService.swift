@@ -1381,6 +1381,10 @@ final class PaykitWalletService: Sendable {
             loss.accountWasReconciled(at: read.generation)
             PaykitStoreBackups.shared.changed()
             PaykitWalletRequests.shared.notifyChanged()
+            // The next read asks which Allowances still pay. Where it couldn't be kept, that one would reconcile again at once.
+            if loss.isReconciled(since: read.generation) {
+                feedWaker.wake()
+            }
         } catch {
             Logger.warn("A Paykit account that started again not reconciled: \(describe(error))", context: context)
         }

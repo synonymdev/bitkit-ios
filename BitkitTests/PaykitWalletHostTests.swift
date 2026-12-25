@@ -4170,9 +4170,8 @@ final class PaykitWalletServiceTests: XCTestCase {
             XCTAssertEqual(wallet.count(of: "resume allowance"), 0)
 
             wallet.endReconcile()
-            try await waitUntil { PaykitAccountLoss.shared.isReconciled(since: 2) }
-            wallet.endWait()
-            try await waitUntil { wallet.count(of: "resume allowance") == 1 }
+            try await waitUntil("at once") { wallet.count(of: "resume allowance") == 1 }
+            XCTAssertTrue(PaykitAccountLoss.shared.isReconciled(since: 2))
         }
     }
 
