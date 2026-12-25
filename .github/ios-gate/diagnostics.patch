@@ -1,0 +1,103 @@
+diff --git a/ci_run_ios.sh b/ci_run_ios.sh
+index 56c101b..0302424 100755
+--- a/ci_run_ios.sh
++++ b/ci_run_ios.sh
+@@ -73,38 +73,14 @@ if [[ "${MIGRATION_DIAGNOSTICS:-}" == private ]]; then
+   exec npm run e2e:ios -- "$@"
+ fi
+
+-# iOS Simulator logs
+-LOGFILE_SYS="$ARTIFACTS_DIR/simulator.log"
+-: > "$LOGFILE_SYS"
+-
+-stream_ios_logs() {
+-  echo "[ci_run_ios] Starting iOS simulator log stream for ${SIMULATOR_UDID}" >&2
+-  while true; do
+-    local exit_code
+-    if xcrun simctl spawn "${SIMULATOR_UDID}" log stream --predicate 'process == "Bitkit"' --style compact --type log >> "$LOGFILE_SYS" 2>&1; then
+-      exit_code=0
+-    else
+-      exit_code=$?
+-    fi
+-    if [[ $exit_code -eq 0 ]]; then
+-      break
+-    fi
+-    echo "[ci_run_ios] log stream exited with status ${exit_code}; retrying in 1s..." >&2
+-    sleep 1
+-  done
+-}
+-
+-stream_ios_logs &
+-SIM_LOG_PID=$!
+-
+ cleanup() {
+   local status=$?
+-  python3 scripts/collect-ios-diagnostics.py --output "$ARTIFACTS_DIR/attempt-end" \
+-    --udid "$SIMULATOR_UDID" --app-id "${APP_ID_IOS:-to.bitkit}" || true
+-  if ps -p "$SIM_LOG_PID" >/dev/null 2>&1; then
+-    kill "$SIM_LOG_PID" 2>/dev/null || true
+-    wait "$SIM_LOG_PID" 2>/dev/null || true
++  local failure_flag=""
++  if [[ $status -ne 0 ]] && ! compgen -G "$ARTIFACTS_DIR/*/failure/simulator.log" >/dev/null; then
++    failure_flag=--failure
+   fi
++  python3 scripts/collect-ios-diagnostics.py --output "$ARTIFACTS_DIR/attempt-end" \
++    --udid "$SIMULATOR_UDID" --app-id "${APP_ID_IOS:-to.bitkit}" ${failure_flag:+"$failure_flag"} || true
+   return "$status"
+ }
+ trap cleanup EXIT INT TERM
+diff --git a/scripts/collect-ios-diagnostics.py b/scripts/collect-ios-diagnostics.py
+index 1419a59..6b46d97 100644
+--- a/scripts/collect-ios-diagnostics.py
++++ b/scripts/collect-ios-diagnostics.py
+@@ -7,7 +7,7 @@ import subprocess
+ from pathlib import Path
+
+
+-def collect(output, udid, app_id, app_only=False, run=subprocess.run):
++def collect(output, udid, app_id, app_only=False, run=subprocess.run, *, failure=False):
+     output = Path(output)
+     output.mkdir(parents=True, exist_ok=True)
+     manifest = {"probes": [], "appLogs": []}
+@@ -24,6 +24,11 @@ def collect(output, udid, app_id, app_only=False, run=subprocess.run):
+             return None
+
+     if udid:
++        if failure and not app_only:
++            probe("simulator.log", [
++                "xcrun", "simctl", "spawn", udid, "log", "show", "--last", "10m",
++                "--predicate", 'process == "Bitkit"', "--style", "compact", "--info",
++            ], timeout=30)
+         group = probe("app-group-path.txt", ["xcrun", "simctl", "get_app_container", udid, app_id, "group.bitkit"])
+         if group:
+             logs = Path(group) / "logs"
+@@ -54,9 +59,6 @@ def collect(output, udid, app_id, app_only=False, run=subprocess.run):
+                         (output / source.name).write_bytes(stream.read())
+                 except Exception as error:
+                     manifest["probes"].append({"file": source.name, "error": str(error)})
+-        for container in ("bitcoin", "electrum", "lnd"):
+-            probe(f"{container}-state.json", ["docker", "inspect", "--format", '{"state":{{json .State}},"restartCount":{{.RestartCount}}}', container])
+-            probe(f"{container}.log", ["docker", "logs", "--timestamps", "--tail", "500", container])
+     (output / "native-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+     return manifest
+
+@@ -67,5 +69,6 @@ if __name__ == "__main__":
+     parser.add_argument("--udid", default="")
+     parser.add_argument("--app-id", default="to.bitkit")
+     parser.add_argument("--app-only", action="store_true")
++    parser.add_argument("--failure", action="store_true")
+     args = parser.parse_args()
+-    collect(args.output, args.udid, args.app_id, args.app_only)
++    collect(args.output, args.udid, args.app_id, args.app_only, failure=args.failure)
+diff --git a/test/helpers/ios-diagnostics.ts b/test/helpers/ios-diagnostics.ts
+index 1daccc8..f9e8a27 100644
+--- a/test/helpers/ios-diagnostics.ts
++++ b/test/helpers/ios-diagnostics.ts
+@@ -288,6 +288,7 @@ function collectNative(dir: string, appOnly: boolean) {
+       '--app-id',
+       process.env.APP_ID_IOS ?? 'to.bitkit',
+       ...(appOnly ? ['--app-only'] : []),
++      ...(path.basename(dir) === 'failure' ? ['--failure'] : []),
+     ],
+     { timeout: 100_000, stdio: 'pipe' }
+   );

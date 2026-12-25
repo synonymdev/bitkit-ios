@@ -138,15 +138,16 @@ index 45fbb24..e3c96a3 100644
          updateSettings: async (value: typeof original) => {
            updates++;
 diff --git a/wdio.conf.ts b/wdio.conf.ts
-index e0c3636..f65b8af 100644
+index e0c3636..0dd2724 100644
 --- a/wdio.conf.ts
 +++ b/wdio.conf.ts
-@@ -113,8 +113,7 @@ export const config: WebdriverIO.Config = {
+@@ -113,8 +113,8 @@ export const config: WebdriverIO.Config = {
        : {
            platformName: 'iOS',
            'appium:automationName': 'XCUITest',
 -          // Declare XCTest's defaults (seconds) so scoped transient steps can restore them.
 -          'appium:settings': { waitForIdleTimeout: 10, animationCoolOffTimeout: 2 },
++          'appium:skipLogCapture': true,
 +          'appium:settings': { waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3 },
            ...(process.env.IOS_WDA_LOCAL_PORT
              ? { 'appium:wdaLocalPort': Number(process.env.IOS_WDA_LOCAL_PORT) }

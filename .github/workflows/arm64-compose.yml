@@ -18,7 +18,7 @@ env:
   GIT_LFS_SKIP_SMUDGE: "1"
 
 concurrency:
-  group: arm64-gate-perf-${{ github.ref }}
+  group: arm64-gate-logging-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -90,14 +90,14 @@ jobs:
           xcodebuild -workspace Bitkit.xcodeproj/project.xcworkspace \
             -scheme Bitkit -configuration Debug \
             -destination "platform=iOS Simulator,name=$SIMULATOR_NAME,OS=$SIMULATOR_OS_VERSION" \
-            -derivedDataPath DerivedData \
+            -derivedDataPath DerivedData.noindex \
             -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
             TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 \
             build
       - name: Package simulator app with executable permissions
-        run: tar -C DerivedData/Build/Products/Debug-iphonesimulator -cf Bitkit.tar Bitkit.app
+        run: tar -C DerivedData.noindex/Build/Products/Debug-iphonesimulator -cf Bitkit.tar Bitkit.app
       - uses: actions/upload-artifact@v7
         with:
           name: simulator-app
@@ -156,6 +156,9 @@ jobs:
         shard: [onchain, channels, payments]
     runs-on: macos-26
     timeout-minutes: 210
+    defaults:
+      run:
+        working-directory: gate.noindex
     permissions:
       contents: read
       actions: read
@@ -170,22 +173,23 @@ jobs:
         with:
           repository: synonymdev/bitkit-e2e-tests
           ref: 0ff5003ebf198d5da97d018da1cd3642c51913dd
+          path: gate.noindex
           persist-credentials: false
 
       - uses: actions/checkout@v7
         with:
-          path: .ci
+          path: gate.noindex/.ci
           sparse-checkout: |
             .github/native-regtest
             .github/ios-gate
           persist-credentials: false
       - name: Apply hosted iOS gate performance and synchronization changes
-        run: git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation}.patch
+        run: git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
           ref: d55269e5f52a80e373590f87af8cf3d353cbde42
-          path: .ldk
+          path: gate.noindex/.ldk
           sparse-checkout: backup-server
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
@@ -195,6 +199,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: gate.noindex/package-lock.json
       - run: npm ci
       - name: Download prebuilt WebDriverAgent for the iOS simulator
         timeout-minutes: 5
@@ -208,6 +213,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: native-regtest
+          path: gate.noindex
       - name: Install native backend on this runner
         run: |
           brew install uv
@@ -218,7 +224,6 @@ jobs:
           npm ci --prefix .ldk/backup-server --omit=dev
           ./scripts/local-backend prepare
           ./scripts/local-backend github-env | grep -vE '^LND_(TLS|MACAROON)_PATH=' >> "$GITHUB_ENV"
-          sed -i '' '/^        for container in /,/^            probe(f"{container}\.log"/d' scripts/collect-ios-diagnostics.py
 
       - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
         id: backend
@@ -266,6 +271,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: simulator-app
+          path: gate.noindex
       - run: |
           mkdir -p aut
           tar -xf Bitkit.tar -C aut
@@ -273,6 +279,7 @@ jobs:
         if: matrix.shard == 'channels'
         with:
           name: native-trezor
+          path: gate.noindex
       - name: Verify native Trezor startup, address and signing through Bridge
         if: matrix.shard == 'channels'
         timeout-minutes: 5
@@ -346,7 +353,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: hosted-arm64-e2e-${{ matrix.shard }}
-          path: artifacts/
+          path: gate.noindex/artifacts/
           retention-days: 7
 
       - name: Diagnose failures
