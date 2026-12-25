@@ -29,6 +29,7 @@ struct SendConfirmationView: View {
     var isSetupPending = false
     var firstPayment: SubscriptionFirstPayment?
     var paykit: PaykitRequestsHost = PaykitWalletRequests.shared
+    var biometrics = PaymentBiometrics()
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
@@ -1137,7 +1138,7 @@ struct SendConfirmationView: View {
 
         // A link opened meanwhile has its own review, so no step of this swipe shows or approves anything for it.
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
-        if try await showEarlierSendIfRepeat() {
+        if try await showEarlierSendIfRepeat(paying: reviewedDestination, of: reviewedGeneration) {
             return
         }
 
@@ -1148,7 +1149,7 @@ struct SendConfirmationView: View {
         let warnings = await validatePayment()
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         if !warnings.isEmpty {
-            let shouldProceed = try await showWarnings(warnings)
+            let shouldProceed = try await showWarnings(warnings, paying: reviewedDestination, of: reviewedGeneration)
             if !shouldProceed {
                 throw CancellationError()
             }
@@ -1158,8 +1159,9 @@ struct SendConfirmationView: View {
 
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
-            if settings.useBiometrics && BiometricAuth.isAvailable {
-                let result = await BiometricAuth.authenticate()
+            if settings.useBiometrics && biometrics.isAvailable() {
+                let result = await biometrics.authenticate()
+                try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
                 switch result {
                 case .success:
                     break
@@ -1189,6 +1191,8 @@ struct SendConfirmationView: View {
             } else {
                 nil
             }
+            // The next screen signs what the app holds now, not what a link makes of it before that screen is there.
+            try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
             if Self.mustReviewCurrentFeeBeforeSigning(
                 reviewedRetainedTx: reviewedRetainedTx, rebroadcastTx: rebroadcastTx, consentedToNewSignature: consentedToNewSignature
             ) {
@@ -1199,8 +1203,6 @@ struct SendConfirmationView: View {
                 // Resets the swipe, so the next one signs the fee now on screen. The consent is still held, so it does not warn again.
                 throw CancellationError()
             }
-            // The next screen signs what the app holds now, not what a link makes of it before that screen is there.
-            try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
             guard let send = HwSendSignView.ReviewedSend(app: app, wallet: wallet, tags: tagManager.selectedTagsArray) else {
                 throw CancellationError()
             }
@@ -1347,7 +1349,7 @@ struct SendConfirmationView: View {
         return walletType == .lightning && route.offersSparkLeg
     }
 
-    private func showEarlierSendIfRepeat() async throws -> Bool {
+    private func showEarlierSendIfRepeat(paying reviewedDestination: PaykitDestination?, of reviewedGeneration: UUID) async throws -> Bool {
         // Paykit decides whether a contact's payment repeats an earlier one, so only a plain invoice is decided here.
         guard app.selectedWalletToPayFrom == .lightning, app.contactPaymentContext == nil,
               let invoice = app.scannedLightningInvoice else { return false }
@@ -1363,6 +1365,7 @@ struct SendConfirmationView: View {
         }
         // Leaving Confirm or a changed payment while reading stops this swipe.
         guard !visit.isLeft, swipedPayment == swipe else { throw CancellationError() }
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         do {
             guard let earlierSentSats = try Self.earlierLightningSendSats(earlierSend, bolt11: invoice.bolt11) else { return false }
             Logger.info("Showed the earlier send of '\(paymentHash)' for paying it again", context: "SendConfirmationView")
@@ -2172,7 +2175,9 @@ struct SendConfirmationView: View {
         return warnings
     }
 
-    private func showWarnings(_ warnings: [WarningType]) async throws -> Bool {
+    private func showWarnings(
+        _ warnings: [WarningType], paying reviewedDestination: PaykitDestination?, of reviewedGeneration: UUID
+    ) async throws -> Bool {
         pendingWarnings = warnings
 
         while !pendingWarnings.isEmpty {
@@ -2186,6 +2191,8 @@ struct SendConfirmationView: View {
             if !shouldProceed {
                 return false
             }
+            // A link opened while the warning was up has its own review, so no further one of this payment follows.
+            try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         }
 
         return true
