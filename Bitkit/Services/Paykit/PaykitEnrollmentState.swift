@@ -38,6 +38,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var isSignedElsewhere: Bool?
     /// Set instead of `removedAppId` where Pubky Ring took back Bitkit's access to a pubky it had approved no app of Bitkit for.
     var wasRefusedWithoutApp: Bool?
+    /// Set with an app Pubky Ring approved until its store, which has what Bitkit itself keeps too, took the place of the one before.
+    var awaitsStore: Bool?
 
     struct ReplacedApp: Codable, Equatable {
         let reference: Data
@@ -68,7 +70,11 @@ struct PaykitEnrollmentState: Codable, Equatable {
         scopes: String,
         random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
     ) throws -> Self {
-        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity, scopes: scopes)
+        try Self(
+            reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil,
+            // One from an app that Ring approved earlier can be without the prefix.
+            identity: PubkyPublicKeyFormat.normalized(identity) ?? identity, scopes: scopes
+        )
     }
 
     /// Whether another app came in the place of `old`, or can come only with Pubky Ring's approval.
@@ -142,10 +148,11 @@ extension PaykitEnrollmentStateStore {
         }
     }
 
-    /// Forgets the session Pubky Ring granted the app, and answers with it.
-    func endRingSession() throws -> String? {
+    /// Forgets the session Pubky Ring granted the app of `identity`, and answers with it.
+    func endRingSession(of identity: String?) throws -> String? {
         try changing {
-            guard var state = try load(), let session = state.ringSession else { return nil }
+            guard var state = try load(), PubkyPublicKeyFormat.matches(state.identity, identity), let session = state.ringSession
+            else { return nil }
             state.forgetRingSession()
             try save(state)
             return session

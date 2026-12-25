@@ -197,7 +197,7 @@ final class PaykitRingRemovalTests: XCTestCase {
             }),
             ("who signs", { _ in }, { try $0.noteSigner(isElsewhere: true) }),
             ("a new app at once", { _ in }, { _ = try $0.enrollAnew(insteadOf: Data([4])) }),
-            ("a sign-out", { $0.ringSession = "ring" }, { _ = try $0.endRingSession() }),
+            ("a sign-out", { $0.ringSession = "ring" }, { _ = try $0.endRingSession(of: Self.pubky) }),
             ("the first read", { $0.awaitsFirstRead = true }, { try $0.feedWasRead() }),
             ("the reconciliation", { $0.awaitsReconciliation = true }, { try $0.wasReconciled() }),
         ]

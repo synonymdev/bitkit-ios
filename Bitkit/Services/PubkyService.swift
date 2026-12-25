@@ -604,6 +604,7 @@ actor PubkySessionService {
     func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
         let epoch = try admit()
         return try await oneAtATime {
+            try self.check(epoch)
             // The user asked for it, so it may ask again whether the session ended.
             self.askedForEnd = nil
             // The first one after Ring's approval can come long after that, as when the one before it failed.

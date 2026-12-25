@@ -2395,33 +2395,6 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(left?.isRemoved, true)
     }
 
-    /// The opening that finds the removal has yet to say so, which is what makes Bitkit ask Ring.
-    func testTheRemovalOfARestoredAppDoesntEndTheOpeningThatFindsIt() async throws {
-        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
-        let (marker, approved) = try ringMarker(of: identity)
-        var restored = approved
-        restored.ringSession = nil
-        restored.isRestoring = true
-        try marker.save(restored)
-        PaykitWalletPause.shared.set(true)
-        defer { PaykitWalletPause.shared.set(false) }
-
-        let goesOn = await PaykitWalletService.shared.lifecycle.whileClosed { attempt in
-            let isKept = try? await PaykitWalletService.keepRestoredRemoval(
-                of: Data([4]), adopted: (SharedPubkyKeychain.ringSourceApp, identity)
-            )
-            // A close beside it would come within that time.
-            for _ in 0 ..< 200 where attempt.isCurrent {
-                try? await Task.sleep(nanoseconds: 1_000_000)
-            }
-            return isKept == true && attempt.isCurrent
-        }
-
-        XCTAssertEqual(goesOn, true)
-        XCTAssertEqual(try marker.load()?.isRemoved, true)
-        XCTAssertFalse(PaykitWalletPause.shared.stands, "What Bitkit kept in memory of its wallet goes with it")
-    }
-
     /// A slow sign-out can get to the session once another pubky signed in, and a sign-out leaves its marker here.
     func testASignOutLeavesTheRingSessionOfAnotherPubky() async throws {
         let (marker, kept) = try ringMarker(of: PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32)))

@@ -112,6 +112,21 @@ enum PaykitRingWallet {
         lists.removed()
         try fileManager.moveItem(at: pending, to: storage)
     }
+
+    /// Moves in the store the app of the marker still waits for, whether or not its sign-in is still saved. Where that fails, the store and
+    /// the marker stay as they are.
+    static func bringStore() throws {
+        let marker = KeychainPaykitEnrollmentStateStore()
+        try marker.changing {
+            guard var state = try marker.load(), state.awaitsStore == true else { return }
+            // It is gone where Bitkit was closed right after the move.
+            if FileManager.default.fileExists(atPath: pendingStorage.path) {
+                try adoptStore(from: pendingStorage, to: Env.paykitStorage)
+            }
+            state.awaitsStore = nil
+            try marker.save(state)
+        }
+    }
 }
 
 extension PaykitRingSignInCalls {
@@ -151,8 +166,13 @@ extension PaykitRingSignInCalls {
                 try await wallet.shutdown()
             },
             closeWallet: closeWallet,
-            adoptStore: { try PaykitRingWallet.adoptStore(from: PaykitRingWallet.pendingStorage, to: Env.paykitStorage) },
-            discardStore: { try? FileManager.default.removeItem(at: PaykitRingWallet.pendingStorage) },
+            adoptStore: { try PaykitRingWallet.bringStore() },
+            discardStore: {
+                try KeychainPaykitEnrollmentStateStore().changing {
+                    try PaykitRingWallet.bringStore()
+                    try? FileManager.default.removeItem(at: PaykitRingWallet.pendingStorage)
+                }
+            },
             startGrant: { capabilities, clientSecretKey, authSecret in
                 try await PubkySessionService.shared.configureClient()
                 return try await pubkyStartGrantAuth(
@@ -173,8 +193,10 @@ extension PaykitRingSignInCalls {
                 let marker = KeychainPaykitEnrollmentStateStore()
                 try marker.changing {
                     let old = try marker.load()
-                    // It names the new app already where Bitkit was closed before the new store moved in.
-                    if old?.reference != next.reference {
+                    // It names the new app already where Bitkit was closed before the new store moved in. Ring may have removed that since.
+                    if old?.reference == next.reference {
+                        guard old?.isRemoved != true else { throw PaykitRingRemoval.RemovedByRing() }
+                    } else {
                         if let old {
                             PaykitWalletService.keepSentRequests(of: old, replacedBy: next)
                         }

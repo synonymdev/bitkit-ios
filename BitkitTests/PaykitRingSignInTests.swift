@@ -158,6 +158,13 @@ final class PaykitRingSignInTests: XCTestCase {
             }
         }
 
+        private func bringStore() {
+            guard enrollment?.awaitsStore == true else { return }
+            installs += hasPendingStore ? 1 : 0
+            hasPendingStore = false
+            enrollment?.awaitsStore = nil
+        }
+
         func calls(_ launch: Launch = Launch()) -> PaykitRingSignInCalls {
             var randoms: UInt8 = 0
             return PaykitRingSignInCalls(
@@ -208,15 +215,10 @@ final class PaykitRingSignInTests: XCTestCase {
                     self.lock.withLock { self.walletCloses += 1 }
                     try then()
                 },
-                adoptStore: {
-                    try self.step(.adoptStore, launch) {
-                        guard self.hasPendingStore else { throw PaykitRingWallet.StoreMissing() }
-                        self.installs += 1
-                        self.hasPendingStore = false
-                    }
-                },
+                adoptStore: { try self.step(.adoptStore, launch, self.bringStore) },
                 discardStore: { self.lock.withLock {
                     if launch.isAlive {
+                        self.bringStore()
                         self.hasPendingStore = false
                     }
                 } },
@@ -1329,6 +1331,8 @@ final class PaykitRingSignInTests: XCTestCase {
         world.ring = { [world] url in world.approve(url) }
         _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
         let marker = try XCTUnwrap(world.enrollment)
+        var installed = marker
+        installed.awaitsStore = nil
         XCTAssertTrue(world.hasPendingStore)
         let signIn = PaykitRingSignIn(calls: world.calls())
         func bring(of marker: PaykitEnrollmentState, _ attempt: PaykitOpenAttempt = PaykitOpenAttempt()) async throws -> Bool {
@@ -1341,11 +1345,9 @@ final class PaykitRingSignInTests: XCTestCase {
             _ = try await bring(of: marker, ended)
             XCTFail("Nothing moves in after a sign-out")
         } catch is CancellationError {}
-        var other = marker
-        other.reference = Data([9])
-        let isOtherIn = try await bring(of: other)
+        let isOtherIn = try await bring(of: installed)
         XCTAssertTrue(isOtherIn)
-        XCTAssertEqual(world.installs, 0, "Another app's marker")
+        XCTAssertEqual(world.installs, 0, "A marker whose store is in")
 
         let isIn = try await bring(of: marker)
         XCTAssertTrue(isIn)
@@ -1358,7 +1360,7 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.installs, 1)
         XCTAssertEqual(world.walletCloses, 1, "Only before the kill")
         XCTAssertEqual(world.askedSessions.count, 1, "Only before the kill")
-        XCTAssertEqual(world.enrollment, marker)
+        XCTAssertEqual(world.enrollment, installed)
         let isStillIn = try await bring(of: marker)
         XCTAssertTrue(isStillIn)
     }
@@ -1647,6 +1649,31 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.openedLinks.count, 1)
         XCTAssertNil(world.saved)
         XCTAssertFalse(world.hasPendingStore)
+    }
+
+    func testASignOutDeletesASignInThatCouldNotBeDeletedAtFirst() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        var calls = world.calls()
+        let deleteState = calls.deleteState
+        var fails = false
+        calls.deleteState = {
+            guard !fails else {
+                fails = false
+                throw KeychainError.failedToDelete
+            }
+            try deleteState()
+        }
+        let signIn = PaykitRingSignIn(calls: calls)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        XCTAssertNotNil(world.saved)
+        fails = true
+
+        await signIn.stop()
+
+        XCTAssertFalse(fails)
+        XCTAssertNil(world.saved)
+        XCTAssertEqual(world.revoked, ["session-s1"])
     }
 
     func testASignOutWhileTheRequestIsMadeStopsIt() async {
