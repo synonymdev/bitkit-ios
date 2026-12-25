@@ -869,6 +869,76 @@ final class PaykitRouteTests: XCTestCase {
     }
 
     @MainActor
+    func testAnAmountWhoseRouterNeverAnswersIsRefused() async {
+        let (app, route) = spendingAmount()
+        let router = HeldRouter()
+
+        let outcome = await SparkManager.firstOf(timeout: 3) {
+            await self.continueAmount(app, route, within: 0.05, router: router.route)
+        }
+
+        XCTAssertEqual(outcome, .refused)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "PaykitRouteNoneToast")
+        router.answer(.success(.service(leg: sparkLeg(amountSats: 20000, feeSats: 300))))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(app.paykitRoute?.serviceLeg, "A late answer changes nothing")
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+    }
+
+    @MainActor
+    func testAnAmountLeftWhileItsRouterNeverAnswersLeavesTheNextOneAlone() async {
+        let (app, route) = spendingAmount()
+        let router = HeldRouter()
+        let leg = sparkLeg(amountSats: 20000, feeSats: 300)
+        let left = Task { await self.continueAmount(app, route, within: 0.3, router: router.route) }
+        while router.asks == 0 {
+            await Task.yield()
+        }
+
+        app.resetSendState()
+        openSpendingAmount(app, route)
+        let outcome = await continueAmount(app, route, within: 3) { _, _, _, _, _ in .service(leg: leg) }
+        XCTAssertEqual(outcome, .leg)
+
+        let leftOutcome = await left.value
+        XCTAssertEqual(leftOutcome, .stale)
+        XCTAssertNil(ToastWindowManager.shared.currentToast, "The amount that was left says nothing on the next one")
+        router.answer(.success(.service(leg: sparkLeg(amountSats: 20000, feeSats: 900))))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(app.paykitRoute?.serviceLeg, leg, "A late answer changes nothing")
+    }
+
+    /// An amount being paid to an on-chain contact from Spending, which only the router can price.
+    @MainActor
+    private func spendingAmount() -> (app: AppViewModel, route: PaykitRouteUi) {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let app = AppViewModel()
+        let route = PaykitRouteUi(endpoints: [onchain], offersSparkLeg: true)
+        openSpendingAmount(app, route)
+        return (app, route)
+    }
+
+    @MainActor
+    private func openSpendingAmount(_ app: AppViewModel, _ route: PaykitRouteUi) {
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "contact")
+        app.paykitRoute = route
+        app.selectedWalletToPayFrom = .lightning
+    }
+
+    /// Continue on 20,000 sats, whose router has `seconds` for its answer.
+    @MainActor
+    private func continueAmount(
+        _ app: AppViewModel, _ route: PaykitRouteUi, within seconds: TimeInterval, router: @escaping PaykitRouteService.Router
+    ) async -> PaykitRouteOutcome {
+        await app.routeContactPayment(
+            route, amountSats: 20000, source: .spending, lightningSpendableSats: 50000, onchainSpendableSats: 0, request: nil,
+            deadline: Date().addingTimeInterval(seconds), router: router
+        )
+    }
+
+    @MainActor
     func testANewWayNeverLandsOnThePaymentOpenedMeanwhile() async {
         let review = spendingReview(swapOf: nil)
         let next = PaykitRouteUi(endpoints: [lightning], offersSparkLeg: false)
