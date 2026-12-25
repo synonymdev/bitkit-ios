@@ -716,6 +716,10 @@ final class PubkySessionServiceTests: XCTestCase {
         )
         unfinished.paysFor = PaykitIncomingRequest.ID(request: RequestId(payee: Data([1]), requestHash: Data([0xAB]))).journalKey
         try PaykitMethodJournalFile.live.save([unfinished])
+        try PaykitSentRequestFile.live.save([PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1]), status: .requested, appId: replaced.appId
+        )])
         try FileManager.default.createDirectory(at: PaykitRingRemoval.endedStorage, withIntermediateDirectories: true)
         let old = PaykitRingRemoval.endedStorage.appendingPathComponent(replaced.reference.hex)
         try? FileManager.default.removeItem(at: old)
@@ -732,6 +736,11 @@ final class PubkySessionServiceTests: XCTestCase {
         try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(approved)
         let checks = PaykitRingWallet.pendingStorage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent)
         XCTAssertEqual(try PaykitPaymentChecks(url: checks).stored().map(\.attemptId), ["unfinished"])
+        // Its payer can still pay it, and the next app ends those that name an app before it.
+        let sent = PaykitRingWallet.pendingStorage.appendingPathComponent(PaykitSentRequestFile.live.url.lastPathComponent)
+        let requests = try PaykitSentRequestFile(url: sent).load()
+        XCTAssertEqual(requests.map(\.status), [.requested])
+        XCTAssertEqual(requests.map(\.appId), [nil])
     }
 
     func testOnlyAProvenRefusalSaysThatAnApprovalEnded() async {

@@ -2008,12 +2008,9 @@ final class PaykitWalletService: Sendable {
             _ = try await keepRemoval(of: appId, mayBeListed: true, endsSignIn: endsSignIn, adopted: adopted, close: close)
             return
         }
-        if let replaced = marker.replaced {
-            PaykitWalletRequests.shared.appWasRemoved(replaced.appId, endsSent: false)
-        }
         let isKept = try store.changing {
             guard let marker = try store.load(), marker.reference == asked.reference else { return false }
-            guard marker.replaced != nil else {
+            guard let replaced = marker.replaced else {
                 return try PaykitRingRemoval.keepWithoutApp(adopted: adopted ?? AdoptedPubkyReference.current, store: store)
             }
             // The store that can't be read stays where it is, as after any removal. The next approval hands on what Bitkit keeps in it.
@@ -2021,6 +2018,8 @@ final class PaykitWalletService: Sendable {
             if PaykitUnreadableStore.isSetAside(for: marker) {
                 try PaykitUnreadableStore.setAside(for: marker)
             }
+            // Only now the requests it sent are surely back.
+            PaykitWalletRequests.shared.appWasRemoved(replaced.appId, endsSent: false)
             return try store.waitForRing()
         }
         guard isKept else { return }
