@@ -3,10 +3,15 @@ import UIKit
 /// Shared state for swipe-back gesture. Views can set this via the `.allowSwipeBack(_:)` modifier
 /// to disable the gesture on screens that don't show a back button (e.g. SheetHeader without back).
 enum SwipeBackState {
-    /// When false, the interactive pop gesture is disabled. Set by views that hide the back button.
-    static var allowSwipeBack: Bool = true
+    /// The screens shown now, each with its own setting, since a screen disappears only after the next one has appeared.
+    static let shownScreens = NSHashTable<SwipeBackScreen>.weakObjects()
     /// Send confirm screens a running swipe holds; kept apart so other screens' own setting stays theirs.
     static var confirmSwipeHolds = 0
+}
+
+/// One screen's `.allowSwipeBack(_:)`. While false, the interactive pop gesture is disabled.
+final class SwipeBackScreen {
+    var allowsSwipeBack = true
 }
 
 /// Re-enables the interactive swipe-back gesture when the navigation bar is hidden
@@ -22,6 +27,6 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         // Only allow swipe-back when not at root — avoids iOS 17+ freeze when re-pushing after swiping to root
         guard viewControllers.count > 1 else { return false }
-        return SwipeBackState.allowSwipeBack && SwipeBackState.confirmSwipeHolds == 0
+        return SwipeBackState.shownScreens.allObjects.allSatisfy(\.allowsSwipeBack) && SwipeBackState.confirmSwipeHolds == 0
     }
 }
