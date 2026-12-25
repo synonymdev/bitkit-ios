@@ -1331,6 +1331,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let ends: [(WalletError, isPaid: Bool)] = [
             (.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), false),
             (.RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: kept)), false),
+            (.Recovery(failure: PaykitFakeFailure(code: "recovery_required", keptBatch: kept)), false),
             (.RetryLater(failure: PaykitFakeFailure(code: "transport_offline")), true),
         ]
         for (error, isPaid) in ends {

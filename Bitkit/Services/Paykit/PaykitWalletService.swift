@@ -1456,7 +1456,8 @@ final class PaykitWalletService: Sendable {
     /// Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed.
     static func isKept(_ error: Error) -> Bool {
         switch error as? WalletError {
-        case let .OutcomeUnknown(failure), let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure):
+        case let .OutcomeUnknown(failure), let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure),
+             let .Recovery(failure):
             failure.keptBatch() != nil
         default:
             false

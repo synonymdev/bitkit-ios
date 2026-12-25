@@ -1860,6 +1860,7 @@ final class ContactsManagerTests: XCTestCase {
         for error in [
             WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
             .RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1]))),
+            .Recovery(failure: PaykitFakeFailure(code: "recovery_required", keptBatch: Data([1]))),
         ] {
             UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
             let host = FakeContactsHost(saved: [aliceKey])
