@@ -641,8 +641,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         super.tearDown()
     }
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try isolatePaykitStorage()
         plans = PaykitPaymentPlans()
         orders = PaykitMemorySentRequests()
         journalStore = PaykitMemoryJournalStore()

@@ -27,6 +27,9 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     var stoppedAllowances: Set<String> = []
     /// When Allowances were last switched on, in Unix milliseconds: none pays for what was asked for before.
     var enabledAtMs: UInt64 = 0
+    /// When a contact was last known to be deleted or blocked, by their identity in hex, in Unix milliseconds: each Allowance with
+    /// them that began by then starts anew, also one Paykit can't read until later.
+    var goneAtMs: [String: UInt64] = [:]
     /// Requests that are the user's to pay for good, by `RequestId.key`: there before the Allowance started, above its limits,
     /// once paid by hand, or with an automatic payment that failed or found the contact's payment details changed.
     var manualRequests: Set<String> = []
@@ -499,22 +502,24 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         tell(.limitReached(counterparty: counterparty, sats: candidate.sats))
     }
 
-    /// Whether the contact is deleted or blocked, or that can't be told now. The Allowances with them are noted as stopped, since
-    /// they can be back before the next pass.
+    /// Whether the contact is deleted or blocked, or that can't be told now. That is noted, since they can be back before the
+    /// next pass.
     @discardableResult
-    func noteRemoval(of peer: Data) async -> Bool {
+    private func noteRemoval(of peer: Data) async -> Bool {
         guard let wallet = await wallet() else { return true }
         do {
             guard try await !wallet.admits(peer: peer) else { return false }
-            let stopped = try await payingAllowances(wallet).stopped
-            try mutateState { state in
-                state.stoppedAllowances.formUnion(stopped)
-                state.startedAtMs = state.startedAtMs.filter { !stopped.contains($0.key) }
-            }
+            try noteGone(peer)
         } catch {
             Logger.warn("A contact not checked again: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         return true
+    }
+
+    /// The contact is deleted or blocked, so every Allowance with them starts anew once they are back. It reads none of them, and
+    /// throws when it can't be kept: they mustn't come back then.
+    func noteGone(_ peer: Data) throws {
+        try mutateState { $0.goneAtMs[peer.hex] = now().paykitMs }
     }
 
     // MARK: What is paid
@@ -574,6 +579,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let nowMs = now().paykitMs
         let running = Set(paying.allowances.map(\.record.hex))
         let isHeld = { !paying.isWhole || paying.listed.contains($0) }
+        let contacts = Set(paying.contacts.map(\.hex))
         try mutateState { state in
             let last = state
             // Those of a blocked contact are open again once it is unblocked.
@@ -592,12 +598,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             for allowance in paying.allowances {
                 state.startedAtMs[allowance.record.hex] = Self.start(of: allowance, in: last) ?? nowMs
             }
+            state.goneAtMs = last.goneAtMs.filter { !paying.isWhole || contacts.contains($0.key) }
         }
     }
 
     private func startsAny(of paying: Paying) throws -> Bool {
         let state = try lock.withLock { try file.load() }
-        return paying.allowances.contains { state.startedAtMs[$0.record.hex] == nil }
+        return paying.allowances.contains { state.startedAtMs[$0.record.hex] == nil || Self.start(of: $0, in: state) == nil }
     }
 
     /// Since when `allowance` pays, nil for one that starts only now. The first time that is its acceptance, as in 3.2: with the
@@ -606,6 +613,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let record = allowance.record.hex
         guard !state.stoppedAllowances.contains(record), let start = state.startedAtMs[record] ?? allowance.acceptanceCreatedAtMs
         else { return nil }
+        if let goneAtMs = state.goneAtMs[allowance.counterparty.hex], start <= goneAtMs {
+            return nil
+        }
         return max(start, state.enabledAtMs)
     }
 
