@@ -1355,6 +1355,38 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testASecondWarningDoesNotShowOverALinkOpenedDuringTheFirst() async throws {
+        for opensLink in [false, true] {
+            requirePinForPayments(false)
+            let wallet = savingsWallet()
+            // The 2,500 sats are more than half of Savings, and the fee is more than half of them.
+            (wallet.spendableOnchainBalanceSats, wallet.totalOnchainSats, wallet.feeSats) = (4500, 4500, 1300)
+            let (app, setup, payment) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment())
+            var path: [SendRoute] = []
+            let window = hostSavingsRequest(
+                app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment
+            )
+            defer { close(window) }
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await waitUntil { shownAlert(window) != nil }
+            XCTAssertEqual(shownAlert(window)?.message, t("wallet__send_dialog2"))
+            try await Task.sleep(for: .milliseconds(500))
+
+            if opensLink {
+                take(linkInvoice, in: app, wallet: wallet)
+            }
+            try press(t("wallet__send_yes"), in: XCTUnwrap(shownAlert(window)))
+            try await Task.sleep(for: .milliseconds(1000))
+
+            XCTAssertEqual(shownAlert(window)?.message, opensLink ? nil : t("wallet__send_dialog3"))
+            XCTAssertEqual(payment.isAutomatic, !opensLink, "The link's payment asks for a swipe")
+            XCTAssertEqual(path, [])
+            XCTAssertEqual(wallet.paidInvoices, [])
+        }
+    }
+
     /// The first payment only starts the swipe here. Send then holds an invoice already paid, which opens again while its
     /// earlier send is read.
     func testAnInvoiceOpenedAgainWhileItsEarlierSendIsReadGetsItsOwnReview() async throws {
@@ -1629,6 +1661,14 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     private func shownAlert(_ window: UIWindow) -> UIAlertController? {
         let alert = window.rootViewController?.presentedViewController as? UIAlertController
         return alert?.isBeingDismissed == true ? nil : alert
+    }
+
+    /// Does what a tap on the button does: the alert closes, then its action runs.
+    private func press(_ title: String, in alert: UIAlertController) throws {
+        let action = try XCTUnwrap(alert.actions.first { $0.title == title })
+        let handler = try XCTUnwrap(action.value(forKey: "handler"))
+        let run = unsafeBitCast(handler as AnyObject, to: (@convention(block) (UIAlertAction) -> Void).self)
+        alert.dismiss(animated: false) { run(action) }
     }
 
     /// A payment shows that it goes out by asking for the PIN.
@@ -1978,6 +2018,7 @@ private final class ControlledSendWallet: WalletViewModel {
     private(set) var successfulCoinPreparations = 0
     private(set) var selectedAlgorithm: CoinSelectionAlgorithm?
     var feeUtxos: [SpendableUtxo]?
+    var feeSats: UInt64 = 10
     private(set) var routingAmounts: [UInt64?] = []
     private(set) var paidInvoices: [String] = []
     var whileCalculatingMax: () -> Void = {}
@@ -2046,7 +2087,7 @@ private final class ControlledSendWallet: WalletViewModel {
         if failsFeeCalculation {
             throw Bitkit.AppError(message: "Insufficient funds for fee", debugMessage: nil)
         }
-        return 10
+        return feeSats
     }
 
     override func refreshRoutingFeeEstimate(bolt11: String, amountSats: UInt64?) async {

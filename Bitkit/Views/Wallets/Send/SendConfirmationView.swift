@@ -1149,7 +1149,7 @@ struct SendConfirmationView: View {
         let warnings = await validatePayment()
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         if !warnings.isEmpty {
-            let shouldProceed = try await showWarnings(warnings)
+            let shouldProceed = try await showWarnings(warnings, paying: reviewedDestination, of: reviewedGeneration)
             if !shouldProceed {
                 throw CancellationError()
             }
@@ -2175,7 +2175,9 @@ struct SendConfirmationView: View {
         return warnings
     }
 
-    private func showWarnings(_ warnings: [WarningType]) async throws -> Bool {
+    private func showWarnings(
+        _ warnings: [WarningType], paying reviewedDestination: PaykitDestination?, of reviewedGeneration: UUID
+    ) async throws -> Bool {
         pendingWarnings = warnings
 
         while !pendingWarnings.isEmpty {
@@ -2189,6 +2191,8 @@ struct SendConfirmationView: View {
             if !shouldProceed {
                 return false
             }
+            // A link opened while the warning was up has its own review, so no further one of this payment follows.
+            try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         }
 
         return true
