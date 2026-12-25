@@ -73,16 +73,18 @@ enum PaykitUnreadableStore {
     private static func replace(
         _ marker: PaykitEnrollmentStateStore, _ hasReplaced: OSAllocatedUnfairLock<Bool>
     ) throws -> PaykitEnrollmentState? {
-        guard let old = try marker.load(), let appId = old.appId, !old.isRemoved, !hasReplaced.withLock({ $0 }),
-              let identity = old.identity, let scopes = old.scopes
-        else { return nil }
-        var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
-        next.replaced = .init(reference: old.reference, appId: appId)
-        next.isSignedElsewhere = old.isManagedByRing ? true : nil
-        // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
-        try marker.save(next)
-        hasReplaced.withLock { $0 = true }
-        return old
+        try marker.changing {
+            guard let old = try marker.load(), let appId = old.appId, !old.isRemoved, !hasReplaced.withLock({ $0 }),
+                  let identity = old.identity, let scopes = old.scopes
+            else { return nil }
+            var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+            next.replaced = .init(reference: old.reference, appId: appId)
+            next.isSignedElsewhere = old.isManagedByRing ? true : nil
+            // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
+            try marker.save(next)
+            hasReplaced.withLock { $0 = true }
+            return old
+        }
     }
 
     /// Whether `setAside` began, so nothing opens the store any more.

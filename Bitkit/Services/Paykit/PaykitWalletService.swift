@@ -475,7 +475,7 @@ final class PaykitWalletService: Sendable {
                 Self.endRingSession(of: identity)
             }
             if appLeaves {
-                try Self.removeLeftStore(of: identity)
+                try KeychainPaykitEnrollmentStateStore().changing { try Self.removeLeftStore(of: identity) }
             }
         })
         let hasLeft = Self.hasLeftForGood()
@@ -1066,38 +1066,42 @@ final class PaykitWalletService: Sendable {
         return StoreReset()
     }
 
-    /// Clears what `reset` says, and nothing once `attempt` ended. The requests `endedApp` left open end with its store.
-    static func clear(_ reset: StoreReset, endedApp: Data? = nil, attempt: PaykitOpenAttempt) throws {
+    /// Clears what `reset` says about the marker `state`, and nothing once `attempt` ended or the marker is another one. The requests
+    /// `endedApp` left open end with its store.
+    static func clear(_ reset: StoreReset, of state: PaykitEnrollmentState?, endedApp: Data? = nil, attempt: PaykitOpenAttempt) throws {
         guard reset != StoreReset() else { return }
+        let store = KeychainPaykitEnrollmentStateStore()
         try attempt.write {
-            let store = KeychainPaykitEnrollmentStateStore()
-            let marker = try store.load()
-            var next: PaykitEnrollmentState?
-            if reset.enrollsAnew, let marker, let identity = marker.identity {
-                next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
-                next?.isSignedElsewhere = marker.isManagedByRing ? true : nil
-            }
-            // Also without a store, which a start that was cut short can have set aside already.
-            if reset.removeStore || next != nil {
-                // Before the wallet backup keeps them, which doesn't say which app sent one.
-                if let endedApp {
-                    PaykitWalletRequests.shared.appWasRemoved(endedApp)
-                } else if let marker, let next {
-                    keepSentRequests(of: marker, replacedBy: next)
+            try store.changing {
+                let marker = try store.load()
+                guard marker == state else { throw CancellationError() }
+                var next: PaykitEnrollmentState?
+                if reset.enrollsAnew, let marker, let identity = marker.identity {
+                    next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+                    next?.isSignedElsewhere = marker.isManagedByRing ? true : nil
                 }
-                keepBackedUpRecords()
-                try PaykitRingRemoval.setStoreAside(of: marker, for: next.map { ($0.identity, Env.paykitStorage) })
-                if next == nil {
-                    try removeStore()
-                } else {
-                    storeRemoved()
-                    PaykitContactListFile.live.removed()
+                // Also without a store, which a start that was cut short can have set aside already.
+                if reset.removeStore || next != nil {
+                    // Before the wallet backup keeps them, which doesn't say which app sent one.
+                    if let endedApp {
+                        PaykitWalletRequests.shared.appWasRemoved(endedApp)
+                    } else if let marker, let next {
+                        keepSentRequests(of: marker, replacedBy: next)
+                    }
+                    keepBackedUpRecords()
+                    try PaykitRingRemoval.setStoreAside(of: marker, for: next.map { ($0.identity, Env.paykitStorage) })
+                    if next == nil {
+                        try removeStore()
+                    } else {
+                        storeRemoved()
+                        PaykitContactListFile.live.removed()
+                    }
                 }
-            }
-            if let next {
-                try store.save(next)
-            } else if reset.dropMarker {
-                try Keychain.delete(key: .paykitEnrollment)
+                if let next {
+                    try store.save(next)
+                } else if reset.dropMarker {
+                    try Keychain.delete(key: .paykitEnrollment)
+                }
             }
         }
     }
@@ -1289,7 +1293,7 @@ final class PaykitWalletService: Sendable {
         try clear(storeReset(
             state: state, identity: identity, storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path), databaseExists: databaseExists,
             isSetAside: isSetAside
-        ), attempt: attempt)
+        ), of: state, attempt: attempt)
         if restoresBackup, state?.replaced != nil {
             try setAside(for: state, attempt: attempt)
         }
@@ -1324,7 +1328,11 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
-            removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true), endedApp: $0, attempt: attempt) }
+            removeStore: { endedApp in
+                try clear(
+                    StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true), of: stateStore.load(), endedApp: endedApp, attempt: attempt
+                )
+            }
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
             defer { keepSentRequests(of: state?.replaced, stateStore) }
@@ -1961,8 +1969,12 @@ final class PaykitWalletService: Sendable {
             }
             return true
         }
-        guard let removed = try KeychainPaykitEnrollmentStateStore().load(), try PaykitRingRemoval.keep(appId: appId, adopted: adopted)
-        else { return false }
+        let store = KeychainPaykitEnrollmentStateStore()
+        let removed = try store.changing {
+            let marker = try store.load()
+            return try PaykitRingRemoval.keep(appId: appId, adopted: adopted, store: store) ? marker : nil
+        }
+        guard let removed else { return false }
         Logger.warn("Pubky Ring removed this app, wallet closed", context: context)
         close(removed)
         return true
@@ -1984,17 +1996,20 @@ final class PaykitWalletService: Sendable {
             _ = try await keepRemoval(of: appId, mayBeListed: true, adopted: adopted, close: close)
             return
         }
-        let isKept: Bool
         if let replaced = marker.replaced {
             PaykitWalletRequests.shared.appWasRemoved(replaced.appId, endsSent: false)
+        }
+        let isKept = try store.changing {
+            guard let marker = try store.load(), marker.reference == asked.reference else { return false }
+            guard marker.replaced != nil else {
+                return try PaykitRingRemoval.keepWithoutApp(adopted: adopted ?? AdoptedPubkyReference.current, store: store)
+            }
             // The store that can't be read stays where it is, as after any removal. The next approval hands on what Bitkit keeps in it.
             // One that an opening began to set aside goes all the way, as only this marker names where it went.
             if PaykitUnreadableStore.isSetAside(for: marker) {
                 try PaykitUnreadableStore.setAside(for: marker)
             }
-            isKept = try store.waitForRing()
-        } else {
-            isKept = try PaykitRingRemoval.keepWithoutApp(adopted: adopted ?? AdoptedPubkyReference.current, store: store)
+            return try store.waitForRing()
         }
         guard isKept else { return }
         Logger.warn("Pubky Ring took back Bitkit's access, wallet closed", context: context)

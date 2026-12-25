@@ -177,9 +177,11 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     private func enroll(
         identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
-        let saved = try savedState()
-        let state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
-        try stateStore.save(state)
+        let state = try stateStore.changing {
+            let state = try savedState() ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
+            try stateStore.save(state)
+            return state
+        }
 
         let info = try await steps.begin(reference: state.reference)
         let capabilities = info.capabilities
@@ -389,10 +391,12 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
                 try stateStore.noteSigner(isElsewhere: true)
             }
         }
-        guard var state = try savedState() else { return }
-        state.isRestoring = nil
-        state.restoredSignerId = nil
-        try stateStore.save(state)
+        try stateStore.changing {
+            guard var state = try savedState() else { return }
+            state.isRestoring = nil
+            state.restoredSignerId = nil
+            try stateStore.save(state)
+        }
     }
 }
 

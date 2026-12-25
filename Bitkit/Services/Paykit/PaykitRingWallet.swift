@@ -171,19 +171,21 @@ extension PaykitRingSignInCalls {
             deleteState: { try Keychain.delete(key: .paykitRingSignIn) },
             saveEnrollment: { next in
                 let marker = KeychainPaykitEnrollmentStateStore()
-                let old = try marker.load()
-                // It names the new app already where Bitkit was closed before the new store moved in.
-                if old?.reference != next.reference {
-                    if let old {
-                        PaykitWalletService.keepSentRequests(of: old, replacedBy: next)
+                try marker.changing {
+                    let old = try marker.load()
+                    // It names the new app already where Bitkit was closed before the new store moved in.
+                    if old?.reference != next.reference {
+                        if let old {
+                            PaykitWalletService.keepSentRequests(of: old, replacedBy: next)
+                        }
+                        // The store `adoptStore` replaces next holds the records of whoever the marker still names.
+                        PaykitWalletService.keepBackedUpRecords()
+                        try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
+                        // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
+                        try Keychain.delete(key: .paykitSession)
                     }
-                    // The store `adoptStore` replaces next holds the records of whoever the marker still names.
-                    PaykitWalletService.keepBackedUpRecords()
-                    try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
-                    // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
-                    try Keychain.delete(key: .paykitSession)
+                    try marker.save(next)
                 }
-                try marker.save(next)
             }
         )
     }

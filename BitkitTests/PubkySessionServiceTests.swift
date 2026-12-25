@@ -2276,12 +2276,14 @@ final class PubkySessionServiceTests: XCTestCase {
         let ended = PaykitOpenAttempt()
         ended.end(identityLeaves: true)
 
-        XCTAssertThrowsError(try PaykitWalletService.clear(reset, endedApp: Data([4]), attempt: ended)) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertThrowsError(try PaykitWalletService.clear(reset, of: state, endedApp: Data([4]), attempt: ended)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
 
         XCTAssertEqual(try PaykitSentRequestFile.live.load().map(\.status), [.requested])
         XCTAssertNotNil(try KeychainPaykitEnrollmentStateStore().load())
 
-        try PaykitWalletService.clear(reset, endedApp: Data([4]), attempt: PaykitOpenAttempt())
+        try PaykitWalletService.clear(reset, of: state, endedApp: Data([4]), attempt: PaykitOpenAttempt())
 
         let kept = try PaykitWalletBackupStore.keychain.current().sentRequests(of: PaykitWalletContacts.peer(identity))
         XCTAssertEqual(kept[request.id.uuidString.lowercased()]?.object?["status"], .string("cancelled"))

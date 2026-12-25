@@ -36,13 +36,15 @@ enum PaykitRingRemoval {
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) throws -> Bool {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
-              marker.appId == appId, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
-        else { return false }
-        marker.removedAppId = appId
-        marker.forgetRingSession()
-        try store.save(marker)
-        return true
+        try store.changing {
+            guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
+                  marker.appId == appId, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
+            else { return false }
+            marker.removedAppId = appId
+            marker.forgetRingSession()
+            try store.save(marker)
+            return true
+        }
     }
 
     /// Keeps that Ring took back Bitkit's access to a pubky it had approved no app of Bitkit for. False when the marker names one by now,
@@ -51,12 +53,14 @@ enum PaykitRingRemoval {
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) throws -> Bool {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
-              marker.appId == nil, marker.isManagedByRing, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
-        else { return false }
-        marker.wasRefusedWithoutApp = true
-        try store.save(marker)
-        return true
+        try store.changing {
+            guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp, var marker = try store.load(),
+                  marker.appId == nil, marker.isManagedByRing, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
+            else { return false }
+            marker.wasRefusedWithoutApp = true
+            try store.save(marker)
+            return true
+        }
     }
 
     /// Where the stores of ended approvals stay, each under its App ID, until the wallet is wiped.

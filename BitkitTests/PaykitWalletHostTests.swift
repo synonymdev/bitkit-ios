@@ -5591,6 +5591,26 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Ring's next approval, or the end of this one, was kept since the opening read the marker.
+    func testNothingIsClearedOnceTheMarkerIsAnotherOne() throws {
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let store = KeychainPaykitEnrollmentStateStore()
+        var old = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: WalletScopes(pay: true).recordKey)
+        old.appId = Data([4])
+        var newer = old
+        newer.removedAppId = old.appId
+        try store.save(newer)
+        _ = try saveUnfinishedPayment()
+
+        XCTAssertThrowsError(try PaykitWalletService.clear(
+            .init(removeStore: true, dropMarker: true, enrollsAnew: true), of: old, attempt: PaykitOpenAttempt()
+        )) { XCTAssertTrue($0 is CancellationError) }
+
+        XCTAssertEqual(try store.load(), newer)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path))
+    }
+
     /// As the next opening for `pubkyA`.
     private func clearNow() throws {
         let state = try KeychainPaykitEnrollmentStateStore().load()
@@ -5599,7 +5619,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             databaseExists: FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
             isSetAside: PaykitRingRemoval.isSetAside(state)
         )
-        try PaykitWalletService.clear(reset, attempt: PaykitOpenAttempt())
+        try PaykitWalletService.clear(reset, of: state, attempt: PaykitOpenAttempt())
     }
 
     /// A payment that wasn't finished, beside the wallet's database.
