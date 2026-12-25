@@ -1316,7 +1316,8 @@ final class PaykitWalletService: Sendable {
                     // Pubky Ring does it for a pubky it manages.
                     guard adopted == nil else { throw WalletError.NotSigner }
                     try await flow.startAccountAgain(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, loss: loss)
-                }
+                },
+                noteSigner: { try flow.stateStore.noteSigner(isElsewhere: $0) }
             )
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store

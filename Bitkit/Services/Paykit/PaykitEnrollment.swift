@@ -221,6 +221,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         var state = state
         state.appId = appId
         state.replaced = nil
+        state.isSignedElsewhere = nil
         state.awaitsFirstRead = true
         state.awaitsReconciliation = true
         do {
@@ -304,6 +305,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func restore(_ backup: PaykitStoreBackup.Store) async throws -> Steps.Wallet? {
         var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         state.appId = backup.appId.hexaData
+        state.isSignedElsewhere = try savedState()?.isSignedElsewhere
         state.isRestoring = true
         state.restoredSignerId = try signerIds.load()
         let wallet: Steps.Wallet
@@ -356,6 +358,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     ) async throws -> Bool {
         guard var state = try savedState(), let signerId = state.restoredSignerId else { return false }
         state.restoredSignerId = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
+        state.isSignedElsewhere = nil
         try stateStore.save(state)
         return true
     }
@@ -383,6 +386,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
                 _ = try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner)
             } catch WalletError.NotSigner {
                 Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
+                try stateStore.noteSigner(isElsewhere: true)
             }
         }
         guard var state = try savedState() else { return }
@@ -436,7 +440,11 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             try removeStore(flow.stateStore.load()?.appId)
             return try await enroll(restoringSigner)
         } catch where !signsItself && PaykitWalletService.isManagedElsewhere(error) {
-            guard try flow.stateStore.waitForRing() else { throw error }
+            guard try flow.stateStore.waitForRing() else {
+                // The answer counts, whether or not it can be kept: the next start gets it again.
+                try? flow.stateStore.noteSigner(isElsewhere: true)
+                throw error
+            }
             throw PaykitRingRemoval.RemovedByRing()
         }
         do {

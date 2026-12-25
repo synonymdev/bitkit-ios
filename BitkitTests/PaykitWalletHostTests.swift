@@ -1279,6 +1279,37 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         } catch WalletError.NotSigner {}
     }
 
+    /// Whether Bitkit had an app of its own before or not, and only for a pubky linked from Ring.
+    func testThatAnotherInstallationSignsIsKeptUntilThisOneDoes() async throws {
+        for refusal in [WalletError.NotSigner, .SignerRestoreRequired] {
+            let stateStore = MemoryStateStore()
+            for _ in 0 ..< 2 {
+                let steps = FakeSteps()
+                steps.killAt = .approve
+                steps.killWith = refusal
+                do {
+                    _ = try await openReplacing(steps, stateStore, signsItself: false) { nil }
+                    XCTFail("Ring signs for it")
+                } catch where PaykitWalletService.isManagedElsewhere(error) {}
+                XCTAssertEqual(stateStore.state?.isManagedByRing, true, "\(refusal)")
+                XCTAssertEqual(stateStore.state?.isRemoved, false, "It may still have a session")
+            }
+
+            _ = try await openReplacing(FakeSteps(), stateStore, signsItself: false) { nil }
+            XCTAssertEqual(stateStore.state?.isManagedByRing, false)
+        }
+
+        let steps = FakeSteps()
+        steps.killAt = .approve
+        steps.killWith = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let stateStore = MemoryStateStore()
+        do {
+            _ = try await openReplacing(steps, stateStore, signsItself: false) { nil }
+            XCTFail("There is no connection")
+        } catch WalletError.RetryLater {}
+        XCTAssertEqual(stateStore.state?.isManagedByRing, false)
+    }
+
     func testWhereAnotherPhoneSignsByNowTheWalletStaysClosed() async throws {
         let steps = FakeSteps()
         let stateStore = try await enrolled(steps)
