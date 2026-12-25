@@ -13,6 +13,10 @@ assert.equal(gate.length, 13);
 assert.equal(new Set(gate).size, 13, 'Duplicate gate assignment');
 
 const [command, name, ...logs] = process.argv.slice(2);
+const nightly = {
+  spark: ['spark_1', 'spark_2', 'spark_3', 'spark_4', 'spark_5'],
+  usdt: ['usdt_1', 'usdt_2'],
+};
 if (command === 'verify') {
   const results = Object.keys(shards).flatMap(shard => {
     const { ids, retries } = JSON.parse(readFileSync(`${name}/${shard}.json`, 'utf8'));
@@ -23,9 +27,11 @@ if (command === 'verify') {
   assert.deepEqual(results.sort(), gate);
   console.log(`13/13 unique @ios_gate tests passed: ${results.join(', ')}`);
 } else {
-  assert.ok(Object.hasOwn(shards, name), `Unknown shard: ${name}`);
-  const expected = shards[name].toSorted();
-  const filter = ids => `^(?=.*@ios_gate\\b)(?=.*@(?:${ids.join('|')})\\b)`;
+  const isNightly = Object.hasOwn(nightly, name);
+  assert.ok(isNightly || Object.hasOwn(shards, name), `Unknown shard: ${name}`);
+  const expected = (isNightly ? nightly : shards)[name].toSorted();
+  const tag = isNightly ? '' : '(?=.*@ios_gate\\b)';
+  const filter = ids => `^${tag}(?=.*@(?:${ids.join('|')})\\b)`;
   const passed = new Set();
   const retries = [];
   let pending = expected;

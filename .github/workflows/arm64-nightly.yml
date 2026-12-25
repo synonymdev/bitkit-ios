@@ -1,0 +1,232 @@
+name: Hosted ARM64 Spark and USDT experiment
+
+on:
+  push:
+    branches: [test/arm64-macos-compose]
+    paths:
+      - .github/workflows/arm64-nightly.yml
+      - .github/ios-nightly/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SIMULATOR_NAME: iPhone 17
+  E2E_REV: 0ff5003ebf198d5da97d018da1cd3642c51913dd
+  BACKEND: local
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: synonymdev/bitkit-e2e-tests
+          ref: ${{ env.E2E_REV }}
+          path: gate.noindex
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.6"
+      - run: brew install xcbeautify
+      - uses: ./.github/actions/swift-packages
+      - name: Generate the pinned localhost configuration
+        working-directory: gate.noindex
+        run: |
+          ./scripts/local-backend prepare
+          ./scripts/usdt-fixture prepare
+          ./scripts/usdt-fixture env | sed 's/^export //' >> "$GITHUB_ENV"
+          source ../.github/ios-nightly/config.sh
+          echo "SPARK_LOCAL_CONFIG_B64=$SPARK_LOCAL_CONFIG_B64" >> "$GITHUB_ENV"
+          echo "SPARK_LOCAL_CHAIN_URL=$SPARK_LOCAL_CHAIN_URL" >> "$GITHUB_ENV"
+          echo "$SPARK_LOCAL_CONFIG_B64" > ../spark-config.b64
+      - name: Build once for both simulators
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          xcodebuild -workspace Bitkit.xcodeproj/project.xcworkspace \
+            -scheme Bitkit -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath DerivedData.noindex -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
+            -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \
+            ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO BITKIT_CONSOLE_LOGS=NO \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
+            E2E_BACKEND=local E2E_NETWORK=regtest TREZOR_BRIDGE=false \
+            SPARK_LOCAL_CONFIG_B64="$SPARK_LOCAL_CONFIG_B64" SPARK_LOCAL_CHAIN_URL="$SPARK_LOCAL_CHAIN_URL" \
+            USDT_RPC_URL="$USDT_RPC_URL" USDT_BUNDLER_URL="$USDT_BUNDLER_URL" \
+            USDT_DEPOSITS_URL="$USDT_DEPOSITS_URL" USDT_BRIDGES_URL="$USDT_BRIDGES_URL" \
+            USDT_BRIDGE_NETWORKS="$USDT_BRIDGE_NETWORKS" build
+          products=DerivedData.noindex/Build/Products/Debug-iphonesimulator
+          test "$(plutil -extract BITKIT_CONSOLE_LOGS raw "$products/Bitkit.app/Info.plist")" = NO
+          tar -C "$products" -cf Bitkit.tar Bitkit.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: simulator-app
+          path: |
+            Bitkit.tar
+            spark-config.b64
+          retention-days: 1
+
+  test:
+    name: ${{ matrix.suite }} on iOS 27.2
+    runs-on: xcode-27
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [spark, usdt]
+    defaults:
+      run:
+        working-directory: gate.noindex
+    env:
+      SUITE: ${{ matrix.suite }}
+      SIMULATOR_OS_VERSION: "27.2"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: synonymdev/bitkit-e2e-tests
+          ref: ${{ env.E2E_REV }}
+          path: gate.noindex
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: gate.noindex/.ci
+          sparse-checkout: |
+            .github/ios-gate
+            .github/ios-nightly
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "27.2"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.23.1"
+          cache: npm
+          cache-dependency-path: gate.noindex/package-lock.json
+      - name: Prepare hosted E2E helpers and WebDriverAgent
+        run: |
+          git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
+          npm ci
+          ./node_modules/.bin/appium driver run xcuitest download-wda -- \
+            --outdir="$RUNNER_TEMP/wda" --kind=sim --platform=ios
+          app="$RUNNER_TEMP/wda/WebDriverAgentRunner-Runner.app"
+          test -x "$app/WebDriverAgentRunner-Runner"
+          echo "IOS_PREBUILT_WDA_PATH=$app" >> "$GITHUB_ENV"
+      - name: Prepare native Spark dependencies
+        if: matrix.suite == 'spark'
+        run: |
+          ./scripts/local-backend prepare
+          brew install postgresql@16 nginx zeromq protobuf
+      - uses: actions/cache/restore@v5
+        if: matrix.suite == 'spark'
+        id: spark
+        with:
+          path: ${{ runner.temp }}/spark-bin
+          key: spark-darwin-${{ runner.arch }}-${{ hashFiles('gate.noindex/BITKIT_DOCKER_REVISION', 'gate.noindex/.ci/.github/ios-nightly/build-spark.sh') }}
+      - name: Compile native ARM64 Spark services
+        if: matrix.suite == 'spark' && steps.spark.outputs.cache-hit != 'true'
+        timeout-minutes: 150
+        run: bash .ci/.github/ios-nightly/build-spark.sh
+      - uses: actions/cache/save@v5
+        if: matrix.suite == 'spark' && steps.spark.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/spark-bin
+          key: ${{ steps.spark.outputs.cache-primary-key }}
+      - uses: actions/checkout@v7
+        if: matrix.suite == 'usdt'
+        with:
+          repository: synonymdev/bitkit-usdt-service
+          ref: 299ecba6a97440163a539b8d1fda61c58f696592
+          token: ${{ secrets.USDT_SERVICE_READ_TOKEN }}
+          path: gate.noindex/service
+          persist-credentials: false
+      - name: Build native USDT fixture and gateway
+        if: matrix.suite == 'usdt'
+        run: bash .ci/.github/ios-nightly/usdt.sh build
+      - name: Prepare Appium and WebdriverIO before simulator boot
+        timeout-minutes: 7
+        run: |
+          export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          echo "NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE" >> "$GITHUB_ENV"
+          ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --prepare
+          node --input-type=module -e "await Promise.all(['@wdio/cli', '@wdio/local-runner', 'webdriverio'].map(name => import(name)))"
+      - name: Boot iOS 27.2
+        timeout-minutes: 10
+        run: |
+          defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
+          udid=$(xcrun simctl list devices available -j | jq -er \
+            --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
+            --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+      - name: Install prebuilt WebDriverAgent
+        timeout-minutes: 7
+        run: |
+          bundle=$(plutil -extract CFBundleIdentifier raw "$IOS_PREBUILT_WDA_PATH/Info.plist")
+          if [[ "$bundle" == com.facebook.WebDriverAgentRunner.xctrunner ]] &&
+            xcrun simctl install "$SIMULATOR_UDID" "$IOS_PREBUILT_WDA_PATH" &&
+            xcrun simctl get_app_container "$SIMULATOR_UDID" "$bundle" app >/dev/null; then
+            echo "IOS_WDA_INSTALLED=true" >> "$GITHUB_ENV"
+          fi
+      - name: Wait for the shared app
+        uses: actions/github-script@v9
+        timeout-minutes: 65
+        with:
+          retries: 3
+          script: await require('./gate.noindex/.ci/.github/ios-gate/wait.cjs')(github, context, 'build')
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-app
+          path: gate.noindex
+      - run: |
+          mkdir -p aut
+          tar -xf Bitkit.tar -C aut
+      - name: Start local Spark regtest
+        if: matrix.suite == 'spark'
+        timeout-minutes: 45
+        run: EXPECTED_CONFIG="$(cat spark-config.b64)" bash .ci/.github/ios-nightly/spark.sh
+      - name: Start local USDT fork
+        if: matrix.suite == 'usdt'
+        timeout-minutes: 10
+        env:
+          ARBITRUM_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+        run: bash .ci/.github/ios-nightly/usdt.sh start
+      - name: Run and verify ${{ matrix.suite }}
+        id: gate
+        timeout-minutes: 120
+        run: bash .ci/.github/ios-nightly/test.sh
+      - name: Stop prepared Appium
+        if: always() && env.NODE_COMPILE_CACHE != ''
+        run: ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --stop
+      - name: Sample simulator log volume
+        if: always() && steps.gate.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          start=$(date -v-3M '+%Y-%m-%d %H:%M:%S')
+          end=$(date -v-150S '+%Y-%m-%d %H:%M:%S')
+          xcrun simctl spawn "$SIMULATOR_UDID" log show --start "$start" --end "$end" --style ndjson 2>/dev/null |
+            python3 .ci/.github/ios-gate/log-counts.py > artifacts/log-counts.json
+      - name: Capture failure resources
+        if: failure()
+        run: |
+          mkdir -p artifacts
+          { df -h; vm_stat; sysctl vm.swapusage; ps -axo pid,pcpu,rss,comm; } > artifacts/failure-host.log
+          if [[ "$SUITE" == spark ]]; then
+            for log in "$RUNNER_TEMP"/spark/logs/*.log; do
+              [[ -f "$log" ]] || continue
+              echo "$(basename "$log"): $(wc -l < "$log") lines"
+              grep -Ei 'error|failed|fatal|panic' "$log" | tail -5 | cut -c1-200 || true
+            done
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hosted-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: gate.noindex/artifacts/
+          retention-days: 7

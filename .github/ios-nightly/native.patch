@@ -1,0 +1,23 @@
+diff --git a/scripts/local-backend b/scripts/local-backend
+--- a/scripts/local-backend
++++ b/scripts/local-backend
+@@ -55,4 +55,12 @@
+ spark() (
+   cd "$stack"
+-  ./spark "$@"
++  alice=(ldk-server-cli --config "$LOCAL_DIR/ldk-alice.toml")
++  case "$1" in
++    pay) "${alice[@]}" bolt11-send "$2" ;;
++    invoice) "${alice[@]}" bolt11-receive "${2}sat" ;;
++    mine) "$scripts/mine.sh" "$2" ;;
++    send) "$scripts/fund.sh" "$2" "$3" ;;
++    tx) ./spark tx "$2" ;;
++    *) exit 2 ;;
++  esac
+ )
+@@ -267,4 +275,3 @@
+     }
+-    compose --profile spark exec -T spark-ldk-alice ldk-server-cli \
+-      --config /local/ldk-alice.toml --base-url localhost:3536 get-payment-details "$2" |
++    ldk-server-cli --config "$LOCAL_DIR/ldk-alice.toml" get-payment-details "$2" |
+       jq -e '.payment | {amount_msat, direction, status}'

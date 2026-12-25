@@ -69,7 +69,7 @@ if [[ -f "$pidfile" ]]; then
     if [[ "$1" == --stop ]]; then exit 0; fi
     if ready; then
       echo "Reusing prepared Appium; recording: $RECORD_VIDEO"
-      ./ci_run_ios.sh --mochaOpts.grep "$1"
+      ./ci_run_ios.sh --mochaOpts.grep "$@"
       exit 0
     fi
     stop_server
@@ -80,7 +80,7 @@ if [[ "$1" == --stop ]]; then exit 0; fi
 
 for startup in 1 2; do
   if start_server "$startup"; then
-    ./ci_run_ios.sh --mochaOpts.grep "$1"
+    ./ci_run_ios.sh --mochaOpts.grep "$@"
     exit 0
   fi
 done
