@@ -1511,6 +1511,31 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await fulfillment(of: [told], timeout: 5)
     }
 
+    /// Whose list of deleted contacts it is can't be told any more then, so the wallet is asked.
+    func testADeletedContactIsntPaidWhileTheWalletCloses() async throws {
+        XCTAssertNil(PaykitWalletService.openWalletIdentity)
+        let contact = try peer()
+        await wallet.delete(peer: contact.bytes)
+        await wallet.grantReply(to: contact.bytes)
+        let payments = OSAllocatedUnfairLock(initialState: 0)
+        let service = PaykitAutomaticPayments(
+            wallet: { [wallet] in wallet }, file: file, journal: PaykitMethodJournal(store: store), isEnabled: { true }, isAppActive: { true },
+            isSignedIn: { true }, canPay: { _ in true },
+            pay: { _, _, _, isDue in
+                if await isDue() {
+                    payments.withLock { $0 += 1 }
+                }
+                return nil
+            }, tell: { _ in }, sendQueued: {}, now: { [date] in date.withLock { $0 } }
+        )
+        try await wallet.set(allowances: [allowance()])
+        await service.afterReceive(wallet, isReconciled: true).value
+
+        try await read([request()], by: service)
+
+        XCTAssertEqual(payments.withLock { $0 }, 0)
+    }
+
     func testSomeoneDeletedBeforeARestoreIsntPaid() async throws {
         let contact = try peer()
         listFromBackup(contact)

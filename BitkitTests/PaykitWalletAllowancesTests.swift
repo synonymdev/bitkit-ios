@@ -1270,7 +1270,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let paid = expectation(description: name)
             let automaticPayments = PaykitAutomaticPayments(
                 wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isEnabled: { true },
-                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } },
+                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } }, isListedDeleted: { _ in false },
                 pay: { _, _, _, _ in
                     paid.fulfill()
                     return .refused(code: "payment_refused")
@@ -1295,7 +1295,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             wallet: { [wallet] in wallet }, state: stateFile,
             automaticPayments: PaykitAutomaticPayments(
                 wallet: { [wallet = wallet!] in await wallet.calls.isEmpty ? nil : OneTimeWallet() }, file: file,
-                journal: PaykitMethodJournal(store: journalStore)
+                journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
             ),
             tell: { _ in }, storeChanged: {}
         )

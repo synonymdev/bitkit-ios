@@ -183,7 +183,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         isStoreLost: @escaping @Sendable () -> Bool = { PaykitWalletService.isStoreLost },
         isListedDeleted: @escaping @Sendable (_ peer: Data) -> Bool = { peer in
-            guard let owner = PaykitWalletService.openWalletIdentity else { return false }
+            // The wallet closes, as for a sign-out, so only it can tell.
+            guard let owner = PaykitWalletService.openWalletIdentity else { return true }
             return DeletedContacts().contains(peer, of: owner)
         },
         pay: @escaping Pay = {
