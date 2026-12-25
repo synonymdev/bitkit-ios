@@ -63,6 +63,24 @@ final class AppViewModelToastTests: XCTestCase {
         }
     }
 
+    func testDeleteProfileOnAPausedPhoneSaysWhyInsteadOfAsking() {
+        let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), askForPause: {})
+        addTeardownBlock { @MainActor in
+            PaykitWalletPause.shared.set(false)
+            ToastWindowManager.shared.hideToast()
+        }
+
+        ToastWindowManager.shared.hideToast()
+        PaykitWalletPause.shared.set(false)
+        XCTAssertFalse(app.showWalletPaused(), "The confirmation opens")
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+
+        PaykitWalletPause.shared.set(true)
+        XCTAssertTrue(app.showWalletPaused())
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("subscriptions__phone_paused_title"))
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, t("subscriptions__phone_paused_description"))
+    }
+
     func testOnceTheUserReadsOfAPauseTheOpenWalletIsAskedForIt() async {
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
         let asked = expectation(description: "asked")
