@@ -194,6 +194,12 @@ extension PaykitRequestsError {
     }
 }
 
+private struct UnconfirmedCredit {
+    let record: AnyHashable
+    weak var wallet: AnyObject?
+    let reconciliation: Int
+}
+
 /// `PaykitRequestsHost` on the open Paykit wallet.
 final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let shared = PaykitWalletRequests()
@@ -226,6 +232,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private static let expiredCode = "deadline_passed"
     /// Refusals of a request that has ended, as on another device or at its payee, or that Paykit has no more.
     private static let endedCodes: Set = [cancelledCode, "rejected", "already_paid", expiredCode, "not_found"]
+    /// Paykit's codes for a credit it can't tell to be safe, which only a shop operator should confirm.
+    private static let unconfirmedCreditCodes: Set = ["maybe_credited", "settlement_bucket_full"]
 
     private static let context = "PaykitWalletRequests"
 
@@ -284,6 +292,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var verifiedPayments: [String: [String]] = [:]
     /// When each receipt was first asked for again, by the record it is in.
     private var receiptsAskedAt: [Data: Date] = [:]
+    /// The records Paykit couldn't say whether to credit, each as it read then, with the wallet that was asked.
+    private var unconfirmedCredits: [Data: UnconfirmedCredit] = [:]
+    /// Only what was answered since the wallet last reconciled counts.
+    private var reconciliations = 0
     /// The last read of the feed, by the feed itself or right before a payment.
     private var lastRead: FeedRead?
     /// How many reads of a wallet's feed are under way.
@@ -2179,6 +2191,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return undecided
     }
 
+    /// Paykit finished reconciling the wallet, which can lift `maybe_credited`: each credit is asked about once more.
+    func walletReconciled() {
+        lock.withLock { reconciliations += 1 }
+    }
+
     /// Keeps what the payment Paykit is about to credit for `attemptId` is known by, for the receipt it sends.
     func paymentVerified(attemptId: String, payments: [String]) {
         lock.withLock { verifiedPayments[attemptId] = payments }
@@ -2229,20 +2246,30 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 notifyChanged()
             }
         }
-        for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
+        // Both from before the asks, as either can change while one is under way.
+        let (reconciliation, isReadWhole) = lock.withLock { (reconciliations, isWholeRead(of: wallet)) }
+        for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil
+            && !isLeftUnconfirmed(record.record, reading: record, wallet)
+        {
             do {
                 try await confirmPayment(of: record, wallet)
                 changed = true
             } catch {
+                let asked = UnconfirmedCredit(record: record, wallet: wallet as AnyObject, reconciliation: reconciliation)
+                leaveUnconfirmed(error, record.record, asked, isReadWhole: isReadWhole)
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
         // A subscription is credited by Billing Period, each with its own record (host guide, "Selling with a request").
-        for period in records.filter(\.recurring).flatMap(\.periods) where period.paid && !period.credited {
+        for period in records.filter(\.recurring).flatMap(\.periods) where period.paid && !period.credited
+            && !isLeftUnconfirmed(period.record, reading: period, wallet)
+        {
             do {
                 _ = try await sending(isRepeated: true) { try await wallet.confirmPayment(record: period.record, details: nil) }
                 changed = true
             } catch {
+                let asked = UnconfirmedCredit(record: period, wallet: wallet as AnyObject, reconciliation: reconciliation)
+                leaveUnconfirmed(error, period.record, asked, isReadWhole: isReadWhole)
                 Logger.warn("Paykit subscription payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
@@ -2292,6 +2319,23 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         try await keepMissedReceipts(of: current, wallet)
         try await followReceipts(wallet)
+    }
+
+    private func isLeftUnconfirmed(_ key: Data, reading record: AnyHashable, _ wallet: PaykitRequestsWallet) -> Bool {
+        lock.withLock {
+            let left = unconfirmedCredits[key]
+            return left?.record == record && left?.wallet === (wallet as AnyObject) && left?.reconciliation == reconciliations
+        }
+    }
+
+    /// These answers show the payment as received but unconfirmed and ask nothing (host guide, "Crediting a payment exactly
+    /// once"), so they aren't asked for again until the record changes or the wallet opens anew. Any other is, by every read.
+    /// So is `maybe_credited` while records are still to be listed, as listing them can lift it.
+    private func leaveUnconfirmed(_ error: Error, _ key: Data, _ asked: UnconfirmedCredit, isReadWhole: Bool) {
+        guard let code = (error as? WalletError).flatMap(Self.failure)?.code(), Self.unconfirmedCreditCodes.contains(code),
+              isReadWhole || code != "maybe_credited"
+        else { return }
+        lock.withLock { unconfirmedCredits[key] = asked }
     }
 
     /// The subscriptions this wallet asked for that `orders` don't have. One whose send isn't linked to its record yet may be

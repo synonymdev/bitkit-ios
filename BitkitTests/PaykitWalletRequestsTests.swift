@@ -7403,6 +7403,75 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed, [Data([20])])
     }
 
+    func testACreditPaykitCantTellIsAskedForOnce() async throws {
+        let oneTime = payee(1, hash: Data(repeating: 6, count: 32), status: .proofReceived)
+        var subscription = payee(2, hash: Data(repeating: 7, count: 32), status: .accepted, recurring: true)
+        let period = BillingPeriod(startsAt: 0, endsAt: 1)
+        subscription.periods = [
+            PeriodView(record: Data([20]), billingPeriod: period, details: [], paid: true, credited: false, receipt: nil),
+        ]
+        var changedOneTime = oneTime
+        changedOneTime.divergent = true
+        var changedSubscription = subscription
+        changedSubscription.periods[0].details = [
+            PeriodDetailsView(msgId: "m1", appId: Data([9]), createdAtMs: 1, expiresAtMs: 2, endpointIds: [], rates: []),
+        ]
+        for (code, isAskedAgain) in [("maybe_credited", false), ("settlement_bucket_full", false), ("dispatch_unavailable", true)] {
+            let wallet = FakeWallet(plans: plans, orders: orders)
+            await wallet.set(receiptMsgIdOfRecord: { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code)) })
+            await wallet.set(activity: [[oneTime, subscription]])
+            let host = host()
+            host.noteRead(wallet, end: .complete)
+
+            for _ in 0 ..< 3 {
+                try await host.followOrders(wallet)
+            }
+            let asked = [Data([1]), Data([20])]
+            var expected = isAskedAgain ? asked + asked + asked : asked
+            var confirmed = await wallet.confirmedRecords
+            XCTAssertEqual(confirmed, expected, code)
+
+            await wallet.set(activity: [[changedOneTime, changedSubscription]])
+            try await host.followOrders(wallet)
+            try await host.followOrders(wallet)
+            expected += isAskedAgain ? asked + asked : asked
+            confirmed = await wallet.confirmedRecords
+            XCTAssertEqual(confirmed, expected, "\(code), once the records changed")
+
+            let opened = FakeWallet(plans: plans, orders: orders)
+            await opened.set(receiptMsgIdOfRecord: { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code)) })
+            await opened.set(activity: [[changedOneTime, changedSubscription]])
+            host.noteRead(opened, end: .complete)
+            try await host.followOrders(opened)
+            confirmed = await opened.confirmedRecords
+            XCTAssertEqual(confirmed, asked, "\(code), by the wallet opened anew")
+        }
+    }
+
+    func testACreditPaykitCantTellYetIsAskedForUntilItCan() async throws {
+        let oneTime = payee(1, hash: Data(repeating: 6, count: 32), status: .proofReceived)
+        await wallet.set(receiptMsgIdOfRecord: { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "maybe_credited")) })
+        await wallet.set(activity: [[oneTime]])
+        let host = host()
+
+        // With records still to be listed, the answer can change by itself.
+        host.noteRead(wallet, end: .incomplete)
+        try await host.followOrders(wallet)
+        try await host.followOrders(wallet)
+        host.noteRead(wallet, end: .complete)
+        try await host.followOrders(wallet)
+        try await host.followOrders(wallet)
+        var confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 3)
+
+        // Once reconciled, the wallet may tell, of the same record.
+        host.walletReconciled()
+        await wallet.set(receiptMsgIdOfRecord: { _ in "receipt" })
+        try await host.followOrders(wallet)
+        confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 4)
+    }
+
     func testEachCreditedPeriodKeepsTheReceiptOfItsPayment() async throws {
         let hash = Data(repeating: 6, count: 32)
         var order = try sentOrder(to: key(2).publicKey)

@@ -1759,6 +1759,9 @@ final class PaykitWalletService: Sendable {
     private static func finishReconciliation(_ wallet: NativeWallet, at generation: UInt64) async -> ReconciliationFinish? {
         do {
             let finish = try await PaykitWalletReads.shared.changing { try await wallet.finishReconciliation() }
+            if case .done = finish {
+                PaykitWalletRequests.shared.walletReconciled()
+            }
             if case let .done(report?) = finish {
                 // `paymentOutcomes` has the same ones, which are handled after this read.
                 Logger.info("Reconciled a restored Paykit wallet, resolved=\(report.resolved.count)", context: context)
