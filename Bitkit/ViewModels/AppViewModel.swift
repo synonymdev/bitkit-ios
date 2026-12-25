@@ -875,7 +875,7 @@ extension AppViewModel {
 
     private nonisolated static func isPaykitError(_ error: Error) -> Bool {
         error is WalletError || error is DispatchApprovalError || error is MethodError || error is StorageError || error is HomeserverError
-            || error is PaykitSignerRestoreUsed
+            || error is PaykitSignerRestoreUsed || error is PaykitRingRemoval.RemovedByRing
     }
 
     func toast(_ error: HwTransferError) {

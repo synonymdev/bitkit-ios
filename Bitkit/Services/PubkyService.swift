@@ -307,6 +307,12 @@ actor PubkySessionService {
     nonisolated static let dispatchCapabilities = "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw,"
         + "/priv/paykit/v1/payer/:rw,/priv/paykit/v1/payee/:rw,/priv/paykit/v1/settlements/:rw"
 
+    /// What the session Pubky Ring granted with its approval of the app `appId` holds in any case: the app's own record (Dispatch
+    /// spec 3.4). The user can decline every other folder.
+    nonisolated static func recordCapabilities(of appId: Data) -> String {
+        "/pub/pubky-dispatch/v1/apps/\(PubkyPublicKeyFormat.zBase32(appId)).json:rw"
+    }
+
     /// Scope for sessions Bitkit creates: the restore scope, the key authorization, the shared pubky.app profile and the
     /// Dispatch paths.
     nonisolated static var sessionCapabilities: String {
@@ -332,6 +338,21 @@ actor PubkySessionService {
         var startPaykitWallet: @Sendable () async -> Void
         /// Opens the Paykit wallet this phone enrolled before, while the session is still being restored.
         var startEnrolledPaykitWallet: @Sendable () async -> Void = {}
+        /// Asks the homeserver for the session Pubky Ring granted with its approval of the app `appId`.
+        var askForRingSession: @Sendable (_ session: String, _ appId: Data) async throws -> Void = { session, appId in
+            _ = try await BitkitCore.pubkyImportGrantSession(
+                sessionSecret: session,
+                clientId: PubkySessionService.clientID,
+                capabilities: PubkySessionService.recordCapabilities(of: appId),
+                secretKeyHex: nil
+            )
+        }
+
+        /// Keeps that the homeserver ended the session of the app `marker` names, whose pubky Pubky Ring manages, and closes its wallet.
+        var keepEndedSession: @Sendable (_ marker: PaykitEnrollmentState) async throws -> Void = {
+            try await PaykitWalletService.keepEndedSession(of: $0)
+        }
+
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
@@ -395,6 +416,9 @@ actor PubkySessionService {
     private var firstRestore: (hasBegun: Bool, isRunning: Bool) = (false, false)
     /// The last restore got no answer, as without a connection, so the next one asks again.
     private var isRestoreDeferred = false
+    /// The app, by its reference, whose session `checkRing` asked the homeserver to end after a refusal, in this start of the app or since
+    /// that session was accepted, a sign-in or a tap of the user.
+    private var askedForEnd: Data?
     private var isWalletWipeRunning = false
     /// Sign-outs, discards and local resets in progress. While one runs nothing signs in, persists a session or opens the
     /// Paykit wallet, so a start that races the teardown cannot bring the identity back.
@@ -486,17 +510,21 @@ actor PubkySessionService {
         return session.sessionSecret
     }
 
-    /// Restores the stored session, or signs in again with the stored key. Called once per launch.
-    func restorePersistedSession() async throws -> PubkyProfileManager.SessionInitializationResult {
+    /// Restores the stored session, or signs in again with the stored key. Called once per launch, and to try again. `isAsked` on
+    /// the user's tap, which asks the homeserver once more whether it ended the session.
+    func restorePersistedSession(isAsked: Bool = false) async throws -> PubkyProfileManager.SessionInitializationResult {
         let epoch = try admit()
         return try await oneAtATime {
             try self.check(epoch)
+            if isAsked {
+                self.askedForEnd = nil
+            }
             try await self.configureClient()
             try self.check(epoch)
             self.backend.startRepublish(nil)
-            // Signing in again with Ring's shared key would undo what the user did in Ring.
             if try PaykitRingRemoval.stands(for: AdoptedPubkyReference.current?.pubky) {
-                return .removedByRing
+                try self.dropSessionFromBeforeRemoval()
+                return .removedByRing(isNew: false)
             }
             // Read inside the change: a session another change activated first is the one stored now, and restores as is.
             let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
@@ -506,13 +534,26 @@ actor PubkySessionService {
             if self.firstRestore.isRunning {
                 await self.backend.startEnrolledPaykitWallet()
             }
+            var refused: (secret: String, error: PubkyError)?
             let result = await PubkyProfileManager.resolveSessionInitialization(
                 savedSessionSecret: savedSessionSecret,
                 storedSecretKeyHex: storedSecretKeyHex,
-                importSession: { try await self.importSession(secret: $0, secretKeyHex: storedSecretKeyHex, epoch: epoch) },
+                importSession: { secret in
+                    do {
+                        return try await self.importSession(secret: secret, secretKeyHex: storedSecretKeyHex, epoch: epoch)
+                    } catch let error as PubkyError where Self.isUnauthorized(error) {
+                        refused = (secret, error)
+                        throw error
+                    }
+                },
+                checkRing: { try await self.checkRing(epoch: epoch, refused: refused) },
                 signInWithSecretKey: { try await self.signInNow(secretKeyHex: $0, epoch: epoch).sessionSecret }
             )
             self.isRestoreDeferred = result == .restorationDeferred
+            if isAsked, case .removedByRing = result {
+                // The tap goes on in Ring, so there is nothing to tell.
+                return .removedByRing(isNew: false)
+            }
             return result
         }
     }
@@ -581,8 +622,89 @@ actor PubkySessionService {
             guard let session = self.session, PubkyPublicKeyFormat.matches(session.publicKey, expectedIdentity) else {
                 throw PubkyServiceError.identityChanged
             }
+            try await self.checkRing(epoch: epoch)
             return try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch)
         }
+    }
+
+    /// The removal was kept while nobody was signed in, as at a start without a connection, so no sign-out ended the session.
+    private func dropSessionFromBeforeRemoval() throws {
+        guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else { return }
+        session = nil
+        try Keychain.delete(key: .paykitSession)
+        let revoke = backend.revoke
+        Task { try? await revoke(secret) }
+    }
+
+    /// Whether the session Pubky Ring granted with its approval of the app `appId` still stands. Throws when that isn't known: a refusal
+    /// alone proves nothing, as in `checkRing`.
+    func isRingSessionStanding(_ session: String, appId: Data) async throws -> Bool {
+        try await configureClient()
+        do {
+            try await backend.askForRingSession(session, appId)
+            return true
+        } catch let refusal as PubkyError where Self.isUnauthorized(refusal) {
+            try await backend.revoke(session)
+            return false
+        }
+    }
+
+    private static func isUnauthorized(_ refusal: PubkyError) -> Bool {
+        guard case let .Identity(reason) = refusal else { return false }
+        return reason.contains("(HTTP 401)")
+    }
+
+    /// Called before Bitkit signs in by itself. With the key Pubky Ring shares that could undo what the user did in Ring. So once Ring
+    /// manages the pubky, Bitkit may do it only while the session of the app the marker names still stands, as to gain a scope that one
+    /// lacks. Throws `RemovedByRing` once Ring took back Bitkit's access.
+    ///
+    /// That session is the stored one, as a removal and a new approval take the one before them out of the keychain. While none is
+    /// stored, as when Bitkit was closed before it signed in with a new approval, it is the one Ring granted with that.
+    /// `refused` is the session the homeserver just refused and its answer, so it isn't asked again.
+    private func checkRing(epoch: Int, refused: (secret: String, error: PubkyError)? = nil) async throws {
+        try check(epoch)
+        guard let adopted = AdoptedPubkyReference.current, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return }
+        let pubky = adopted.pubky
+        guard try !PaykitRingRemoval.stands(for: pubky) else { throw PaykitRingRemoval.RemovedByRing() }
+        guard let marker = try KeychainPaykitEnrollmentStateStore().load(), marker.isManagedByRing,
+              PubkyPublicKeyFormat.matches(marker.identity, pubky)
+        else { return }
+        let stored = try Keychain.loadString(key: .paykitSession).flatMap { $0.isEmpty ? nil : $0 }
+        if let secret = stored ?? marker.ringSession {
+            do {
+                if let refused, refused.secret == secret {
+                    throw refused.error
+                }
+                if stored == nil, let appId = marker.appId {
+                    try await backend.askForRingSession(secret, appId)
+                } else {
+                    _ = try await backend.importSession(secret, nil)
+                }
+                askedForEnd = nil
+                return try check(epoch)
+            } catch let refusal as PubkyError {
+                // A phone whose clock is wrong is refused as well, and Core doesn't tell why. Revoking answers it: of a grant that was
+                // just refused, it succeeds only when the homeserver says that the grant was revoked or has expired. It isn't a
+                // question, though: it would end a good grant that is accepted again by that moment, and the user would have to
+                // approve once more in Ring. So it comes only right after the homeserver itself refused this session, and once until that is
+                // accepted again, the user taps or the app starts anew. When it fails, nothing is proven: the session stays, and nothing
+                // signs in.
+                guard Self.isUnauthorized(refusal), askedForEnd != marker.reference else { throw refusal }
+                try check(epoch)
+                askedForEnd = marker.reference
+                try await backend.revoke(secret)
+            }
+        } else if marker.hasApp {
+            // No session proves nothing: Bitkit was closed in the middle of a sign-in or a sign-out. The app goes on as after a sign-out.
+            return
+        }
+        try check(epoch)
+        try await backend.keepEndedSession(marker)
+        guard try PaykitRingRemoval.stands(for: pubky) else { throw PubkyServiceError.identityChanged }
+        try check(epoch)
+        session = nil
+        try Keychain.delete(key: .paykitSession)
+        throw PaykitRingRemoval.RemovedByRing()
     }
 
     /// Voids session work in flight without dropping the session. A sign-out calls it before it stops the Paykit wallet, so a
@@ -610,6 +732,7 @@ actor PubkySessionService {
                 // With no session, only the identity whose key Bitkit reads now, never one with a removed key.
                 guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
             }
+            try await self.checkRing(epoch: epoch)
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false)
         }
     }
@@ -699,6 +822,7 @@ actor PubkySessionService {
     private func forgetSessionAccessNow() throws {
         voidPendingWork()
         session = nil
+        askedForEnd = nil
         try PubkySessionAccessTeardown.clear { try Keychain.delete(key: $0) }
     }
 
@@ -713,6 +837,7 @@ actor PubkySessionService {
         voidPendingWork()
         isWalletWipeRunning = isWiping
         session = nil
+        askedForEnd = nil
     }
 
     /// Runs `change` after every sign-in change asked before it has ended, or at `deadline`.
@@ -740,6 +865,7 @@ actor PubkySessionService {
         try check(epoch)
         // Before the first wait, in which a failed Ring sign-in can take its reference back.
         let adopted = AdoptedPubkyReference.current?.pubky
+        guard try !PaykitRingRemoval.stands(for: adopted) else { throw PaykitRingRemoval.RemovedByRing() }
         try await configureClient()
         try check(epoch)
         let replaced = session
@@ -820,6 +946,7 @@ actor PubkySessionService {
             }
         }
         session = newSession
+        askedForEnd = nil
         lastActivatedSecret = newSession.sessionSecret
         if let publicKey {
             await backend.activateCachedIdentity(publicKey, previousPublicKey)
