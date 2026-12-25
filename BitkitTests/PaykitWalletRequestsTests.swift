@@ -7692,6 +7692,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed.count, 4)
     }
 
+    /// As a new app of the identity asks for once, which Paykit doesn't do by itself.
+    func testACreditPaykitCouldntTellIsAskedForAgainOnceTheWalletIsReconciled() async throws {
+        await wallet.set(receiptMsgIdOfRecord: { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "maybe_credited")) })
+        await wallet.set(activity: [[payee(1, hash: Data(repeating: 6, count: 32), status: .proofReceived)]])
+        let host = host()
+        host.noteRead(wallet, end: .complete)
+        try await host.followOrders(wallet)
+
+        for (resolved, asks) in [(nil, 1), ([PaymentOutcome](), 2)] {
+            await wallet.set(reconciled: resolved)
+            try? await host.reconcile(wallet)
+            try await host.followOrders(wallet)
+            try await host.followOrders(wallet)
+            let confirmed = await wallet.confirmedRecords
+            XCTAssertEqual(confirmed.count, asks, "reconciled: \(resolved != nil)")
+        }
+    }
+
     func testEachCreditedPeriodKeepsTheReceiptOfItsPayment() async throws {
         let hash = Data(repeating: 6, count: 32)
         var order = try sentOrder(to: key(2).publicKey)

@@ -1894,6 +1894,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             notifyChanged()
         }
         let report = try await wallet.reconcile()
+        walletReconciled()
         Logger.info("Reconciled a Paykit wallet, resolved=\(report.resolved.count) doubtful=\(report.doubtful.count)", context: Self.context)
         reads.expire()
         do {
