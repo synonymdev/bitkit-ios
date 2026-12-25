@@ -811,6 +811,76 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// As after a restore from a backup older than its first payment: its view doesn't tell.
+    func testAnAllowanceThisWalletWasRestoredWithoutNeedsANewOne() async throws {
+        var granted = try view(1)
+        granted.executorAppId = Data([7])
+        let held = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held"))
+        await wallet.set(views: [granted], resumeErrors: [Data([1]): held])
+        let steps: [(name: String, isComplete: Bool, asked: Int, status: PaykitAllowance.Status)] = [
+            ("more to read", false, 1, .active), ("all read", true, 2, .conflicted), ("asked no more", true, 2, .conflicted),
+        ]
+
+        for reason in [ResumeUnavailable.noExecutorState, .providerLoss, .grantChanged, .ledgerNotAccepted] {
+            await wallet.set(resumes: [Data([1]): .notOffered(reason: reason)])
+            let host = host()
+            let before = await wallet.resumed.count
+            for step in steps {
+                await host.afterReceive(wallet, isComplete: step.isComplete)
+
+                let asked = await wallet.resumed.count - before
+                XCTAssertEqual(asked, step.asked, "\(reason) \(step.name)")
+                let allowances = try await host.allowances()
+                let shown = try XCTUnwrap(allowances.first)
+                XCTAssertEqual(shown.status(at: Self.now), step.status, "\(reason) \(step.name)")
+                XCTAssertEqual(shown.needsNewOne, step.status == .conflicted, "\(reason) \(step.name)")
+                XCTAssertTrue(shown.canEnd, "\(reason) \(step.name)")
+            }
+        }
+    }
+
+    func testAnAllowanceHeldForNowStaysActiveAndIsAskedAboutAgain() async throws {
+        var granted = try view(1)
+        granted.executorAppId = Data([7])
+        let held = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held"))
+        await wallet.set(views: [granted], resumeErrors: [Data([1]): held])
+        let host = host()
+
+        let passing: [ResumeUnavailable] = [
+            .notHeld, .historyUnreadable, .usageNotEstablished, .inactive, .recoveryNotice, .rollbackAlarm, .noLastingLookups, .other,
+        ]
+        var answers: [(resume: AllowanceResume, error: WalletError?)] = passing.map { (.notOffered(reason: $0), nil) }
+        answers += [(resumeOffer(1), nil), (.notOffered(reason: .noExecutorState), held)]
+        for (index, answer) in answers.enumerated() {
+            await wallet.set(resumes: [Data([1]): answer.resume])
+            await wallet.failResumeReads(with: answer.error)
+
+            await host.afterReceive(wallet)
+
+            let asked = await wallet.resumed.count
+            XCTAssertEqual(asked, index + 1, "\(answer)")
+            let shown = try await host.allowances()
+            XCTAssertEqual(shown.map { $0.status(at: Self.now) }, [.active], "\(answer)")
+        }
+    }
+
+    /// Paykit answers the same as after such a restore until the first grant is through.
+    func testAnAllowanceAcceptedAMomentAgoStaysActiveWhileItIsHeld() async throws {
+        let held = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held"))
+        try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): held])
+        await wallet.set(resumes: [Data([1]): .notOffered(reason: .noExecutorState)])
+        let host = host()
+
+        for asked in 1 ... 2 {
+            await host.afterReceive(wallet)
+
+            let count = await wallet.resumed.count
+            XCTAssertEqual(count, asked)
+            let shown = try await host.allowances()
+            XCTAssertEqual(shown.map { $0.status(at: Self.now) }, [.active])
+        }
+    }
+
     /// Its view doesn't tell: this wallet still holds the consent, and Paykit offers no resume.
     func testAnAllowanceThatStoppedWithTheLossSaysSoOnceItsExecutorsAnswerIsFinal() async throws {
         let held = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held"))
