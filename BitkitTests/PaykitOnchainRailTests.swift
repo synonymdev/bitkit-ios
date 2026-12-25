@@ -102,7 +102,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
         let sends: [(String, () async throws -> String)] = [
             ("savings", { try await self.send(PaykitSavingsChoice(coins: [self.coin])) }),
-            ("signed", { try await self.broadcast(.paying([(self.address, 1500)])) }),
+            ("signed", { try await self.broadcast(.paying([(self.address, UInt64(1500))])) }),
             ("swap", { try await self.swap(swaps) }),
         ]
         for (name, send) in sends {
