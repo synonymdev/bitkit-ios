@@ -325,9 +325,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reviewedRequests: [PaykitIncomingRequest.ID: () -> PaykitReviewedRequest?] = [:]
     /// Attempts that failed: the feed can learn it before `pay` returns the same attempt as still open.
     private var failedAttempts: Set<String> = []
-    /// Requests the user ended whose end Paykit kept: their records call them open until a read of the whole feed.
+    /// Requests the user ended whose end Paykit kept: their records call them open until a read that began after it showed what this
+    /// wallet did.
     private var keptEnds: Set<RequestId> = []
-    /// Orders whose cancel Paykit kept, until a whole read of the feed that began after it.
+    /// Orders whose cancel Paykit kept, until such a read.
     private var keptCancels: Set<UUID> = []
     /// What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept.
     private var verifiedPayments: [String: [String]] = [:]
@@ -1854,17 +1855,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         let report = try await read()
-        let end = PaykitFeedReadEnd(report)
-        noteRead(wallet, end: end)
-        let isWhole = [.complete, .deferred].contains(end)
-        if isWhole {
-            lock.withLock { keptEnds.subtract(ended) }
-        }
-        if end == .complete {
-            lock.withLock { keptCancels.subtract(cancelled) }
-        }
+        noteRead(wallet, end: PaykitFeedReadEnd(report))
         if report.showsWhatWasDone {
-            lock.withLock { (readWallet, readStart) = (wallet as AnyObject, start) }
+            lock.withLock {
+                keptEnds.subtract(ended)
+                keptCancels.subtract(cancelled)
+                (readWallet, readStart) = (wallet as AnyObject, start)
+            }
         }
         await stopEndedPayments(wallet)
         // Also in a read that leaves more of the feed, as what was kept goes out before it.
@@ -2107,7 +2104,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The orders whose kept cancel went out or was refused by now, so their records say how they stand.
     private func decidedCancels(_ wallet: PaykitRequestsWallet) throws -> Set<UUID> {
         try lock.withLock {
-            guard isWholeRead(of: wallet) else { return [] }
+            guard readWallet === wallet as AnyObject else { return [] }
             return try Set(orders.load().filter { $0.isCancelKept == true }.map(\.id)).subtracting(keptCancels)
         }
     }
