@@ -513,7 +513,7 @@ final class PaykitWalletStoreTests: XCTestCase {
 
 final class PaykitEnrollmentFlowTests: XCTestCase {
     private enum Step: Equatable {
-        case begin, prepare, approve, restoreSigner, startAgain, runSigner, accept, complete, load, restore, read
+        case begin, prepare, approve, restoreSigner, survey, startAgain, runSigner, accept, complete, load, restore, read
     }
 
     /// The identity's account, which one installation at a time signs for, and its signer's ID.
@@ -610,6 +610,19 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             return LocalSigner(signerId: account.signerId, cutOff: [], recordsReplaced: false)
         }
 
+        /// What a survey finds while the signer can't go on, which only a start by that loss ends.
+        var stoppedBy: AccountLoss?
+        var onSurvey: () -> Void = {}
+
+        func surveyAccountStart(identitySecret: Data, signerId: Data, dispatchOrigin: String) async throws -> AccountStart {
+            XCTAssertEqual(identitySecret, Data([9]))
+            XCTAssertEqual(signerId, account.signerId)
+            XCTAssertEqual(dispatchOrigin, "https://dispatch.example")
+            try run(.survey)
+            onSurvey()
+            return try AccountStart(loss: XCTUnwrap(stoppedBy), cutOff: [])
+        }
+
         private(set) var startedLosses: [AccountLoss?] = []
 
         func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
@@ -617,6 +630,9 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertEqual(dispatchOrigin, "https://dispatch.example")
             startedLosses.append(loss)
             try run(.startAgain)
+            guard stoppedBy == nil || loss == stoppedBy else {
+                throw WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))
+            }
             guard signerId == account.signerId else { throw WalletError.NotSigner }
             account.signer = installation
             account.signerId = Data([signerId[0] + 1])
@@ -2003,6 +2019,59 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(steps.startedLosses, [loss])
         XCTAssertEqual(backup.saved, [Data([1]), Data([2])], "The ID the start gives is kept at once")
         XCTAssertNil(stateStore.state?.restoredSignerId)
+    }
+
+    /// The wallet itself lost nothing then, so it knows of no loss.
+    func testAnAccountWhoseSignerStoppedStartsByTheLossPaykitFindsThen() async throws {
+        let losses = [3, 4].map { AccountLoss(dispatchOrigin: "https://dispatch.example", generation: $0, reason: .dataContradicts) }
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        _ = try await open(flow(steps, stateStore, backup))
+        let flow = flow(steps, stateStore, backup)
+        func startFails() async throws {
+            do {
+                try await startAgain(flow)
+                XCTFail("The user has to hear of it")
+            } catch WalletError.RetryLater {}
+        }
+        steps.calls = []
+        steps.stoppedBy = losses[0]
+        steps.killWith = WalletError.RetryLater(failure: PaykitFakeFailure(code: "unreachable"))
+
+        steps.killAt = .survey
+        try await startFails()
+        steps.onSurvey = { steps.killAt = .startAgain }
+        try await startFails()
+        XCTAssertEqual(steps.calls, [.startAgain, .survey, .startAgain, .survey, .startAgain], "Each is made again only by the user")
+        XCTAssertEqual(backup.saved, [Data([1])])
+
+        // The account went back once more meanwhile.
+        steps.onSurvey = {}
+        steps.stoppedBy = losses[1]
+        try await startAgain(flow)
+
+        XCTAssertEqual(steps.startedLosses, [nil, nil, losses[0], nil, losses[1]])
+        XCTAssertEqual(backup.saved, [Data([1]), Data([2])])
+    }
+
+    func testOnlyASignerThatStoppedIsSurveyed() async throws {
+        let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 3, reason: .dataLost)
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        _ = try await open(flow(steps, stateStore, backup))
+        steps.calls = []
+
+        let refusals: [WalletError] = [
+            .RetryLater(failure: PaykitFakeFailure(code: "unreachable")), .OutcomeUnknown(failure: PaykitFakeFailure(code: "maybe_sent")),
+            .Recovery(failure: PaykitFakeFailure(code: "dispatch_recovery_required")), .NotSigner, .UpdateRequired,
+        ]
+        for refusal in refusals {
+            for loss in [loss, nil] {
+                (steps.killAt, steps.killWith) = (.startAgain, refusal)
+                try? await startAgain(flow(steps, stateStore, backup), loss)
+            }
+        }
+        try await startAgain(flow(steps, stateStore, backup))
+
+        XCTAssertEqual(steps.calls, Array(repeating: .startAgain, count: refusals.count * 2 + 1))
     }
 
     /// The signer of a wallet restored after the loss can't come back before, and the restore ends by the new ID.

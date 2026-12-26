@@ -547,7 +547,7 @@ struct AppScene: View {
                 handleBackupFailure(intervalMinutes: intervalMinutes)
             }
             .onReceive(PaykitAccountLoss.changedPublisher) {
-                if PaykitAccountLoss.shared.state == .none {
+                if PaykitAccountLoss.shared.offered == .none {
                     sheets.hideSheetIfActive(.contactRestart, reason: "Contact payments work again")
                 } else if PaykitAccountLoss.shared.asksUser {
                     TimedSheetManager.shared.reevaluate()

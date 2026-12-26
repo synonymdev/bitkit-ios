@@ -30,6 +30,19 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
+    private struct Current {
+        var state = State.none
+        var version = 0
+        /// The signer on this phone can't go on, while the wallet itself still reads and pays.
+        var isSignerStopped = false
+        /// What stood before the start that runs.
+        var before = State.none
+
+        var offered: State {
+            state == .none && isSignerStopped ? .lost(nil) : state
+        }
+    }
+
     /// Goes with the store, as another wallet has to reconcile the account itself.
     struct Reconciled: PaykitStoredState {
         var generation: UInt64 = 0
@@ -47,7 +60,7 @@ final class PaykitAccountLoss: Sendable {
     private let reconciledFile: PaykitStateFile<Reconciled>
     /// This installation's app.
     private let appId: @Sendable () -> Data?
-    private let current = OSAllocatedUnfairLock(initialState: (state: State.none, version: 0))
+    private let current = OSAllocatedUnfairLock(initialState: Current())
 
     init(
         defaults: @escaping @Sendable () -> UserDefaults = { .standard },
@@ -64,6 +77,11 @@ final class PaykitAccountLoss: Sendable {
     /// Stays as it is while the wallet is closed, as `PaykitWalletPause.stands` does.
     var state: State {
         current.withLock { $0.state }
+    }
+
+    /// As `state`, but also lost where only the signer on this phone stopped, which the same start ends.
+    var offered: State {
+        current.withLock { $0.offered }
     }
 
     /// Rises with each change that a start or another identity makes, so an answer from before it doesn't count any more.
@@ -85,23 +103,47 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
+    /// What a call of this phone's signer that began at `version` told of it.
+    func signerFound(isStopped: Bool, at version: Int) {
+        change { current in
+            guard current.version == version, !current.state.isRunning else { return }
+            current.isSignerStopped = isStopped
+        }
+    }
+
     // MARK: Start
 
     /// Begins the one start that runs at a time. There is none to begin while nothing is lost or Ring manages the pubky.
     func begin() -> (loss: AccountLoss?, version: Int)? {
         change { current in
-            guard case let .lost(loss) = current.state else { return nil }
-            current = (.running(loss), current.version + 1)
+            guard case let .lost(loss) = current.offered else { return nil }
+            current.before = current.state
+            current.state = .running(loss)
+            current.version += 1
             return (loss, current.version)
         }
     }
 
-    /// The start begun at `version` ended. False where the identity left meanwhile, as nothing of the start counts any more then.
+    /// The start begun at `version` ended with `state`. False where the identity left meanwhile, as nothing of the start counts any
+    /// more then.
     @discardableResult
     func ended(_ state: State, at version: Int) -> Bool {
         change { current in
             guard current.version == version else { return false }
-            current = (state, version + 1)
+            current.version += 1
+            current.state = state
+            current.isSignerStopped = false
+            return true
+        }
+    }
+
+    /// As `ended`, but the start failed and left all as it was.
+    @discardableResult
+    func failed(at version: Int) -> Bool {
+        change { current in
+            guard current.version == version else { return false }
+            current.version += 1
+            current.state = current.before
             return true
         }
     }
@@ -109,20 +151,22 @@ final class PaykitAccountLoss: Sendable {
     /// The identity left.
     func reset() {
         defaults().removeObject(forKey: Self.askedKey)
-        change { $0 = (.none, $0.version + 1) }
+        change { $0 = Current(version: $0.version + 1) }
     }
 
-    private func change<T>(_ body: (inout (state: State, version: Int)) -> T) -> T {
-        let (result, isChanged) = current.withLockUnchecked { current in
-            let earlier = current.state
+    private func change<T>(_ body: (inout Current) -> T) -> T {
+        let (result, isChanged, isOfferChanged) = current.withLockUnchecked { current in
+            let earlier = current
             let result = body(&current)
-            return (result, current.state != earlier)
+            return (result, current.state != earlier.state, current.offered != earlier.offered)
         }
         if isChanged {
             // What may be paid from before a loss goes by this too, and a read of the feed that failed changes nothing else.
             PaykitWalletReads.shared.expire()
-            NotificationCenter.default.post(name: Self.changedNotification, object: nil)
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        }
+        if isChanged || isOfferChanged {
+            NotificationCenter.default.post(name: Self.changedNotification, object: nil)
         }
         return result
     }

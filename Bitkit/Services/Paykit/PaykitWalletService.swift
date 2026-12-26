@@ -389,6 +389,12 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// Whether a signer call that ended in `failure` found that the signer on this phone can't go on until its account starts again.
+    static func isSignerStopped(_ failure: Error) -> Bool {
+        guard case let WalletError.Recovery(failure) = failure else { return false }
+        return failure.code() == "stopped"
+    }
+
     /// Opens the wallet if the sign-in didn't, and has what follows a read of the feed go by the last one again: only while the node
     /// runs can the payment method tell which payments arrived or are still open, and whether the public invoice was paid. None of
     /// that waits for the session.
@@ -798,9 +804,8 @@ final class PaykitWalletService: Sendable {
             try await start(begun.loss)
         } catch {
             Logger.warn("The Paykit account not started again: \(describe(error))", context: context)
-            guard lost.ended(isManagedElsewhere(error) ? .inRing(begun.loss) : .lost(begun.loss), at: begun.version),
-                  await !isLeaving()
-            else { return false }
+            let isCurrent = isManagedElsewhere(error) ? lost.ended(.inRing(begun.loss), at: begun.version) : lost.failed(at: begun.version)
+            guard isCurrent, await !isLeaving() else { return false }
             throw error
         }
         guard lost.ended(.none, at: begun.version) else { return false }
@@ -1483,12 +1488,16 @@ final class PaykitWalletService: Sendable {
                     identitySecret?.resetBytes(in: 0 ..< count)
                 }
             }
+            let version = PaykitAccountLoss.shared.version
             do {
                 identitySecret = try signerKeyHex(adopted: adopted)?.hexaData
                 try await signingWallet.run { [identitySecret] _ in
                     try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                 }
             } catch {
+                if isSignerStopped(error) {
+                    PaykitAccountLoss.shared.signerFound(isStopped: true, at: version)
+                }
                 Logger.warn("The signer of a restored Paykit wallet isn't back: \(describe(error))", context: context)
             }
         }

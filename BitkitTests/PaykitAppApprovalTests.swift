@@ -870,6 +870,43 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.startedLosses, [loss, loss])
     }
 
+    /// The wallet still reads and pays then, so nothing of it stops and nobody is asked.
+    func testASignerThatStoppedIsOfferedAStartUntilItGoesOn() async throws {
+        let stopped = WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))
+        let calls: [(name: String, call: (FakeAppHost, PaykitAppApproval) async throws -> Void)] = [
+            ("review", { host, approval in
+                host.reviewErrors = [stopped]
+                _ = try await approval.approve(self.shop, link: self.link())
+            }),
+            ("resume", { host, approval in
+                host.periodicWorkErrors = [stopped]
+                await approval.resume()
+            }),
+        ]
+        for (name, call) in calls {
+            for (next, goesOn) in [(nil, true), (.NotSigner, true), (.RuntimeUnavailable, false), (stopped, false)] as [(WalletError?, Bool)] {
+                let host = FakeAppHost()
+                var approval = approval(host)
+                let accountLoss = PaykitAccountLoss()
+                approval.accountLoss = accountLoss
+
+                try? await call(host, approval)
+                XCTAssertEqual(accountLoss.offered, .lost(nil), name)
+                XCTAssertEqual(accountLoss.state, .none, name)
+                XCTAssertFalse(accountLoss.asksUser, name)
+
+                // The list of apps is answered also while the signer is stopped.
+                let signer = try await approval.open()
+                _ = try await approval.callSigner(signer) { try await $0.apps(identitySecret: $1) }
+                XCTAssertEqual(accountLoss.offered, .lost(nil), name)
+
+                host.periodicWorkErrors = [next].compactMap { $0 }
+                await approval.resume()
+                XCTAssertEqual(accountLoss.offered, goesOn ? .none : .lost(nil), "\(name), then \(String(describing: next))")
+            }
+        }
+    }
+
     func testWhereRingSignsNoAccountStartsAgain() async throws {
         let wallet = PaykitSigningWallet(
             host: FakeAppHost(), publicKey: FakeAppHost.publicKey, sign: { _, _ in throw WalletError.Closed }, revokeStore: {}

@@ -254,6 +254,37 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(changes(), 2)
     }
 
+    /// One whose certificate is nowhere left has to connect again.
+    func testAnAppThatAStartOfTheAccountCutOffLosesItsAccessAtOnce() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId)]
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+        // Just done, so by itself it isn't due again for a while.
+        await apps.approval.resume()
+
+        try await apps.approval.startAccountAgain(nil)
+        host.apps[1].standing = .removed
+        var list = try await apps.load()
+        XCTAssertEqual(list.map(\.status), [.thisDevice, .disconnected])
+        await apps.accountStartedAgain()
+
+        XCTAssertEqual(host.calls, ["prepare", "resume", "startAgain", "prepare", "resume", "revoke", "grants"])
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        list = try await apps.load()
+        XCTAssertEqual(list.map(\.appId), [ownAppId])
+    }
+
+    /// Where no copy of the identity was left, none is listed any more, so nothing of them ends.
+    func testAnOpenListHearsOfAStartOfTheAccountThatLeftNoApps() async {
+        let host = FakeAppHost()
+        let changes = countAppListChanges()
+
+        await authorizedApps(host).accountStartedAgain()
+
+        XCTAssertEqual(changes(), 1)
+    }
+
     func testNamesKeptAtTheSameTimeAreAllKept() {
         let records = PaykitAppRecords(defaults: defaults)
         let ids = (0 ..< 200).map { Data([UInt8($0)]) }

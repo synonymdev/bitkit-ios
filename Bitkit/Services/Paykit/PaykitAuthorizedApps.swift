@@ -158,6 +158,16 @@ struct PaykitAuthorizedApps {
         }
     }
 
+    /// Takes the apps that a start of the account cut off out of the identity and ends their grants, instead of at the next return to the
+    /// app. An open list follows.
+    func accountStartedAgain() async {
+        await BackgroundTime.during("paykit app changes") {
+            await PaykitAppApproval.tell(approval.resume())
+            await finishDisconnects()
+        }
+        NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+    }
+
     /// Each step can be repeated, so a disconnect that was cut short starts over.
     private func disconnect(_ appId: Data, signer: PaykitAppSigner) async throws {
         let path: String

@@ -418,6 +418,8 @@ struct PaykitAppApproval: Sendable {
     }
 
     var approveGrant: PaykitGrantApprover.Approval = PaykitGrantApprover.approveWithCore
+    /// Told that the signer stopped, or goes on.
+    var accountLoss = PaykitAccountLoss.shared
     /// Told of a shop whose approval completed after a stop, and of its other links, whose accounts wait for their own.
     var onResumed: @Sendable (WatchOnlyAccountShop, _ waitingLinks: Set<String>) async throws -> Void = {
         try await WatchOnlyAccountManager.shared.finishSetup(shop: $0, exceptFor: $1)
@@ -562,6 +564,7 @@ struct PaykitAppApproval: Sendable {
 
     private func resumeApprovals(_ signer: PaykitAppSigner) async throws -> [ResumedAppApproval] {
         let grants = grants(signer)
+        let version = accountLoss.version
         let resume = {
             let resumed = try await callSigner(signer) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
             switch resumed.periodicWorkError {
@@ -591,9 +594,13 @@ struct PaykitAppApproval: Sendable {
             signer.wallet.progress.resumeSoon()
             if PaykitWalletService.isManagedElsewhere(error) {
                 signer.wallet.noteSigner(isElsewhere: true)
+                accountLoss.signerFound(isStopped: false, at: version)
+            } else if PaykitWalletService.isSignerStopped(error) {
+                accountLoss.signerFound(isStopped: true, at: version)
             }
         } else {
             signer.wallet.noteSigner(isElsewhere: false)
+            accountLoss.signerFound(isStopped: false, at: version)
         }
         for approval in resumed.approvals {
             Logger.info("Resumed an app's approval: \(approval.outcome)", context: Self.context)
@@ -644,6 +651,8 @@ struct PaykitAppApproval: Sendable {
         func run(_ call: SignerCall<T>) async throws -> T {
             try await waitingForSigner { try await signer.wallet.run { try await call($0, identitySecret) } }
         }
+        // That it goes on again only its own work tells, see `resumeApprovals`: Paykit answers some calls also while it is stopped.
+        let version = accountLoss.version
         do {
             do {
                 return try await run(call)
@@ -654,6 +663,9 @@ struct PaykitAppApproval: Sendable {
             }
         } catch where PaykitWalletService.isManagedElsewhere(error) {
             signer.wallet.noteSigner(isElsewhere: true)
+            throw error
+        } catch where PaykitWalletService.isSignerStopped(error) {
+            accountLoss.signerFound(isStopped: true, at: version)
             throw error
         }
     }
@@ -670,6 +682,8 @@ struct PaykitAppApproval: Sendable {
         var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         try await waitingForSigner { try await signer.wallet.startAccountAgain(identitySecret: identitySecret, loss) }
+        // It may have apps left to take off the identity.
+        signer.wallet.progress.resumeSoon()
     }
 
     /// The signer does one call at a time and answers `InUse` while another one runs. It hasn't started then, so the call is made

@@ -12,7 +12,7 @@ struct ContactRestartSheet: View {
     @EnvironmentObject private var sheets: SheetViewModel
     let config: ContactRestartSheetItem
 
-    @State private var loss = PaykitAccountLoss.shared.state
+    @State private var loss = PaykitAccountLoss.shared.offered
 
     var body: some View {
         Sheet(id: .contactRestart, data: config) {
@@ -20,10 +20,10 @@ struct ContactRestartSheet: View {
                 loss: loss, onLater: { sheets.hideSheet() }, onRestart: { Task { await restart() } }, onOpenRing: { Task { await openRing() } }
             )
         }
-        .onReceive(PaykitAccountLoss.changedPublisher) { loss = PaykitAccountLoss.shared.state }
+        .onReceive(PaykitAccountLoss.changedPublisher) { loss = PaykitAccountLoss.shared.offered }
         .onAppear {
             // They can work again since the sheet was asked for.
-            if PaykitAccountLoss.shared.state == .none {
+            if PaykitAccountLoss.shared.offered == .none {
                 sheets.hideSheetIfActive(.contactRestart, reason: "Contact payments work again")
             }
         }
@@ -34,6 +34,7 @@ struct ContactRestartSheet: View {
         do {
             guard try await PaykitWalletService.startAccountAgain() else { return }
             app.toast(type: .success, title: t("other__contact_restart__success"))
+            await PaykitAuthorizedApps().accountStartedAgain()
         } catch {
             // The sheet says by now where it can be done.
             guard !PaykitWalletService.isManagedElsewhere(error) else { return }
@@ -87,7 +88,7 @@ struct ContactRestartContent: View {
 struct ContactRestartSettingsRow: View {
     @EnvironmentObject private var sheets: SheetViewModel
 
-    @State private var loss = PaykitAccountLoss.shared.state
+    @State private var loss = PaykitAccountLoss.shared.offered
 
     var body: some View {
         // A stack is there without a row too, and hears of the change.
@@ -101,6 +102,6 @@ struct ContactRestartSettingsRow: View {
                 .accessibilityIdentifier("ContactRestartSettings")
             }
         }
-        .onReceive(PaykitAccountLoss.changedPublisher) { loss = PaykitAccountLoss.shared.state }
+        .onReceive(PaykitAccountLoss.changedPublisher) { loss = PaykitAccountLoss.shared.offered }
     }
 }
