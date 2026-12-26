@@ -2663,13 +2663,63 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             do { try await app.host.end(XCTUnwrap(listed.first)) } catch WalletError.OutcomeUnknown { isToldOf = true }
 
             XCTAssertEqual(isToldOf, isTold, "\(role)")
-            let ended = try await app.host.allowances()
-            XCTAssertEqual(ended.map { $0.status(at: Self.now) }, [.ended], "\(role)")
+            var shown = try await app.host.allowances()
+            XCTAssertEqual(shown, try isTold ? listed : [XCTUnwrap(PaykitAllowance(ended(view)))], "\(role)")
+            XCTAssertEqual(shown.map(\.canEnd), [isTold], "\(role)")
             await wallet.failChanges(with: nil)
             await app.host.afterReceive(wallet)
             let calls = await wallet.calls
             XCTAssertEqual(calls, ["end 01", "end 01"], "\(role): Bitkit goes on ending it")
+
+            await wallet.set(views: [ended(view)])
+            await app.host.afterReceive(wallet)
+            shown = try await app.host.allowances()
+            XCTAssertEqual(shown.map { $0.status(at: Self.now) }, [.ended], "\(role)")
+            XCTAssertEqual(app.automatic.endingAllowances, [], "\(role)")
         }
+    }
+
+    func testTheUserCanEndAnAllowanceUnderWhichAnotherAppPaysOnceMore() async throws {
+        let notSent = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+        for second in [notSent, noAnswer, nil] {
+            await wallet.reset()
+            // As once this wallet was restored.
+            var view = try view(1, confirmationNeeded: true)
+            view.executorAppId = Data([8])
+            let app = try await app([view], file: automaticFile())
+            await wallet.set(resumes: [Data([1]): resumeOffer(1)])
+            var paused = try await app.host.pausedPayments()
+            XCTAssertNotNil(paused)
+
+            for error in [noAnswer, second] {
+                let listed = try await app.host.allowances()
+                XCTAssertEqual(listed.map { $0.status(at: Self.now) }, [.active], "\(String(describing: second))")
+                XCTAssertEqual(listed.map(\.canEnd), [true], "\(String(describing: second))")
+                await wallet.failChanges(with: error)
+                var isToldOf = false
+                do { try await app.host.end(XCTUnwrap(listed.first)) } catch is WalletError { isToldOf = true }
+                XCTAssertEqual(isToldOf, error != nil, "\(String(describing: second))")
+                XCTAssertEqual(
+                    app.automatic.endingAllowances,
+                    ["01"],
+                    "\(String(describing: second)): one note, also where only one may have gone out"
+                )
+                paused = try await app.host.pausedPayments()
+                XCTAssertNil(paused, "There is nothing to resume of it")
+            }
+
+            await wallet.failChanges(with: nil)
+            await app.host.afterReceive(wallet)
+            let calls = await wallet.calls
+            XCTAssertEqual(calls, ["end 01", "end 01", "end 01"], "\(String(describing: second))")
+        }
+    }
+
+    private func ended(_ view: AllowanceView) -> AllowanceView {
+        var ended = view
+        ended.status = .ended
+        return ended
     }
 
     func testAnAllowanceEndsThoughThePhoneCantKeepThatTheUserEndedIt() async throws {
