@@ -6694,7 +6694,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let asking = Task {
                 await resumes.run(isNodeRunning: { true }, payments: { [] }, resume: {
                     asked.withLock { $0 += 1 }
-                    return PaykitResumedPayments(entries: [], uncertain: [])
+                    return PaykitResumedPayments(entries: [], uncertain: [], wholeReads: 0)
                 })
             }
             defer { asking.cancel() }

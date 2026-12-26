@@ -1965,11 +1965,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             notifyChanged()
             throw error
         }
+        let wholeReads = resumes.wholeReads
         Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: Self.context)
         // With none open, nothing to tell and no other change meanwhile the payments are still as they were read.
         guard !outcomes.isEmpty || before.contains(where: \.isOpen) || reads.changes != changes else {
             reads.expireAllButPayments()
-            return PaykitResumedPayments(entries: before, uncertain: [])
+            return PaykitResumedPayments(entries: before, uncertain: [], wholeReads: wholeReads)
         }
         reads.expire()
         defer { notifyChanged() }
@@ -1988,7 +1989,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             Logger.warn("Payments not read after Paykit asked how they ended: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         let uncertain = (entries ?? before).filter { $0.isOpen && (told.contains($0.attemptId) || toldBefore.contains($0.attemptId)) }
-        return PaykitResumedPayments(entries: entries, uncertain: Set(uncertain.map(\.attemptId)))
+        return PaykitResumedPayments(entries: entries, uncertain: Set(uncertain.map(\.attemptId)), wholeReads: wholeReads)
     }
 
     /// Has Paykit compare this wallet with what the identity's other apps did, and acts on what that settled.

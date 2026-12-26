@@ -4403,7 +4403,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             let resuming = Task {
                 await PaykitPaymentResumes.shared.run(isNodeRunning: { true }, payments: { [] }, resume: {
                     asked.withLock { $0 = true }
-                    return PaykitResumedPayments(entries: [], uncertain: [])
+                    return PaykitResumedPayments(entries: [], uncertain: [], wholeReads: 0)
                 })
             }
             try? await Task.sleep(for: .milliseconds(200))

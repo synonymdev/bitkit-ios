@@ -16,6 +16,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             var uncertain: Set<String> = []
             var areUnread = false
             var onResume: (() -> Void)?
+            var onAnswer: (@Sendable () -> Void)?
             var hold: AsyncStream<Void>?
             var holdEnd: AsyncStream<Void>.Continuation?
         }
@@ -61,6 +62,12 @@ final class PaykitPaymentResumesTests: XCTestCase {
             set { state.withLockUnchecked { $0.onResume = newValue } }
         }
 
+        /// Runs once Paykit answered, before what it learned is handled.
+        var onAnswer: (@Sendable () -> Void)? {
+            get { state.withLockUnchecked { $0.onAnswer } }
+            set { state.withLockUnchecked { $0.onAnswer = newValue } }
+        }
+
         var resumes: Int {
             state.withLockUnchecked { $0.resumes }
         }
@@ -90,7 +97,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             return entries
         }
 
-        func resume() async throws -> PaykitResumedPayments {
+        func resume(for resumes: PaykitPaymentResumes) async throws -> PaykitResumedPayments {
             let (hold, onResume) = state.withLockUnchecked { state in
                 state.resumes += 1
                 defer { state.onResume = nil }
@@ -103,7 +110,9 @@ final class PaykitPaymentResumesTests: XCTestCase {
             if let error {
                 throw error
             }
-            return PaykitResumedPayments(entries: areUnread ? nil : entries, uncertain: uncertain)
+            let wholeReads = resumes.wholeReads
+            onAnswer?()
+            return PaykitResumedPayments(entries: areUnread ? nil : entries, uncertain: uncertain, wholeReads: wholeReads)
         }
     }
 
@@ -153,7 +162,9 @@ final class PaykitPaymentResumesTests: XCTestCase {
     private func whileOpen(asks first: Int = 1, _ check: () async throws -> Void) async throws {
         let before = payments.resumes
         let task = Task { [resumes, payments] in
-            await resumes.run(isNodeRunning: { payments.hasNode }, payments: { try payments.list() }, resume: { try await payments.resume() })
+            await resumes.run(isNodeRunning: { payments.hasNode }, payments: { try payments.list() }, resume: {
+                try await payments.resume(for: resumes)
+            })
         }
         let result: Result<Void, Error>
         do {
@@ -187,7 +198,9 @@ final class PaykitPaymentResumesTests: XCTestCase {
         let resumes = PaykitPaymentResumes { _ in try? await Task.sleep(for: .seconds(60)) }
         payments.entries = [payment(.paying)]
         let task = Task { [payments] in
-            await resumes.run(isNodeRunning: { true }, payments: { try payments.list() }, resume: { try await payments.resume() })
+            await resumes.run(isNodeRunning: { true }, payments: { try payments.list() }, resume: {
+                try await payments.resume(for: resumes)
+            })
         }
         try await expect(1)
         resumes.callBegan()
@@ -507,6 +520,58 @@ final class PaykitPaymentResumesTests: XCTestCase {
             try await expect(3)
             resumes.feedWasRead()
             try await expect(3)
+        }
+    }
+
+    func testAnAskThatFailsAfterAReadIsMadeUpForAfterTheNextReadWhateverHadItAsk() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            payments.error = URLError(.notConnectedToInternet)
+            // Both came while a payment was made.
+            resumes.callBegan()
+            resumes.returned()
+            resumes.feedWasRead()
+            resumes.callEnded(.notMade)
+            try await expect(2)
+            payments.error = nil
+
+            resumes.feedWasRead()
+            try await expect(3, "Not only after the pause")
+            resumes.feedWasRead()
+            try await expect(3)
+        }
+    }
+
+    /// Paykit waits for the lists and the wallet first.
+    func testAReadThatEndsBeforePaykitAnswersIsNotTheOneAnUncertainPaymentWaitsFor() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            payments.hold()
+            resumes.returned()
+            try await waitUntil { payments.resumes == 2 }
+            resumes.feedWasRead()
+            payments.release()
+            try await expect(2)
+
+            resumes.feedWasRead()
+            try await expect(3, "Not only after the pause")
+            resumes.feedWasRead()
+            try await expect(3)
+        }
+    }
+
+    func testAReadThatEndsWhilePaykitsAnswerIsHandledHasItAskAgain() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        payments.onAnswer = { [payments, resumes] in
+            payments.onAnswer = nil
+            resumes.feedWasRead()
+        }
+        try await whileOpen(asks: 2) {
+            resumes.feedWasRead()
+            try await expect(2)
         }
     }
 
