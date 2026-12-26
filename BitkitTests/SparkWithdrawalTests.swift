@@ -138,6 +138,46 @@ final class SparkWithdrawalTests: XCTestCase {
     }
 
     @MainActor
+    func testAFailedQuoteMovesTheChannelsAloneUntilARetryPricesSpark() async throws {
+        let transfer = TransferViewModel()
+        transfer.priceSparkWithdrawal = { _ in throw URLError(.notConnectedToInternet) }
+        transfer.loadSparkWithdrawFee(balanceSats: 5000, savingsAddress: "bcrt1q-savings")
+        XCTAssertTrue(transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000).withdrawsSpark, "Spark left before its quote failed")
+        await waitUntilPriced(transfer)
+
+        let selection = transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000)
+        XCTAssertEqual(selection, SavingsSelection(channelIds: ["channel"], withdrawsSpark: false))
+        let withdrawn = WithdrawnFee()
+        transfer.sparkBalanceSats = { 5000 }
+        transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
+        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: selection.withdrawsSpark)
+        _ = try await transfer.closeSelectedChannels()
+        XCTAssertNil(withdrawn.feeSats, "Spark's balance moved without a price")
+
+        transfer.priceSparkWithdrawal = { _ in 1250 }
+        transfer.loadSparkWithdrawFee(balanceSats: 5000, savingsAddress: "bcrt1q-savings")
+        await waitUntilPriced(transfer)
+        XCTAssertTrue(transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000).withdrawsSpark)
+    }
+
+    @MainActor
+    func testAQuoteThatFailsAtTheSwipeLeavesTheChannelsToMoveAlone() async {
+        let transfer = await pricedTransfer()
+        transfer.priceSparkWithdrawal = { _ in throw URLError(.notConnectedToInternet) }
+
+        do {
+            try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+            XCTFail("The swipe committed without a price")
+        } catch {}
+
+        XCTAssertNil(transfer.sparkWithdrawFeeSats)
+        XCTAssertEqual(
+            transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 99901),
+            SavingsSelection(channelIds: ["channel"], withdrawsSpark: false)
+        )
+    }
+
+    @MainActor
     func testCommitWaitsForTheSparkFee() {
         let transfer = TransferViewModel()
 

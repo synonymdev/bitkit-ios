@@ -1,10 +1,14 @@
 import SwiftUI
 
-/// Where the spending balance is held: the Spark wallet, or how to fund it while there is none.
+/// Where the spending balance is held: the Spark wallet and any open channels, or how to fund it while there is none.
 struct SpendingSettingsView: View {
     enum Content {
         case spark
         case connecting
+        /// Spark could not be reached, so what it holds is unknown.
+        case unreachable
+        /// Spark is unused, and channels hold the balance.
+        case balanceOnly
         case empty
     }
 
@@ -15,16 +19,38 @@ struct SpendingSettingsView: View {
 
     @State private var isRefreshing = false
 
-    private var content: Content {
-        Self.content(isSparkListed: SparkConnectionRow.isVisible, sparkStatus: AppStatusHelper.sparkStatus(network: network))
+    private var spark: SparkManager {
+        .shared
     }
 
-    /// While Spark connects, its missing wallet may only not be loaded yet, so the screen does not call it empty.
-    nonisolated static func content(isSparkListed: Bool, sparkStatus: HealthStatus?) -> Content {
+    /// The balance Home shows holds more than Spark does, so channels hold the rest.
+    private var hasBalanceOutsideSpark: Bool {
+        UInt64(max(0, wallet.totalLightningSats)) > spark.shownSpendingSats
+    }
+
+    private var content: Content {
+        Self.content(
+            isSparkListed: SparkConnectionRow.isVisible,
+            isSparkReady: spark.isReady,
+            sparkStatus: AppStatusHelper.sparkStatus(network: network),
+            hasBalanceOutsideSpark: hasBalanceOutsideSpark
+        )
+    }
+
+    /// Only a Spark wallet that was read, or a build without Spark, can be called empty.
+    nonisolated static func content(
+        isSparkListed: Bool,
+        isSparkReady: Bool,
+        sparkStatus: HealthStatus?,
+        hasBalanceOutsideSpark: Bool
+    ) -> Content {
         if isSparkListed {
             return .spark
         }
-        return sparkStatus == .pending ? .connecting : .empty
+        guard isSparkReady || sparkStatus == nil else {
+            return sparkStatus == .error ? .unreachable : .connecting
+        }
+        return hasBalanceOutsideSpark ? .balanceOnly : .empty
     }
 
     var body: some View {
@@ -35,6 +61,10 @@ struct SpendingSettingsView: View {
             GeometryReader { geometry in
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
+                        if hasBalanceOutsideSpark {
+                            balanceSection
+                        }
+
                         switch content {
                         case .spark:
                             SparkConnectionRow()
@@ -42,6 +72,11 @@ struct SpendingSettingsView: View {
                         case .connecting:
                             ActivityIndicator()
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        case .unreachable:
+                            sparkUnreachable
+                                .padding(.top, 16)
+                        case .balanceOnly:
+                            EmptyView()
                         case .empty:
                             SpendingEmptyState()
                         }
@@ -59,6 +94,11 @@ struct SpendingSettingsView: View {
                                     navigation.navigate(.fundingOptions)
                                 }
                                 .accessibilityIdentifier("add_connection_button")
+                            } else if content == .unreachable {
+                                CustomButton(title: t("common__retry")) {
+                                    await startSpark()
+                                }
+                                .accessibilityIdentifier("SpendingSettingsRetry")
                             }
                         }
                     }
@@ -76,12 +116,38 @@ struct SpendingSettingsView: View {
         .accessibilityIdentifier("SpendingSettings")
     }
 
+    private var balanceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaptionMText(t("lightning__spending_label"))
+            MoneyText(sats: wallet.totalLightningSats, size: .title, symbol: true)
+        }
+        .padding(.top, 16)
+        .padding(.bottom, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("SpendingSettingsBalance")
+    }
+
+    /// Worded as Spark's row on App Status.
+    private var sparkUnreachable: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SubtitleText(t("settings__status__spark__title"))
+            BodySText(t("settings__status__spark__error"), textColor: .redAccent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("SpendingSettingsUnreachable")
+    }
+
+    private func startSpark() async {
+        await spark.start(walletIndex: spark.walletIndex)
+    }
+
     private func refresh() async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
 
-        async let sparkRefresh: Void = SparkManager.shared.refreshState()
+        async let sparkRefresh: Void = spark.isReady ? spark.refreshState() : startSpark()
         do {
             try await wallet.sync()
         } catch {
@@ -123,6 +189,8 @@ private struct SpendingEmptyState: View {
     NavigationStack {
         SpendingSettingsView()
             .environmentObject(AppViewModel())
+            .environmentObject(CurrencyViewModel())
+            .environmentObject(SettingsViewModel.shared)
             .environmentObject(NavigationViewModel())
             .environmentObject(NetworkMonitor())
             .environmentObject(WalletViewModel())

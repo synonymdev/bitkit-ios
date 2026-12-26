@@ -3,20 +3,68 @@ import XCTest
 
 @MainActor
 final class SpendingSettingsTests: XCTestCase {
+    private func content(
+        listed: Bool = false,
+        ready: Bool = false,
+        status: HealthStatus?,
+        balanceOutsideSpark: Bool = false
+    ) -> SpendingSettingsView.Content {
+        SpendingSettingsView.content(
+            isSparkListed: listed,
+            isSparkReady: ready,
+            sparkStatus: status,
+            hasBalanceOutsideSpark: balanceOutsideSpark
+        )
+    }
+
     func testAListedSparkWalletShowsWhateverItsStatus() {
         for status: HealthStatus? in [.ready, .pending, .error, nil] {
-            XCTAssertEqual(SpendingSettingsView.content(isSparkListed: true, sparkStatus: status), .spark)
+            XCTAssertEqual(content(listed: true, status: status), .spark)
         }
     }
 
     func testTheScreenIsNotEmptyWhileSparkConnects() {
-        XCTAssertEqual(SpendingSettingsView.content(isSparkListed: false, sparkStatus: .pending), .connecting)
+        XCTAssertEqual(content(status: .pending), .connecting)
     }
 
-    func testTheScreenOffersToFundSpendingWithoutASparkWallet() {
-        for status: HealthStatus? in [.ready, .error, nil] {
-            XCTAssertEqual(SpendingSettingsView.content(isSparkListed: false, sparkStatus: status), .empty)
+    func testAFailedSparkStartIsNotShownAsAnEmptyWallet() {
+        XCTAssertEqual(content(status: .error), .unreachable)
+        XCTAssertEqual(content(status: .error, balanceOutsideSpark: true), .unreachable)
+    }
+
+    func testTheScreenOffersToFundSpendingOnlyWhenSparkIsKnownToBeUnused() {
+        XCTAssertEqual(content(ready: true, status: .ready), .empty)
+        XCTAssertEqual(content(ready: true, status: .error), .empty, "Offline after Spark was read")
+        XCTAssertEqual(content(status: nil), .empty, "A build without Spark")
+    }
+
+    func testAChannelBalanceIsNotShownAsAnEmptyWallet() {
+        XCTAssertEqual(content(ready: true, status: .ready, balanceOutsideSpark: true), .balanceOnly)
+        XCTAssertEqual(content(status: nil, balanceOutsideSpark: true), .balanceOnly)
+    }
+
+    func testAnEnteredNodeIsRefusedBeforeContinue() async {
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        addTeardownBlock { @MainActor in toasts.hideToast() }
+        let app = AppViewModel()
+        let validated = expectation(description: "Manual entry validated")
+        let observation = app.$manualEntryValidationResult.dropFirst().sink { result in
+            if result == .unsupportedConnection {
+                validated.fulfill()
+            }
         }
+
+        app.validateManualEntryInput(
+            "028a8910b0048630d4eb17af25668cdd7ea6f2d8ae20956e7a06e2ae46ebcb69fc@127.0.0.1:9735",
+            savingsBalanceSats: 100_000,
+            spendingBalanceSats: 0
+        )
+        await fulfillment(of: [validated], timeout: 5)
+        observation.cancel()
+
+        XCTAssertFalse(app.isManualEntryInputValid)
+        XCTAssertEqual(toasts.currentToast?.accessibilityIdentifier, "ConnectionUnsupportedToast")
     }
 
     func testAScannedNodeIsRefusedAndOpensNoScreen() async throws {

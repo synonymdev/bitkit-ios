@@ -12,10 +12,9 @@ struct SparkConnectionRow: View {
         let spark = SparkManager.shared
         // An exit's progress and result stay reachable while Spark is not ready, such as with the operators down.
         let hasExit = spark.isExiting || spark.recoverableFundsSats > 0
-        // An earlier exit's address stays reachable once Spark holds nothing, and a balance while Spark is not ready.
+        // An earlier exit's address stays reachable once Spark holds nothing.
         return SparkExitManager.shared.showsResult || !SparkExitManager.shared.shownEarlierAddresses.isEmpty
-            || spark.shownBalanceSats > 0
-            || spark.isReady && (!spark.deposits.isEmpty || hasExit || Env.network == .regtest)
+            || spark.isReady && (spark.shownBalanceSats > 0 || !spark.deposits.isEmpty || hasExit || Env.network == .regtest)
     }
 
     var body: some View {

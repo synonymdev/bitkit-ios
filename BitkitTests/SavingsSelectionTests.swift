@@ -21,6 +21,18 @@ final class SavingsSelectionTests: XCTestCase {
         XCTAssertEqual(selection, SavingsSelection(channelIds: ["a", "b"], withdrawsSpark: false))
     }
 
+    func testAFailedSparkQuoteLeavesTheChannelsToMoveAlone() {
+        let selection = SavingsSelection.resolve(readyChannelIds: ["a"], sparkSats: 5000, hasSparkQuoteFailed: true)
+
+        XCTAssertEqual(selection, SavingsSelection(channelIds: ["a"], withdrawsSpark: false))
+    }
+
+    func testAFailedSparkQuoteWithoutChannelsStillWaitsForSpark() {
+        let selection = SavingsSelection.resolve(readyChannelIds: [], sparkSats: 5000, hasSparkQuoteFailed: true)
+
+        XCTAssertEqual(selection, SavingsSelection(channelIds: [], withdrawsSpark: true))
+    }
+
     func testNothingToMoveIsEmpty() {
         XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: [], sparkSats: 0).isEmpty)
         XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: [], sparkSats: 5000, isSparkTooSmall: true).isEmpty)

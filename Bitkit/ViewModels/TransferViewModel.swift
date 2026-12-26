@@ -9,6 +9,8 @@ class TransferViewModel: ObservableObject {
     @Published var isPricingSparkWithdrawal = false
     /// Spark's balance would leave less than the dust limit after its withdrawal fee, so it can't move to savings.
     @Published private(set) var isSparkWithdrawTooSmall = false
+    /// Spark's withdrawal fee could not be priced, so open channels can move without Spark's balance.
+    @Published private(set) var hasSparkQuoteFailed = false
     /// While the swipe prices Spark's withdrawal again, nothing else may commit the transfer.
     @Published private(set) var isRecheckingSparkFee = false
     /// Why the last transfer's Spark withdrawal failed, so the progress screen shows it instead of success.
@@ -81,12 +83,14 @@ class TransferViewModel: ObservableObject {
 
     // MARK: - Savings Transfer Methods
 
-    /// What Transfer to Savings moves: every ready channel and Spark's balance.
+    /// What Transfer to Savings moves: every ready channel and Spark's balance, or the channels alone while Spark's
+    /// withdrawal can't be priced.
     func savingsSelection(readyChannelIds: [String], sparkSats: UInt64) -> SavingsSelection {
         SavingsSelection.resolve(
             readyChannelIds: readyChannelIds,
             sparkSats: sparkSats,
-            isSparkTooSmall: isSparkWithdrawTooSmall
+            isSparkTooSmall: isSparkWithdrawTooSmall,
+            hasSparkQuoteFailed: hasSparkQuoteFailed
         )
     }
 
@@ -103,12 +107,14 @@ class TransferViewModel: ObservableObject {
         sparkFeeBalanceSats = balanceSats
         sparkWithdrawFeeSats = nil
         isSparkWithdrawTooSmall = false
+        hasSparkQuoteFailed = false
         isPricingSparkWithdrawal = false
         if sparkWithdrawAddress == nil, !savingsAddress.isEmpty {
             sparkWithdrawAddress = savingsAddress
         }
         guard balanceSats > 0, let address = sparkWithdrawAddress else {
             sparkFeeBalanceSats = nil
+            hasSparkQuoteFailed = balanceSats > 0
             return
         }
 
@@ -142,6 +148,7 @@ class TransferViewModel: ObservableObject {
                 sparkWithdrawFeeSats = fee
             } else {
                 sparkFeeBalanceSats = nil
+                hasSparkQuoteFailed = true
                 Logger.warn("Spark withdrawal fee not priced within \(timeout)s or failed", context: "TransferViewModel")
             }
         }
@@ -154,7 +161,7 @@ class TransferViewModel: ObservableObject {
 
     /// Prices the withdrawal again at swipe time and returns the fee it approved. Throws `SparkWithdrawalFeeIncreased`
     /// after showing the higher fee, so the user swipes again for it, `SavingsCommitRefused` when Spark's balance was
-    /// priced again meanwhile, and throws when it can't be priced.
+    /// priced again meanwhile. When it can't be priced it drops the fee shown, as a failed first quote does, and throws.
     @discardableResult
     func recheckSparkWithdrawFee() async throws -> UInt64 {
         guard let shownFeeSats = sparkWithdrawFeeSats, let address = sparkWithdrawAddress else {
@@ -165,6 +172,10 @@ class TransferViewModel: ObservableObject {
         isRecheckingSparkFee = true
         defer { isRecheckingSparkFee = false }
         guard let feeSats = await Self.withTimeout(seconds: sparkFeeTimeout, { try await price(address) }) else {
+            guard sparkFeeGeneration == generation else { throw SavingsCommitRefused() }
+            sparkWithdrawFeeSats = nil
+            sparkFeeBalanceSats = nil
+            hasSparkQuoteFailed = true
             throw AppError(message: "lightning__spending_confirm__error_quote", debugMessage: "Spark withdrawal re-quote failed")
         }
         guard sparkFeeGeneration == generation else { throw SavingsCommitRefused() }
@@ -486,15 +497,18 @@ struct SavingsSelection: Equatable {
     }
 
     /// Every ready channel moves. Spark moves when it holds a balance its withdrawal fee leaves something of, so one too
-    /// small to move never holds the channels back. Its balance is 0 during an emergency exit.
+    /// small to move, or whose fee can't be priced, never holds the channels back. Its balance is 0 during an emergency
+    /// exit.
     static func resolve(
         readyChannelIds: [String],
         sparkSats: UInt64,
-        isSparkTooSmall: Bool = false
+        isSparkTooSmall: Bool = false,
+        hasSparkQuoteFailed: Bool = false
     ) -> SavingsSelection {
-        SavingsSelection(
+        let staysOnSpark = isSparkTooSmall || hasSparkQuoteFailed && !readyChannelIds.isEmpty
+        return SavingsSelection(
             channelIds: readyChannelIds,
-            withdrawsSpark: sparkSats > 0 && !isSparkTooSmall
+            withdrawsSpark: sparkSats > 0 && !staysOnSpark
         )
     }
 }

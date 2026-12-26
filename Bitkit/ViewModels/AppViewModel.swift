@@ -106,6 +106,8 @@ enum ManualEntryValidationResult: Equatable {
     case insufficientSavings
     case insufficientSpending
     case expiredLightningOnly
+    /// A Lightning node id or LNURL channel request, which asks for a connection Bitkit does not open.
+    case unsupportedConnection
 }
 
 struct ScanPaymentState {
@@ -658,9 +660,20 @@ class AppViewModel: ObservableObject {
                 description: t("other__scan__error__expired"),
                 accessibilityIdentifier: "ExpiredLightningToast"
             )
+        case .unsupportedConnection:
+            showConnectionUnsupportedToast()
         case .valid, .empty:
             break
         }
+    }
+
+    private func showConnectionUnsupportedToast() {
+        toast(
+            type: .warning,
+            title: t("other__connection_unsupported_title"),
+            description: t("other__connection_unsupported_text"),
+            accessibilityIdentifier: "ConnectionUnsupportedToast"
+        )
     }
 
     /// Convenience initializer for previews and testing
@@ -1636,12 +1649,7 @@ extension AppViewModel {
     private func refuseNodeConnection() {
         Logger.info("Refused a scanned Lightning node or channel request", context: "AppViewModel")
         sheetViewModel.hideSheet()
-        toast(
-            type: .warning,
-            title: t("other__connection_unsupported_title"),
-            description: t("other__connection_unsupported_text"),
-            accessibilityIdentifier: "ConnectionUnsupportedToast"
-        )
+        showConnectionUnsupportedToast()
     }
 
     func claimContactPaymentContext(_ context: ContactPaymentContext, isPreparationCurrent: (() -> Bool)? = nil) -> Bool {
@@ -1941,9 +1949,12 @@ extension AppViewModel {
                 }
             }
 
-        case .lnurlPay, .lnurlWithdraw, .lnurlChannel, .lnurlAuth, .nodeId:
+        case .lnurlPay, .lnurlWithdraw, .lnurlAuth:
             // These types are valid if decoded successfully
             result = .valid
+
+        case .lnurlChannel, .nodeId:
+            result = .unsupportedConnection
 
         default:
             result = .invalid

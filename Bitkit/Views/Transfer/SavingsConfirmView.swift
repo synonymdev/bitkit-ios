@@ -113,14 +113,16 @@ struct SavingsConfirmView: View {
             )
             .padding(.top, 32)
             .accessibilityIdentifier("SavingsSparkFee")
-        } else if selection.withdrawsSpark || selection.isEmpty && pricesSpark && transfer.isSparkWithdrawTooSmall {
+        } else if selection.withdrawsSpark || pricesSpark && transfer.hasSparkQuoteFailed
+            || selection.isEmpty && pricesSpark && transfer.isSparkWithdrawTooSmall
+        {
             sparkFeeError
                 .padding(.top, 16)
         }
     }
 
-    /// Spark's withdrawal fee could not be priced; the swipe waits for it, so it can be retried here. A balance too
-    /// small to move after its fee has nothing to retry.
+    /// Spark's withdrawal fee could not be priced, so it can be retried here. Meanwhile the swipe moves only the channels,
+    /// or waits when there are none. A balance too small to move after its fee has nothing to retry.
     @ViewBuilder
     private var sparkFeeError: some View {
         if transfer.isSparkWithdrawTooSmall {
