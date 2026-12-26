@@ -176,7 +176,7 @@ struct ScanPaymentOperations {
                         publishedChannels: channels,
                         storedChannelCount: UserDefaults.standard.object(forKey: "channelCount") as? Int
                     ),
-                    channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
+                    channelOutboundSats: LightningService.outboundSats(channels ?? [])
                 )
             },
             canSendLightning: lightningService.canSend
@@ -1500,9 +1500,12 @@ extension AppViewModel {
                     return
                 }
 
-                // If channels are usable or Spark can pay, validate capacity immediately
+                // If channels are usable or Spark can pay, validate capacity immediately. A channel that still connects and
+                // could pay is waited for by the send sheet, whatever Spark holds.
                 if paymentState.hasUsableChannels || paymentState.hasChannelFreeRail {
-                    guard scanPaymentOperations.canSendLightning(paymentAmount) else {
+                    guard scanPaymentOperations.canSendLightning(paymentAmount) ||
+                        Self.awaitsChannel(paymentState, amountSats: paymentAmount)
+                    else {
                         showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
                         return
                     }
@@ -1655,7 +1658,7 @@ extension AppViewModel {
     /// that, and moves to Savings when it doesn't come.
     nonisolated static func awaitsChannel(_ state: ScanPaymentState, amountSats: UInt64) -> Bool {
         guard state.isNodeRunning else { return state.hasKnownChannels }
-        return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats >= max(1, amountSats)
+        return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats > amountSats
     }
 
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {

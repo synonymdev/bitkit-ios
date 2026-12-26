@@ -17,6 +17,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         private let lock = NSLock()
         private var recorded: [Event] = []
         private var failing = false
+        private var errors: [PaymentOutcome: Error] = [:]
 
         var events: [Event] {
             lock.withLock { recorded }
@@ -26,8 +27,16 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             lock.withLock { failing = fail }
         }
 
+        /// Has only `outcome` fail, with `error`.
+        func fail(_ outcome: PaymentOutcome, with error: Error) {
+            lock.withLock { errors[outcome] = error }
+        }
+
         func apply(_ outcome: PaymentOutcome) throws {
             try lock.withLock {
+                if let error = errors[outcome] {
+                    throw error
+                }
                 if failing {
                     throw ApplyFailed()
                 }
@@ -136,7 +145,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
 
         do {
             try await outcomes(ledger, recorder).handle([paid])
-            XCTFail("A failed effect must stop the pass")
+            XCTFail("A failed effect must be told")
         } catch is ApplyFailed {}
         XCTAssertEqual(recorder.events, [])
         XCTAssertEqual(ledger.saved, [:])
@@ -144,6 +153,73 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         recorder.failApplies(false)
         try await outcomes(ledger, recorder).handle([paid])
         XCTAssertEqual(recorder.events, [.apply(paid), .acknowledge(paid)])
+    }
+
+    func testAnOutcomeThatCantBeHandledKeepsNoOtherBack() async throws {
+        let ledger = PaykitMemoryLedger()
+        let recorder = Recorder()
+        let second = PaymentOutcome.failed(attemptId: "a2", reason: "expired")
+        let third = PaymentOutcome.paid(attemptId: "a3", proofMessageId: nil)
+        recorder.fail(pending, with: ApplyFailed())
+        recorder.fail(third, with: URLError(.cannotWriteToFile))
+
+        do {
+            try await outcomes(ledger, recorder).handle([pending, second, third])
+            XCTFail("A failed effect must be told")
+        } catch is ApplyFailed {}
+
+        XCTAssertEqual(recorder.events, [.apply(second), .acknowledge(second)])
+        XCTAssertEqual(ledger.saved, ["a2": .failed], "Paykit names the others again")
+    }
+
+    func testAnOutcomeWhoseRankCantBeKeptStaysWithoutOneAsTheNextIsKept() async throws {
+        let recorder = Recorder()
+        let ledger = FullOnceLedger()
+        let other = PaymentOutcome.failed(attemptId: "a2", reason: "expired")
+        let handler = PaykitPaymentOutcomes(
+            ledger: ledger, apply: { try recorder.apply($0) }, acknowledge: { recorder.acknowledge($0) }
+        )
+
+        do {
+            try await handler.handle([paid, other])
+            XCTFail("A rank that isn't kept must be told")
+        } catch is URLError {}
+
+        XCTAssertEqual(ledger.kept.saved, ["a2": .failed])
+        XCTAssertEqual(recorder.events, [.apply(paid), .apply(other), .acknowledge(other)])
+    }
+
+    func testACancelledPassHandlesNothingMore() async throws {
+        let ledger = PaykitMemoryLedger()
+        let recorder = Recorder()
+        recorder.fail(pending, with: CancellationError())
+
+        do {
+            try await outcomes(ledger, recorder).handle([pending, .paid(attemptId: "a2", proofMessageId: nil)])
+            XCTFail("A cancelled pass must end")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(recorder.events, [])
+        XCTAssertEqual(ledger.saved, [:])
+    }
+
+    /// Its first save fails, as with a full disk.
+    private final class FullOnceLedger: PaykitOutcomeLedgerStoring, @unchecked Sendable {
+        let kept = PaykitMemoryLedger()
+        private let isFull = OSAllocatedUnfairLock(initialState: true)
+
+        func load() throws -> [String: PaykitOutcomeRank] {
+            try kept.load()
+        }
+
+        func save(_ ranks: [String: PaykitOutcomeRank]) throws {
+            let fails = isFull.withLock { isFull in
+                defer { isFull = false }
+                return isFull
+            }
+            guard !fails else { throw URLError(.cannotWriteToFile) }
+            try kept.save(ranks)
+        }
     }
 
     func testRanksOrderOpenNeedsCheckFailedPaid() {

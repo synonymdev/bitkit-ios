@@ -691,6 +691,26 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
     }
 
+    func testAnAllowanceWhoseEndFailedPaysOnlyWhatIsAskedForLater() async throws {
+        let service = try await service(paying: [allowance()])
+        let older = try request(1)
+        // No wallet is open, so its end fails in front of the user.
+        let allowances = PaykitWalletAllowances(wallet: { nil }, automaticPayments: service, tell: { _ in }, storeChanged: {})
+        do {
+            try await allowances.end(XCTUnwrap(PaykitAllowance(allowance())))
+            XCTFail("There was no wallet to end it")
+        } catch {}
+
+        pass(minutes: 1)
+        await read([older], by: service)
+        await read([older], by: service)
+        pass(minutes: 1)
+        let newer = try request(2)
+        await read([older, newer], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [newer.id], "It starts anew")
+    }
+
     func testARequestThatIsTheUsersStaysTheirsWhileRecordsAreLeftOut() async throws {
         var other = try allowance(2)
         other.counterparty = try peer(4).bytes
@@ -1672,7 +1692,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// Only a pass notes that Allowances stopped, and the contact can be back before the next one.
     func testTheAllowancesOfAContactRemovedDuringAPassStartAnewOnceTheyAreBack() async throws {
         let contact = try peer().bytes
-        for (index, name) in ["above a payment's limit", "the month is used up", "as the payment's turn comes"].enumerated() {
+        let moments = ["above a payment's limit", "the month is used up", "as the payment's turn comes", "one above the limit is canceled"]
+        for (index, name) in moments.enumerated() {
             startAfresh()
             let wallet = try XCTUnwrap(wallet)
             let service = try await service(paying: [allowance()])
@@ -1681,6 +1702,17 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             switch index {
             case 0: try await exceedOnePayment(request, by: service) { await wallet.delete(peer: contact) }
             case 1: await useUpMonth(request, by: service) { await wallet.delete(peer: contact) }
+            case 3:
+                // The other one waits until the wallet can pay it, so only this one asks about the contact.
+                let above = try self.request(3, sats: 6000)
+                let canceled = try self.request(3, amount: above.amount, status: .cancelled)
+                canPay.withLock { $0 = false }
+                whileAskedToPay.withLock { $0 = {
+                    await wallet.delete(peer: contact)
+                    await wallet.set(requests: [request, canceled])
+                } }
+                await read([request, above], by: service)
+                canPay.withLock { $0 = true }
             default:
                 whileAskedToPay.withLock { $0 = { await wallet.deleteDuringNextRequests(peer: contact) } }
                 await read([request], by: service)
@@ -2932,6 +2964,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 await self.wallet.set(requests: [cancelled])
             }),
             ("paid by hand", { service, request in service.leaveToUser(request.id) }),
+            ("declined offline", { _, request in
+                var declined = request
+                declined.manualOnly = true
+                await self.wallet.set(requests: [declined])
+            }),
         ]
         for (index, (name, change)) in changes.enumerated() {
             payer.answer(.success(.refused(code: "allowance_limit")))
@@ -2949,6 +2986,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             XCTAssertEqual(told.withLock { $0 }, [], name)
         }
         XCTAssertEqual(payer.payments.count, changes.count)
+    }
+
+    func testNoLimitIsToldOfARequestAboveItThatTheUserDeclinedOffline() async throws {
+        let service = try await service(paying: [allowance()])
+        let request = try request(sats: 6000)
+        var declined = request
+        declined.manualOnly = true
+
+        try await exceedOnePayment(request, by: service) { [wallet, declined] in await wallet?.set(requests: [declined]) }
+
+        XCTAssertEqual(told.withLock { $0 }, [])
+        XCTAssertFalse(try file.load().manualRequests.contains(request.id.key), "Paykit keeps it as the user's own")
     }
 
     func testAnotherAllowanceWithTheContactIsTriedBeforeTheLimitIsReached() async throws {
@@ -3242,6 +3291,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await read([request], by: self.service())
 
         XCTAssertEqual(payer.payments, [], "The next read writes it down")
+    }
+
+    /// As when its decline fails: it is still open, and only the note says that it is the user's.
+    func testARequestDeclinedDuringAPassThatBeganBeforeItCameStaysTheUsersAfterARestart() async throws {
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.setWhileAdmitting { [wallet] in
+            await wallet?.set(requests: [request])
+            service.leaveToUser(request.id)
+        }
+        await read([], by: service)
+
+        await read([request], by: self.service())
+
+        XCTAssertEqual(payer.payments, [])
     }
 
     func testAHandedBackRequestMayOpenRightAway() async throws {

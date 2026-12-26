@@ -77,13 +77,15 @@ final class PaykitSubscriptionTests: XCTestCase {
         _ status: PaykitSentRequest.Status,
         paid: [BillingPeriod] = [],
         submitted: [BillingPeriod] = [],
-        expiresAt: String? = nil
+        expiresAt: String? = nil,
+        msgId: String? = nil
     ) throws -> PaykitSubscription {
         var order = try PaykitSentRequest(
             id: UUID(), payer: "pubkypayer", sats: 1200, note: "Gym", createdAt: date(january), expiresAt: expiresAt.map(date),
             invoice: nil, address: nil, status: status
         )
         order.frequency = .monthly
+        order.msgId = msgId
         order.paidPeriods = paid.map { .init(startsAt: $0.startsAt, endsAt: $0.endsAt) }
         order.submittedPeriods = submitted.map { .init(startsAt: $0.startsAt, endsAt: $0.endsAt) }
         return try XCTUnwrap(PaykitSubscription(order))
@@ -657,7 +659,8 @@ final class PaykitSubscriptionTests: XCTestCase {
     func testACreatedSubscriptionShowsHowFarItsProposalGot() throws {
         let now = try date("2027-01-15T08:00:00Z")
 
-        XCTAssertEqual(try created(.sending).rowSubtitle(at: now), t("subscriptions__proposal_queued_status"))
+        XCTAssertEqual(try created(.sending).rowSubtitle(at: now), t("wallet__payment_request_sending"))
+        XCTAssertEqual(try created(.sending, msgId: "m1").rowSubtitle(at: now), t("subscriptions__proposal_queued_status"))
         XCTAssertEqual(try created(.requested).rowSubtitle(at: now), t("subscriptions__proposal_sent_status"))
         XCTAssertEqual(try created(.failed).rowSubtitle(at: now), t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.failed)))
         XCTAssertFalse(try created(.requested).wasAccepted)

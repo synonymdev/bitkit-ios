@@ -20,7 +20,8 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   screen's Request Payment (`PaymentRequestRequestPayment`), which ask for the recipient first. Amount,
   then details (note up to 256 characters, expiry of an hour, a day, a week or a month, the accepted
   methods), then Send Request and the Sent screen, titled Sent once the request is delivered and
-  Queued until then. A request is priced in bitcoin or in US dollars
+  Queued until then. While Paykit hasn't answered that it has the request, the screen says only that it is
+  being sent. A request is priced in bitcoin or in US dollars
   (`PaymentRequestDenominationToggle`). Another asset than its own is asked for at the rate of the
   moment it is sent, which the request carries. A payment of a dollar request counts until 24 hours after
   its expiry, so that one made in time can confirm; one of a bitcoin request has no such limit. Savings is

@@ -738,7 +738,9 @@ struct PaymentRequestDetailsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        // The ways to be paid as this screen shows them: Send may leave one out, never add one.
+        let shown = selectedEnabledEndpoints
+        return VStack(spacing: 0) {
             SheetHeader(title: t("wallet__payment_request"), showBackButton: true, topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8) {
                 if $requestSend.leave() {
                     dismiss()
@@ -760,11 +762,11 @@ struct PaymentRequestDetailsView: View {
             CustomButton(
                 title: t("wallet__payment_request_send_request"),
                 icon: Image("paper-plane-tilt").resizable().frame(width: 16, height: 16),
-                isDisabled: selectedEnabledEndpoints.isEmpty,
+                isDisabled: shown.isEmpty,
                 isLoading: requestSend != nil,
                 titleKerning: 0, titleLineHeight: 20
             ) {
-                await sendRequest()
+                await sendRequest(shown: shown)
             }
             .buttonBottomPadding(isFocused: isNoteFocused)
             .accessibilityIdentifier("PaymentRequestSend")
@@ -917,7 +919,7 @@ struct PaymentRequestDetailsView: View {
         )
     }
 
-    private func sendRequest() async {
+    private func sendRequest(shown: [String]) async {
         guard requestSend == nil else { return }
         let send = PaykitRequestSend()
         requestSend = send
@@ -930,9 +932,9 @@ struct PaymentRequestDetailsView: View {
             app.toast(error)
         }
         let draft = currentDraft
-        let selected = selectedEnabledEndpoints
+        let selected = selectedEnabledEndpoints.filter { shown.contains($0) }
         do {
-            let rails = offeredOptions
+            let rails = PaymentRequestEndpoints.offered(enabledOptions, accepted: selected)
             // One rate and one time for the invoice and the terms, so that both ask for the same sats.
             let market = currency.paykitRate
             let quotedAt = Date()
@@ -987,7 +989,7 @@ struct PaymentRequestSentView: View {
     }
 
     var body: some View {
-        let content = Self.content(for: request.status)
+        let content = Self.content(for: request)
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: t(content.title))
 
@@ -1002,10 +1004,12 @@ struct PaymentRequestSentView: View {
             Spacer(minLength: 8)
 
             DisplayText(t(content.headline), accentColor: .purpleAccent)
-                .padding(.bottom, 8)
+                .padding(.bottom, content.description == nil ? 32 : 8)
 
-            BodyMText(t(content.description), textColor: .white64)
-                .padding(.bottom, 32)
+            if let description = content.description {
+                BodyMText(t(description), textColor: .white64)
+                    .padding(.bottom, 32)
+            }
 
             CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
                 .padding(.bottom, 8)
@@ -1035,12 +1039,15 @@ struct PaymentRequestSentView: View {
         let title: String
         let image: String
         let headline: String
-        let description: String
+        let description: String?
     }
 
-    /// What the screen says and shows of a request with `status`. One that couldn't be delivered never reads as sent.
-    static func content(for status: PaykitSentRequest.Status) -> Content {
-        switch status {
+    /// What the screen says and shows of `request`. Only one that Paykit has reads as queued, and one that couldn't be delivered
+    /// never reads as sent.
+    static func content(for request: PaykitSentRequest) -> Content {
+        switch request.status {
+        case .sending where !request.isWithPaykit:
+            Content(title: "wallet__payment_request", image: "hourglass", headline: "wallet__payment_request_sending", description: nil)
         case .sending:
             Content(
                 title: "subscriptions__proposal_queued_title", image: "check", headline: "wallet__payment_request_sent_headline",

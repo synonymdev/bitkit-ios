@@ -136,6 +136,16 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// decides once nothing waits any more.
     var isCancelKept: Bool?
 
+    /// When it expires as its terms say it, in Unix milliseconds. A damaged time counts as none.
+    var proposalExpiresAtMs: UInt64? {
+        expiresAt.flatMap { UInt64(exactly: ($0.timeIntervalSince1970 * 1000).rounded(.towardZero)) }
+    }
+
+    /// Whether Paykit answered that it has the request, which then goes out by itself, also after a restart.
+    var isWithPaykit: Bool {
+        msgId != nil || requestHash != nil
+    }
+
     /// Whether the send ended, or the app was closed, before anything said that the request went out.
     var isSendUnclear: Bool {
         status == .sending && requestHash == nil
@@ -146,6 +156,35 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         requestHash = record.requestHash
         self.record = record.record
         status = .requested
+    }
+
+    /// Takes on what `copy`, the same request from a wallet backup, knows and this one lacks.
+    mutating func fill(from copy: PaykitSentRequest) {
+        let isPaidUnknown = paidAtMs == nil && status != .paid && (copy.paidAtMs != nil || copy.status == .paid)
+        if isSendUnclear, copy.requestHash != nil {
+            requestHash = copy.requestHash
+            status = copy.status
+        }
+        // Paykit's record doesn't tell that the payer never got it, or can't pay it since its app was removed. Nor has a restored
+        // one a message on this phone that says how its send ended.
+        if status == .requested || status == .sending && msgId == nil, [.failed, .cancelled].contains(copy.status) {
+            status = copy.status
+        }
+        if isPaidUnknown {
+            paidAtMs = copy.paidAtMs
+            paidWith = copy.paidWith
+        }
+        let hasSameReceipt = receipt?.msgId == copy.receipt?.msgId
+        if receipt == nil || hasSameReceipt {
+            // The one that says what paid it names the transfer, a receipt first, which this phone can have without that.
+            let known = isPaidUnknown ? copy.usdtReceived ?? usdtReceived : usdtReceived ?? copy.usdtReceived
+            usdtReceived = hasSameReceipt ? known : copy.usdtReceived
+            receipt = copy.receipt
+        }
+        // Paykit's record may not be on this phone to say that the request is paid.
+        if copy.status == .paid || receipt != nil {
+            status = .paid
+        }
     }
 
     /// The app that sent it was removed from the identity, so nobody can pay it any more. Only one still open ends with that.
@@ -160,8 +199,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// The latest time a payment of a dollar request counts at, in Unix milliseconds. A bitcoin request has none, nor has a
     /// subscription.
     var paymentDeadlineMs: UInt64? {
-        guard usdCents != nil, frequency == nil, let expiresAt else { return nil }
-        return UInt64(expiresAt.timeIntervalSince1970 * 1000) + Self.confirmationMs
+        guard usdCents != nil, frequency == nil else { return nil }
+        return proposalExpiresAtMs.map(Self.paymentDeadlineMs)
+    }
+
+    private static func paymentDeadlineMs(expiresAtMs: UInt64) -> UInt64 {
+        expiresAtMs + min(confirmationMs, .max - expiresAtMs)
     }
 
     func isPastDeadline(_ arrivedAtMs: UInt64) -> Bool {
@@ -177,8 +220,10 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             return receipt?.payments?.contains(usdtReceived.transfer) == true ? .verified : nil
         }
         guard paidAtMs == nil else { return nil }
-        let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
-        if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
+        let createdAtMs = UInt64(exactly: (createdAt.timeIntervalSince1970 * 1000).rounded(.towardZero)) ?? 0
+        if createdAtMs > usdtReceived.receivedAtMs,
+           createdAtMs - usdtReceived.receivedAtMs > PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs
+        {
             return .beforeRequest
         }
         if let usdtUnits, usdtReceived.units < usdtUnits {
@@ -195,6 +240,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// nil until Paykit credited its payment: one without a proof gets no receipt.
     var receiptState: PaykitSentReceipt.State? {
         status == .paid ? receipt?.state : nil
+    }
+
+    /// Whether Paykit credited its payment. A record that doesn't say so is then older, as after a restore. One paid without a
+    /// proof has only the time of its payment and still follows its record, which says whether the payer can pay it again.
+    var isCredited: Bool {
+        status == .paid && frequency == nil && (receipt != nil || paidAtMs == nil)
     }
 
     /// Keeps the receipts of the credited `periods`, each with what its payment is known by, once that is known.
@@ -251,6 +302,34 @@ extension PaykitSentRequest {
             createdAt: Date(timeIntervalSince1970: TimeInterval(record.createdAtMs ?? 0) / 1000), expiresAt: nil,
             invoice: endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload,
             address: endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload, requestHash: requestHash
+        )
+    }
+
+    /// The one-time request this wallet sent as Paykit's `record` has it, for a wallet that has no order of it, as after a
+    /// restore. Nil for one Bitkit doesn't make: without its own endpoints, for a price it can't show, or with a payment deadline
+    /// that Bitkit wouldn't give it, by which Paykit then judges its payments.
+    init?(oneTime record: PayeeRequest) {
+        guard !record.recurring, record.label == nil, let requestHash = record.requestHash, case let .endpoints(endpoints) = record.destination,
+              let price = record.amount.flatMap(PaykitAmount.init), price.asset != .usdt,
+              let payer = try? PaykitWalletContacts.publicKey(record.payer)
+        else { return nil }
+        var rates: [ConversionRate] = []
+        if case let .fixed(fixed) = record.conversion {
+            rates = fixed
+        }
+        let offer = PaykitRequestOffer(price: price, sats: Self.sats(of: record) ?? 0, endpoints: endpoints, rates: rates)
+        let deadline = price.asset == .usd ? record.proposalExpiresAtMs.map(Self.paymentDeadlineMs) : nil
+        let takesBitcoin = endpoints.contains { PaykitRequestPricing.asset(ofEndpoint: $0.identifier) == .btc }
+        guard !endpoints.isEmpty, offer.hasEveryRate, offer.sats > 0 || !takesBitcoin, record.paymentDeadlineMs == deadline else { return nil }
+        self.init(
+            id: UUID(), payer: payer, sats: offer.sats,
+            note: PaykitPaymentReference.note(
+                metadataJson: record.metadataJson, label: record.label, reference: record.paymentReference ?? ""
+            ),
+            createdAt: Date(paykitMs: record.createdAtMs ?? 0), expiresAt: record.proposalExpiresAtMs.map(Date.init(paykitMs:)),
+            invoice: endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload,
+            address: endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload,
+            requestHash: requestHash, status: .requested, usdtUnits: offer.usdtUnits, usdCents: price.asset == .usd ? price.atomic : nil
         )
     }
 
@@ -665,19 +744,35 @@ struct PaykitPaymentOutcomes {
     let apply: (PaymentOutcome) async throws -> Void
     let acknowledge: (PaymentOutcome) async throws -> Void
 
+    /// One that can't be handled keeps none of the others back. Paykit names it again, as it isn't acknowledged, and the first error
+    /// is thrown in the end.
     func handle(_ outcomes: [PaymentOutcome]) async throws {
         var ranks = try ledger.load()
+        var firstError: Error?
         for outcome in outcomes {
-            let attemptId = PaykitOutcomeRank.attemptId(outcome)
-            let rank = PaykitOutcomeRank(outcome)
-            if let seen = ranks[attemptId], seen >= rank {
-                try await acknowledge(outcome)
-                continue
+            do {
+                try await handle(outcome, &ranks)
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                firstError = firstError ?? error
             }
-            try await apply(outcome)
-            ranks[attemptId] = max(rank, ranks[attemptId] ?? .open)
-            try ledger.save(ranks)
-            try await acknowledge(outcome)
         }
+        if let firstError {
+            throw firstError
+        }
+    }
+
+    private func handle(_ outcome: PaymentOutcome, _ ranks: inout [String: PaykitOutcomeRank]) async throws {
+        let attemptId = PaykitOutcomeRank.attemptId(outcome)
+        let rank = PaykitOutcomeRank(outcome)
+        if ranks[attemptId].map({ $0 < rank }) ?? true {
+            try await apply(outcome)
+            // Only once it is saved, as the next one's save would otherwise keep it too.
+            let kept = ranks.merging([attemptId: rank]) { $1 }
+            try ledger.save(kept)
+            ranks = kept
+        }
+        try await acknowledge(outcome)
     }
 }

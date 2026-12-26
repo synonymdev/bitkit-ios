@@ -243,6 +243,208 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         ]))
     }
 
+    /// What two phones backed up of one request, field by field: what the first has stays.
+    private func merged(_ here: [String: JSONValue], _ there: [String: JSONValue]) -> PaykitWalletBackup {
+        [here, there].reduce(into: PaykitWalletBackup()) { all, request in
+            all.add(PaykitWalletBackup(parts: ["sentRequests": .object([identity.hex: .object([dollarRequest: .object(request)])])]))
+        }
+    }
+
+    func testTheReceiptOfAnotherPhonesBackupMakesARequestPaidAlsoOneThatIsNotHereYet() throws {
+        let paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        var open = paid
+        (open["receipt"], open["usdtReceived"], open["status"]) = (nil, nil, .string("requested"))
+        let merged = merged(open, paid)
+        try saved.update { $0 = merged }
+        try records.restore()
+        var receipted = try XCTUnwrap(restored(dollarRequest))
+        XCTAssertEqual(receipted.shownStatus(), .paid)
+        XCTAssertEqual(receipted.usdtPaymentFit, .verified)
+
+        receipted.status = .requested
+        try orders.save([receipted])
+        try records.restore()
+
+        XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid])
+        XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [.verified])
+    }
+
+    /// The proof one phone knew named a transfer that didn't pay the request; the other phone knew what did.
+    func testARequestTakesNoUsdtTransferThatItsReceiptDoesNotName() throws {
+        let paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        var unpaid = paid
+        (unpaid["receipt"], unpaid["status"]) = (nil, .string("proofReceived"))
+        let whole = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: JSONEncoder().encode(JSONValue.object(paid)))
+        var (open, holder) = try (
+            XCTUnwrap(whole.order(id: XCTUnwrap(UUID(uuidString: dollarRequest)))), XCTUnwrap(whole.order(id: UUID()))
+        )
+        (open.status, open.receipt, open.usdtReceived) = (.requested, nil, nil)
+        (holder.status, holder.receipt, holder.requestHash) = (.requested, nil, Data(repeating: 0x44, count: 32))
+        for payment in [String(repeating: "11", count: 32), "0x\(String(repeating: "8d", count: 32)):3"] {
+            var known = paid
+            known["usdtReceived"] = nil
+            known["receipt"] = .object(["msgId": .string("m"), "payments": .array([.string(payment)])])
+            let merged = merged(unpaid, known)
+            try saved.update { $0 = merged }
+            for here in [[], [open]] {
+                try orders.save([holder] + here)
+
+                try records.restore()
+
+                XCTAssertEqual(orders.saved.first, holder, payment)
+                XCTAssertEqual(orders.saved.map { $0.shownStatus(at: holder.createdAt) }, [.requested, .paid], payment)
+                XCTAssertNil(orders.saved.last?.usdtReceived, payment)
+                XCTAssertEqual(orders.saved.last?.receipt?.payments, [payment])
+            }
+
+            // Nor does it keep the transfer from the request it paid, which comes back later.
+            try orders.save([])
+            try records.restore()
+            var other = paid
+            other["requestHash"] = .string(String(repeating: "44", count: 32))
+            let credited = PaykitWalletBackup(
+                parts: ["sentRequests": .object([identity.hex: .object([holder.id.uuidString.lowercased(): .object(other)])])]
+            )
+            try saved.update { $0 = credited }
+
+            try records.restore()
+
+            XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [nil, .verified], payment)
+        }
+    }
+
+    func testARequestThatAnotherPhoneKnowsIsPaidIsPaidHereAlsoBeforeItsReceiptIsSent() throws {
+        var paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        paid["receipt"] = nil
+        let backup = merged(paid, paid)
+        try saved.update { $0 = backup }
+        try records.restore()
+        let expected = try XCTUnwrap(restored(dollarRequest))
+        XCTAssertEqual(expected.shownStatus(), .paid)
+        var open = expected
+        (open.status, open.usdtReceived) = (.requested, nil)
+        try orders.save([open])
+
+        try records.restore()
+
+        XCTAssertEqual(orders.saved, [expected])
+    }
+
+    func testARequestIsPaidAsTheOneOfTwoBackupsThatKnowsSoSaysWhicheverIsFirst() throws {
+        let receipted = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        let transfer = receipted["usdtReceived"]?.object?["transfer"]?.string
+        var paid = receipted
+        paid["receipt"] = nil
+        var open = paid
+        open["status"] = .string("proofReceived")
+        open["usdtReceived"] = .object(["transfer": .string("another"), "units": .int(1), "receivedAt": .int(1_766_361_800_000)])
+        var timed = open
+        (timed["status"], timed["paidAt"], timed["paidWith"]) = (.string("accepted"), .int(1_766_361_900_000), .string("onchain"))
+        let expected: [([String: JSONValue], PaykitSentRequest.Status, UInt64?, PaykitMethodAttempt.Rail?, String?)] = [
+            (receipted, .paid, nil, nil, transfer), (paid, .paid, nil, nil, transfer),
+            (timed, .accepted, 1_766_361_900_000, .onchain, "another"),
+        ]
+        for (copy, status, paidAt, paidWith, transfer) in expected {
+            for backup in [merged(open, copy), merged(copy, open)] {
+                try orders.save([])
+                try saved.update { $0 = backup }
+
+                try records.restore()
+
+                let request = try XCTUnwrap(restored(dollarRequest))
+                XCTAssertEqual(request.status, status)
+                XCTAssertEqual(request.shownStatus(), .paid)
+                XCTAssertEqual(request.paidAtMs, paidAt)
+                XCTAssertEqual(request.paidWith, paidWith)
+                XCTAssertEqual(request.usdtReceived?.transfer, transfer)
+                XCTAssertEqual(request.usdtPaymentFit, copy["receipt"] == nil ? nil : .verified)
+            }
+        }
+    }
+
+    /// A transfer that didn't pay the request can be known here, or beside a payment whose receipt isn't there yet.
+    func testARequestShowsTheUsdtTransferThatPaidItAsTheOneThatKnowsSoSays() throws {
+        let receipted = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        let transfer = receipted["usdtReceived"]?.object?["transfer"]?.string
+        var paid = receipted
+        paid["receipt"] = nil
+        var unclear = paid
+        unclear["usdtReceived"] = .object(["transfer": .string("another"), "units": .int(1), "receivedAt": .int(1_766_361_800_000)])
+        let backup = merged(unclear, unclear)
+        try saved.update { $0 = backup }
+        try records.restore()
+        let credited = try XCTUnwrap(restored(dollarRequest))
+        XCTAssertEqual(credited.usdtReceived?.transfer, "another")
+        var open = credited
+        open.status = .proofReceived
+        try orders.save([open])
+        let known = merged(paid, paid)
+        try saved.update { $0 = known }
+
+        try records.restore()
+
+        XCTAssertEqual(orders.saved.map(\.status), [.paid])
+        XCTAssertEqual(orders.saved.map { $0.usdtReceived?.transfer }, [transfer])
+
+        for backup in [merged(unclear, receipted), merged(receipted, unclear)] {
+            for here in [[], [open], [credited]] {
+                try orders.save(here)
+                try saved.update { $0 = backup }
+
+                try records.restore()
+
+                XCTAssertEqual(orders.saved.map(\.status), [.paid])
+                XCTAssertEqual(orders.saved.map { $0.usdtReceived?.transfer }, [transfer])
+                XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [.verified])
+            }
+        }
+    }
+
+    func testARequestEndedAsTheOneOfTwoBackupsThatKnowsSoSaysUnlessItWasPaid() throws {
+        var paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        paid["receipt"] = nil
+        var open = paid
+        (open["usdtReceived"], open["status"]) = (nil, .string("requested"))
+        var sending = open
+        sending["status"] = .string("sending")
+        for status in [PaykitSentRequest.Status.failed, .cancelled] {
+            var ended = open
+            ended["status"] = .string(status.rawValue)
+            for (other, expected) in [(open, status), (sending, status), (paid, .paid)] {
+                for backup in [merged(other, ended), merged(ended, other)] {
+                    try orders.save([])
+                    try saved.update { $0 = backup }
+
+                    try records.restore()
+
+                    XCTAssertEqual(orders.saved.map(\.status), [expected], status.rawValue)
+                }
+            }
+        }
+    }
+
+    func testARequestWithItsReceiptTakesTheUsdtTransferFromACopyWithTheSameOneOnly() throws {
+        let paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        let backup = merged(paid, paid)
+        try saved.update { $0 = backup }
+        try records.restore()
+        let whole = try XCTUnwrap(restored(dollarRequest))
+        XCTAssertEqual(whole.usdtPaymentFit, .verified)
+        var here = whole
+        here.receipt?.payments = nil
+        here.usdtReceived = nil
+        try orders.save([here])
+
+        try records.restore()
+
+        XCTAssertEqual(orders.saved, [whole])
+
+        here.receipt = PaykitSentReceipt(msgId: "another", state: .sent)
+        try orders.save([here])
+        try records.restore()
+        XCTAssertEqual(orders.saved, [here])
+    }
+
     func testMissingAndUnreadablePartsRestoreNothing() throws {
         for json in [
             "{}", #"{"usdtContacts":1,"receipts":2,"sentRequests":{}}"#, #"{"usdtContacts":{"transfer":"contact","\#(identity.hex)":{}}}"#,
@@ -371,18 +573,25 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertTrue(try records.snapshot().sentRequests(of: otherIdentity).isEmpty)
     }
 
-    func testADamagedTimeCrashesNoBackup() throws {
-        for time in ["18446744073709551615", "0"] {
+    func testADamagedTimeCrashesNothing() throws {
+        for (time, expiry) in [("18446744073709551615", nil), ("0", 0)] as [(String, UInt64?)] {
             let request = #"{"payer":"a","sats":1,"note":"","createdAt":\#(time),"expiresAt":\#(time),"status":"requested"}"#
             let backedUp = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: Data(request.utf8))
-            let order = try XCTUnwrap(backedUp.order(id: UUID()))
-            XCTAssertNotNil(PaykitBackedUpRequest(order))
+            var order = try XCTUnwrap(backedUp.order(id: UUID()))
+            XCTAssertEqual(try XCTUnwrap(PaykitBackedUpRequest(order)).expiresAt, expiry)
+            XCTAssertEqual(order.proposalExpiresAtMs, expiry)
+            order.usdCents = 1
+            XCTAssertEqual(order.paymentDeadlineMs, expiry.map { $0 + 86_400_000 })
+            order.usdtReceived = PaykitUsdtReceived(transfer: "0xab:1", units: 1, receivedAtMs: .max)
+            XCTAssertEqual(order.usdtPaymentFit, expiry == nil ? nil : .afterExpiry)
         }
         let early = PaykitSentRequest(
-            id: UUID(), payer: "a", sats: 1, note: "", createdAt: Date(timeIntervalSince1970: -1), expiresAt: nil, invoice: nil, address: nil,
-            requestHash: Data([1])
+            id: UUID(), payer: "a", sats: 1, note: "", createdAt: Date(timeIntervalSince1970: -1), expiresAt: Date(timeIntervalSince1970: -1),
+            invoice: nil, address: nil, requestHash: Data([1])
         )
         XCTAssertEqual(PaykitBackedUpRequest(early)?.createdAt, 0)
+        XCTAssertNil(PaykitBackedUpRequest(early)?.expiresAt)
+        XCTAssertNil(early.proposalExpiresAtMs)
     }
 
     func testADamagedFileLeavesOutItsOwnPartAloneAndTheSavedCopyStillGoesIn() throws {

@@ -1592,7 +1592,7 @@ class LightningService: NodeLifecycleService {
 
         guard Self.channelsCover(amountSats: amountSats, channels: channels) else {
             Logger.warn(
-                "canSend: insufficient capacity: \(Self.usableOutboundSats(channels)) < \(amountSats)", context: "LightningService"
+                "canSend: insufficient capacity: \(Self.outboundSats(channels.filter(\.isUsable))) < \(amountSats)", context: "LightningService"
             )
             return false
         }
@@ -1601,11 +1601,12 @@ class LightningService: NodeLifecycleService {
     }
 
     nonisolated static func channelsCover(amountSats: UInt64, channels: [ChannelDetails]) -> Bool {
-        usableOutboundSats(channels) > amountSats
+        outboundSats(channels.filter(\.isUsable)) > amountSats
     }
 
-    private nonisolated static func usableOutboundSats(_ channels: [ChannelDetails]) -> UInt64 {
-        channels.filter(\.isUsable).map(\.nextOutboundHtlcLimitMsat).reduce(0, +) / 1000
+    /// What `channels` can send, which each also tells while its peer is offline.
+    nonisolated static func outboundSats(_ channels: [ChannelDetails]) -> UInt64 {
+        channels.map(\.nextOutboundHtlcLimitMsat).reduce(0, +) / 1000
     }
 
     private static func convertVByteToKwu(satsPerVByte: UInt32) -> FeeRate {

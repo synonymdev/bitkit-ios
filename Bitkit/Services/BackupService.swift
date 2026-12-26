@@ -251,6 +251,9 @@ class BackupService {
 
     private let backupFailureSubject = PassthroughSubject<Int, Never>()
 
+    /// Paykit reads its feed without the node, which the observers wait for, so a change of its records is marked at any time.
+    private var paykitRecordsListener: AnyCancellable?
+
     var backupFailurePublisher: AnyPublisher<Int, Never> {
         backupFailureSubject.eraseToAnyPublisher()
     }
@@ -357,6 +360,12 @@ class BackupService {
         }
 
         backupStatusesSubject.send(clearedStatuses)
+
+        paykitRecordsListener = PaykitWalletBackupStore.walletBackupDataChangedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .wallet)
+            }
     }
 
     // MARK: - Constants
@@ -1527,7 +1536,7 @@ class BackupService {
             .store(in: &listeners)
 
         // Record requirements synchronously; the scheduled upload already has a debounce.
-        WalletBackupChangeTracker.localChanges
+        WalletBackupChangeTracker.changesBesidePaykit
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markObservedBackupRequired(category: .wallet)
@@ -2738,13 +2747,16 @@ enum WalletBackupSnapshotError: Error {
 
 final class WalletBackupChangeTracker {
     static var localChanges: AnyPublisher<Void, Never> {
+        changesBesidePaykit.merge(with: PaykitWalletBackupStore.walletBackupDataChangedPublisher).eraseToAnyPublisher()
+    }
+
+    static var changesBesidePaykit: AnyPublisher<Void, Never> {
         Publishers.MergeMany([
             TransferStorage.shared.transfersChangedPublisher.map { _ in () }.eraseToAnyPublisher(),
             ReceiveAddressReservationStore.walletBackupDataChangedPublisher,
             OnchainSendAttemptStore.walletBackupDataChangedPublisher,
             UsdtWalletManager.walletBackupDataChangedPublisher,
             WatchOnlyAccountStore.walletBackupDataChangedPublisher,
-            PaykitWalletBackupStore.walletBackupDataChangedPublisher,
         ]).eraseToAnyPublisher()
     }
 

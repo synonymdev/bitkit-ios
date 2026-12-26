@@ -45,7 +45,7 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         usdtUnits = order.usdtUnits
         note = order.note
         createdAt = Self.milliseconds(order.createdAt)
-        expiresAt = order.expiresAt.map(Self.milliseconds)
+        expiresAt = order.expiresAt.flatMap { UInt64(exactly: ($0.timeIntervalSince1970 * 1000).rounded()) }
         invoice = order.invoice
         address = order.address
         requestHash = order.requestHash?.hex
@@ -58,12 +58,15 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         }
     }
 
-    /// Nil for a request priced in something this version can't show.
+    /// Nil for a request priced in something this version can't show. Where the backups of two phones were merged, the receipt can
+    /// come from another one than the status and the USDT transfer. It says that the request is paid, and by which payment.
     func order(id: UUID) -> PaykitSentRequest? {
         guard sats > 0 || usdCents != nil || usdtUnits != nil else { return nil }
+        let usdtReceived = usdtReceived.flatMap { receipt?.payments.contains($0.transfer) == false ? nil : $0 }
         return PaykitSentRequest(
             id: id, payer: payer, sats: sats, note: note, createdAt: Self.date(createdAt), expiresAt: expiresAt.map(Self.date),
-            invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: status, usdtUnits: usdtUnits, usdCents: usdCents,
+            invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: receipt == nil ? status : .paid,
+            usdtUnits: usdtUnits, usdCents: usdCents,
             usdtReceived: usdtReceived.map { PaykitUsdtReceived(transfer: $0.transfer, units: $0.units, receivedAtMs: $0.receivedAt) },
             paidAtMs: paidAt, paidWith: paidWith,
             receipt: receipt.map { PaykitSentReceipt(msgId: $0.msgId, state: .sent, payments: $0.payments) }
