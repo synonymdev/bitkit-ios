@@ -16,6 +16,7 @@ export SPARK_CONFIG_PATH="$LOCAL_DIR/spark-config.json" MEMPOOL_PORT=23090 SSP_P
 git apply "$here/native.patch"
 git apply --whitespace=error "$here/spark-payment.patch"
 git apply --whitespace=error "$here/spark-home.patch"
+git apply --whitespace=error "$here/spark-send.patch"
 for name in scripts LOCAL_DIR BITCOIND_RPC_URL BITCOIND_RPC_USER BITCOIND_RPC_PASSWORD SPARK_LOCAL_CHAIN_URL; do
   echo "$name=${!name}" >> "$GITHUB_ENV"
 done

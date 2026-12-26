@@ -52,6 +52,9 @@ for attempt in 1 2 3; do
     if [[ "$SUITE" == spark && "$status" != 0 ]]; then
       python3 .ci/.github/ios-nightly/spark-diagnostics.py "$RUNNER_TEMP/spark/logs" \
         >> "artifacts/attempt-$attempt/spark-services.log" || echo "::warning::Spark diagnostics unavailable"
+      if [[ -f "$RUNNER_TEMP/spark/logs/operator-http.log" ]]; then
+        tail -1000 "$RUNNER_TEMP/spark/logs/operator-http.log" > "artifacts/attempt-$attempt/operator-http.log"
+      fi
     fi
     if (( status == 0 || restarts > 0 )) || grep -q '🧪 Start:' "$log" ||
       ! grep -q 'Failed to create a session' "$log" ||

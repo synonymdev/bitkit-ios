@@ -1,0 +1,71 @@
+diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
+--- a/test/specs/spark.e2e.ts
++++ b/test/specs/spark.e2e.ts
+@@ -31,4 +31,5 @@
+ import { launchFreshApp, reinstallApp } from '../helpers/setup';
+ import { ciIt } from '../helpers/suite';
+ import { paySparkInvoice } from '../helpers/spark-payment';
++import { connect } from 'node:http2';
+
+@@ -94,2 +95,29 @@
++function operatorReady(port: number): Promise<boolean> {
++  return new Promise((resolve) => {
++    const client = connect(`http://127.0.0.1:${port}`);
++    const timer = setTimeout(() => finish(false), 5000);
++    function finish(ok: boolean) {
++      clearTimeout(timer);
++      resolve(ok);
++      client.destroy();
++    }
++    client.once('error', () => finish(false));
++    const request = client.request({ ':path': '/-/ready' });
++    request.once('error', () => finish(false));
++    request.once('response', headers => finish(headers[':status'] === 200));
++    request.end();
++  });
++}
++
++async function waitForOperators() {
++  const ports = [23535, 23536, 23537];
++  await browser.waitUntil(async () => {
++    const ready = await Promise.all(ports.map(operatorReady));
++    if (ready.every(Boolean)) return true;
++    console.warn(`[spark-route] unavailable operators: ${ports.filter((_, i) => !ready[i]).join(',')}`);
++    return false;
++  }, { timeout: 90_000, interval: 1500, timeoutMsg: 'Spark operators unavailable before send' });
++}
++
+ async function receiveSparkLightning(scenario: string, amount = lightningFundingSats) {
+   const originalInvoice = await getReceiveAddress('lightning');
+@@ -298,11 +326,24 @@
+     await expectTextWithin('ReviewAmount-primary', formatSats(sendSats));
+-    await dragOnElement('GRAB', 'right', 0.95);
+-    await handleOver50PercentAlert();
+-    await waitAndExpect({
+-      anyVisible: [{ id: 'SendSuccess' }, { id: 'SendFailure' }],
+-      timeout: 90_000,
+-    });
+-    await expect(elementById('SendSuccess')).toBeDisplayed();
++    await waitForOperators();
++    try {
++      await dragOnElement('GRAB', 'right', 0.95);
++      await handleOver50PercentAlert();
++      await waitAndExpect({
++        anyVisible: [{ id: 'SendSuccess' }, { id: 'SendFailure' }],
++        timeout: 90_000,
++      });
++      await expect(elementById('SendSuccess')).toBeDisplayed();
++    } catch (error) {
++      try {
++        const payment = JSON.parse(await sparkFixture('spark-payment-details', paymentHash));
++        const settled = payment.status === 'SUCCEEDED' && payment.direction === 'INBOUND' &&
++          Number(payment.amount_msat) === sendSats * 1000;
++        console.error(`[spark-payment] spark_2 matching recipient settlement=${settled}`);
++      } catch {
++        console.error('[spark-payment] spark_2 recipient settlement unverified');
++      }
++      throw error;
++    }
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+
+     await browser.waitUntil(
