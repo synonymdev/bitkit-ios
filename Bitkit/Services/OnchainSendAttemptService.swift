@@ -1177,6 +1177,7 @@ actor OnchainSendAttemptService {
         if let rate = recovery.feeRate(for: txid), rate > 0 {
             context.feeRate = rate
         }
+        var feeAdded = false
         if let fee = observed, !original.amountSats.addingReportingOverflow(fee).overflow {
             context.feeSats = fee
             // Kept as this transaction's own fee, which the follow-up writes for a later transaction
@@ -1184,11 +1185,12 @@ actor OnchainSendAttemptService {
                 var fees = attempt.recoveryContext?.candidateFeeSats ?? [:]
                 fees[txid.lowercased()] = fee
                 attempt.recoveryContext?.candidateFeeSats = fees
+                feeAdded = true
             }
         }
         guard context != attempt.followupContext else {
             // Only the kept fee is new: a store that cannot take it does not hold the activity back
-            if attempt.recoveryContext != original.recoveryContext, (try? store.save([attempt])) != nil {
+            if feeAdded, (try? store.save([attempt])) != nil {
                 knownAttempt = attempt
             }
             return attempt
