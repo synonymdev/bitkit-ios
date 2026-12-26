@@ -129,10 +129,12 @@ final class LegacyPaykitImport {
         return backup.legacyContactNames(of: identity).filter { !$0.value.isEmpty }
     }
 
-    /// Calls `show` once for each identity whose subscriptions or allowances the update ended. The import isn't done before,
-    /// so when the app closes behind the PIN screen, the next start finds the notice still due.
+    /// Calls `show` once for each identity whose subscriptions or allowances the update ended, but not while the notice would
+    /// have to wait behind another toast. The import isn't done before, so when the app closes meanwhile or behind the PIN
+    /// screen, the next start finds the notice still due.
     func showDueNotice(for publicKey: String, _ show: () -> Void) {
-        guard let notice = dueNotice, PubkyPublicKeyFormat.matches(notice.publicKey, publicKey) else { return }
+        guard let notice = dueNotice, PubkyPublicKeyFormat.matches(notice.publicKey, publicKey), ToastWindowManager.shared.canShowNow
+        else { return }
         do {
             // The user's other phone may have shown it since, which its backup says. While that can't be read, it stays due.
             let isShown = try saved.current().isLegacyNoticeShown(of: notice.identity)

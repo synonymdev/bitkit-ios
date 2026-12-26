@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -39,6 +40,15 @@ class ToastWindowManager: ObservableObject {
             size: globalFrame.size
         )
         window.toastFrame = convertedFrame
+    }
+
+    /// Sends when a toast is gone and no other follows.
+    let becameFree = PassthroughSubject<Void, Never>()
+
+    /// Whether a toast would be on screen at once. One that has to wait is lost when the app closes or a newer one comes.
+    var canShowNow: Bool {
+        ensureWindowExists()
+        return toastWindow != nil && currentToast?.interruptible != false
     }
 
     @Published var currentToast: Toast?
@@ -124,7 +134,8 @@ class ToastWindowManager: ObservableObject {
     }
 
     private func showQueuedToast() {
-        guard currentToast == nil, let toast = queuedToast else { return }
+        guard currentToast == nil else { return }
+        guard let toast = queuedToast else { return becameFree.send() }
         queuedToast = nil
         showToast(toast)
     }

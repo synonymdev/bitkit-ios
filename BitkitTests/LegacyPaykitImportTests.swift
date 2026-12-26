@@ -740,6 +740,41 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(noticesShown(legacyImport), 1)
     }
 
+    func testANoticeCountsAsShownOnlyOnceNoOtherToastIsInFrontOfIt() async throws {
+        let toasts = ToastWindowManager.shared
+        addTeardownBlock { @MainActor in toasts.hideToast() }
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let signedOut = start()
+        try await run(signedOut)
+        toasts.showToast(Bitkit.Toast(type: .error, title: "Update your profile", autoHide: false, interruptible: false))
+        toasts.showToast(Bitkit.Toast(type: .success, title: "Back online", visibilityTime: 0.1))
+        XCTAssertEqual(noticesShown(signedOut), 0)
+        XCTAssertFalse(try store.current().isLegacyNoticeShown(of: identity))
+        signedOut.reset()
+
+        // The app was killed meanwhile, so the next start finds it due again.
+        let nextStart = start()
+        try await run(nextStart)
+        XCTAssertEqual(noticesShown(nextStart), 0)
+        let isFree = expectation(description: "Both toasts are gone")
+        let subscription = toasts.becameFree.sink {
+            XCTAssertEqual(self.noticesShown(signedOut), 0)
+            XCTAssertEqual(self.noticesShown(nextStart), 1)
+            isFree.fulfill()
+        }
+        defer { subscription.cancel() }
+        toasts.hideToast()
+        await fulfillment(of: [isFree], timeout: 10)
+        XCTAssertTrue(try store.current().isLegacyNoticeShown(of: identity))
+        XCTAssertTrue(try isDone)
+
+        let laterStart = start()
+        try await run(laterStart)
+        XCTAssertEqual(noticesShown(laterStart), 0)
+    }
+
     // MARK: - What can't be read
 
     func testWithoutTheHomeserverTheBackupsContactsComeInAndItIsAskedAgainBeforeAnyoneIsBlocked() async throws {
