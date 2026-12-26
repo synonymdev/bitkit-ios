@@ -177,19 +177,17 @@ final class WalletUnreachedTests: XCTestCase {
     }
 
     func testAPaymentIsRequestedAlsoWhileTheContactsAreNotKnown() async {
-        let requests = PaymentRequestsModel()
-        await requests.load()
         let (unread, none) = (ContactsManager(), ContactsManager())
         none.hasLoaded = true
-        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, unread, requests), "No profile")
+        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, unread), "No profile")
 
         profile.signIn()
-        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(profile, unread, requests))
-        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, none, requests))
+        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(profile, unread))
+        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, none))
 
         let deferred = ProfileManager()
         await deferred.initialize { .restorationDeferred }
-        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(deferred, unread, requests), "It may have contacts")
+        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(deferred, unread), "It may have contacts")
     }
 
     // MARK: - Helpers
