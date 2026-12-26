@@ -42,6 +42,8 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
     func resumePayments() async throws -> [PaymentOutcome]
     func reconcile() async throws -> WalletReconciliation
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
+    /// As `messageDelivery`, once Paykit tried a message that it just kept, which it does right after the call that sends it.
+    func messageDeliveryAfterTry(msgId: String) async throws -> MessageDelivery?
     /// Reads the feed once.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
@@ -1741,7 +1743,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             metadataJson: order.metadataJson,
             inviteCode: nil
         )
-        return try await orderWork { try await sendNow(order, as: send, from: wallet, draft: draft) }
+        let sent = try await orderWork { try await sendNow(order, as: send, from: wallet, draft: draft) }
+        return await tried(sent, wallet)
     }
 
     private func sendNow(
@@ -1805,6 +1808,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         notifyChanged()
         return order
+    }
+
+    /// `order` as it stands once Paykit tried its request, which it does right after the call that keeps it. The payer's server can
+    /// take long to answer: the screen that sent it goes on before that, see `PaykitRequestSend`, and no other send waits for it.
+    private func tried(_ order: PaykitSentRequest, _ wallet: PaykitRequestsWallet) async -> PaykitSentRequest {
+        guard order.status == .sending, let msgId = order.msgId else { return order }
+        do {
+            guard let delivery = try await wallet.messageDeliveryAfterTry(msgId: msgId), Self.status(sending: delivery) != .sending else {
+                return order
+            }
+        } catch {
+            Logger.debug("The first try of a Paykit request not followed: \(PaykitWalletService.describe(error))", context: Self.context)
+            return order
+        }
+        await followDeliveries(wallet)
+        return (try? lock.withLock { try orders.load() })?.first { $0.id == order.id } ?? order
     }
 
     /// What became of `order`, whose send ended in `error` without saying whether the request went out. Asking again would

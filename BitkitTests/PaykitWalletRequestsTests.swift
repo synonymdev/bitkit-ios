@@ -439,6 +439,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return deliveries[msgId]
         }
 
+        private(set) var tries = 0
+        private var isTryUnderWay = false
+
+        func set(isTryUnderWay: Bool) {
+            self.isTryUnderWay = isTryUnderWay
+        }
+
+        func messageDeliveryAfterTry(msgId: String) async throws -> MessageDelivery? {
+            tries += 1
+            while isTryUnderWay {
+                await Task { try? await Task.sleep(for: .milliseconds(5)) }.value
+            }
+            return deliveries[msgId]
+        }
+
         private var cancelSentError: WalletError?
 
         func set(cancelSentError: WalletError?) {
@@ -4813,6 +4828,71 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         XCTAssertEqual(order.status, .sending, "Only the send's delivery says the payer has it")
         XCTAssertEqual(orders.saved.first?.msgId, "m1")
+    }
+
+    /// Paykit answers as soon as it kept the request, and tries it after that. A request that arrived never shows as queued first.
+    func testASendAnswersOnceItsFirstTryEnded() async throws {
+        let payer = try key(2)
+        let ends: [(MessageDelivery, PaykitSentRequest.Status)] = [
+            (.accepted(acceptedAtMs: 2), .requested), (.failed(reason: "expired", failedAtMs: 3), .failed),
+            (.queued(tries: 1, lastError: nil), .sending),
+        ]
+        for (delivery, status) in ends {
+            orders = PaykitMemorySentRequests()
+            wallet = FakeWallet(plans: plans, orders: orders)
+            await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .queued(tries: 0, lastError: nil), request: nil)))
+            await wallet.set(isTryUnderWay: true)
+            let (host, sender) = try (host(), XCTUnwrap(wallet))
+
+            let sending = Task {
+                try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+            }
+            await eventually("Paykit is asked for the try") { await sender.tries == 1 }
+            XCTAssertEqual(orders.saved.map(\.msgId), ["m1"])
+            XCTAssertEqual(orders.saved.map(\.status), [.sending])
+            // The close of the wallet ends the try, so it can't wait for it.
+            await host.ordersSettled()
+
+            await wallet.set(delivery: delivery, for: "m1")
+            await wallet.set(isTryUnderWay: false)
+            let order = try await sending.value
+            XCTAssertEqual(order.status, status)
+            XCTAssertEqual(orders.saved, [order])
+        }
+    }
+
+    func testAScreenGoesOnBeforeAFirstTryThatTakesLongAndTheListFollowsIt() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let service = host(uploadIcon: { _, _ in "pubky://creator/icon" })
+        for (proposals, send) in try sends(to: key(2).publicKey).enumerated() {
+            let (name, msgId) = ("proposal: \(proposals == 1)", "m\(proposals)")
+            try orders.save([])
+            await wallet.set(sendResult: .success(SentRequest(msgId: msgId, delivery: .queued(tries: 0, lastError: nil), request: nil)))
+            await wallet.set(isTryUnderWay: true)
+            let sending = PaykitRequestSend(answerLimit: .milliseconds(50))
+
+            let shown = try await run(sending) { try await send(service, sending) }
+            XCTAssertEqual(shown.status, .sending, name)
+            XCTAssertEqual(orders.saved.map(\.status), [.sending], name)
+
+            await wallet.set(delivery: .accepted(acceptedAtMs: 2), for: msgId)
+            await wallet.set(isTryUnderWay: false)
+            await eventually(name) { self.orders.saved.map(\.status) == [.requested] }
+            let drafts = await wallet.drafts.count
+            XCTAssertEqual(drafts, proposals + 1, "\(name): Paykit is asked once")
+        }
+    }
+
+    func testNoTryIsAskedForWhereThePayerHasTheRequestAlready() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
+
+        _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: endpoints)
+
+        try await Task.sleep(for: .milliseconds(50))
+        let tries = await wallet.tries
+        XCTAssertEqual(tries, 0)
     }
 
     func testARequestWhoseDeliveryEndedShowsFailed() async throws {
