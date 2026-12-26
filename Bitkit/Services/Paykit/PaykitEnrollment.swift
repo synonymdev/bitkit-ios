@@ -290,7 +290,10 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         let state = try savedState()
         guard let signerId = try state?.restoredSignerId ?? signerIds.load() else { throw WalletError.SignerRestoreRequired }
         func start(_ loss: AccountLoss?) async throws -> LocalSigner {
-            try await steps.startAccountAgain(
+            // Where another phone took over, that one signs. Asked right before each start, as it can take over during the survey or
+            // the wait for a busy signer.
+            guard !PaykitWalletPause.shared.stands else { throw WalletError.NotSigner }
+            return try await steps.startAccountAgain(
                 identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss
             )
         }

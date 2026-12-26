@@ -103,11 +103,12 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
-    /// What a call of this phone's signer that began at `version` told of it.
+    /// What a call of this phone's signer that began at `version` told of it. Where another phone took over, that one starts the
+    /// account again.
     func signerFound(isStopped: Bool, at version: Int) {
         change { current in
             guard current.version == version, !current.state.isRunning else { return }
-            current.isSignerStopped = isStopped
+            current.isSignerStopped = isStopped && !PaykitWalletPause.shared.stands
         }
     }
 
@@ -124,14 +125,14 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
-    /// The start begun at `version` ended with `state`. False where the identity left meanwhile, as nothing of the start counts any
-    /// more then.
+    /// The start begun at `version` ended with `state`, or with nothing lost where another phone took over meanwhile. False where the
+    /// identity left meanwhile, as nothing of the start counts any more then.
     @discardableResult
     func ended(_ state: State, at version: Int) -> Bool {
         change { current in
             guard current.version == version else { return false }
             current.version += 1
-            current.state = state
+            current.state = PaykitWalletPause.shared.stands ? .none : state
             current.isSignerStopped = false
             return true
         }
@@ -144,6 +145,10 @@ final class PaykitAccountLoss: Sendable {
             guard current.version == version else { return false }
             current.version += 1
             current.state = current.before
+            if PaykitWalletPause.shared.stands {
+                current.state = .none
+                current.isSignerStopped = false
+            }
             return true
         }
     }

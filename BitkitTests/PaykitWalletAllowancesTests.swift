@@ -2590,6 +2590,36 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
+    func testAResumeThatFailsAfterASignOutTellsNothing() async throws {
+        defer { PaykitWalletService.feedReads.closed() }
+        let paused = try view(1, confirmationNeeded: true)
+        await wallet.set(views: [paused])
+        await wallet.holdChanges()
+        let model = PaykitAllowancesModel(host: host())
+        await model.load()
+        let shown = try XCTUnwrap(model.paused)
+
+        for (next, isTold) in [("pubkya", true), (nil, false), ("pubkyb", false)] as [(String?, Bool)] {
+            await wallet.failConfirms(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))
+            PaykitWalletService.feedReads.opened(identity: "pubkya")
+            let resuming = Task { @MainActor in try await model.resumeAutomaticPayments(shown) }
+            try await waitUntil { await wallet.heldChanges.count == 1 }
+            PaykitWalletService.feedReads.closed()
+            if let next {
+                PaykitWalletService.feedReads.opened(identity: next)
+            }
+
+            await wallet.releaseChange(views: [paused])
+            do {
+                try await resuming.value
+                XCTFail("It failed")
+            } catch {
+                XCTAssertEqual(PaykitRequestsError.isQuietEnd(error, isShown: true), !isTold, "then \(next ?? "nobody")")
+            }
+        }
+    }
+
+    @MainActor
     func testAnAllowanceThatChangedWhileItWasResumedStaysPausedAndCanBeResumedAgain() async throws {
         try await wallet.set(views: [view(1, confirmationNeeded: true)])
         await wallet.set(resumes: [Data([1]): resumeOffer(1)], outcome: .changed(now: resumeOffer(1)))

@@ -2053,6 +2053,34 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(backup.saved, [Data([1]), Data([2])])
     }
 
+    /// The survey takes its time, and a call that waited for a busy signer is made anew.
+    func testNoAccountStartsAgainOnceAnotherPhoneTookOver() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 3, reason: .dataContradicts)
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        _ = try await open(flow(steps, stateStore, backup))
+        let flow = flow(steps, stateStore, backup)
+        func startIsRefused() async throws {
+            do {
+                try await startAgain(flow)
+                XCTFail("The other phone signs")
+            } catch WalletError.NotSigner {}
+        }
+        steps.calls = []
+        steps.stoppedBy = loss
+
+        steps.onSurvey = { PaykitWalletPause.shared.set(true) }
+        try await startIsRefused()
+        try await startIsRefused()
+        XCTAssertEqual(steps.calls, [.startAgain, .survey])
+        XCTAssertEqual(backup.saved, [Data([1])])
+
+        steps.onSurvey = {}
+        PaykitWalletPause.shared.set(false)
+        try await startAgain(flow)
+        XCTAssertEqual(steps.startedLosses, [nil, nil, loss])
+    }
+
     func testOnlyASignerThatStoppedIsSurveyed() async throws {
         let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 3, reason: .dataLost)
         let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
@@ -5401,6 +5429,19 @@ final class PaykitWalletServiceTests: XCTestCase {
 
             XCTAssertEqual(PaykitAccountLoss.shared.state, .none, name)
             XCTAssertEqual(wallet.count(of: "account loss"), asks, name)
+        }
+    }
+
+    func testTheOfferToStartAgainGoesOnceAnotherPhoneTookOver() async throws {
+        try isolateLoss()
+        defer { PaykitWalletPause.shared.set(false) }
+        PaykitAccountLoss.shared.signerFound(isStopped: true, at: PaykitAccountLoss.shared.version)
+        XCTAssertEqual(PaykitAccountLoss.shared.offered, .lost(nil))
+        let wallet = FeedWallet()
+        wallet.pause = WalletPause(n: 2, seenAtMs: 1)
+
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { PaykitAccountLoss.shared.offered == .none }
         }
     }
 

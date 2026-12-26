@@ -1837,6 +1837,7 @@ final class PaykitWalletService: Sendable {
         Logger.warn("Another phone took over the Paykit wallet, paused here", context: context)
         // That one starts the account again where it has to.
         PaykitAccountLoss.shared.found(.none, at: PaykitAccountLoss.shared.version)
+        PaykitAccountLoss.shared.signerFound(isStopped: false, at: PaykitAccountLoss.shared.version)
         PaykitAutomaticPayments.shared.stop()
         PaykitStoreBackups.shared.closed()
         await PaykitContactLists.shared.takenOver()

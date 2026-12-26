@@ -186,6 +186,24 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         XCTAssertGreaterThan(told, 0)
     }
 
+    /// Someone else can be signed in by then.
+    func testAnActionThatFailsAfterASignOutTellsNothing() async throws {
+        for (index, subject) in subjects.enumerated() {
+            let earlier = start(.accept, on: subject)
+            await call.waitForCall(index + 1)
+
+            underWay.reset()
+            call.answer(.failure(Refused()))
+
+            do {
+                try await earlier.value
+                XCTFail("It failed")
+            } catch {
+                XCTAssertTrue(PaykitRequestsError.isQuietEnd(error, isShown: true), "\(error)")
+            }
+        }
+    }
+
     // MARK: Sheet
 
     func testASheetClosesOnceWhatItShowsWentThroughAndNoOtherSheetDoes() async throws {
