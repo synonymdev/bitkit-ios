@@ -3887,6 +3887,45 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         await lifecycle.shutdown()
     }
 
+    func testATapStopsWaitingForAServerWhenTheAppLeavesTheScreen() async {
+        let (openings, waits, unreached) = (Recorder(), Recorder(), Recorder())
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                openings.record(openings.opening(attempt))
+                throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: 60000))
+            },
+            close: { _ in },
+            identity: {
+                waits.record("asked")
+                return "a"
+            },
+            feed: { _, _ in },
+            removeStore: {},
+            unreached: { unreached.record("\($0)") }
+        ))
+        await lifecycle.start()
+        // Ends its own tries, so only the tap looks for the wait of the identity.
+        await lifecycle.pause()
+        await lifecycle.resume()
+        let before = waits.events.count
+        Task {
+            await lifecycle.startOnTap()
+            waits.record("over")
+        }
+        await waitUntil { waits.events.count > before }
+        XCTAssertFalse(waits.events.contains("over"))
+
+        await lifecycle.pause()
+        await waitUntil { waits.events.contains("over") }
+        XCTAssertTrue(waits.events.contains("over"), "The button is free again")
+
+        await lifecycle.resume()
+        await lifecycle.start()
+        XCTAssertEqual(openings.events, ["wallet1"], "The server still has it wait")
+        XCTAssertEqual(unreached.events, ["true"])
+        await lifecycle.shutdown()
+    }
+
     func testAStartThatIsRefusedForGoodIsNotMadeAgainByItself() async throws {
         let starts = await startsThatFail([
             WalletError.UpdateRequired,

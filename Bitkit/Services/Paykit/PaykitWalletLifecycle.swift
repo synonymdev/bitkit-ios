@@ -261,6 +261,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     func pause() async {
         guard !isPaused else { return }
         isPaused = true
+        tapWait?.cancel()
         reopening?.cancel()
         reopening = nil
         if walletAttempt?.isCurrent == true {
