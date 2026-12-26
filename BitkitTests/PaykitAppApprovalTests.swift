@@ -907,6 +907,48 @@ final class PaykitAppApprovalTests: XCTestCase {
         }
     }
 
+    /// The signer then refuses every call until the start is finished, and the app opens knowing of neither a loss nor a stop.
+    func testAStartThatTheAppsEndCutShortIsOfferedAgainAndFinishedWithOneTap() async throws {
+        let host = FakeAppHost()
+        var approval = approval(host)
+        let accountLoss = PaykitAccountLoss()
+        approval.accountLoss = accountLoss
+        host.resumeErrors = [WalletError.ApprovalRefused]
+
+        await approval.resume()
+        XCTAssertEqual(accountLoss.offered, .lost(nil))
+        XCTAssertFalse(accountLoss.asksUser, "The wallet still reads and pays")
+
+        let isStarted = try await PaykitWalletService.startAccountAgain(
+            accountLoss, start: { try await approval.startAccountAgain($0) }, isLeaving: { false }
+        )
+        XCTAssertTrue(isStarted)
+        XCTAssertEqual(host.startedLosses, [nil])
+        await approval.resume()
+        XCTAssertEqual(accountLoss.offered, .none)
+    }
+
+    /// Those have other causes too.
+    func testNoOtherRefusalOffersAStart() async {
+        let refusals: [(name: String, refuse: (FakeAppHost) -> Void)] = [
+            ("review", { $0.reviewErrors = [WalletError.ApprovalRefused] }),
+            ("approval", { $0.answers = [.failure(WalletError.ApprovalRefused)] }),
+            ("periodic work", { $0.periodicWorkErrors = [.ApprovalRefused] }),
+        ]
+        for (name, refuse) in refusals {
+            let host = FakeAppHost()
+            var approval = approval(host)
+            let accountLoss = PaykitAccountLoss()
+            approval.accountLoss = accountLoss
+            refuse(host)
+
+            _ = try? await approval.approve(shop, link: link())
+            await approval.resume()
+
+            XCTAssertEqual(accountLoss.offered, .none, name)
+        }
+    }
+
     func testWhereRingSignsNoAccountStartsAgain() async throws {
         let wallet = PaykitSigningWallet(
             host: FakeAppHost(), publicKey: FakeAppHost.publicKey, sign: { _, _ in throw WalletError.Closed }, revokeStore: {}

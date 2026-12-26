@@ -566,7 +566,15 @@ struct PaykitAppApproval: Sendable {
         let grants = grants(signer)
         let version = accountLoss.version
         let resume = {
-            let resumed = try await callSigner(signer) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
+            let resumed = try await callSigner(signer) { host, identitySecret in
+                do {
+                    return try await host.resumeAppApprovals(identitySecret: identitySecret, grants: grants)
+                } catch WalletError.ApprovalRefused {
+                    // This call is refused only while a start of the account that was cut short waits to be finished.
+                    accountLoss.signerFound(isStopped: true, at: version)
+                    throw WalletError.ApprovalRefused
+                }
+            }
             switch resumed.periodicWorkError {
             case nil, .SignerRestoreRequired:
                 await signer.wallet.keepSignerId(resumed.signerId)
