@@ -24,8 +24,18 @@ trap 'kill "$sampler" "$posters" 2>/dev/null || true' EXIT
 logs=()
 restarts=0
 recipientRetries=0
+peerReconnects=0
 for attempt in 1 2 3; do
   filter=$(node "$gate/shards.mjs" grep "$SUITE" "${logs[@]}")
+  for marker in artifacts/spark_*-submitted; do
+    [[ -f "$marker" ]] || continue
+    scenario=${marker##*/}
+    scenario=${scenario%-submitted}
+    if [[ "$filter" == *"$scenario"* ]]; then
+      echo "::error::$scenario already submitted a Lightning payment; refusing to repeat it"
+      exit 1
+    fi
+  done
   if [[ -f artifacts/usdt-confirm-started && "$filter" == *usdt_2* ]]; then
     echo "::error::USDT confirmation started; refusing to repeat payment"
     exit 1
@@ -41,6 +51,10 @@ for attempt in 1 2 3; do
     status=0
     ATTEMPT="$attempt" bash "$gate/run-attempt.sh" "$filter" \
       --spec "./test/specs/$SUITE.e2e.ts" 2>&1 | tee "$log" || status=$?
+    if [[ "$SUITE" == spark && "$status" != 0 ]]; then
+      python3 .ci/.github/ios-nightly/spark-diagnostics.py "$RUNNER_TEMP/spark/logs" \
+        >> "artifacts/attempt-$attempt/spark-services.log" || echo "::warning::Spark diagnostics unavailable"
+    fi
     if (( status == 0 || restarts > 0 )) || grep -q '🧪 Start:' "$log" ||
       ! grep -q 'Failed to create a session' "$log" ||
       ! grep -Eq 'aborted due to timeout.*4723/session' "$log"; then
@@ -52,10 +66,11 @@ for attempt in 1 2 3; do
     xcrun simctl bootstatus "$SIMULATOR_UDID" -b
   done
   recipientRetries=$((recipientRetries + $(awk '/\[navigation-retry\] UsdtRecipientContinue/ {n++} END {print n+0}' "$log")))
+  peerReconnects=$((peerReconnects + $(awk '/\[infrastructure-retry\] reconnecting Alice/ {n++} END {print n+0}' "$log")))
   if (( status == 0 )); then
     node "$gate/shards.mjs" check "$SUITE" "${logs[@]}" |
-      jq -c --argjson count "$recipientRetries" --argjson restarts "$restarts" \
-        '. + {sessionRestarts: $restarts, recipientNavigationRetries: $count}' |
+      jq -c --argjson count "$recipientRetries" --argjson restarts "$restarts" --argjson peers "$peerReconnects" \
+        '. + {sessionRestarts: $restarts, recipientNavigationRetries: $count, peerReconnects: $peers}' |
       tee "artifacts/$SUITE.json"
     exit 0
   fi
