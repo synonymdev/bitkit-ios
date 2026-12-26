@@ -1766,13 +1766,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Adds a wallet backup's requests that are missing here. The feed finds their records by request hash.
+    /// Adds a wallet backup's requests that are missing here. The feed finds their records by request hash. One that is here
+    /// already can have another ID there, as Paykit's record lists it anew on each phone without its order.
     func restore(_ backedUp: [PaykitSentRequest]) throws {
         guard !backedUp.isEmpty else { return }
         var isChanged = false
         try mutateOrders { orders in
-            let here = Set(orders.map(\.id))
-            let missing = backedUp.filter { !here.contains($0.id) }
+            var ids = Set(orders.map(\.id))
+            var hashes = Set(orders.compactMap(\.requestHash))
+            let missing = backedUp.filter { ids.insert($0.id).inserted && $0.requestHash.map { hashes.insert($0).inserted } ?? true }
             isChanged = !missing.isEmpty
             orders += missing
         }
@@ -2423,8 +2425,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let deliveries = try await keptDeliveries(wallet)
         let verified = lock.withLock { verifiedPayments }
         let (appId, date) = try await (wallet.appId(), now())
+        var listed: [PaykitSentRequest] = []
         try mutateOrders { orders in
-            orders += Self.unlistedSubscriptions(in: current, orders: orders)
+            // Until the feed is read whole a record can still be of an order whose send ended unclear.
+            listed = Self.unlisted(in: isReadWhole ? current : current.filter(\.recurring), orders: orders)
+            orders += listed
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 let wasSending = orders[index].status == .sending
                 let record = orders[index].requestHash.flatMap { hash in current.first { $0.requestHash == hash } }
@@ -2461,6 +2466,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
         }
+        if listed.contains(where: { $0.frequency == nil }) {
+            // Their payments can have arrived long ago.
+            lock.withLock {
+                isReceivedCheckOwed = true
+                arePayersOwed = true
+            }
+        }
         if changed {
             notifyChanged()
             isTold = true
@@ -2492,14 +2504,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { unconfirmedCredits[key] = asked }
     }
 
-    /// The subscriptions this wallet asked for that `orders` don't have. One whose send isn't linked to its record yet may be
-    /// the record's.
-    private static func unlistedSubscriptions(in records: [PayeeRequest], orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
-        records.filter { record in
-            !orders.contains {
-                $0.requestHash == nil ? Self.record(of: $0, in: [record], orders: orders) != nil : $0.requestHash == record.requestHash
-            }
-        }.compactMap(PaykitSentRequest.init(subscription:))
+    /// What this wallet asked for that `orders` don't have, as after a restore. A record that may be of an order without its
+    /// request hash is left to that one.
+    private static func unlisted(in records: [PayeeRequest], orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
+        var listed = Set(orders.compactMap(\.requestHash))
+        let unlinked = orders.filter { $0.requestHash == nil }
+        return records.filter { record in
+            guard let hash = record.requestHash, !listed.contains(hash),
+                  !unlinked.contains(where: { mayBe(record, of: $0, orders: orders) })
+            else { return false }
+            return listed.insert(hash).inserted
+        }.compactMap { $0.recurring ? PaykitSentRequest(subscription: $0) : PaykitSentRequest(oneTime: $0) }
+    }
+
+    private static func mayBe(_ record: PayeeRequest, of order: PaykitSentRequest, orders: [PaykitSentRequest]) -> Bool {
+        if order.isSendUnclear, order.frequency == nil, !record.recurring, let peer = try? PaykitWalletContacts.peer(order.payer),
+           record.payer == peer, record.paymentReference == PaykitPaymentReference.make(note: order.note, orderId: order.id)
+        {
+            return true
+        }
+        return Self.record(of: order, in: [record], orders: orders) != nil
     }
 
     /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found.

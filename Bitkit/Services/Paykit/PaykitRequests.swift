@@ -254,6 +254,31 @@ extension PaykitSentRequest {
         )
     }
 
+    /// The one-time request this wallet sent as Paykit's `record` has it, for a wallet that has no order of it, as after a
+    /// restore. Nil for one Bitkit doesn't make: without its own endpoints, or for a price it can't show.
+    init?(oneTime record: PayeeRequest) {
+        guard !record.recurring, record.label == nil, let requestHash = record.requestHash, case let .endpoints(endpoints) = record.destination,
+              let price = record.amount.flatMap(PaykitAmount.init), price.asset != .usdt,
+              let payer = try? PaykitWalletContacts.publicKey(record.payer)
+        else { return nil }
+        var rates: [ConversionRate] = []
+        if case let .fixed(fixed) = record.conversion {
+            rates = fixed
+        }
+        let offer = PaykitRequestOffer(price: price, sats: Self.sats(of: record) ?? 0, endpoints: endpoints, rates: rates)
+        guard offer.hasEveryRate else { return nil }
+        self.init(
+            id: UUID(), payer: payer, sats: offer.sats,
+            note: PaykitPaymentReference.note(
+                metadataJson: record.metadataJson, label: record.label, reference: record.paymentReference ?? ""
+            ),
+            createdAt: Date(paykitMs: record.createdAtMs ?? 0), expiresAt: record.proposalExpiresAtMs.map(Date.init(paykitMs:)),
+            invoice: endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload,
+            address: endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload,
+            requestHash: requestHash, status: .requested, usdtUnits: offer.usdtUnits, usdCents: price.asset == .usd ? price.atomic : nil
+        )
+    }
+
     /// Its bitcoin price, or its price at its own fixed rate, rounded up as the payer's wallet does.
     private static func sats(of record: PayeeRequest) -> UInt64? {
         guard let amount = record.amount, amount.asset != PaykitBitcoin.asset else { return record.amount.flatMap(PaykitBitcoin.satsRoundedUp) }
