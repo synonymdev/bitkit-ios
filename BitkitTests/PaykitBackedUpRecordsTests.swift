@@ -296,7 +296,60 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
                 XCTAssertNil(orders.saved.last?.usdtReceived, payment)
                 XCTAssertEqual(orders.saved.last?.receipt?.payments, [payment])
             }
+
+            // Nor does it keep the transfer from the request it paid, which comes back later.
+            try orders.save([])
+            try records.restore()
+            var other = paid
+            other["requestHash"] = .string(String(repeating: "44", count: 32))
+            let credited = PaykitWalletBackup(
+                parts: ["sentRequests": .object([identity.hex: .object([holder.id.uuidString.lowercased(): .object(other)])])]
+            )
+            try saved.update { $0 = credited }
+
+            try records.restore()
+
+            XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [nil, .verified], payment)
         }
+    }
+
+    func testARequestThatAnotherPhoneKnowsIsPaidIsPaidHereAlsoBeforeItsReceiptIsSent() throws {
+        var paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        paid["receipt"] = nil
+        let backup = merged(paid, paid)
+        try saved.update { $0 = backup }
+        try records.restore()
+        let expected = try XCTUnwrap(restored(dollarRequest))
+        XCTAssertEqual(expected.shownStatus(), .paid)
+        var open = expected
+        (open.status, open.usdtReceived) = (.requested, nil)
+        try orders.save([open])
+
+        try records.restore()
+
+        XCTAssertEqual(orders.saved, [expected])
+    }
+
+    func testARequestWithItsReceiptTakesTheUsdtTransferFromACopyWithTheSameOneOnly() throws {
+        let paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        let backup = merged(paid, paid)
+        try saved.update { $0 = backup }
+        try records.restore()
+        let whole = try XCTUnwrap(restored(dollarRequest))
+        XCTAssertEqual(whole.usdtPaymentFit, .verified)
+        var here = whole
+        here.receipt?.payments = nil
+        here.usdtReceived = nil
+        try orders.save([here])
+
+        try records.restore()
+
+        XCTAssertEqual(orders.saved, [whole])
+
+        here.receipt = PaykitSentReceipt(msgId: "another", state: .sent)
+        try orders.save([here])
+        try records.restore()
+        XCTAssertEqual(orders.saved, [here])
     }
 
     func testMissingAndUnreadablePartsRestoreNothing() throws {

@@ -167,13 +167,14 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             paidAtMs = copy.paidAtMs
             paidWith = copy.paidWith
         }
-        if receipt == nil {
-            // A receipt says what paid it.
-            usdtReceived = copy.receipt == nil ? usdtReceived ?? copy.usdtReceived : copy.usdtReceived
+        let hasSameReceipt = receipt?.msgId == copy.receipt?.msgId
+        if receipt == nil || hasSameReceipt {
+            // A receipt says what paid it, and this phone can have it without that.
+            usdtReceived = hasSameReceipt ? usdtReceived ?? copy.usdtReceived : copy.usdtReceived
             receipt = copy.receipt
         }
-        // It also says that the request is paid. Paykit's record may not be on this phone to say so.
-        if receipt != nil {
+        // Paykit's record may not be on this phone to say that the request is paid.
+        if copy.status == .paid || receipt != nil {
             status = .paid
         }
     }
