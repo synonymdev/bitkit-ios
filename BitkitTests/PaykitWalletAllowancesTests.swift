@@ -103,6 +103,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         private var proposeError: Error?
         private var proposalDelay: Duration?
+        private var whileProposing: (@Sendable () async -> Void)?
+
+        /// Runs once Paykit is asked to propose an Allowance, before it answers.
+        func set(whileProposing: (@Sendable () async -> Void)?) {
+            self.whileProposing = whileProposing
+        }
 
         func set(proposalDelay: Duration) {
             self.proposalDelay = proposalDelay
@@ -121,6 +127,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             if let proposalDelay {
                 try await Task.sleep(for: proposalDelay)
             }
+            await whileProposing?()
             if let proposeError {
                 throw proposeError
             }
@@ -980,6 +987,51 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             try show(first)
             let found = try await earlier(than: (1000, 10000), besides: [first.record])
             XCTAssertNil(found, "The user saw the first one and wants another: \(end)")
+        }
+    }
+
+    /// Paykit can have kept the Allowance before the wallet closed, and nobody is told.
+    @MainActor
+    func testATryTheClosingWalletCutOffIsLookedForByTheNextOne() async throws {
+        let contact = try counterparty().publicKey
+        let first = try view(1, status: .proposed)
+        let closes: [(name: String, error: Error, isSignOut: Bool)] = [
+            ("in the background", WalletError.Closed, false), ("sign-out", WalletError.Closed, true), ("cancelled", CancellationError(), false),
+        ]
+        for (name, error, isSignOut) in closes {
+            startAnew()
+            let (host, underWay) = (host(), PaykitActionsUnderWay())
+            let model = PaykitAllowancesModel(host: host, underWay: underWay)
+            var found: [PaykitAllowance] = []
+            let finding = underWay.foundEarlier.sink { found.append($0.allowance) }
+            defer { finding.cancel() }
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            let open = try XCTUnwrap(wallet)
+            await wallet.set(whileProposing: {
+                let count = await open.reads
+                reads.withLock { $0 = count }
+                if isSignOut {
+                    await underWay.reset()
+                    host.reset()
+                }
+            })
+            await wallet.failProposals(with: error)
+            do {
+                try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+                XCTFail("Nothing says that it was set: \(name)")
+            } catch {}
+            let (readsAfterwards, calls) = await (wallet.reads, wallet.calls)
+            XCTAssertEqual(readsAfterwards, reads.withLock { $0 }, "The closed wallet answers nothing any more: \(name)")
+            XCTAssertEqual(calls, [], name)
+
+            await wallet.set(whileProposing: nil)
+            await wallet.failProposals(with: nil)
+            await wallet.set(viewsAfterCatchUp: [first])
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits, besides: [first.record])
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 1, "Two would pay up to twice the limits: \(name)")
+            XCTAssertEqual(found.map(\.record), [first.record], name)
+            XCTAssertEqual(found.map(\.limits), [Self.limits], name)
         }
     }
 

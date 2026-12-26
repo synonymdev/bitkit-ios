@@ -395,8 +395,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
             lock.withLock { mayHaveSentAt = .now }
             defer { notifyChanged() }
-            // A read now would wait as long for the server again, so the next try makes it.
-            guard !PaykitWalletService.hadNoAnswer(error) else {
+            // A read now would wait as long for the server again, or has no wallet any more, so the next try makes it.
+            guard !PaykitWalletService.hadNoAnswer(error), !Self.wasCutOff(error) else {
                 callFailed(error, true)
                 throw error
             }
@@ -494,13 +494,21 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         return nil
     }
 
-    /// Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the proposal
-    /// there, as when iOS ends the background time during the call. A closed wallet never began the call.
+    /// Whether a new Allowance or an end that failed can go out all the same. Paykit can't tell of a store that failed whether it kept
+    /// it there, as when iOS ends the background time during the call, and nobody is told what it kept before the wallet closed.
     private static func mayGoOut(_ error: Error) -> Bool {
         if case WalletError.Storage = error {
             return true
         }
-        return PaykitWalletService.mayTakeEffect(error)
+        return wasCutOff(error) || PaykitWalletService.mayTakeEffect(error)
+    }
+
+    /// Whether the app closed the wallet before the call was over, as in the background or at a sign-out.
+    private static func wasCutOff(_ error: Error) -> Bool {
+        if case WalletError.Closed = error {
+            return true
+        }
+        return error is CancellationError
     }
 
     /// Returns once neither a proposal nor the user's answer to an Allowance is under way: they still write after their call.
@@ -581,7 +589,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             let wallet = try await openWallet()
             _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
         } catch {
-            if !Self.mayStillEnd(error) {
+            // Else it stays ended.
+            if !Self.mayGoOut(error) {
                 automaticPayments.noteEndFailed(of: allowance.record)
             }
             notifyChanged()
@@ -589,15 +598,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         await automaticPayments.payWaiting()
         notifyChanged()
-    }
-
-    /// Whether an Allowance whose end failed stays ended: Paykit can have it, or the app closed the wallet before it did, which
-    /// nobody is told.
-    private static func mayStillEnd(_ error: Error) -> Bool {
-        if case WalletError.Closed = error {
-            return true
-        }
-        return error is CancellationError || mayGoOut(error)
     }
 
     /// Ends each of `allowances` that the user ended before Paykit had it, as when the app closed first, or that the contact accepted
