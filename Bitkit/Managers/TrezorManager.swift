@@ -448,7 +448,7 @@ final class TrezorManager: Sendable {
         // torn down on a network switch (different Electrum server) or via stopWatcher().
 
         let path = connectedDevice?.path
-        let result = await startCoreDisconnect { result in
+        _ = await startCoreDisconnect { result in
             switch result {
             case nil:
                 // bitkit-core closes the transport when its disconnect ends. One that hangs has not.
@@ -456,22 +456,17 @@ final class TrezorManager: Sendable {
                     _ = self.transport.closeDevice(path: path)
                 }
                 self.clearDisconnectedDeviceState(errorMessage: self.errorMessage(from: Self.disconnectHangs))
+                trezorLog("Disconnect did not finish", level: "error")
             case let .failure(error):
                 // Even if disconnect fails, clear local state
                 self.clearDisconnectedDeviceState(errorMessage: self.errorMessage(from: error))
+                trezorLog("Disconnect failed: \(error)", level: "error")
             case .success:
                 // Clear connection state but preserve device list for quick reconnection
                 self.clearDisconnectedDeviceState()
+                trezorLog("Disconnected from Trezor")
             }
         }.value
-        switch result {
-        case nil:
-            trezorLog("Disconnect did not finish", level: "error")
-        case let .failure(error):
-            trezorLog("Disconnect failed: \(error)", level: "error")
-        case .success:
-            trezorLog("Disconnected from Trezor")
-        }
     }
 
     var isConnected: Bool {
@@ -626,7 +621,16 @@ final class TrezorManager: Sendable {
         if hadSession {
             // The service is called directly (not the manager's disconnect()) so
             // connectedDevice/deviceFeatures stay populated for the reconnect.
-            switch await startCoreDisconnect().value {
+            let path = connectedDevice?.path
+            let disconnected = await startCoreDisconnect { result in
+                guard result == nil else { return }
+                // The session is given up: bitkit-core has not closed the transport, and nothing reconnects
+                if let path {
+                    _ = self.transport.closeDevice(path: path)
+                }
+                self.clearDisconnectedDeviceState()
+            }.value
+            switch disconnected {
             case nil:
                 throw Self.disconnectHangs
             case let .failure(error):
@@ -1131,7 +1135,8 @@ final class TrezorManager: Sendable {
 
     /// Tear down the current device session so the next connect establishes a fresh one. Used after
     /// a signing failure or timeout, where the transport session may be left in a bad state.
-    func disconnectStaleSession(deviceId: String) async {
+    @discardableResult
+    func disconnectStaleSession(deviceId: String) async -> Bool {
         await resetStaleSession(deviceId: deviceId, preserveWalletMode: false)
     }
 

@@ -270,9 +270,14 @@ final class JadeManager {
         connected = nil
         let previous = sessionTeardownTask
         let service = service
+        let limit = coreDisconnectLimit
         sessionTeardownTask = Task {
             await previous?.value
-            await service.notifyDisconnected(path: path)
+            // Limited like the disconnect in `beginTeardown`, for the connects queued behind it
+            let notified = Task { await service.notifyDisconnected(path: path) }
+            if await notified.value(within: limit) == nil {
+                Logger.warn("bitkit-core did not take the Jade disconnect notice in time", context: Self.logContext)
+            }
         }
     }
 
@@ -1025,8 +1030,9 @@ extension JadeManager: JadeSessioning {
         return try await service.finalizePsbt(originalPsbt: psbtBase64, signedPsbt: signed)
     }
 
-    func disconnectStaleSession(deviceId: String) async {
-        _ = await beginStaleSessionTeardown(deviceId: deviceId, releasingAttempts: true)?.value
+    @discardableResult
+    func disconnectStaleSession(deviceId: String) async -> Bool {
+        await beginStaleSessionTeardown(deviceId: deviceId, releasingAttempts: true)?.value ?? true
     }
 
     func releaseSession() async {

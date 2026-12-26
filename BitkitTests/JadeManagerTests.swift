@@ -600,7 +600,7 @@ final class JadeManagerTests: XCTestCase {
         let sut = try await connectedManager()
         let coreGate = service.gate(.disconnect)
 
-        let teardown = Task { await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
+        let teardown = Task { _ = await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
         let linkReleased = await waitUntil { self.log.contains("transport.disconnect.done:\(JadeFixtures.blePath)") }
 
         XCTAssertTrue(linkReleased, "the link closes while core is still busy")
@@ -654,11 +654,29 @@ final class JadeManagerTests: XCTestCase {
         coreGate.open()
     }
 
+    func testWhatIsQueuedBehindADisconnectNoticeGoesOnWhenCoreDoesNotTakeIt() async throws {
+        let sut = try await connectedManager()
+        sut.coreDisconnectLimit = .milliseconds(100)
+        let noticeGate = service.gate(.notifyDisconnected)
+        var ended = false
+
+        sut.handleExternalDisconnect(path: JadeFixtures.blePath)
+        Task {
+            await sut.disconnect()
+            ended = true
+        }
+        let finished = await waitUntil(timeout: 5) { ended }
+
+        XCTAssertTrue(finished, "the teardown chain waits for bitkit-core without a limit")
+        XCTAssertFalse(log.contains("service.notifyDisconnected.done"))
+        noticeGate.open()
+    }
+
     func testATeardownReachesCoreWithoutWaitingForTheLinkToClose() async throws {
         let sut = try await connectedManager()
         let linkGate = transport.gateDisconnects()
 
-        let teardown = Task { await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
+        let teardown = Task { _ = await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
         let coreReached = await waitUntil { self.log.contains("service.disconnect.done") }
 
         XCTAssertTrue(coreReached, "core hears of the teardown while the link is still closing")
@@ -1112,7 +1130,7 @@ final class JadeManagerTests: XCTestCase {
     func testEveryTeardownClearsTheSessionBeforeReachingTheDevice() async throws {
         let teardowns: [(name: String, run: (JadeManager) async -> Void)] = [
             ("disconnect", { await $0.disconnect() }),
-            ("disconnectStaleSession", { await $0.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }),
+            ("disconnectStaleSession", { _ = await $0.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }),
             ("cancelPendingConnection", { await $0.cancelPendingConnection(deviceId: JadeFixtures.deviceId) }),
             ("releaseSession", { await $0.releaseSession() }),
             ("resetForWipe", { await $0.resetForWipe() }),

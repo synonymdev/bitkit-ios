@@ -77,12 +77,13 @@ final class HwWalletManagerVendorTests: XCTestCase {
 
         func scheduleStaleSessionDisconnect(deviceId: String) -> Task<Void, Never> {
             scheduledDisconnects.append(deviceId)
-            return Task { await disconnectStaleSession(deviceId: deviceId) }
+            return Task { _ = await disconnectStaleSession(deviceId: deviceId) }
         }
 
-        func disconnectStaleSession(deviceId: String) async {
+        func disconnectStaleSession(deviceId: String) async -> Bool {
             log.record("trezor.stale:\(deviceId)")
             staleDisconnects.append(deviceId)
+            return true
         }
 
         func releaseSession() async {
@@ -196,9 +197,10 @@ final class HwWalletManagerVendorTests: XCTestCase {
             return completedTransaction
         }
 
-        func disconnectStaleSession(deviceId: String) async {
+        func disconnectStaleSession(deviceId: String) async -> Bool {
             log.record("jade.stale:\(deviceId)")
             staleDisconnects.append(deviceId)
+            return true
         }
 
         func releaseSession() async {

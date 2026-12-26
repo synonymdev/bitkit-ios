@@ -4168,6 +4168,27 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertTrue(connecting.staleDisconnects.isEmpty, "a finished payment keeps its session")
     }
 
+    func testASignRetryDoesNotReconnectBesideAStaleDisconnectThatHangs() async {
+        let walletId = "jade:wallet"
+        let funding = MockHwFunding()
+        funding.signErrors = [Bitkit.AppError(error: JadeError.DeviceDisconnected)]
+        let connecting = MockHwConnecting()
+        connecting.staleDisconnectEnds = false
+        let manager = HwWalletManager()
+        let coordinator = makeCoordinator(walletId: walletId, funding: funding, connecting: connecting)
+
+        await assertThrowsAsync {
+            _ = try await self.signAndBroadcast(coordinator, manager: manager)
+        } _: { error in
+            guard case HwTransferError.reconnect = error else {
+                return XCTFail("\(error)")
+            }
+        }
+
+        XCTAssertEqual(funding.signCalls, 1, "no second sign on a session that was not reopened")
+        XCTAssertEqual(connecting.staleDisconnects.first, walletId)
+    }
+
     func testCoordinatorCanBeLeftWhileTheDeviceReconnectsBeforeASignRetry() async {
         let walletId = "jade:wallet"
         let funding = MockHwFunding()

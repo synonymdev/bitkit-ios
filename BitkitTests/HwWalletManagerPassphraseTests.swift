@@ -74,15 +74,16 @@ final class HwWalletManagerPassphraseTests: XCTestCase {
         var forgottenPendingNames: [PendingHwWalletName?] = []
 
         func scheduleStaleSessionDisconnect(deviceId: String) -> Task<Void, Never> {
-            Task { await disconnectStaleSession(deviceId: deviceId) }
+            Task { _ = await disconnectStaleSession(deviceId: deviceId) }
         }
 
-        func disconnectStaleSession(deviceId: String) async {
+        func disconnectStaleSession(deviceId: String) async -> Bool {
             staleDisconnects.append(deviceId)
             onStaleDisconnect?()
             if blocksStaleDisconnect {
                 await withCheckedContinuation { staleDisconnectContinuation = $0 }
             }
+            return true
         }
 
         func finishStaleDisconnect() {
