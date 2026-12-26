@@ -242,6 +242,32 @@ final class PaykitAccountLossTests: XCTestCase {
         }
     }
 
+    func testAStartThatFailsOnceAnotherPhoneTookOverIsOfferedNoMoreUntilThisOneIsTakenBack() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let failures: [WalletError] = [.RetryLater(failure: PaykitFakeFailure(code: "away")), .NotSigner]
+        for (lost, failure) in [loss, nil].flatMap({ lost in failures.map { (lost, $0) } }) {
+            let name = "\(String(describing: lost)), \(failure)"
+            let accountLoss = accountLoss(lost.map { .lost($0) } ?? .none)
+            accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+
+            _ = try? await PaykitWalletService.startAccountAgain(accountLoss) { _ in
+                PaykitWalletPause.shared.set(true)
+                accountLoss.found(.none, at: accountLoss.version)
+                accountLoss.signerFound(isStopped: false, at: accountLoss.version)
+                throw failure
+            }
+            XCTAssertEqual(accountLoss.offered, .none, name)
+            let isBegun = try await PaykitWalletService.startAccountAgain(accountLoss) { _ in XCTFail(name) }
+            XCTAssertFalse(isBegun, name)
+
+            PaykitWalletPause.shared.set(false)
+            accountLoss.found(lost.map { .lost($0) } ?? .none, at: accountLoss.version)
+            accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+            let isMade = try await PaykitWalletService.startAccountAgain(accountLoss) { XCTAssertEqual($0, lost) }
+            XCTAssertTrue(isMade, name)
+        }
+    }
+
     func testAStopFromBeforeAStartOrOfAnotherIdentityCountsNoMore() async throws {
         let accountLoss = accountLoss()
         let earlier = accountLoss.version
