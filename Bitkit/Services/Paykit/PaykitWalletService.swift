@@ -2511,7 +2511,7 @@ final class PaykitFeedReads: @unchecked Sendable {
     }
 
     func askedToWait(for pause: Duration) {
-        lock.withLock { waitsUntil = .now + pause }
+        lock.withLock { waitsUntil = max(waitsUntil, .now + pause) }
     }
 
     func feedStarted() {

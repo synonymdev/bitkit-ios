@@ -5136,6 +5136,16 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAFailureThatAsksForNoWaitLeavesTheOneAServerAskedFor() {
+        let reads = PaykitFeedReads()
+        reads.askedToWait(for: .seconds(600))
+        reads.askedToWait(for: .zero)
+        XCTAssertTrue(reads.isAskedToWait)
+
+        reads.opened(identity: "identity")
+        XCTAssertFalse(reads.isAskedToWait, "Another wallet's server asked for it")
+    }
+
     func testNothingElseWaitsWhileANewAppAsksWhomTheUserBlocked() async throws {
         try KeychainPaykitEnrollmentStateStore().save(markerThatAwaitsReconciliation())
         let wallet = FeedWallet()
