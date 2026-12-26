@@ -1623,6 +1623,7 @@ final class PaykitWalletService: Sendable {
                     if let read {
                         lastReads.ended(read)
                         if read.showsWhatWasDone {
+                            feedReads.endsLater()
                             notable.continuation.yield()
                         }
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
@@ -2034,6 +2035,7 @@ final class PaykitWalletService: Sendable {
                 if step == .readAgain {
                     // A listing that failed reports the same as one with more to read, so it isn't retried at once.
                     if !report.more {
+                        feedReads.endsLater()
                         try await Task.sleep(for: listingPauses.next())
                     }
                     continue
@@ -2502,6 +2504,8 @@ final class PaykitFeedReads: @unchecked Sendable {
     private var isFeedRunning = false
     private var isUnderWay = false
     private var waiting: [AsyncStream<Void>.Continuation] = []
+    /// Who still waits after the end of a read, see `endsLater`.
+    private var waitingOn: [AsyncStream<Void>.Continuation] = []
 
     var lastReadIdentity: String? {
         lock.withLock { lastRead }
@@ -2583,14 +2587,26 @@ final class PaykitFeedReads: @unchecked Sendable {
         return (stream, isUnderWay)
     }
 
+    /// A read of the feed ended, but the lists don't show all yet: whom the user blocked isn't known, or the records couldn't be listed.
+    /// Who has waited for that since the read before waits no longer, however long it takes.
+    func endsLater() {
+        let over = lock.withLock {
+            defer { (waitingOn, waiting) = (waiting, []) }
+            return waitingOn
+        }
+        for wait in over {
+            wait.finish()
+        }
+    }
+
     /// A read of the feed ended, however it did, with what follows it before the lists show all.
     func ended() {
-        let waiting = lock.withLock {
+        let over = lock.withLock {
             isUnderWay = false
-            defer { self.waiting = [] }
-            return self.waiting
+            defer { (waitingOn, waiting) = ([], []) }
+            return waitingOn + waiting
         }
-        for wait in waiting {
+        for wait in over {
             wait.finish()
         }
     }
