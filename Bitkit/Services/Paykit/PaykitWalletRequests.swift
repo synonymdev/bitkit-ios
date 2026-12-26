@@ -1980,19 +1980,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private func cancelSentRequestNow(_ id: UUID) async throws {
         let wallet = try await openWallet()
-        var undecided: Set<UUID> = []
         if try order(id)?.record == nil {
-            undecided = try await decideUnclearSends(wallet)
+            try await decideUnclearSends(wallet)
             try await followOrders(wallet)
         }
-        var end = RequestEnd.sent
-        if let record = try order(id)?.record {
-            // A record that isn't found doesn't say that it had ended: the payer can still have the request.
-            end = try await ending(endedCodes: [Self.cancelledCode]) { try await wallet.cancelSentRequest(record: record, reason: nil) }
-        } else if !undecided.contains(id) {
-            // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
-            throw PaykitRequestsError.unknownRequest
-        }
+        // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
+        guard let record = try order(id)?.record else { throw PaykitRequestsError.unknownRequest }
+        // A record that isn't found doesn't say that it had ended: the payer can still have the request.
+        let end = try await ending(endedCodes: [Self.cancelledCode]) { try await wallet.cancelSentRequest(record: record, reason: nil) }
         try setCancelled(id, isKept: end == .kept)
         notifyChanged()
         if end == .before {
@@ -2525,12 +2520,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Decides the `unclearSends` by a read of the feed. Returns those left sending because the wallet holds records it can't open.
-    @discardableResult
-    private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws -> Set<UUID> {
+    /// Decides the `unclearSends` by a read of the feed.
+    private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws {
         let unclear = try unclearSends()
-        guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return [] }
-        return try decideUnclearSends(unclear, by: activity)
+        guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return }
+        try decideUnclearSends(unclear, by: activity)
     }
 
     /// The requests whose send ended without an answer, also when the app was closed during it.
@@ -2541,10 +2535,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// One with a record was sent, and one without never was. `activity` is of a feed read after those sends ended, so none is
-    /// judged by an older read. Returns those left sending because the wallet holds records it can't open.
-    @discardableResult
-    private func decideUnclearSends(_ unclear: [UUID], by activity: Activity) throws -> Set<UUID> {
-        var undecided: Set<UUID> = []
+    /// judged by an older read. They stay sending while the wallet holds records it can't open.
+    private func decideUnclearSends(_ unclear: [UUID], by activity: Activity) throws {
         try mutateOrders { orders in
             for index in orders.indices where unclear.contains(orders[index].id) && orders[index].isSendUnclear {
                 // The record found could be the one of a send still under way, so that one takes it first.
@@ -2554,12 +2546,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     orders[index].link(record)
                 } else if activity.isWhole {
                     orders[index].status = .failed
-                } else {
-                    undecided.insert(orders[index].id)
                 }
             }
         }
-        return undecided
     }
 
     /// Paykit finished reconciling the wallet, which can lift `maybe_credited`: each credit is asked about once more.

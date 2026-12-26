@@ -392,14 +392,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         /// Runs before each read of the activity, which fails as this does.
-        private var beforeActivity: (@Sendable () throws -> Void)?
+        private var beforeActivity: (@Sendable () async throws -> Void)?
 
-        func set(beforeActivity: @escaping @Sendable () throws -> Void) {
+        func set(beforeActivity: @escaping @Sendable () async throws -> Void) {
             self.beforeActivity = beforeActivity
         }
 
         func payeeActivity() async throws -> PayeeActivityList {
-            try beforeActivity?()
+            try await beforeActivity?()
             if let recordsOfSent {
                 return PayeeActivityList(entries: drafts.last.map { recordsOfSent(($0.peer, $0.draft)) } ?? [], leftOut: leftOut)
             }
@@ -5437,7 +5437,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved, [], "The user can send it again")
     }
 
-    func testAnUnansweredSendStaysSendingWhileARecordThatCantBeOpenedMayBeItsOwnAndCanBeCancelled() async throws {
+    func testAnUnansweredSendIsOnlyCancelledOnceItsRecordIsOpen() async throws {
         let payer = try key(2)
         let wallet = try XCTUnwrap(wallet)
         let host = host()
@@ -5449,14 +5449,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(sent.status, .sending)
         XCTAssertEqual(orders.saved, [sent], "Neither sent nor failed: the payer may have it")
 
+        do {
+            try await host.cancelSentRequest(sent.id)
+            XCTFail("The payer may still pay it")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .unknownRequest)
+        }
+        XCTAssertEqual(orders.saved, [sent])
+
+        await wallet.set(leftOut: 0)
+        await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: Data([5]))] })
         try await host.cancelSentRequest(sent.id)
         XCTAssertEqual(orders.saved.map(\.status), [.cancelled])
-        await wallet.set(leftOut: 0)
-        await host.afterReceive(wallet)
-        XCTAssertEqual(orders.saved.map(\.status), [.cancelled])
         let cancelled = await wallet.cancelledRecords
-        XCTAssertEqual(cancelled, [], "Which record is its own isn't known")
+        XCTAssertEqual(cancelled, [Data([5])])
 
+        await wallet.set(recordsOfSent: { _ in [] })
         let other = try await sentWhileUnread(to: payer.publicKey, host: host)
         await wallet.set(readEnds: [.complete])
         await host.afterReceive(wallet)
@@ -5476,6 +5484,47 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(error as? PaykitRequestsError, .unknownRequest)
         }
         XCTAssertEqual(orders.saved.map(\.status), [.sending])
+    }
+
+    /// A record that can't be opened leaves the send open, until another read of the feed decides it while the cancel still follows
+    /// the orders.
+    func testAnUnansweredSendDecidedWhileItsCancelIsUnderWayShowsWhatWasDecided() async throws {
+        let payer = try key(2)
+        for isOut in [true, false] {
+            orders = PaykitMemorySentRequests()
+            wallet = FakeWallet(plans: plans, orders: orders)
+            let wallet = try XCTUnwrap(wallet)
+            await wallet.set(leftOut: 1)
+            let host = host()
+            let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+            XCTAssertEqual(sent.status, .sending)
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            await wallet.set(beforeActivity: {
+                let read = reads.withLock {
+                    $0 += 1
+                    return $0
+                }
+                // The cancel reads it once to look the send up, and then for the orders.
+                guard read == 2 else { return }
+                await wallet.set(leftOut: 0)
+                if isOut {
+                    await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: Data([5]))] })
+                }
+                await host.afterReceive(wallet)
+            })
+
+            var error: Error?
+            do {
+                try await host.cancelSentRequest(sent.id)
+            } catch let thrown {
+                error = thrown
+            }
+
+            let cancelled = await wallet.cancelledRecords
+            XCTAssertEqual(cancelled, isOut ? [Data([5])] : [])
+            XCTAssertEqual(error as? PaykitRequestsError, isOut ? nil : .unknownRequest)
+            XCTAssertEqual(orders.saved.map(\.status), [isOut ? .cancelled : .failed], "Nobody has to cancel one that never went out")
+        }
     }
 
     private func sentWhileUnread(to payer: String, host: PaykitWalletRequests) async throws -> PaykitSentRequest {
