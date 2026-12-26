@@ -3823,6 +3823,40 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["a", "b"])
     }
 
+    func testNoWaitAServerAskedForIsKeptAfterAWipe() async throws {
+        for isRefusedDuringTheWipe in [false, true] {
+            let openings = Recorder()
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { attempt in
+                    let wallet = openings.opening(attempt)
+                    openings.record(wallet)
+                    guard wallet == "wallet1" else { return wallet }
+                    while isRefusedDuringTheWipe, attempt.isCurrent {
+                        try? await Task.sleep(for: .milliseconds(1))
+                    }
+                    throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: 60000))
+                },
+                close: { _ in },
+                identity: { "a" },
+                feed: { _, _ in },
+                removeStore: {}
+            ))
+            let refused = Task { await lifecycle.start() }
+            await waitUntil { openings.events == ["wallet1"] }
+            if !isRefusedDuringTheWipe {
+                _ = await refused.value
+            }
+
+            try await lifecycle.wipe()
+
+            _ = await refused.value
+            await lifecycle.start()
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet, "wallet2", "The same identity restored: \(isRefusedDuringTheWipe)")
+            await lifecycle.shutdown()
+        }
+    }
+
     func testTheWaitAServerAsksForIsKeptWhenTheAppLeftTheScreenMeanwhile() async {
         let (openings, unreached) = (Recorder(), Recorder())
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(

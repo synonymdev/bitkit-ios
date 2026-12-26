@@ -237,9 +237,17 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    /// Shuts down, then deletes the store; throws when it could not be deleted.
+    /// Shuts down, then deletes the store; throws when it could not be deleted. How long a server asked an identity to wait goes too, also
+    /// where it did so to a start that this ended.
     func wipe() async throws {
-        try await shutdown(identityLeaves: true, then: operations.removeStore)
+        try await shutdown(identityLeaves: true) { [operations] in
+            await self.forgetWaits()
+            try operations.removeStore()
+        }
+    }
+
+    private func forgetWaits() {
+        asked = [:]
     }
 
     // MARK: In the background
@@ -462,6 +470,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             // Also of a start that ended meanwhile, as when the app left the screen.
             let pause = PaykitWalletService.pauseAsked(by: error)
             if pause > .zero {
+                asked = asked.filter { $0.value.until > .now }
                 asked[identity] = (error, .now.advanced(by: pause))
             }
             guard attempt.isCurrent else { return }
