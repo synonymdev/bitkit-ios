@@ -1592,16 +1592,27 @@ class WalletViewModel: ObservableObject {
         }
     }
 
-    /// Replaces private Paykit's part of an on-chain change in tests, which have no contacts with reserved addresses.
-    var privatePaykitOnchainActivityForTesting: (@MainActor (_ receivedAddresses: [String]?) async -> Void)?
+    /// Private Paykit's two answers to an on-chain change. Tests replace them, as they have no contacts with reserved
+    /// addresses.
+    struct PrivatePaykitOnchainActivity {
+        /// Looks only for the contacts whose reserved addresses are among `addresses`.
+        var received: @MainActor (_ addresses: [String], _ wallet: WalletViewModel) async -> Void = {
+            await PrivatePaykitService.shared.handleOnchainActivity(receivedAddresses: $0, wallet: $1)
+        }
+
+        /// Looks for every contact whose reserved address was used.
+        var changed: @MainActor (_ wallet: WalletViewModel) async -> Void = {
+            await PrivatePaykitService.shared.handleOnchainActivity(wallet: $0)
+        }
+    }
+
+    var privatePaykitOnchainActivity = PrivatePaykitOnchainActivity()
 
     private func updatePrivatePaykit(receivedAddresses: [String]?) async {
-        if let operation = privatePaykitOnchainActivityForTesting {
-            await operation(receivedAddresses)
-        } else if let receivedAddresses {
-            await PrivatePaykitService.shared.handleOnchainActivity(receivedAddresses: receivedAddresses, wallet: self)
+        if let receivedAddresses {
+            await privatePaykitOnchainActivity.received(receivedAddresses, self)
         } else {
-            await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
+            await privatePaykitOnchainActivity.changed(self)
         }
     }
 

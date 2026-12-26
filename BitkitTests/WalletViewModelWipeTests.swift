@@ -119,7 +119,8 @@ final class WalletViewModelWipeTests: XCTestCase {
         let reader = FakeOnchainReader()
         let wallet = makeWallet(node, onchainReader: reader)
         var calls: [(addresses: [String]?, spendable: Int)] = []
-        wallet.privatePaykitOnchainActivityForTesting = { [unowned wallet] in calls.append(($0, wallet.spendableOnchainBalanceSats)) }
+        wallet.privatePaykitOnchainActivity.received = { calls.append(($0, $1.spendableOnchainBalanceSats)) }
+        wallet.privatePaykitOnchainActivity.changed = { calls.append((nil, $0.spendableOnchainBalanceSats)) }
         try await wallet.start()
         let send = try XCTUnwrap(node.onEvent)
         defer { node.onEvent = nil }
