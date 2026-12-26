@@ -171,12 +171,13 @@ final class UsdtSendFailureTests: XCTestCase {
                 // As Paykit finds out how it ended.
                 await usdt.waitForTransfer("quote")
             }
-            lock.isLocked = false
-            await eventually("the sheet shows again") { usdt.isSendPresented }
             if !endsWhileLocked {
                 XCTAssertEqual(submissions, 0)
-                submission?.resume()
+                // It is sent just as the sheet appears again, before the sheet's own tasks go on.
+                withObservationTracking { _ = usdt.isSendPresented } onChange: { [submission] in submission?.resume() }
             }
+            lock.isLocked = false
+            await eventually("the sheet shows again") { usdt.isSendPresented }
 
             _ = await recognizedTexts(once: t("subscriptions__subscribed"), name: "first-usdt-payment-\(endsWhileLocked)") {
                 window.rootViewController?.view
