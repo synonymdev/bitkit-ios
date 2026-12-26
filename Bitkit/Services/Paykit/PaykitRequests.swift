@@ -234,6 +234,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         status == .paid ? receipt?.state : nil
     }
 
+    /// Whether Paykit credited its payment. A record that doesn't say so is then older, as after a restore. One paid without a
+    /// proof has only the time of its payment and still follows its record, which says whether the payer can pay it again.
+    var isCredited: Bool {
+        status == .paid && frequency == nil && (receipt != nil || paidAtMs == nil)
+    }
+
     /// Keeps the receipts of the credited `periods`, each with what its payment is known by, once that is known.
     mutating func keepReceipts(of periods: [PeriodView], payments: [String: [String]]) {
         for receipt in periods.compactMap(\.receipt) {

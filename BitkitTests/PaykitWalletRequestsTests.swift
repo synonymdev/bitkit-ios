@@ -8178,6 +8178,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Paykit's records on a restored wallet can be older than the wallet backup.
+    func testARequestRestoredAsPaidStaysPaidWhileItsRecordDoesNotSaySo() async throws {
+        let sent = sentOrder()
+        let hour = Date(timeIntervalSince1970: TimeInterval(startMs) / 1000 + 60 * 60)
+        let sentReceipt = PaykitSentReceipt(msgId: "m", state: .sent, payments: ["hash"])
+        for (paidAtMs, receipt) in [(nil, nil), (nil, sentReceipt), (startMs, sentReceipt), (startMs, nil)] {
+            for record in [PayeeStatus.requested, .accepted, .proofReceived] {
+                var paid = sent
+                (paid.status, paid.paidAtMs, paid.receipt) = (.paid, paidAtMs, receipt)
+                await start(sent, record)
+                try orders.save([])
+                let host = host(now: { hour })
+                try host.restore([XCTUnwrap(PaykitBackedUpRequest(paid)?.order(id: UUID()))])
+
+                for _ in 0 ..< 2 {
+                    await host.afterReceive(wallet)
+                }
+
+                XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid], "\(record)")
+                XCTAssertEqual(orders.saved.map(\.receiptState), [receipt?.state])
+                // One paid without a proof is still ended at the payer, who could pay it again.
+                let cancelled = await wallet.cancelledRecords
+                let isOpenThere = receipt == nil && paidAtMs != nil && record != .proofReceived
+                XCTAssertEqual(cancelled.isEmpty, !isOpenThere, "\(record)")
+            }
+        }
+    }
+
     /// Its record reads requested on every phone, though nobody can pay it any more.
     func testARequestThatEndedWithItsAppIsCanceledAfterARestoreWhicheverComesFirst() async throws {
         await wallet.set(sendResult: .success(queued))
