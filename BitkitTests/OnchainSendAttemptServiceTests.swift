@@ -2126,6 +2126,8 @@ final class AttemptNodeMock: TestSendWallet, @unchecked Sendable {
     }
 
     var preparedMiningFeeSats: UInt64?
+    /// What a send of everything pays, which the journal stores as the amount.
+    var sendAllSats: UInt64 = 1000
     var preparedRecipientAmountSats: UInt64?
     var preparationError: Error?
     var onPrepare: (() async throws -> Void)?
@@ -2140,7 +2142,7 @@ final class AttemptNodeMock: TestSendWallet, @unchecked Sendable {
     func prepareSendAll(
         address _: String, satsPerVByte _: UInt64, utxos _: [OnchainOutpoint]?, deadline _: PaykitPreciseInstant?
     ) async throws -> Bitkit.PreparedOnchainSend {
-        try await prepare(sats: 1000)
+        try await prepare(sats: sendAllSats)
     }
 
     func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte _: UInt64, deadline _: PaykitPreciseInstant?) async throws -> Bitkit

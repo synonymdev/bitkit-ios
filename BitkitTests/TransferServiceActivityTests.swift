@@ -1042,6 +1042,7 @@ final class TransferServiceActivityTests: XCTestCase {
             let store = MemoryAttemptStore()
             let txid = String(repeating: index == 0 ? "ab" : "ef", count: 32)
             let node = AttemptNodeMock(result: .accepted(txid: txid))
+            node.sendAllSats = 4321
             let original = OnchainSendAttemptService(store: store)
             let context = OnchainSendFollowupContext(feeSats: 123, feeRate: 2, tags: ["saved-tag"], contact: originalContact, createdAt: 100)
             _ = try await original.send(
