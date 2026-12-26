@@ -621,10 +621,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Whether the request can still be paid, and the user hasn't begun to.
+    /// Whether the request can still be paid, and the user neither began to nor declined it. One declined offline stays open until
+    /// that is sent.
     private func isOpen(_ id: RequestId) async -> Bool {
-        guard !lock.withLock({ leftForGood.contains(id.key) }) else { return false }
-        return await (try? wallet()?.requestNow(id))?.status == .open
+        guard !lock.withLock({ leftForGood.contains(id.key) }), let request = await (try? wallet()?.requestNow(id)) else { return false }
+        return request.status == .open && !request.manualOnly
     }
 
     private func reachLimit(_ candidate: Candidate) async {

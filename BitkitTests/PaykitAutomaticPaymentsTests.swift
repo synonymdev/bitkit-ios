@@ -2932,6 +2932,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 await self.wallet.set(requests: [cancelled])
             }),
             ("paid by hand", { service, request in service.leaveToUser(request.id) }),
+            ("declined offline", { _, request in
+                var declined = request
+                declined.manualOnly = true
+                await self.wallet.set(requests: [declined])
+            }),
         ]
         for (index, (name, change)) in changes.enumerated() {
             payer.answer(.success(.refused(code: "allowance_limit")))
