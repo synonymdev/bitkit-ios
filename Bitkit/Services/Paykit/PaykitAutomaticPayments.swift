@@ -629,10 +629,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private func reachLimit(_ candidate: Candidate) async {
         // It can be over by now, or the user's own.
-        guard await isOpen(candidate.request.id) else { return }
+        let isOpen = await isOpen(candidate.request.id)
         // Last, as the user can delete the contact, another phone take over and the wallet close while the request is looked at
-        // again.
-        guard await !noteRemoval(of: candidate.request.id.payee), !PaykitWalletPause.shared.stands, !Task.isCancelled else { return }
+        // again. Also for one that is over: the contact can be back before the next pass.
+        guard await !noteRemoval(of: candidate.request.id.payee), isOpen, !PaykitWalletPause.shared.stands, !Task.isCancelled
+        else { return }
         handBack(candidate, forGood: true)
         guard isEnabled(), let counterparty = try? PaykitWalletContacts.publicKey(candidate.request.id.payee) else { return }
         tell(.limitReached(counterparty: counterparty, sats: candidate.sats))

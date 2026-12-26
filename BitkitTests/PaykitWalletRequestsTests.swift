@@ -6662,7 +6662,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let paying = try await host.incomingRequests()
         XCTAssertEqual(paying.map(\.status), [.beingPaid])
 
-        await wallet.set(payments: [paymentEntry("a2", stage: .paying), paymentEntry("a1", of: request.id)], outcomes: [])
+        await wallet.set(
+            payments: [paymentEntry("a2", stage: .paying), paymentEntry("a1", of: request.id, paidByMethod: false)], outcomes: []
+        )
         await effects.set(failingAttemptId: "a2")
         do {
             try await host.handleOutcomes([.uncertain(attemptId: "a2"), failed], wallet: wallet)

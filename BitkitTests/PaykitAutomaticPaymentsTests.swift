@@ -1672,7 +1672,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// Only a pass notes that Allowances stopped, and the contact can be back before the next one.
     func testTheAllowancesOfAContactRemovedDuringAPassStartAnewOnceTheyAreBack() async throws {
         let contact = try peer().bytes
-        for (index, name) in ["above a payment's limit", "the month is used up", "as the payment's turn comes"].enumerated() {
+        let moments = ["above a payment's limit", "the month is used up", "as the payment's turn comes", "one above the limit is canceled"]
+        for (index, name) in moments.enumerated() {
             startAfresh()
             let wallet = try XCTUnwrap(wallet)
             let service = try await service(paying: [allowance()])
@@ -1681,6 +1682,17 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             switch index {
             case 0: try await exceedOnePayment(request, by: service) { await wallet.delete(peer: contact) }
             case 1: await useUpMonth(request, by: service) { await wallet.delete(peer: contact) }
+            case 3:
+                // The other one waits until the wallet can pay it, so only this one asks about the contact.
+                let above = try self.request(3, sats: 6000)
+                let canceled = try self.request(3, amount: above.amount, status: .cancelled)
+                canPay.withLock { $0 = false }
+                whileAskedToPay.withLock { $0 = {
+                    await wallet.delete(peer: contact)
+                    await wallet.set(requests: [request, canceled])
+                } }
+                await read([request, above], by: service)
+                canPay.withLock { $0 = true }
             default:
                 whileAskedToPay.withLock { $0 = { await wallet.deleteDuringNextRequests(peer: contact) } }
                 await read([request], by: service)
