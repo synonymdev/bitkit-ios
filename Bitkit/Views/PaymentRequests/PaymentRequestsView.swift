@@ -568,6 +568,7 @@ struct PaymentRequestDetailView: View {
     let id: PaymentRequestEntry.ID
     @State private var showAddTagSheet = false
     @State private var isShown = false
+    @State private var isDismissing = false
 
     private var request: PaymentRequestEntry? {
         paymentRequests.entry(id)
@@ -745,8 +746,12 @@ struct PaymentRequestDetailView: View {
                 title: t("wallet__payment_request_dismiss"),
                 variant: .secondary,
                 icon: Image("x-mark").resizable().frame(width: 16, height: 16),
-                isDisabled: isOpening
+                isDisabled: isOpening,
+                isLoading: isDismissing
             ) {
+                guard !isDismissing else { return }
+                isDismissing = true
+                defer { isDismissing = false }
                 if await paymentRequests.dismiss(request, app: app, isShown: { isShown }), isShown {
                     navigation.navigateBack()
                 }
@@ -757,6 +762,7 @@ struct PaymentRequestDetailView: View {
                 CustomButton(
                     title: t("common__pay"),
                     icon: Image("coins").resizable().frame(width: 16, height: 16),
+                    isDisabled: isDismissing,
                     isLoading: isOpening
                 ) {
                     tagManager.preserveSelectedTags(for: actionable.id)
