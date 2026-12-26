@@ -788,7 +788,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(told, [], "The sheet doesn't only close")
         XCTAssertEqual(found, [Data([1])], "It shows that one")
         XCTAssertNil(underWay.action(on: .contact(contact)))
-        try await waitUntil { model.entries.map(\.record) == [Data([1])] }
+        try await waitUntil { model.entries.map(\.record) == [Data([1])] && model.entries.map(\.limits) == [Self.limits] }
     }
 
     /// The first one came with a regular read. The list has it by the next try, but nothing says that the user looked at it.
@@ -839,7 +839,30 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let proposals = await wallet.proposals.count
             XCTAssertEqual(proposals, 2, "The user saw the first one and wants another: \(error)")
             XCTAssertEqual(closed, 1, "\(error)")
+            let kept = try walletBackup.current().allowanceLimits(of: identity)
+            XCTAssertEqual(kept[first.record.hex], Self.limits, "Each has its own: \(error)")
+            XCTAssertNil(kept[seen.record.hex], "It was there before: \(error)")
         }
+    }
+
+    func testAnAllowanceFoundAgainWithOtherLimitsThanThosePickedShowsItsOwn() async throws {
+        let contact = try counterparty().publicKey
+        var other = try view(1, status: .proposed)
+        other.terms = PaykitWalletAllowances.terms(perPaymentSats: 1000, monthlySats: 10000)
+        await wallet.failProposals(with: WalletError.Storage(failure: .Unavailable))
+        await wallet.set(viewsAfterCatchUp: [other])
+        let host = host()
+
+        let record = try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+        XCTAssertEqual(record, Data([1]))
+        do {
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("There is one already")
+        } catch let PaykitAllowanceError.alreadySet(allowance) {
+            XCTAssertNil(allowance.limits)
+        }
+        let limits = try await host.allowances().map(\.limits)
+        XCTAssertEqual(limits, [nil])
     }
 
     /// iOS takes the store when the background time ends during the call, and Paykit then can't tell whether it kept the proposal.
@@ -874,6 +897,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
                 XCTAssertEqual(proposals, 1, look.name)
                 XCTAssertEqual(calls, ["catchUp"], look.name)
                 XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed, or the user can try again: \(look.name)")
+                XCTAssertEqual(model.entries.map(\.limits), look.name == "there" ? [Self.limits] : [], look.name)
             }
         }
 

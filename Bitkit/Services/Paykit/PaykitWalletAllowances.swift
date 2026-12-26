@@ -48,7 +48,7 @@ struct PaykitAllowance: Identifiable, Hashable {
     let perPaymentMaxSats: UInt64?
     let monthlyLimitSats: UInt64?
     /// The dollar limits the user picked when setting it.
-    let limits: PaykitAllowanceLimits?
+    fileprivate(set) var limits: PaykitAllowanceLimits?
     /// What was paid under it, nil where Paykit can't tell an amount it trusts.
     let autoPaidSats: UInt64?
     let activeFrom: Date?
@@ -232,6 +232,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// and loses the event that is on its way to the main thread just then.
     static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main).eraseToAnyPublisher()
 
+    private struct Attempt {
+        /// What the user had seen listed then, as they may not have looked at what the list shows since.
+        let seen: [Data]
+        let terms: AllowanceTerms
+        let limits: PaykitAllowanceLimits
+    }
+
     private let wallet: @Sendable () async -> PaykitAllowancesWallet?
     private let state: PaykitStateFile<PaykitAllowanceState>
     private let walletBackup: PaykitWalletBackupStore
@@ -262,9 +269,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private var lastShown: (identity: Data?, allowances: [PaykitAllowance]) = (nil, [])
     /// When a proposal last ended that may have been sent. The wallet can lack it until a read that began later got to the end.
     private var mayHaveSentAt: ContinuousClock.Instant?
-    /// What the user had seen listed at their last try to set one for a contact, by its key, while they don't know how that ended:
-    /// it may have been sent, or there was one already. They may not have looked at what the list shows since.
-    private var seenBefore: [String: [Data]] = [:]
+    /// The user's last try to set one for a contact, by its key, while they don't know how that ended: it may have been sent, or
+    /// there was one already.
+    private var lastTries: [String: Attempt] = [:]
     private let pendingChanges = PaykitPendingWork()
 
     init(
@@ -368,9 +375,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
         let identity = identity()
-        let seen = lock.withLock { seenBefore[publicKey] } ?? seen
-        if let unseen = try await unseenAllowance(for: publicKey, besides: seen, wallet) {
-            lock.withLock { seenBefore[publicKey] = seen }
+        let last = lock.withLock { lastTries[publicKey] } ?? Attempt(seen: seen, terms: terms, limits: limits)
+        if var unseen = try await unseenAllowance(for: publicKey, besides: last.seen, wallet) {
+            lock.withLock { lastTries[publicKey] = last }
+            keepLimits(of: last, for: &unseen, identity)
             notifyChanged()
             throw PaykitAllowanceError.alreadySet(unseen)
         }
@@ -379,9 +387,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
         } catch where Self.mayGoOut(error) {
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
+            let current = Attempt(seen: last.seen, terms: terms, limits: limits)
             lock.withLock {
                 mayHaveSentAt = .now
-                seenBefore[publicKey] = seen
+                lastTries[publicKey] = current
             }
             defer { notifyChanged() }
             // A read now would wait as long for the server again, so the next try makes it.
@@ -389,29 +398,42 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 callFailed(error, true)
                 throw error
             }
-            let unseen = try? await unseenAllowance(for: publicKey, besides: seen, wallet)
+            let unseen = try? await unseenAllowance(for: publicKey, besides: last.seen, wallet)
             storeChanged()
-            guard let unseen else { throw error }
-            lock.withLock { seenBefore[publicKey] = nil }
+            guard var unseen else { throw error }
+            lock.withLock { lastTries[publicKey] = nil }
+            keepLimits(of: current, for: &unseen, identity)
             return unseen.record
         }
-        lock.withLock { seenBefore[publicKey] = nil }
+        lock.withLock { lastTries[publicKey] = nil }
         storeChanged()
-        do {
-            if let identity {
-                try walletBackup.update { $0.setAllowanceLimits(limits, record: sent.record.hex, of: identity) }
-            }
-        } catch {
-            // The Allowance is sent all the same, and shows its bitcoin terms at today's rate.
-            Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
-        }
+        keep(limits, for: sent.record, identity)
         notifyChanged()
         return sent.record
     }
 
+    /// Keeps the dollar limits picked at `attempt` for `found`, unless that has other terms and so came from elsewhere.
+    private func keepLimits(of attempt: Attempt, for found: inout PaykitAllowance, _ identity: Data?) {
+        guard let perPaymentSats = found.perPaymentMaxSats, let monthlySats = found.monthlyLimitSats,
+              Self.terms(perPaymentSats: perPaymentSats, monthlySats: monthlySats) == attempt.terms
+        else { return }
+        found.limits = attempt.limits
+        keep(attempt.limits, for: found.record, identity)
+    }
+
+    private func keep(_ limits: PaykitAllowanceLimits, for record: Data, _ identity: Data?) {
+        guard let identity else { return }
+        do {
+            try walletBackup.update { $0.setAllowanceLimits(limits, record: record.hex, of: identity) }
+        } catch {
+            // The Allowance is sent all the same, and shows its bitcoin terms at today's rate.
+            Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
     /// The user gets to see the earlier Allowance for the contact, so from now on they can set another one beside it.
     func showsEarlier(for publicKey: String) {
-        lock.withLock { seenBefore[publicKey] = nil }
+        lock.withLock { lastTries[publicKey] = nil }
     }
 
     /// An Allowance for the contact that this wallet pays under or proposed, if it has one that the user didn't see listed. Throws
@@ -692,7 +714,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             lastShown = (nil, [])
             announcedOffers.removeAll()
             resumedIn.removeAll()
-            seenBefore.removeAll()
+            lastTries.removeAll()
         }
         notifyChanged()
     }
