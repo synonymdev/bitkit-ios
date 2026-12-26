@@ -24,7 +24,11 @@ final class TransactionDetailsRecoveryTests: XCTestCase {
     }
 
     func testStoredDetailsTakePrecedence() async throws {
-        let stored = BitkitCore.TransactionDetails(walletId: WalletScope.default, txId: txid, amountSats: 123, inputs: [], outputs: [])
+        // With an output, as every transaction has: a row without inputs and outputs counts as missing
+        let stored = BitkitCore.TransactionDetails(
+            walletId: WalletScope.default, txId: txid, amountSats: 123, inputs: [],
+            outputs: [.init(scriptpubkey: "0014", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: "bcrt1qrecipient", value: 123, n: 0)]
+        )
         try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [stored]) }
         let activity = Bitkit.ActivityService(coreService: .shared, nodeTransactionLookup: { _ in
             XCTFail("Stored details must not query the node")
