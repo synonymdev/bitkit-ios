@@ -8337,6 +8337,107 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Paykit's records on a restored wallet can be older than the wallet backup.
+    func testARequestRestoredAsPaidStaysPaidWhileItsRecordDoesNotSaySo() async throws {
+        let sent = sentOrder()
+        let hour = Date(timeIntervalSince1970: TimeInterval(startMs) / 1000 + 60 * 60)
+        let sentReceipt = PaykitSentReceipt(msgId: "m", state: .sent, payments: ["hash"])
+        for (paidAtMs, receipt) in [(nil, nil), (nil, sentReceipt), (startMs, sentReceipt), (startMs, nil)] {
+            for record in [PayeeStatus.requested, .accepted, .proofReceived] {
+                var paid = sent
+                (paid.status, paid.paidAtMs, paid.receipt) = (.paid, paidAtMs, receipt)
+                await start(sent, record)
+                try orders.save([])
+                let host = host(now: { hour })
+                try host.restore([XCTUnwrap(PaykitBackedUpRequest(paid)?.order(id: UUID()))])
+
+                for _ in 0 ..< 2 {
+                    await host.afterReceive(wallet)
+                }
+
+                XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid], "\(record)")
+                XCTAssertEqual(orders.saved.map(\.receiptState), [receipt?.state])
+                // One paid without a proof is still ended at the payer, who could pay it again.
+                let cancelled = await wallet.cancelledRecords
+                let isOpenThere = receipt == nil && paidAtMs != nil && record != .proofReceived
+                XCTAssertEqual(cancelled.isEmpty, !isOpenThere, "\(record)")
+            }
+        }
+    }
+
+    /// Its record reads requested on every phone, though nobody can pay it any more.
+    func testARequestThatEndedWithItsAppIsCanceledAfterARestoreWhicheverComesFirst() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let host = host()
+        var sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        (sent.status, sent.msgId) = (.requested, nil)
+        try orders.save([sent])
+        try await wallet.set(activity: [[recordOfLastSent()]])
+        host.appWasRemoved(Data([7]))
+        let copy = try XCTUnwrap(PaykitBackedUpRequest(XCTUnwrap(orders.saved.last))?.order(id: UUID()))
+        func readFeed() async {
+            host.noteRead(wallet, end: .complete)
+            await host.afterReceive(wallet)
+        }
+        for isReadFirst in [true, false] {
+            try orders.save([])
+            if isReadFirst {
+                await readFeed()
+            }
+            XCTAssertEqual(orders.saved.map(\.status), isReadFirst ? [.requested] : [])
+
+            try host.restore([copy])
+            XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "Read first: \(isReadFirst)")
+            await readFeed()
+            XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "Read first: \(isReadFirst)")
+        }
+
+        // What the payer did counts more, whether this phone knows of it before or after.
+        for status in [PaykitSentRequest.Status.accepted, .proofReceived, .paid] {
+            sent.status = status
+            try orders.save([sent])
+            try host.restore([copy])
+            XCTAssertEqual(orders.saved.map(\.status), [status])
+        }
+        try orders.save([copy])
+        try await wallet.set(activity: [[recordOfLastSent(status: .accepted)]])
+        await readFeed()
+        XCTAssertEqual(orders.saved.map(\.status), [.accepted])
+    }
+
+    /// The older of two backups can have a request as still being sent. Its message is on the phone that sent it.
+    func testARequestRestoredAsBeingSentEndsAsAnotherBackupSaysWhicheverComesFirst() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let host = host()
+        let sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        XCTAssertEqual(sent.status, .sending)
+        XCTAssertEqual(sent.msgId, "m1")
+        try await wallet.set(activity: [[recordOfLastSent()]])
+        func copy(_ status: PaykitSentRequest.Status) throws -> PaykitSentRequest {
+            var known = sent
+            known.status = status
+            return try XCTUnwrap(PaykitBackedUpRequest(known)?.order(id: UUID()))
+        }
+        for status in [PaykitSentRequest.Status.failed, .cancelled] {
+            for copies in [[.sending, status], [status, .sending]] {
+                try orders.save([])
+
+                for known in copies {
+                    try host.restore([copy(known)])
+                }
+                XCTAssertEqual(orders.saved.map(\.status), [status], "\(copies)")
+                host.noteRead(wallet, end: .complete)
+                await host.afterReceive(wallet)
+                XCTAssertEqual(orders.saved.map(\.status), [status], "\(copies)")
+            }
+
+            // How the send of one from this phone ended is known here.
+            try orders.save([sent])
+            try host.restore([copy(status)])
+            XCTAssertEqual(orders.saved.map(\.status), [.sending])
+        }
+    }
+
     /// Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
     func testARequestThatNeverWentOutHidesNoLaterOneOfTheSameTerms() async throws {
         await wallet.set(sendResult: .success(queued))

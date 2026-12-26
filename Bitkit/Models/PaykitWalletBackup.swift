@@ -315,6 +315,38 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.locksReaders] = (parts[Part.locksReaders] ?? .null).addingMissing(from: added)
     }
 
+    /// The sent `requests`, each paid or ended as `other` has it where only that knows so.
+    private static func ending(_ requests: JSONValue, as other: JSONValue) -> JSONValue {
+        guard let all = requests.object, let others = other.object else { return requests }
+        return .object(all.merging(others) { here, theirs in
+            guard let own = here.object, let added = theirs.object else { return here }
+            return .object(own.merging(added) { own, theirs in
+                guard let fields = own.object, let ended = theirs.object, !has("receipt", fields) else { return own }
+                let isUnanswered = ["sending", "requested"].contains(fields["status"]?.string)
+                let known: [String] = if isPaid(fields) {
+                    // Only the receipt says for sure which transfer paid it.
+                    has("receipt", ended) ? ["usdtReceived"] : []
+                } else if isPaid(ended) {
+                    ["status", "paidAt", "paidWith", "usdtReceived"]
+                } else if isUnanswered, ["failed", "cancelled"].contains(ended["status"]?.string) {
+                    ["status"]
+                } else {
+                    []
+                }
+                return .object(fields.merging(ended.filter { known.contains($0.key) }) { $1 })
+            })
+        })
+    }
+
+    /// The status alone doesn't say so: a payment without a proof is kept beside it.
+    private static func isPaid(_ request: [String: JSONValue]) -> Bool {
+        request["status"]?.string == "paid" || has("paidAt", request) || has("receipt", request)
+    }
+
+    private static func has(_ field: String, _ request: [String: JSONValue]) -> Bool {
+        request[field] ?? .null != .null
+    }
+
     /// When a signer ID was saved, in Unix milliseconds; 0 for one saved without its time.
     private static func savedAt(_ signerId: JSONValue) -> Int64 {
         if signerId == .null {
@@ -326,8 +358,9 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
     /// one saved later stays. USDT contacts, sent requests, what the user chose for Allowances and subscriptions, Locks readers
-    /// and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a payment ends as the one that
-    /// knows more of it says and a name replaces a missing one, and a part this version doesn't know as a whole.
+    /// and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a request is paid or ended as
+    /// the one that knows so says, a payment ends as the one that knows more of it says and a name replaces a missing one, and a
+    /// part this version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -336,8 +369,9 @@ struct PaykitWalletBackup: Codable, Equatable {
                 .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
-            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _), (Part.allowances, _, _), (Part.subscriptions, _, _),
-                 (Part.locksReaders, _, _):
+            case (Part.sentRequests, _, _):
+                Self.ending(own, as: theirs).addingMissing(from: theirs)
+            case (Part.usdtContacts, _, _), (Part.allowances, _, _), (Part.subscriptions, _, _), (Part.locksReaders, _, _):
                 own.addingMissing(from: theirs)
             case (Part.legacyImport, _, _):
                 Self.completing(own.addingMissing(from: theirs), from: theirs)

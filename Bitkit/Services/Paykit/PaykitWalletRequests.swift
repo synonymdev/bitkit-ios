@@ -2498,7 +2498,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                         orders[index].isCancelKept = nil
                         orders[index].status = .requested
                     }
-                    if orders[index].isCancelKept != true {
+                    if orders[index].isCancelKept != true, !orders[index].isCredited {
                         orders[index].status = Self.status(record, current: orders[index].status)
                     }
                     orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)

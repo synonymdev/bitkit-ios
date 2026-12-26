@@ -155,22 +155,25 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// Takes on what `copy`, the same request from a wallet backup, knows and this one lacks.
     mutating func fill(from copy: PaykitSentRequest) {
+        let isPaidUnknown = paidAtMs == nil && status != .paid && (copy.paidAtMs != nil || copy.status == .paid)
         if isSendUnclear, copy.requestHash != nil {
             requestHash = copy.requestHash
             status = copy.status
         }
-        // Paykit's record doesn't tell that the payer never got it.
-        if status == .requested, copy.status == .failed {
-            status = .failed
+        // Paykit's record doesn't tell that the payer never got it, or can't pay it since its app was removed. Nor has a restored
+        // one a message on this phone that says how its send ended.
+        if status == .requested || status == .sending && msgId == nil, [.failed, .cancelled].contains(copy.status) {
+            status = copy.status
         }
-        if paidAtMs == nil, status != .paid {
+        if isPaidUnknown {
             paidAtMs = copy.paidAtMs
             paidWith = copy.paidWith
         }
         let hasSameReceipt = receipt?.msgId == copy.receipt?.msgId
         if receipt == nil || hasSameReceipt {
-            // A receipt says what paid it, and this phone can have it without that.
-            usdtReceived = hasSameReceipt ? usdtReceived ?? copy.usdtReceived : copy.usdtReceived
+            // The one that says what paid it names the transfer, a receipt first, which this phone can have without that.
+            let known = isPaidUnknown ? copy.usdtReceived ?? usdtReceived : usdtReceived ?? copy.usdtReceived
+            usdtReceived = hasSameReceipt ? known : copy.usdtReceived
             receipt = copy.receipt
         }
         // Paykit's record may not be on this phone to say that the request is paid.
@@ -232,6 +235,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// nil until Paykit credited its payment: one without a proof gets no receipt.
     var receiptState: PaykitSentReceipt.State? {
         status == .paid ? receipt?.state : nil
+    }
+
+    /// Whether Paykit credited its payment. A record that doesn't say so is then older, as after a restore. One paid without a
+    /// proof has only the time of its payment and still follows its record, which says whether the payer can pay it again.
+    var isCredited: Bool {
+        status == .paid && frequency == nil && (receipt != nil || paidAtMs == nil)
     }
 
     /// Keeps the receipts of the credited `periods`, each with what its payment is known by, once that is known.
