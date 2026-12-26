@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..c39b03c
 --- /dev/null
 +++ b/test/helpers/spark-payment.ts
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,117 @@
 +import { execFile } from 'node:child_process';
 +import { writeFileSync } from 'node:fs';
 +import { setTimeout as delay } from 'node:timers/promises';
@@ -24,8 +24,15 @@ index 0000000..c39b03c
 +
 +async function ldk(node: NodeName, ...args: string[]) {
 +  const config = `${process.env.LOCAL_DIR}/ldk-${node}.toml`;
-+  const { stdout } = await run('ldk-server-cli', ['--config', config, ...args], { timeout: 5000 });
-+  return JSON.parse(stdout);
++  try {
++    const { stdout } = await run('ldk-server-cli', ['--config', config, ...args], { timeout: 20_000 });
++    return JSON.parse(stdout);
++  } catch (error) {
++    const reason = error instanceof SyntaxError ? 'invalid JSON' :
++      (error as { killed?: boolean }).killed ? 'timeout' : 'command failed';
++    console.warn(`[spark-route] ${node} ${args[0]}: ${reason}`);
++    throw error;
++  }
 +}
 +
 +async function snapshot(node: NodeName) {
@@ -43,11 +50,14 @@ index 0000000..c39b03c
 +  const hash = decoded.tagsObject.payment_hash;
 +  if (decoded.network?.bech32 !== 'bcrt' || decoded.millisatoshis !== String(msat) ||
 +      !hash || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('Invalid Spark regtest invoice or amount');
-+  const deadline = Date.now() + 60_000;
++  const deadline = Date.now() + 180_000;
 +  let reason = '';
 +  do {
 +    if ((decoded.timeExpireDate ?? 0) * 1000 <= Date.now()) throw new Error('Expired Spark invoice');
 +    const nodes = await Promise.all([snapshot('alice'), snapshot('ssp')]).catch(() => null);
++    if ((decoded.timeExpireDate ?? 0) * 1000 <= Date.now()) {
++      throw new Error('Expired Spark invoice');
++    }
 +    if (!nodes) {
 +      reason = 'LDK status unavailable';
 +    } else {

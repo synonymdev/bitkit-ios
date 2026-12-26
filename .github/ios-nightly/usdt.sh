@@ -29,13 +29,16 @@ if [[ $1 == build ]]; then
 fi
 
 service=$PWD/service
+trace="$PWD/.ci/.github/ios-nightly/usdt-http.cjs"
+mkdir -p artifacts
+export USDT_HTTP_TRACE="$PWD/artifacts/usdt-http.log"
 cd "$root"
 [[ $ARBITRUM_RPC_URL == https://* && $ARBITRUM_RPC_URL != *$'\n'* && $ARBITRUM_RPC_URL != *$'\r'* ]]
 export UPSTREAM_FILE="$root/upstream"
 trap 'rm -f "$UPSTREAM_FILE"' EXIT
 printf 'ARBITRUM_RPC_URL=%s\n' "$ARBITRUM_RPC_URL" > "$UPSTREAM_FILE"
 unset ARBITRUM_RPC_URL
-node server.cjs >server.log 2>&1 </dev/null &
+node --require "$trace" server.cjs >server.log 2>&1 </dev/null &
 server=$!
 node wait.cjs upstream
 rm -f "$UPSTREAM_FILE"
@@ -50,7 +53,7 @@ until node cli.cjs status >/dev/null 2>&1; do
 done
 echo 'Arbitrum fork and fixture ready'
 key=$(node -p "require('viem').toHex(require('./contracts.cjs').executor.getHdKey().privateKey)")
-node node_modules/@pimlico/alto/esm/cli/alto.js \
+node --require "$trace" node_modules/@pimlico/alto/esm/cli/alto.js \
   --entrypoints 0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108 --rpc-url http://127.0.0.1:23450 \
   --executor-private-keys "$key" --utility-private-key "$key" --port 23451 --chain-type default \
   --safe-mode false --enable-debug-endpoints true --min-executor-balance 0 --log-level warn \
@@ -62,7 +65,7 @@ until node -e "require('./rpc.cjs').rpc('http://127.0.0.1:23451','eth_supportedE
 done
 echo 'Bundler ready'
 cd "$service"
-HOST=127.0.0.1 node --env-file="$root/gateway.env" dist/index.js >"$root/gateway.log" 2>&1 </dev/null &
+HOST=127.0.0.1 node --require "$trace" --env-file="$root/gateway.env" dist/index.js >"$root/gateway.log" 2>&1 </dev/null &
 gateway=$!
 until curl -fs --max-time 3 http://127.0.0.1:23453/healthz >/dev/null; do
   kill -0 "$gateway"
