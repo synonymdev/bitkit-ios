@@ -1023,11 +1023,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             recent: { try? journal.recentUsdt(at: now()).filter { $0.state == .submitting }.map(\.attemptId) },
             lookUp: { _ = try? await payment(attemptId: $0) }
         )
-        await lookups.run(
-            open: { ((try? journal.attempts()) ?? []).filter { $0.state == .submitting }.map(\.attemptId) },
-            lookUp: { _ = try? await payment(attemptId: $0) }
+        // On its own, as a USDT server that doesn't answer holds up the others.
+        async let usdtEnd: Void = lookups.run(
+            open: { openAttempts { $0.rail == .usdt } }, lookUp: { _ = try? await payment(attemptId: $0) }
         )
+        await lookups.run(open: { openAttempts { $0.rail != .usdt } }, lookUp: { _ = try? await payment(attemptId: $0) })
         await recentEnd
+        await usdtEnd
+    }
+
+    private func openAttempts(where isIncluded: (PaykitMethodAttempt) -> Bool) -> [String] {
+        ((try? journal.attempts()) ?? []).filter { $0.state == .submitting && isIncluded($0) }.map(\.attemptId)
     }
 
     /// The attempt's outcome, or nil when the journal has none. Every lookup marks the attempt's `pay` calls first, then
