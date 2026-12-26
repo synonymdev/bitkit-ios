@@ -26,7 +26,7 @@ final class TrezorManagerSessionTests: XCTestCase {
         try await wait.value
     }
 
-    func testAConnectFailsWhenAStaleDisconnectDoesNotFinish() async {
+    func testAConnectFailsOnceWhenAStaleDisconnectDoesNotFinish() async throws {
         let manager = TrezorManager()
         manager.staleDisconnectsInFlight = 1
 
@@ -36,6 +36,10 @@ final class TrezorManagerSessionTests: XCTestCase {
         } catch {
             XCTAssertEqual((error as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(error)")
         }
+
+        // The disconnect that hangs is no longer counted, so the next connect goes ahead
+        XCTAssertEqual(manager.staleDisconnectsInFlight, 0)
+        try await manager.waitForStaleDisconnects(limit: .milliseconds(100))
     }
 
     func testTheWaitForAStaleDisconnectEndsWhenTheCallerIsCancelled() async {

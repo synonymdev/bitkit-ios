@@ -126,6 +126,8 @@ final class TrezorManager: Sendable {
     private var connectionOperationWaiters: [CheckedContinuation<Void, Never>] = []
     /// Stale-session disconnects that have not returned. Set from outside only by tests.
     var staleDisconnectsInFlight = 0
+    /// Goes up when a connect gave up waiting. The disconnects from before are then no longer counted.
+    private var staleDisconnectRound = 0
 
     // MARK: - Initialization
 
@@ -395,11 +397,14 @@ final class TrezorManager: Sendable {
 
     /// Ends when no stale-session disconnect is in flight. A disconnect that hangs must not block every later
     /// connect, so after `limit` this fails the connect, which is better than starting one that the disconnect then
-    /// cancels. It also ends when the caller is cancelled.
+    /// cancels, and stops counting the disconnects it waited for: the next connect goes ahead. It also ends when the
+    /// caller is cancelled.
     func waitForStaleDisconnects(limit: Duration = .seconds(10)) async throws {
         let deadline = ContinuousClock.now + limit
         while staleDisconnectsInFlight > 0 {
             guard ContinuousClock.now < deadline else {
+                staleDisconnectRound += 1
+                staleDisconnectsInFlight = 0
                 throw AppError(message: "Reconnect Hardware Device", debugMessage: "A stale session disconnect did not finish")
             }
             try await Task.sleep(for: .milliseconds(50))
@@ -1118,8 +1123,13 @@ final class TrezorManager: Sendable {
         transportPath: String? = nil,
         preserveWalletMode: Bool
     ) async {
+        let round = staleDisconnectRound
         staleDisconnectsInFlight += 1
-        defer { staleDisconnectsInFlight -= 1 }
+        defer {
+            if round == staleDisconnectRound {
+                staleDisconnectsInFlight -= 1
+            }
+        }
         await Task.detached { @MainActor [weak self] in
             guard let self else { return }
             let path = transportPath ?? knownDevices.first(where: { $0.id == deviceId })?.path ?? deviceId
