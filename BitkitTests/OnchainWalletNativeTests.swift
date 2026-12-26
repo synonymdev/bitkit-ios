@@ -66,7 +66,7 @@ final class OnchainWalletNativeTests: XCTestCase {
     }
 
     func testAddressesFollowBip84AndTheNextOneSurvivesAReopen() async throws {
-        let opened = try await service.open(walletIndex: 0)
+        let opened = try await service.open(walletIndex: 0, requiredGap: nil)
         XCTAssertFalse(opened.replacedCorruptStore)
         XCTAssertTrue(FileManager.default.fileExists(atPath: storeFile.path))
 
@@ -86,7 +86,7 @@ final class OnchainWalletNativeTests: XCTestCase {
             XCTFail("a stopped wallet answered")
         } catch OnchainWalletError.WalletStopped {}
 
-        let reopened = try await service.open(walletIndex: 0)
+        let reopened = try await service.open(walletIndex: 0, requiredGap: nil)
         XCTAssertFalse(reopened.replacedCorruptStore)
         XCTAssertNil(reopened.owedScanStopGap)
         let second = try await service.newAddress(account: nil)
@@ -94,7 +94,7 @@ final class OnchainWalletNativeTests: XCTestCase {
     }
 
     func testTheOpenStoreIsRefusedToASecondWalletUntilStop() async throws {
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
 
         let live = OnchainWalletCore.live(network: .bitcoin)
         let config = OnchainWalletService.walletConfig((.nativeSegwit, []))
@@ -113,14 +113,14 @@ final class OnchainWalletNativeTests: XCTestCase {
     }
 
     func testAStoreOfAnotherSeedIsRefusedAndKept() async throws {
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
         _ = try await service.newAddress(account: nil)
         try await service.stop()
         let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: storeFile.path)[.size] as? UInt64)
 
         let other = makeService(mnemonic: Self.otherMnemonic)
         do {
-            _ = try await other.open(walletIndex: 0)
+            _ = try await other.open(walletIndex: 0, requiredGap: nil)
             XCTFail("the store of another seed was opened")
         } catch {
             XCTAssertEqual(error as? OnchainWalletOpenError, .storeOfAnotherWallet, "\(error)")
@@ -128,31 +128,31 @@ final class OnchainWalletNativeTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: storeFile.path)[.size] as? UInt64, size)
 
         // The store is still good for its own seed
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
         let next = try await service.newAddress(account: nil)
         XCTAssertEqual(next.address, Self.secondReceive)
     }
 
     func testAStoreThatIsNotADatabaseIsReplacedAndRevealedToTheFloors() async throws {
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
         _ = try await service.newAddress(account: nil)
         _ = try await service.newAddress(account: nil)
         try await service.stop()
         try Data(repeating: 0x5A, count: 8192).write(to: storeFile)
 
-        let result = try await service.open(walletIndex: 0)
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
 
         XCTAssertTrue(result.replacedCorruptStore)
-        XCTAssertEqual(result.owedScanStopGap, 50)
+        XCTAssertEqual(result.owedScanStopGap, 1000)
         try await assertRevealedToIndexOneAndNoNewAddress()
     }
 
     func testAStoreThatGoesMissingBeforeTheFirstAddressIsALostStore() async throws {
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
         try await service.stop()
         try FileManager.default.removeItem(at: storeFile)
 
-        let result = try await service.open(walletIndex: 0)
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
 
         XCTAssertEqual(result.owedScanStopGap, 1000)
         do {
@@ -164,21 +164,21 @@ final class OnchainWalletNativeTests: XCTestCase {
     }
 
     func testAStoreFileThatIsEmptyOrGoneIsALostStore() async throws {
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
         _ = try await service.newAddress(account: nil)
         _ = try await service.newAddress(account: nil)
         try await service.stop()
 
         // bitkit-core opens an empty file as a new store, without an error
         try Data().write(to: storeFile)
-        let afterEmpty = try await service.open(walletIndex: 0)
+        let afterEmpty = try await service.open(walletIndex: 0, requiredGap: nil)
         XCTAssertEqual(afterEmpty.owedScanStopGap, 1000)
         XCTAssertFalse(afterEmpty.replacedCorruptStore)
         try await assertRevealedToIndexOneAndNoNewAddress()
         try await service.stop()
 
         try FileManager.default.removeItem(at: storeFile)
-        let afterGone = try await service.open(walletIndex: 0)
+        let afterGone = try await service.open(walletIndex: 0, requiredGap: nil)
         XCTAssertEqual(afterGone.owedScanStopGap, 1000)
         try await assertRevealedToIndexOneAndNoNewAddress()
     }
@@ -221,36 +221,28 @@ final class OnchainWalletNativeTests: XCTestCase {
         }
     }
 
-    /// bitkit-core derives every revealed address again at each open, so a floor is not revealed past a limit.
-    func testAFloorFarAboveWhatWasRevealedDoesNotSlowTheOpen() async throws {
-        _ = try await service.open(walletIndex: 0)
+    func testALostStoreIsRevealedToAFloorPastWhatOneCallTakes() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 25000)
         try await service.stop()
-        let floorsUrl = directory.appendingPathComponent("floors/reveal-floors.json")
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: floorsUrl)) as? [String: Any])
-        json["floors"] = ["nativeSegwit:0": 2_000_000_000]
-        try JSONSerialization.data(withJSONObject: json).write(to: floorsUrl)
+        try FileManager.default.removeItem(at: storeFile)
 
-        for _ in 0 ..< 2 {
-            let started = Date()
-            _ = try await service.open(walletIndex: 0)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 10)
-            try await service.stop()
-        }
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
 
-        _ = try await service.open(walletIndex: 0)
+        XCTAssertEqual(result.owedScanStopGap, 1000)
         let wallet = try XCTUnwrap(handles.all.last)
         let next = try await wallet.newAddressInfoForAccount(addressType: .nativeSegwit, accountIndex: 0)
-        XCTAssertEqual(next.index, 10001)
+        XCTAssertEqual(next.index, 25001)
     }
 
     func testWipeRemovesTheStoreAndTheNextWalletStartsAtIndexZero() async throws {
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
         _ = try await service.newAddress(account: nil)
 
         try await service.wipe(walletIndex: 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: storeFile.path))
 
-        _ = try await service.open(walletIndex: 0)
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
         let first = try await service.newAddress(account: nil)
         XCTAssertEqual(first.address, Self.firstReceive)
     }

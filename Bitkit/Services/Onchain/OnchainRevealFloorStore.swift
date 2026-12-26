@@ -5,22 +5,23 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The stop gaps bitkit-core scans with. A gap outside them could never be paid.
     static let stopGaps: ClosedRange<UInt32> = 1 ... 1000
 
+    /// The gap owed after anything was lost: a store, or what this record said. It is the widest one, because what
+    /// the lost store or record knew is not known.
+    static let recoveryGap = stopGaps.upperBound
+
+    /// What stands in for a record that is gone or cannot be made sense of: no floors, and every account owes the
+    /// recovery scan.
+    static let lost = OnchainWalletFloors().withLostStore()
+
     /// The highest receive index handed out per account, by `OnchainAccount.floorKey`. An account without one handed
     /// out nothing.
     var floors: [String: UInt32] = [:]
-    /// The wallet store was created. When this is set and the store is missing, the store was lost.
-    var isStoreCreated = false
-    /// Set for good once the seed was used before this store existed or a store of it was lost: the stop gap a full
-    /// scan needs before an account hands out an address. It only goes up, and only a wipe removes it.
+    /// Set for good once the seed was used before this store existed, or a store or record of it was lost: the stop
+    /// gap a full scan needs before an account hands out an address. It only goes up, and only a wipe removes it.
     var requiredGap: UInt32?
     /// The accounts a full scan with at least `requiredGap` has covered. Without a `requiredGap` no account needs a
     /// scan and this is not read.
     var scanned: Set<String> = []
-    /// What the caller of an open asked `requiredGap` to be, kept from before the open until the record is known to
-    /// be of the wallet that opened.
-    var requestedGap: UInt32?
-    /// False when floors were lost before, so `floors` may be lower than what was handed out.
-    var isComplete = true
     /// Names the seed and network the record belongs to, without giving either away. A record of another wallet,
     /// left by a wipe that did not finish, is dropped and not applied.
     var walletTag: String?
@@ -37,13 +38,13 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// Floors above `maxIndex` are not ones this app wrote. They are dropped, and the floors count as incomplete.
+    /// Floors above `maxIndex` are not ones this app wrote. They are dropped, and what was handed out is no longer
+    /// known, as after a lost store.
     func withoutFloorsAbove(_ maxIndex: UInt32) -> OnchainWalletFloors {
         let kept = floors.filter { $0.value <= maxIndex }
         guard kept.count != floors.count else { return self }
-        var copy = self
+        var copy = withLostStore()
         copy.floors = kept
-        copy.isComplete = false
         return copy
     }
 
@@ -53,13 +54,6 @@ struct OnchainWalletFloors: Codable, Equatable {
         var copy = self
         copy.requiredGap = stopGap
         copy.scanned = []
-        return copy
-    }
-
-    func requestGap(_ stopGap: UInt32?) -> OnchainWalletFloors {
-        guard let stopGap else { return self }
-        var copy = self
-        copy.requestedGap = max(requestedGap ?? 0, stopGap)
         return copy
     }
 
@@ -75,9 +69,11 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// A new store knows nothing of what a scan of the lost one found.
+    /// A new store knows nothing of what a scan of the lost one found, and the lost one may have known payments any
+    /// distance above a floor.
     func withLostStore() -> OnchainWalletFloors {
         var copy = self
+        copy.requiredGap = Self.recoveryGap
         copy.scanned = []
         return copy
     }
@@ -115,8 +111,8 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
 
     /// The record of `walletIndex`, or `nil` when the app never opened that wallet or has wiped it.
     ///
-    /// Throws when the file is there and cannot be read. A file that is read and makes no sense starts again as a
-    /// record marked incomplete, and that is written before this returns.
+    /// Throws when the file is there and cannot be read. A file that is read and makes no sense starts again as
+    /// `OnchainWalletFloors.lost`, and that is written before this returns.
     func load(walletIndex: Int) throws -> OnchainWalletFloors? {
         try lock.withLock { try read(walletIndex) }
     }
@@ -152,9 +148,8 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
             return try JSONDecoder().decode(OnchainWalletFloors.self, from: data)
         } catch {
             Logger.error("Replacing unreadable reveal floors of wallet \(walletIndex): \(error)", context: Self.context)
-            let record = OnchainWalletFloors(isComplete: false)
-            try write(record, walletIndex)
-            return record
+            try write(.lost, walletIndex)
+            return .lost
         }
     }
 
@@ -229,11 +224,8 @@ extension OnchainWalletFloors {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             floors: container.decodeIfPresent([String: UInt32].self, forKey: .floors) ?? [:],
-            isStoreCreated: container.decodeIfPresent(Bool.self, forKey: .isStoreCreated) ?? false,
             requiredGap: container.decodeIfPresent(UInt32.self, forKey: .requiredGap).map(Self.clamped),
             scanned: container.decodeIfPresent(Set<String>.self, forKey: .scanned) ?? [],
-            requestedGap: container.decodeIfPresent(UInt32.self, forKey: .requestedGap).map(Self.clamped),
-            isComplete: container.decodeIfPresent(Bool.self, forKey: .isComplete) ?? true,
             walletTag: container.decodeIfPresent(String.self, forKey: .walletTag)
         )
     }
