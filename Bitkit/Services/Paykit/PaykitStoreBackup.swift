@@ -131,8 +131,11 @@ extension NativeWallet: PaykitBackupWallet {
         let version = PaykitWalletPause.shared.version
         do {
             // Also a read without events can change what the wallet lists.
-            let report = try await PaykitWalletReads.shared.changing { try await receive() }
-            onAnswer(report)
+            let report = try await PaykitWalletReads.shared.changing {
+                let report = try await receive()
+                onAnswer(report)
+                return report
+            }
             PaykitStoreBackups.shared.read(report)
             // Before whoever waits for a list hears of it.
             PaykitContactLists.shared.listsReceived(from: PaykitWalletRequests.listSenders(in: report.events))

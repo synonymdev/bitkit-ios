@@ -4836,6 +4836,28 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(state.stoppedAllowances, [Data([1]).hex])
     }
 
+    /// Else what Paykit learns of a payment meanwhile would count as learned before this read.
+    func testAnAnswerIsTakenBeforeTheListsReadEarlierAreDropped() async throws {
+        try isolatePaykitStorage()
+        let wallet = FeedWallet()
+        let lists = PaykitWalletReads.shared
+        _ = try await lists.requests(of: wallet)
+        XCTAssertEqual(wallet.count(of: "requests"), 1)
+
+        var calls = 0
+        _ = try await wallet.readFeed { _ in
+            let isRead = DispatchSemaphore(value: 0)
+            Task.detached {
+                _ = try? await lists.requests(of: wallet)
+                isRead.signal()
+            }
+            isRead.wait()
+            calls = wallet.count(of: "requests")
+        }
+
+        XCTAssertEqual(calls, 1, "Still the list read earlier")
+    }
+
     /// Looking up contacts who can't be reached takes seconds, and longer without a network.
     func testAFlushThatHangsHoldsUpNoReadAndNoPayment() async throws {
         let wallet = FeedWallet()
