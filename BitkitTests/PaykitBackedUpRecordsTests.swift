@@ -371,18 +371,24 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertTrue(try records.snapshot().sentRequests(of: otherIdentity).isEmpty)
     }
 
-    func testADamagedTimeCrashesNoBackup() throws {
-        for time in ["18446744073709551615", "0"] {
+    func testADamagedTimeCrashesNothing() throws {
+        for (time, expiry) in [("18446744073709551615", nil), ("0", 0)] as [(String, UInt64?)] {
             let request = #"{"payer":"a","sats":1,"note":"","createdAt":\#(time),"expiresAt":\#(time),"status":"requested"}"#
             let backedUp = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: Data(request.utf8))
-            let order = try XCTUnwrap(backedUp.order(id: UUID()))
+            var order = try XCTUnwrap(backedUp.order(id: UUID()))
             XCTAssertNotNil(PaykitBackedUpRequest(order))
+            XCTAssertEqual(order.proposalExpiresAtMs, expiry)
+            order.usdCents = 1
+            XCTAssertEqual(order.paymentDeadlineMs, expiry.map { $0 + 86_400_000 })
+            order.usdtReceived = PaykitUsdtReceived(transfer: "0xab:1", units: 1, receivedAtMs: .max)
+            XCTAssertEqual(order.usdtPaymentFit, expiry == nil ? nil : .afterExpiry)
         }
         let early = PaykitSentRequest(
-            id: UUID(), payer: "a", sats: 1, note: "", createdAt: Date(timeIntervalSince1970: -1), expiresAt: nil, invoice: nil, address: nil,
-            requestHash: Data([1])
+            id: UUID(), payer: "a", sats: 1, note: "", createdAt: Date(timeIntervalSince1970: -1), expiresAt: Date(timeIntervalSince1970: -1),
+            invoice: nil, address: nil, requestHash: Data([1])
         )
         XCTAssertEqual(PaykitBackedUpRequest(early)?.createdAt, 0)
+        XCTAssertNil(early.proposalExpiresAtMs)
     }
 
     func testADamagedFileLeavesOutItsOwnPartAloneAndTheSavedCopyStillGoesIn() throws {

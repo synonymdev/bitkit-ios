@@ -136,9 +136,9 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// decides once nothing waits any more.
     var isCancelKept: Bool?
 
-    /// When it expires as its terms say it, in Unix milliseconds.
+    /// When it expires as its terms say it, in Unix milliseconds. A damaged time counts as none.
     var proposalExpiresAtMs: UInt64? {
-        expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) }
+        expiresAt.flatMap { UInt64(exactly: ($0.timeIntervalSince1970 * 1000).rounded(.towardZero)) }
     }
 
     /// Whether the send ended, or the app was closed, before anything said that the request went out.
@@ -165,8 +165,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// The latest time a payment of a dollar request counts at, in Unix milliseconds. A bitcoin request has none, nor has a
     /// subscription.
     var paymentDeadlineMs: UInt64? {
-        guard usdCents != nil, frequency == nil, let expiresAt else { return nil }
-        return UInt64(expiresAt.timeIntervalSince1970 * 1000) + Self.confirmationMs
+        guard usdCents != nil, frequency == nil else { return nil }
+        return proposalExpiresAtMs.map(Self.paymentDeadlineMs)
+    }
+
+    private static func paymentDeadlineMs(expiresAtMs: UInt64) -> UInt64 {
+        expiresAtMs + min(confirmationMs, .max - expiresAtMs)
     }
 
     func isPastDeadline(_ arrivedAtMs: UInt64) -> Bool {
@@ -182,8 +186,10 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             return receipt?.payments?.contains(usdtReceived.transfer) == true ? .verified : nil
         }
         guard paidAtMs == nil else { return nil }
-        let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
-        if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
+        let createdAtMs = UInt64(exactly: (createdAt.timeIntervalSince1970 * 1000).rounded(.towardZero)) ?? 0
+        if createdAtMs > usdtReceived.receivedAtMs,
+           createdAtMs - usdtReceived.receivedAtMs > PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs
+        {
             return .beforeRequest
         }
         if let usdtUnits, usdtReceived.units < usdtUnits {
