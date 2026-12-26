@@ -5182,6 +5182,26 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// A payment record whose key comes after the reconciliation was over is reconciled only then, and its payee has to hear of it.
+    func testPaykitIsAskedToReconcileAfterEachReadOfTheFeed() async throws {
+        let wallet = FeedWallet()
+        wallet.reconciliations = [
+            .done(report: nil), .done(report: nil), .done(report: WalletReconciliation(resolved: [], doubtful: [], payerSkipped: false)),
+        ]
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.flushCount == 1 }
+            wallet.endWait()
+            try await waitUntil { wallet.count(of: "finish reconciliation") == 2 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.flushCount, 1, "Nothing was due")
+            XCTAssertEqual(wallet.receives, 2)
+
+            wallet.endWait()
+            try await waitUntil { wallet.flushCount == 2 && wallet.receives == 4 }
+            XCTAssertEqual(wallet.count(of: "finish reconciliation"), 4)
+        }
+    }
+
     /// A restored wallet pays nothing until its reconciliation is over, which needs only more reads. The one after it asks the
     /// contacts to send again what the wallet lacks.
     func testARestoredWalletReadsOnWithoutNewsUntilItIsReconciled() async throws {
@@ -5326,7 +5346,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             wallet.loss = Self.loss
             wallet.endWait()
             try await waitUntil { PaykitAccountLoss.shared.state == .lost(Self.loss) }
-            XCTAssertEqual(wallet.count(of: "finish reconciliation"), 1, "The generation is still the same")
+            try await waitUntil { wallet.count(of: "finish reconciliation") == 2 }
 
             // From here on they come to this test.
             let reads = PaykitWalletService.lastReads.start()
@@ -5350,7 +5370,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             }
 
             try await waitUntil { wallet.receives > receives }
-            try await waitUntil { wallet.count(of: "finish reconciliation") == 3 }
+            try await waitUntil { wallet.reconciliations.isEmpty }
             let seen = await isReconciled.value
             XCTAssertEqual(seen, [false, true])
             XCTAssertEqual(PaykitAccountLoss.shared.state, .none)
@@ -5432,6 +5452,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
         try await whileTheFeedRuns(wallet) {
             try await waitUntil("opened") { automatic.isReconciled(wallet) }
+            wallet.reconciliationError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "try_later"))
 
             wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
             wallet.endWait()
@@ -5448,8 +5469,6 @@ final class PaykitWalletServiceTests: XCTestCase {
             wallet.loss = nil
             PaykitWalletService.returned()
             try await waitUntil("not lost") { automatic.isReconciled(wallet) }
-
-            XCTAssertEqual(wallet.count(of: "finish reconciliation"), 1)
         }
     }
 

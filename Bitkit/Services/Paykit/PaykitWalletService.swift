@@ -1863,23 +1863,25 @@ final class PaykitWalletService: Sendable {
                 var earlyRead: Task<Void, Error>?
                 defer { earlyRead?.cancel() }
                 if step != .readAgain {
-                    if reconciledGeneration != report.generation {
-                        let finish = await finishReconciliation(wallet, at: report.generation)
-                        guard !Task.isCancelled else { return }
+                    // Also once it is over: a payment record whose key comes later is reconciled only then.
+                    let isOver = reconciledGeneration == report.generation
+                    let finish = await finishReconciliation(wallet, at: report.generation, isOver: isOver)
+                    guard !Task.isCancelled else { return }
+                    if !isOver || finish?.hadNothing != true {
                         // It only queues what it has for contacts, also when it isn't over yet.
                         passes.askAfterRead()
-                        switch finish {
-                        case .done:
-                            reconciledGeneration = report.generation
-                        case .later:
-                            // Only the wallet's next reads are missing, and it pays nothing until then.
-                            earlyRead = Task { [pause = reconciliationPauses.next()] in
-                                try await Task.sleep(for: pause)
-                                feedWaker.wake()
-                            }
-                        case nil:
-                            break
+                    }
+                    switch finish {
+                    case .done:
+                        reconciledGeneration = report.generation
+                    case .later:
+                        // Only the wallet's next reads are missing, and it pays nothing until then.
+                        earlyRead = Task { [pause = reconciliationPauses.next()] in
+                            try await Task.sleep(for: pause)
+                            feedWaker.wake()
                         }
+                    case nil:
+                        break
                     }
                     await PaykitWalletRequests.shared.showRead(of: wallet)
                     guard !Task.isCancelled else { return }
@@ -1973,11 +1975,15 @@ final class PaykitWalletService: Sendable {
         return failure.code() == "dispatch_not_found"
     }
 
-    /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise. Nil when it
-    /// failed.
-    private static func finishReconciliation(_ wallet: NativeWallet, at generation: UInt64) async -> ReconciliationFinish? {
+    /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise. Once that
+    /// `isOver`, an answer with nothing in it changes nothing here. Nil when it failed.
+    private static func finishReconciliation(_ wallet: NativeWallet, at generation: UInt64, isOver: Bool) async -> ReconciliationFinish? {
         do {
-            let finish = try await PaykitWalletReads.shared.changing { try await wallet.finishReconciliation() }
+            let finish = try await wallet.finishReconciliation()
+            if isOver, finish.hadNothing {
+                return finish
+            }
+            PaykitWalletReads.shared.expire()
             if case .done = finish {
                 PaykitWalletRequests.shared.walletReconciled()
             }
@@ -1992,6 +1998,7 @@ final class PaykitWalletService: Sendable {
             }
             return finish
         } catch {
+            PaykitWalletReads.shared.expire()
             Logger.warn("Paykit reconciliation not finished: \(describe(error))", context: context)
             return nil
         }
@@ -2556,5 +2563,15 @@ final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
             }
             continuation?.resume(with: result)
         }
+    }
+}
+
+private extension ReconciliationFinish {
+    /// Whether it is over without anything reconciled.
+    var hadNothing: Bool {
+        if case .done(report: nil) = self {
+            return true
+        }
+        return false
     }
 }
