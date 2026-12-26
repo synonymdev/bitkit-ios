@@ -44,10 +44,12 @@ final class UsdtSendSessionTests: XCTestCase {
         XCTAssertGreaterThan(wallet.checks, 3, "It asks again while there is time")
     }
 
-    /// Closing the Paykit wallet ends the look-ups and waits for them, and a server can take long to answer.
-    func testACancelledLookupEndsAtOnceAndAWipeStillWaitsForItsRequest() async throws {
+    /// Closing the Paykit wallet waits for the look-ups, and a server can take long to answer. The app's own are cancelled then, but
+    /// Paykit's are not.
+    func testALookupEndsAsThePaykitWalletClosesAndAWipeStillWaitsForItsRequest() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
-        for asksForProof in [false, true] {
+        for (asksForProof, isPaykits) in [(false, false), (true, false), (false, true), (true, true)] {
+            defer { PaykitPaymentWaits.setClosing(false) }
             let wallet = SendingUsdtWallet(noPointer: .init())
             wallet.holdsRequests = true
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -68,8 +70,12 @@ final class UsdtSendSessionTests: XCTestCase {
             }
             await eventually("the server is asked") { wallet.requests == 1 }
 
-            lookup.cancel()
-            await eventually("the look-up ended", timeout: .seconds(2)) { hasEnded }
+            if isPaykits {
+                PaykitPaymentWaits.setClosing(true)
+            } else {
+                lookup.cancel()
+            }
+            await eventually("the look-up ended, proof: \(asksForProof), Paykit's: \(isPaykits)", timeout: .seconds(2)) { hasEnded }
             let wipe = Task {
                 try await manager.wipe()
                 isWiped = true

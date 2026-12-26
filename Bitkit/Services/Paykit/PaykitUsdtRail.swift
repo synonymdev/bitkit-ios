@@ -44,9 +44,9 @@ final class SubmissionMark: @unchecked Sendable {
 final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     static let shared = PaykitUsdtLiveRail()
 
-    /// Far more than one takes. A wait with it ends at once when its task is cancelled, as the Paykit wallet waits for its lookups when
-    /// it closes. The request itself runs out, and `UsdtWalletManager` counts it until then.
+    /// Far more than one takes.
     private static let longestRequest: Duration = .seconds(120)
+    private static let closingPoll: Duration = .milliseconds(250)
 
     private let manager: @MainActor () -> UsdtWalletManager?
     private let lock = NSLock()
@@ -158,17 +158,28 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     func transfer(id: String) async throws -> UsdtTransfer? {
         let wallet = try await wallet()
         // Once, as an open payment is looked up again and again.
-        _ = await withDeadline(Self.longestRequest) { await wallet.waitForTransfer(id, upTo: .zero) }
+        _ = await Self.untilClosing { await wallet.waitForTransfer(id, upTo: .zero) }
         return try await wallet.storedTransfer(id)
     }
 
     func proof(transferId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
         let wallet = try await wallet()
-        return await withDeadline(Self.longestRequest) { try? await wallet.paymentProof(quoteId: transferId, binding: binding) } ?? nil
+        return await Self.untilClosing { try? await wallet.paymentProof(quoteId: transferId, binding: binding) } ?? nil
     }
 
     func verify(binding: UsdtPaymentProofBinding, proof: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
         try await wallet().verifyPayment(binding: binding, proof: proof)
+    }
+
+    /// Nil once the Paykit wallet closes, as it waits for the lookups: the app's own are cancelled then, but Paykit's are not. The
+    /// request itself runs out, and `UsdtWalletManager` counts it until then.
+    private static func untilClosing<T>(_ request: @escaping () async -> T) async -> T? {
+        await withDeadline(until: {
+            let end = ContinuousClock.now + longestRequest
+            while !PaykitPaymentWaits.isClosing, ContinuousClock.now < end {
+                try await Task.sleep(for: closingPoll)
+            }
+        }, request)
     }
 
     private func wallet() async throws -> UsdtWalletManager {

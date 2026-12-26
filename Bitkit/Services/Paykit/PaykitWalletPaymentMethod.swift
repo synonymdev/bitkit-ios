@@ -359,7 +359,7 @@ struct PaykitPaymentPlan: Equatable {
 /// The wallet's payment method: Lightning (BOLT11 and LNURL) and on-chain bitcoin, journaled per Paykit attempt ID so a
 /// payment is never submitted twice and its lookup survives a restart. Paykit calls it off the main thread.
 /// Set while the Paykit wallet closes, from its shutdown until its drain ended, so a payment's wait for its Lightning
-/// outcome ends at once rather than hold the close.
+/// outcome and a lookup's for a USDT server end at once rather than hold the close.
 enum PaykitPaymentWaits {
     private static let closing = OSAllocatedUnfairLock(initialState: false)
 
