@@ -9,7 +9,7 @@ index 4b146e7..8a6d79d 100644
 +    // Return the stable window so XCTest never has to serialize an expiring toast handle.
 +    const windows = await driver.findElements(
 +      '-ios class chain',
-+      '**/XCUIElementTypeWindow[$name == "SendAmountExceededToast" AND visible == 1$]'
++      'XCUIElementTypeWindow[$name == "SendAmountExceededToast" AND visible == 1$]'
 +    );
 +    return windows.length > 0;
 +  }

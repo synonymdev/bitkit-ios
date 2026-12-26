@@ -64,7 +64,7 @@ jobs:
             uv run --no-sync make -C core build_unix_frozen TREZOR_MODEL=T2T1 PYOPT=0
           cp core/build/artifacts/latest/firmware-emu ../native/
       - name: Package native Trezor
-        run: tar -cf native.tar -C native . -C "$GITHUB_WORKSPACE/.github/native-trezor" launcher device.py
+        run: tar -cf native.tar -C native . -C "$GITHUB_WORKSPACE/.github/native-trezor" launcher device.py bridge-timeout.cjs
       - uses: actions/upload-artifact@v7
         with:
           name: native-trezor
@@ -178,6 +178,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/lightning.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/send-funding.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/recipient.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/onboarding.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -246,6 +247,7 @@ jobs:
           native="$RUNNER_TEMP/native-trezor"
           mkdir "$native"
           tar -xf native.tar -C "$native"
+          node "$native/bridge-timeout.cjs" "$native/bin.js"
           uv venv --python 3.13 "$native/venv"
           uv pip install --python "$native/venv/bin/python" "$native"/*.whl
           install -m 755 "$native/launcher" scripts/trezor-emulator

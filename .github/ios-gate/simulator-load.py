@@ -16,7 +16,7 @@ def background_posters(processes):
     for pid, (parent, nice, name) in rows.items():
         if parent not in simulators or nice >= 15:
             continue
-        if name in {"KaleidoscopePost", "ExtragalacticPos"} or re.fullmatch(r"\w+Poster(?:E|Ex|Ext|Extension)?", name):
+        if name in {"KaleidoscopePost", "ExtragalacticPos"} or re.fullmatch(r"\w+Poster(?:E|Ex|Ext|Exte|Exten|Extension)?", name):
             yield pid, name
 
 
