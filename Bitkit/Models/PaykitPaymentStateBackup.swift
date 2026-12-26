@@ -229,11 +229,10 @@ struct PaykitPaymentStateBackup: Codable {
         let transfer: Transfer?
         /// A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
         let sparkFunding: Bool?
-        /// Optional, absent in a record of an earlier version and ignored by one: what the payment's transaction pays
-        /// when it is another value than `amountSats`, which stays the amount the send was made for.
-        let paidAmountSats: String?
 
         init(_ attempt: OnchainSendAttempt, wallet: Wallet, billingPeriod: PaykitBillingPeriod? = nil) throws {
+            // A winner the journal did not build is not written: see `OnchainSendAttempt.forBackup`
+            let attempt = attempt.forBackup.attempt
             guard attempt.walletId == wallet.originalWalletId else { throw invalidBackup("On-chain attempt belongs to another backup wallet") }
             version = 1
             self.wallet = wallet
@@ -285,7 +284,6 @@ struct PaykitPaymentStateBackup: Codable {
                                 originalOrderClientBalanceSats: String($0.clientBalanceSats), originalOrderFeeSats: String(fee))
             }
             sparkFunding = attempt.isSparkFunding ? true : nil
-            paidAmountSats = attempt.paidAmountSats.map { String($0) }
         }
 
         func restored(wallet destination: Wallet, proofs: [PendingPaykitPaymentProof]) throws -> (OnchainSendAttempt, [PendingPaykitPaymentProof]) {
@@ -299,8 +297,6 @@ struct PaykitPaymentStateBackup: Codable {
             else { throw invalidBackup("On-chain backup wallet or operation mismatch") }
             let amount: UInt64 = try number(amountSats)
             guard amount > 0 else { throw invalidBackup("Invalid on-chain backup amount") }
-            let paid: UInt64? = try paidAmountSats.map { try number($0) }
-            guard paid != 0, paid != amount else { throw invalidBackup("Invalid on-chain backup paid amount") }
             let rate: UInt32 = try number(feeRateSatsPerVByte)
             let inputs = try originalInputs.map { values in
                 try values.map { input -> OnchainOutpoint in
@@ -381,7 +377,7 @@ struct PaykitPaymentStateBackup: Codable {
                                                                                          paymentIdentity: payerIdentity,
                                                                                          candidateTxids: candidateTxids, candidateFeeRates: rates,
                                                                                          candidateFeeSats: miningFees),
-                                             sparkFunding: sparkFunding, paidAmountSats: paid)
+                                             sparkFunding: sparkFunding)
             return (attempt, restoredProofs)
         }
 

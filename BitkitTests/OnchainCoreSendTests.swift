@@ -773,9 +773,16 @@ final class OnchainCoreSendTests: XCTestCase {
 
     // MARK: - Child links
 
-    func testChildrenAreNamedWithTheTransactionsTheySpend() async throws {
-        wallet.broadcastRecords = [row(second, .accepted, kind: .cpfp), row(third, .accepted, kind: .cpfp), row(original, .accepted)]
-        store(second, spends: [coin], outputs: [("bcrt1qmine", 900)])
+    func testAChildIsNamedWithTheOneTransactionItSpends() async throws {
+        let mixed = String(repeating: "d4", count: 32)
+        wallet.broadcastRecords = [
+            row(second, .accepted, kind: .cpfp), row(third, .accepted, kind: .cpfp), row(mixed, .accepted, kind: .cpfp),
+            row(original, .accepted),
+        ]
+        // Two outputs of the one parent
+        store(second, spends: [coin, OnchainOutpoint(txid: parent.uppercased(), vout: 1)], outputs: [("bcrt1qmine", 900)])
+        // Coins of two transactions: not a child as bitkit-core builds one, so nothing is marked boosted
+        store(mixed, spends: [coin, OnchainOutpoint(txid: original, vout: 0)], outputs: [("bcrt1qmine", 900)])
         let children = try await send.cpfpChildren()
         XCTAssertEqual(children.map(\.child), [second], "a child without stored details waits for a later call")
         XCTAssertEqual(children.first?.parents, [parent])

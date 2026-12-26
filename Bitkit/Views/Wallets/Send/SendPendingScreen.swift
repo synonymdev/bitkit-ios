@@ -217,7 +217,7 @@ struct SendPendingScreen: View {
             .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= 999 } != true)
         } message: {
             Text(t(onchainAttempt?.isMaxAmount == true ? "wallet__onchain_retry_max_note" : "wallet__onchain_retry_note", variables: [
-                "amount": CurrencyFormatter.formatSats(onchainAttempt?.settledAmountSats ?? 0),
+                "amount": CurrencyFormatter.formatSats(onchainAttempt?.amountSats ?? 0),
                 "address": onchainAttempt?.address ?? "",
                 "fee": String(onchainAttempt?.recoveryContext?.satsPerVbyte ?? 1),
             ]))

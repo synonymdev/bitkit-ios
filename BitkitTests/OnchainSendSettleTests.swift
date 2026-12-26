@@ -329,6 +329,51 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(attempt(.request).settledAmountSats, 1234)
     }
 
+    func testABackupHoldsTheAttemptAsItWasBeforeAWinnerTheJournalDidNotBuild() async throws {
+        // Found by the wallet: a confirmed spender paying less, and a transaction the wallet names
+        for paid in [UInt64?.some(1000), nil] {
+            var before = attempt(.request, .rejected, candidates: [original, second])
+            before.recoveryContext?.candidateFeeRates = [original: 2, second: 5]
+            let (service, store) = try journal([before])
+            let wallet = PreparedAttemptNodeMock()
+            if let paid {
+                wallet.spender = spender(pays: paid)
+            } else {
+                wallet.status = .accepted(txid: third, feeSats: 410)
+            }
+            _ = try await service.settle(using: wallet)
+            let settled = try XCTUnwrap(store.snapshot().first)
+            XCTAssertEqual(settled.txid, third)
+            let record = settled.forBackup
+            XCTAssertEqual(record.foundWinner, third)
+            XCTAssertEqual(record.attempt.status, .unknown)
+            XCTAssertEqual(record.attempt.txid, second)
+            XCTAssertEqual(record.attempt.recoveryContext?.candidateTxids, [original, second])
+            XCTAssertEqual(record.attempt.recoveryContext?.candidateFeeSats, [original: 500])
+            XCTAssertNil(record.attempt.paidAmountSats)
+            XCTAssertFalse(record.attempt.paidShort)
+            XCTAssertEqual(record.attempt.amountSats, 1234)
+            XCTAssertEqual(record.attempt.followupContext?.feeSats, 500)
+            // The journal itself keeps the winner
+            XCTAssertEqual(store.snapshot().first, settled)
+        }
+    }
+
+    func testABackupHoldsAnAttemptWithItsOwnWinnerAsItIs() {
+        var retried = attempt(.ordinary, .accepted, candidates: [original, second])
+        retried.recoveryContext?.candidateFeeRates = [original: 2, second: 5]
+        XCTAssertEqual(retried.forBackup.attempt, retried)
+        XCTAssertNil(retried.forBackup.foundWinner)
+        let first = attempt(.ordinary, .accepted, candidates: [original.uppercased()])
+        XCTAssertEqual(first.forBackup.attempt, first)
+        for status in [OnchainSendAttempt.Status.pending, .unknown, .rejected] {
+            // Not accepted: nothing was found
+            var open = attempt(.ordinary, status, candidates: [original, second])
+            open.recoveryContext?.candidateFeeRates = [original: 2]
+            XCTAssertEqual(open.forBackup.attempt, open)
+        }
+    }
+
     func testTheMetadataOfALaterTransactionDoesNotCarryTheFirstOnesRate() {
         let context = OnchainSendFollowupContext(feeSats: 500, feeRate: 2, tags: [], contact: nil, createdAt: 1)
         var retried = attempt(.ordinary, .unknown, candidates: [original, second])

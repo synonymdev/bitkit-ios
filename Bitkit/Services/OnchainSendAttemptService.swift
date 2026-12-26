@@ -143,6 +143,33 @@ struct OnchainSendAttempt: Codable, Equatable {
         return ((recoveryContext?.candidateTxids ?? []) + [txid].compactMap { $0 }).map { $0.lowercased() }.filter { seen.insert($0).inserted }
     }
 
+    /// The attempt as a backup record holds it, and the transaction left out of it.
+    ///
+    /// A payment the journal did not build, found by the wallet as the winner, has no rate and may pay another amount.
+    /// No version can read such a winner in a record. The record gets the attempt as it was before that settle: its
+    /// own transactions, not accepted, no paid amount. The restored app settles it again from its wallet, and a
+    /// released version cannot take a payment that was too short for the request's.
+    var forBackup: (attempt: OnchainSendAttempt, foundWinner: String?) {
+        guard status == .accepted, let recovery = recoveryContext, let winner = txid?.lowercased() else { return (self, nil) }
+        let own = recovery.candidateTxids.enumerated().filter { index, candidate in
+            index == 0 || recovery.candidateFeeRates?[candidate.lowercased()] != nil
+        }.map(\.element)
+        guard !own.contains(where: { $0.lowercased() == winner }), let last = own.last else { return (self, nil) }
+        var before = self
+        before.status = .unknown
+        before.txid = last
+        before.paidAmountSats = nil
+        before.recoveryContext?.candidateTxids = own
+        let kept = Set(own.map { $0.lowercased() })
+        before.recoveryContext?.candidateFeeSats = recovery.candidateFeeSats?.filter { kept.contains($0.key.lowercased()) }
+        if let fee = before.recoveryContext?.candidateFeeSats?[own[0].lowercased()] {
+            // The follow-up's fee and rate were set to the found winner's; the record carries the first transaction's
+            before.followupContext?.feeSats = fee
+        }
+        before.followupContext?.feeRate = recovery.satsPerVbyte
+        return (before, winner)
+    }
+
     /// What the payment paid: shown and stored as the payment's value.
     var settledAmountSats: UInt64 {
         paidAmountSats ?? amountSats
@@ -449,6 +476,13 @@ actor OnchainSendAttemptService {
         let billingPeriod = proofs.first {
             $0.requestId == attempt.requestId && $0.identity == attempt.recoveryContext?.paymentIdentity
         }?.billingPeriod
+        if let found = attempt.forBackup.foundWinner, proofs.contains(where: {
+            $0.requestId == attempt.requestId && [$0.paymentIdentifier?.lowercased(), $0.proofData?.lowercased()].contains(found)
+        }) {
+            // The request's proof already names a winner the journal did not build. The record of the attempt before
+            // that settle would contradict it, and the proof needs no attempt to be presented: none is written.
+            return nil
+        }
         let wire = try PaykitPaymentStateBackup.ActiveOnchainAttempt(attempt, wallet: wallet, billingPeriod: billingPeriod)
         _ = try wire.restored(wallet: wallet, proofs: proofs)
         return wire

@@ -171,6 +171,50 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertTrue(restored.canRetrySamePayment)
     }
 
+    func testBackupOfAPaymentTheWalletFoundHoldsTheAttemptAsItWasBefore() async throws {
+        let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
+            kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
+        )
+        let found = String(repeating: "34", count: 32)
+        let request = PaykitPaymentRequest.ID(paymentRequestId: "request", counterparty: "payee")
+        for requestId in [nil, request] {
+            // Accepted with a transaction the journal did not build, which pays less than was asked
+            let settled = try OnchainSendAttempt(
+                id: UUID(), walletId: XCTUnwrap(wallet.originalWalletId), requestId: requestId, orderId: nil,
+                address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false, status: .accepted, txid: found,
+                followupContext: .init(feeSats: 410, feeRate: 1, tags: [], contact: nil, createdAt: 123),
+                recoveryContext: .init(inputs: [.init(txid: String(repeating: "cd", count: 32), vout: 0)],
+                                       satsPerVbyte: 1, paymentIdentity: requestId == nil ? nil : "payer",
+                                       candidateTxids: [txid, found], candidateFeeRates: [txid: 1],
+                                       candidateFeeSats: [txid: 100, found: 410]),
+                paidAmountSats: 900
+            )
+            let store = MemoryAttemptStore()
+            try store.save([settled])
+            let service = OnchainSendAttemptService(store: store)
+            if let requestId {
+                // The request's proof already names the found transaction: no attempt is written, and nothing throws
+                let proof = PendingPaykitPaymentProof(
+                    identity: "payer", requestId: requestId, paymentAppId: "bitkit", paymentEndpointIdentifier: "btc-regtest-p2wpkh",
+                    kind: .onchain, paymentStarted: true, paymentIdentifier: found, proofData: found,
+                    onchainAddress: "bcrt1qoriginal", onchainAmountSats: 1000, onchainAcceptanceVerified: true
+                )
+                let snapshot = try await service.backupSnapshot(wallet: wallet, proofs: [proof])
+                XCTAssertNil(snapshot)
+            } else {
+                let snapshot = try await service.backupSnapshot(wallet: wallet, proofs: [])
+                let restored = try XCTUnwrap(snapshot).restored(wallet: wallet, proofs: []).0
+                XCTAssertEqual(restored.status, .unknown)
+                XCTAssertEqual(restored.txid, txid)
+                XCTAssertEqual(restored.recoveryContext?.candidateTxids, [txid])
+                XCTAssertEqual(restored.amountSats, 1000)
+                XCTAssertNil(restored.paidAmountSats)
+                XCTAssertEqual(restored.followupContext?.feeSats, 100)
+            }
+            XCTAssertEqual(store.snapshot(), [settled], "The journal keeps the winner")
+        }
+    }
+
     func testReleaseMustOutbidARetryCandidateAfterARestore() async throws {
         let wallet = PaykitPaymentStateBackup.ActiveOnchainAttempt.Wallet(
             kind: "software", network: "regtest", binding: String(repeating: "12", count: 32), sourceIndex: "0"
