@@ -7,6 +7,7 @@ final class PaykitAttemptLookups: @unchecked Sendable {
 
     static let firstPause: Duration = .seconds(5)
     static let longestPause: Duration = .seconds(60)
+    static let recentPause: Duration = .seconds(2)
 
     private let sleep: @Sendable (Duration) async throws -> Void
     private let lock = NSLock()
@@ -25,8 +26,10 @@ final class PaykitAttemptLookups: @unchecked Sendable {
         }?.yield()
     }
 
-    /// Runs until the task is cancelled. `open` answers with the IDs of the attempts still open.
-    func run(open: () -> [String], lookUp: (String) async -> Void) async {
+    /// Runs until the task is cancelled. `open` answers with the IDs of the attempts still open, and `recent` with those of them that
+    /// the network confirms within seconds. Between two look-ups of all it looks these up in turn, one after each short pause, as
+    /// the servers limit the requests.
+    func run(open: () -> [String], recent: () -> [String] = { [] }, lookUp: (String) async -> Void) async {
         let (wakes, waking) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         lock.withLock { self.waking = waking }
         attemptMayHaveChanged()
@@ -36,6 +39,9 @@ final class PaykitAttemptLookups: @unchecked Sendable {
             lock.withLock { self.waking = nil }
         }
         var pause = Self.firstPause
+        // Until all are looked up again.
+        var left: Duration = .zero
+        var turn = 0
         for await _ in wakes {
             timer?.cancel()
             let isNew = lock.withLock {
@@ -43,14 +49,24 @@ final class PaykitAttemptLookups: @unchecked Sendable {
                 return mayHaveEnded
             }
             let attempts = open()
-            for attempt in attempts {
+            var due = attempts
+            if isNew || left <= .zero {
+                pause = isNew ? Self.firstPause : min(pause * 2, Self.longestPause)
+                left = pause
+            } else {
+                let recent = recent()
+                due = recent.isEmpty ? [] : [recent[turn % recent.count]]
+                turn += 1
+            }
+            for attempt in due {
                 await lookUp(attempt)
                 guard !Task.isCancelled else { return }
             }
             guard !attempts.isEmpty else { continue }
-            pause = isNew ? Self.firstPause : min(pause * 2, Self.longestPause)
-            timer = Task { [sleep, pause] in
-                guard await (try? sleep(pause)) != nil, !Task.isCancelled else { return }
+            let next = recent().isEmpty ? left : min(left, Self.recentPause)
+            left -= next
+            timer = Task { [sleep] in
+                guard await (try? sleep(next)) != nil, !Task.isCancelled else { return }
                 waking.yield()
             }
         }
