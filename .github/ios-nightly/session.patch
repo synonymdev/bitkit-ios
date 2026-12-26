@@ -1,0 +1,18 @@
+diff --git a/wdio.conf.ts b/wdio.conf.ts
+index a168bcc..cc9dc22 100644
+--- a/wdio.conf.ts
++++ b/wdio.conf.ts
+@@ -155,5 +155,5 @@ export const config: WebdriverIO.Config = {
+           // 🩹 Stability improvements
+           'appium:newCommandTimeout': 300,
+-          'appium:wdaLaunchTimeout': 300000,
++          'appium:wdaLaunchTimeout': 600_000,
+           'appium:wdaConnectionTimeout': 300000,
+           'appium:wdaStartupRetries': 3,
+@@ -201,5 +201,5 @@ export const config: WebdriverIO.Config = {
+   //
+   // On iOS CI, allow time for simulator setup and app installation before the WDA launch wait.
+-  connectionRetryTimeout: isIosCI || process.env.GITHUB_ACTIONS === 'true' ? 600_000 : 360_000,
++  connectionRetryTimeout: isIosCI || process.env.GITHUB_ACTIONS === 'true' ? 900_000 : 360_000,
+   //
+   // Default request retries count

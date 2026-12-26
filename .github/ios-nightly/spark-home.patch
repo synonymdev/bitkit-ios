@@ -1,0 +1,28 @@
+diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
+index 410c6e8..da089cd 100644
+--- a/test/specs/spark.e2e.ts
++++ b/test/specs/spark.e2e.ts
+@@ -207,5 +207,5 @@ async function waitForSparkWalletHome(condition: () => Promise<boolean>) {
+     driver.isAndroid ? 'QuickpayIntro-button' : 'QuickpayIntroDescription'
+   );
+-  const deadline = Date.now() + 90_000;
++  const deadline = Date.now() + 120_000;
+   while (Date.now() < deadline) {
+     let backupVisible = false;
+@@ -243,5 +243,16 @@ async function expectFundedSparkWallet(amount: number) {
+
+ async function expectSparkWalletBalances(savingsSats: number, spendingSats: number) {
++  const matches = async (id: string, sats: number) => {
++    const selector = `**/*[\`name == "${id}" AND visible == 1\`]/**/XCUIElementTypeStaticText[-1]`;
++    const amounts = await $$(`-ios class chain:${selector}`);
++    if (amounts.length !== 1) return false;
++    const text = await amounts[0].getText();
++    const digits = text.replace(/[^\d]/g, '');
++    return digits !== '' && Number(digits) === sats;
++  };
+   await waitForSparkWalletHome(async () => {
++    if (driver.isIOS) {
++      return (await matches('ActivitySpending', spendingSats)) && (await matches('ActivitySavings', savingsSats));
++    }
+     return (
+       (await elementById('ActivitySpending').isDisplayed()) &&

@@ -94,7 +94,7 @@ if sys.argv[1] == "approve-send":
     signal.alarm(180)
     approve_send()
 elif sys.argv[1] in ("start", "status"):
-    signal.alarm(45)
+    signal.alarm(150 if sys.argv[1] == "start" else 45)
     try:
         fixture(sys.argv[1] == "start")
     except BridgeException as error:

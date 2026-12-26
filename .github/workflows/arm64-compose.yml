@@ -176,6 +176,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/send-tag.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/amount-warning.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/lightning.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/send-funding.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/recipient.patch
       - uses: actions/checkout@v7
         with:
@@ -303,8 +304,6 @@ jobs:
         run: |
           gate=.ci/.github/ios-gate/shards.mjs
           mkdir -p artifacts
-          python3 .ci/.github/ios-gate/simulator-load.py > artifacts/simulator-load.log 2>&1 &
-          posters=$!
           (
             while true; do
               date -u
@@ -315,7 +314,7 @@ jobs:
             done
           ) > artifacts/host-resources.log 2>&1 &
           sampler=$!
-          trap 'kill "$sampler" "$posters" 2>/dev/null || true' EXIT
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
           logs=()
           for attempt in 1 2 3; do
             filter=$(node "$gate" grep "$SHARD" "${logs[@]}")

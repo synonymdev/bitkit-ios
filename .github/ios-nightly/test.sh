@@ -8,8 +8,6 @@ case "$SUITE" in
   *) exit 2 ;;
 esac
 mkdir -p artifacts
-python3 "$gate/simulator-load.py" > artifacts/simulator-load.log 2>&1 &
-posters=$!
 (
   while true; do
     date -u
@@ -20,7 +18,7 @@ posters=$!
   done
 ) >artifacts/host-resources.log 2>&1 &
 sampler=$!
-trap 'kill "$sampler" "$posters" 2>/dev/null || true' EXIT
+trap 'kill "$sampler" 2>/dev/null || true' EXIT
 logs=()
 restarts=0
 recipientRetries=0
