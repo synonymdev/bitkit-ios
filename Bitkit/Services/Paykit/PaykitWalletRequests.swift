@@ -1327,7 +1327,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The payment is decided; an outcome not handled now comes back from the feed and is handled there.
             let handling = nextOutcomeTask {
                 do {
-                    try await self.handleOutcomesInOrder([outcome], wallet: wallet, isShown: isShown)
+                    try await self.handleOutcomesInOrder([outcome], wallet: wallet) { _ in isShown }
                 } catch {
                     Logger.warn("Paykit payment outcome not handled yet: \(PaykitWalletService.describe(error))", context: Self.context)
                 }
@@ -2127,15 +2127,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// so all of it waits for the next read.
     func handleOutcomes(fromFeed outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
         guard lock.withLock({ paymentsOnScreen == 0 }) else { return }
-        try await handleOutcomes(outcomes.filter { !$0.isUncertain }, wallet: wallet)
-        // No error to tell of: the request says that it may be paid, and Paykit is asked again.
-        try await handleOutcomes(outcomes.filter(\.isUncertain), wallet: wallet, isShown: true)
+        try await handleOutcomes(outcomes, wallet: wallet)
     }
 
-    /// `isShown` for the outcome of a payment whose own screen shows how it ended.
-    func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: Bool = false) async throws {
+    func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
         guard !outcomes.isEmpty else { return }
-        try await inOutcomeOrder { try await self.handleOutcomesInOrder(outcomes, wallet: wallet, isShown: isShown) }
+        // An uncertain one is no error to tell of: the request says that it may be paid, and Paykit is asked again.
+        try await inOutcomeOrder { try await self.handleOutcomesInOrder(outcomes, wallet: wallet) { $0.isUncertain } }
     }
 
     /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
@@ -2223,7 +2221,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func handleOutcomesInOrder(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: Bool) async throws {
+    /// `isShown` tells whether a screen already says how that payment ended.
+    private func handleOutcomesInOrder(
+        _ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: @escaping (PaymentOutcome) -> Bool
+    ) async throws {
         let payments = try await wallet.payments()
         let handler = PaykitPaymentOutcomes(
             ledger: ledger,
@@ -2238,7 +2239,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                         ))
                     }
                 }
-                try await effects()?.apply(outcome, payment: payment, attempt: try? journal.attempt(attemptId), isShown: isShown)
+                try await effects()?.apply(outcome, payment: payment, attempt: try? journal.attempt(attemptId), isShown: isShown(outcome))
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )
