@@ -11,7 +11,10 @@ struct PaykitSubscription: Identifiable, Hashable {
 
     enum DeliveryStatus: Hashable {
         case sent
+        /// Paykit has it and sends it as soon as it can.
         case queued
+        /// Paykit didn't answer yet.
+        case sending
         case failed
     }
 
@@ -79,7 +82,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         let isAccepted = [.accepted, .proofReceived, .paid].contains(request.status)
         wasAccepted = isAccepted || !paidPeriods.isEmpty
         deliveryStatus = switch request.status {
-        case .sending: .queued
+        case .sending: request.isWithPaykit ? .queued : .sending
         case .failed: .failed
         default: .sent
         }

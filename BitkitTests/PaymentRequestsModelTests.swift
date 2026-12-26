@@ -1192,15 +1192,35 @@ final class PaymentRequestsModelTests: XCTestCase {
     }
 
     func testARequestWhoseDeliveryFailedDoesNotReadAsSent() {
-        let sent = PaymentRequestSentView.content(for: .requested)
-        XCTAssertEqual(LocalizationHelper.inEnglish { t(sent.title) }, "Sent")
-        XCTAssertEqual(sent.image, "check")
+        let delivered = PaymentRequestSentView.content(for: sent(0))
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(delivered.title) }, "Sent")
+        XCTAssertEqual(delivered.image, "check")
 
-        let failed = PaymentRequestSentView.content(for: .failed)
+        let failed = PaymentRequestSentView.content(for: sent(0, status: .failed))
         XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.title) }, "Payment Request")
         XCTAssertEqual(failed.image, "cross")
         XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.headline) }, "Failed To Send")
-        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.description) }, "Unavailable")
+        XCTAssertEqual(failed.description, "wallet__payment_request_status_unavailable")
+    }
+
+    func testARequestReadsAsBeingSentUntilPaykitHasIt() {
+        var request = sent(0, status: .sending)
+
+        let sending = PaymentRequestSentView.content(for: request)
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.title) }, "Payment Request")
+        XCTAssertEqual(sending.image, "hourglass")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.headline) }, "Sending request")
+        XCTAssertNil(sending.description, "It promises nothing")
+
+        request.msgId = "m1"
+        let queued = PaymentRequestSentView.content(for: request)
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(queued.title) }, "Queued")
+        XCTAssertEqual(queued.image, "check")
+        XCTAssertEqual(queued.description, "wallet__payment_request_queued_description")
+
+        request.msgId = nil
+        request.requestHash = Data([5])
+        XCTAssertEqual(PaymentRequestSentView.content(for: request), queued)
     }
 
     func testTagsChosenOnARequestAreKeptForItsPaymentOnce() {

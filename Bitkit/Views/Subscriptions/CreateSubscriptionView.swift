@@ -386,9 +386,11 @@ struct SubscriptionProposalSentView: View {
                             .frame(maxWidth: .infinity)
                             .accessibilityHidden(true)
                         DisplayText(t(content.headline), accentColor: .purpleAccent)
-                            .padding(.bottom, 8)
-                        BodyMText(t(content.description), textColor: .white64)
-                            .padding(.bottom, 16)
+                            .padding(.bottom, content.description == nil ? 16 : 8)
+                        if let description = content.description {
+                            BodyMText(t(description), textColor: .white64)
+                                .padding(.bottom, 16)
+                        }
                         if let contact {
                             PubkyContactRow(contact: contact, verticalPadding: 16, showsDivider: false) {}
                                 .padding(.horizontal, 16)
@@ -419,7 +421,7 @@ struct SubscriptionProposalSentView: View {
         .allowSwipeBack(false)
         .accessibilityIdentifier("SubscriptionProposalSent")
         .task {
-            // A queued proposal shows as sent once the payer's inbox has it.
+            // It shows as queued once Paykit has it, and as sent once the payer's inbox does.
             let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
             await reload()
             for await _ in changes {
@@ -448,10 +450,14 @@ struct SubscriptionProposalSentView: View {
                 title: "subscriptions__subscription", image: "cross", headline: "settings__support__title_unsuccess",
                 description: "wallet__payment_request_status_unavailable"
             )
-        case .queued, nil:
+        case .queued:
             .init(
                 title: "subscriptions__proposal_queued_title", image: "check", headline: "subscriptions__proposal_queued_headline",
                 description: "subscriptions__proposal_queued_description"
+            )
+        case .sending, nil:
+            .init(
+                title: "subscriptions__subscription", image: "hourglass", headline: "wallet__payment_request_sending", description: nil
             )
         }
     }

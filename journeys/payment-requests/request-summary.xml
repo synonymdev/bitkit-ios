@@ -4,7 +4,7 @@
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "Lunch last week"</action>
-    <action>On the requester, verify the Sent screen (id "PaymentRequestSent") says "Sent" with "You have sent a payment request", or "Queued" with "Your payment request is queued and will send automatically"; the title and description must agree. Verify it shows the heading "Payment Requested", the recipient card (id "PaymentRequestSentCard") under a RECIPIENT caption with the note, and OK (id "PaymentRequestSentOk") at the bottom; close it with OK</action>
+    <action>On the requester, verify the Sent screen (id "PaymentRequestSent") says "Sent" with "You have sent a payment request", or "Queued" with "Your payment request is queued and will send automatically"; the title and description must agree. If it says "Payment Request" with the heading "Sending request" and no description, wait until it changes to one of the two. Verify it shows the heading "Payment Requested", the recipient card (id "PaymentRequestSentCard") under a RECIPIENT caption with the note, and OK (id "PaymentRequestSentOk") at the bottom; close it with OK</action>
     <action>On the payer, background and reopen the app; verify the Payment Request review (id "PaymentRequestConfirm") appears with 21,000 sats (id "ReviewAmount") without opening the Payment Requests bell</action>
     <action>Verify From (id "PaymentRequestFrom") shows the requester's contact name and For (id "PaymentRequestFor") shows "Lunch last week"</action>
     <action>Tap Show details (id "SendConfirmToggleDetails")</action>
