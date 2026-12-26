@@ -218,6 +218,8 @@ final class UsdtWalletManager {
                 receiptsSince = Self.receiptBaseline(now())
                 announcedReceiptIds.formUnion(Self.receiptIds(transfers))
             }
+            // A sync that was cut short can have stored some, and the next one may have to wait.
+            announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil)
             var settlementError: Error?
             do {
                 balance = try await wallet.balance()
@@ -231,23 +233,14 @@ final class UsdtWalletManager {
                 settlementError = error
             }
             try Task.checkCancellation()
-            // Also not in the refresh that finds the payment confirmed, so that its proof comes first.
+            // With those from before the refresh, as the block that has just confirmed one can be dated after the phone's time.
             if historyRefreshRequested, !isSendPresented, !hasJustSent(saved + transfers), now() >= nextHistoryRefresh {
                 historyRefreshRequested = false
                 nextHistoryRefresh = now().addingTimeInterval(10)
                 let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }
                 historyComplete = historyComplete || complete
                 transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
-                let received = Self.newIncomingTransfers(
-                    previous: epoch == receiptEpoch ? previousTransfers : nil,
-                    current: transfers,
-                    since: receiptsSince ?? 0,
-                    announced: announcedReceiptIds
-                )
-                announcedReceiptIds.formUnion(received.map(\.id))
-                for transfer in received {
-                    receivedTxPublisher.send(transfer)
-                }
+                announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil)
             }
             if let settlementError {
                 throw settlementError
@@ -263,16 +256,24 @@ final class UsdtWalletManager {
         }
     }
 
-    /// Whether a payment made in the last minute is still pending. A sync keeps core busy for up to 20 seconds, and until it
-    /// ends the payment can't be looked up and gets no proof.
+    /// Whether a payment was made in the last minute. A sync keeps core busy for up to 20 seconds, and until it ends the
+    /// payment can't be looked up and gets no proof, also once it is confirmed.
     private func hasJustSent(_ transfers: [UsdtTransfer]) -> Bool {
-        transfers.contains {
-            !$0.isIncoming && $0.status == .pending && (0 ..< 60).contains(now().timeIntervalSince1970 - Double($0.timestamp))
-        }
+        transfers.contains { !$0.isIncoming && (0 ..< 60).contains(now().timeIntervalSince1970 - Double($0.timestamp)) }
     }
 
     private static func pendingSends(_ transfers: [UsdtTransfer]) -> Set<String> {
         Set(transfers.filter { !$0.isIncoming && $0.status == .pending }.map(\.id))
+    }
+
+    private func announceReceipts(after previous: [UsdtTransfer]?) {
+        let received = Self.newIncomingTransfers(
+            previous: previous, current: transfers, since: receiptsSince ?? 0, announced: announcedReceiptIds
+        )
+        announcedReceiptIds.formUnion(received.map(\.id))
+        for transfer in received {
+            receivedTxPublisher.send(transfer)
+        }
     }
 
     /// Without `previous` (history not yet complete), only receipts with a block time at or after `since` are new.

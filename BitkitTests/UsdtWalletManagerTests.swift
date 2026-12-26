@@ -534,7 +534,8 @@ final class UsdtWalletManagerTests: XCTestCase {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         let wallet = SyncingUsdtWallet(noPointer: .init())
-        let sent = transfer("sent", incoming: false, timestamp: 1_800_000_000)
+        // The block that confirms it is dated a second after the phone's time.
+        let sent = transfer("sent", incoming: false, timestamp: 1_800_000_021)
         wallet.transfers = [transfer("sent", incoming: false, status: .pending, timestamp: 1_800_000_000)]
         let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
                                         loadCredentials: { throw UsdtError.InvalidCredentials })
@@ -550,6 +551,10 @@ final class UsdtWalletManagerTests: XCTestCase {
         clock.addTimeInterval(20)
         wallet.transfers = [sent]
         await manager.refresh()
+        XCTAssertEqual(wallet.syncCalls, 0, "Its proof can still be missing")
+
+        clock.addTimeInterval(41)
+        await manager.refresh()
         XCTAssertEqual(wallet.syncCalls, 1)
 
         // One that takes longer doesn't keep the history away.
@@ -562,14 +567,39 @@ final class UsdtWalletManagerTests: XCTestCase {
 
     func testTheHistoryIsNotSyncedRightAfterASendThatBeganDuringTheRefresh() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
+        // It can also be confirmed before the refresh ends.
+        for status in [UsdtTransferStatus.pending, .confirmed] {
+            let wallet = SyncingUsdtWallet(noPointer: .init())
+            wallet.refreshedTransfers = [transfer("sent", incoming: false, status: status, timestamp: 1_800_000_000)]
+            let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1",
+                                            now: { Date(timeIntervalSince1970: 1_800_000_001) }, core: wallet,
+                                            loadCredentials: { throw UsdtError.InvalidCredentials })
+            await manager.refresh(includeHistory: true)
+            XCTAssertEqual(manager.transfers, wallet.refreshedTransfers)
+            XCTAssertEqual(wallet.syncCalls, 0, "\(status)")
+        }
+    }
+
+    func testAReceiptStoredBeforeTheHistoryHasToWaitIsAnnouncedOnce() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
         let wallet = SyncingUsdtWallet(noPointer: .init())
-        wallet.refreshedTransfers = [transfer("sent", incoming: false, status: .pending, timestamp: 1_800_000_000)]
-        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1",
-                                        now: { Date(timeIntervalSince1970: 1_800_000_001) }, core: wallet,
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
                                         loadCredentials: { throw UsdtError.InvalidCredentials })
+        var announced: [String] = []
+        let subscription = manager.receivedTxPublisher.sink { announced.append($0.id) }
+        defer { subscription.cancel() }
         await manager.refresh(includeHistory: true)
-        XCTAssertEqual(manager.transfers, wallet.refreshedTransfers)
-        XCTAssertEqual(wallet.syncCalls, 0)
+        XCTAssertTrue(manager.historyComplete)
+
+        clock.addTimeInterval(20)
+        wallet.transfers = [transfer("received"), transfer("sent", incoming: false, status: .pending, timestamp: 1_800_000_020)]
+        for syncCalls in [1, 2] {
+            await manager.refresh(includeHistory: true)
+            XCTAssertEqual(wallet.syncCalls, syncCalls)
+            XCTAssertEqual(announced, ["received"])
+            clock.addTimeInterval(60)
+        }
     }
 
     func testTheHistoryIsSyncedBesideAPendingSendDatedAfterNowAsOnceTheClockWasSetBack() async throws {
