@@ -351,6 +351,45 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 1, "One request's expiry is told once")
     }
 
+    func testARequestWhosePaymentWasNeverMadeExpiresByItselfWithoutALoad() async {
+        let id = received(1).id
+        for isTriedAgain in [true, false] {
+            let host = FakeHost()
+            host.incoming = [received(1, expiresIn: 0.2)]
+            host.beingPaid = [id]
+            date = start
+            let model = PaymentRequestsModel(
+                host: host, checks: checks, isWalletPaused: { false }, walletStarts: walletStarts, now: { [unowned self] in date }
+            )
+            let following = Task {
+                if !isTriedAgain {
+                    await model.follow()
+                }
+            }
+            defer { following.cancel() }
+            if isTriedAgain {
+                await model.load()
+            }
+            await eventually("the request shows as being paid") { model.incoming.map(\.status) == [.beingPaid] }
+
+            // The list can't be read any more, as while the wallet still waits for the server.
+            host.failure = WalletError.Closed
+            host.isWalletAway = true
+            host.beingPaid = []
+            host.paymentsNeverMade = [id]
+            if isTriedAgain {
+                await model.loadForRetry(of: id)
+            } else {
+                NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            }
+            await eventually("the request can be paid again") { model.pending.count == 1 }
+
+            date = start.addingTimeInterval(1)
+            await eventually("the request expired, tried again: \(isTriedAgain)") { model.incoming.map(\.status) == [.expired] }
+            XCTAssertEqual(model.expired, [id])
+        }
+    }
+
     func testAReviewClosesOnceAnotherPaymentMayHavePaidItsRequest() async {
         let request = received(1)
         host.incoming = [request]
