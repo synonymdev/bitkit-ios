@@ -357,6 +357,14 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
             let isOver = try state.load().openTry(of: identity, for: peer) == nil
             XCTAssertEqual(isOver, hidden == nil, "set: \(isSet), \(String(describing: hidden))")
+
+            // The sheet of one that was set is closed by then, and the one that was found is on the screen.
+            guard hidden == .underThePinScreen, !isSet else { continue }
+            let (window, details) = try (XCTUnwrap(sheet.view.window), t("subscriptions__allowance_paid_so_far").lowercased())
+            await eventually("it shows the one that was found") { (try? renderedText(window))?.contains(details) == true }
+            XCTAssertNotNil(try state.load().openTry(of: identity, for: peer))
+            app.noteAppUnlocked()
+            await eventually("the save is over") { (try? state.load())?.openTry(of: identity, for: peer) == nil }
         }
     }
 

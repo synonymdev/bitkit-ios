@@ -263,7 +263,7 @@ class AppViewModel: ObservableObject {
     private var quickPaySuppressions: Set<UUID> = []
     /// Raised each time the app locks behind the PIN.
     private var appLockGeneration = 0
-    private(set) var isLocked = false
+    @Published private(set) var isLocked = false
     private var afterUnlock: ((AppViewModel) -> Void)?
     /// The lock generation when QuickPay was last chosen for a request.
     private var quickPayChosenAtLockGeneration: Int?
