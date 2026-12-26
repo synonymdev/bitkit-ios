@@ -2848,8 +2848,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let received = OSAllocatedUnfairLock<[String]>(initialState: [])
         let subject = PaykitWalletPaymentMethod(
             rails: rails, usdt: usdt, journal: journal, now: { 1000 },
-            onUsdtReceived: { attemptId, payer, payment in
-                XCTAssertEqual(payer, PaykitTestIdentity.payer)
+            onUsdtReceived: { attemptId, proof, payment in
+                XCTAssertEqual(proof.payer, PaykitTestIdentity.payer)
+                XCTAssertEqual(proof.payee, PaykitTestIdentity.payee)
                 received.withLock { $0.append("\(attemptId ?? "none") \(payment.transfer) \(payment.units) \(payment.receivedAtMs)") }
             }
         )
@@ -2883,8 +2884,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let told = OSAllocatedUnfairLock<[String]>(initialState: [])
         let subject = PaykitWalletPaymentMethod(
             rails: rails, usdt: usdt, journal: journal, now: { 1000 },
-            onUsdtReceived: { attemptId, payer, payment in
-                XCTAssertEqual(payer, PaykitTestIdentity.payer)
+            onUsdtReceived: { attemptId, proof, payment in
+                XCTAssertEqual(proof.payer, PaykitTestIdentity.payer)
+                XCTAssertEqual(proof.payee, PaykitTestIdentity.payee)
                 told.withLock { $0.append("\(attemptId ?? "none") \(payment.transfer)") }
             },
             onVerified: { attemptId, payments in told.withLock { $0.append("verified \(attemptId) \(payments[0])") } }
@@ -2906,6 +2908,27 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             XCTAssertEqual(paidAt, 1_700_000)
             XCTAssertEqual(told.withLock { $0 }, expected, "\(paidFor)")
         }
+    }
+
+    func testTheContactOfAReceivedUsdtPaymentIsKeptForThePayeeAlsoOnceAnotherProfileIsSignedIn() async throws {
+        let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let contacts = PaykitUsdtContacts(defaults: defaults, identity: { Data(repeating: 4, count: 32) })
+        let usdt = FakeUsdt()
+        usdt.verifiedPayment = try await UsdtVerifiedPayment(
+            paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: usdt.ownAddress(), amount: 1_000_000, timestamp: 1700
+        )
+        var proof = MethodProof(
+            endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+            proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+        )
+        proof.paidFor = .unrequested
+
+        let paidAt = try await PaykitWalletService.paymentMethod(usdt: usdt, usdtContacts: contacts, isWalletOpen: { true }).verify(proof: proof)
+
+        XCTAssertEqual(paidAt, 1_700_000)
+        XCTAssertEqual(contacts.all(), try [PaykitTestIdentity.payee.hex: ["0xab:17": PaykitWalletContacts.publicKey(PaykitTestIdentity.payer)]])
     }
 
     func testVerifyTellsWhatThePaymentItConfirmsIsKnownByAndNothingWhileItConfirmsNone() async throws {

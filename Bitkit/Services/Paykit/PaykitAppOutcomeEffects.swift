@@ -336,9 +336,10 @@ struct PaykitUsdtContacts: @unchecked Sendable {
         return contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }?.displayName ?? PubkyPublicKeyFormat.displayTruncated(key)
     }
 
-    /// Throws without an enrollment, as nothing says then whose transfer it is.
-    func set(_ publicKey: String, forTransfer transferId: String) throws {
-        guard let identity = try identity() else { throw PaykitContactsError.walletUnavailable }
+    /// Keeps `publicKey` for a transfer of `owner`, by default the identity signed in. Throws without an enrollment then, as
+    /// nothing says whose transfer it is.
+    func set(_ publicKey: String, forTransfer transferId: String, of owner: Data? = nil) throws {
+        guard let identity = try owner ?? identity() else { throw PaykitContactsError.walletUnavailable }
         guard update({ $0[identity.hex, default: [:]][transferId] = publicKey }) else { return }
         PaykitWalletBackupStore.recordsChanged()
     }
