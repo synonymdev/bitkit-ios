@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+artifacts="$PWD/artifacts/attempt-${ATTEMPT:-1}"
+cd "$RUNNER_TEMP/native-trezor"
+stop() {
+  if [[ -f bridge.pid ]]; then
+    mkdir -p "$artifacts"
+    {
+      date -u
+      for service in bridge emulator; do
+        if kill -0 "$(cat "$service.pid")" 2>/dev/null; then
+          echo "$service running"
+        else
+          echo "$service stopped"
+        fi
+      done
+      grep -Eo 'ButtonRequest (sent|acked): [a-z_]+' emulator.log || true
+      grep -Eo 'messageType: [0-9]+|transfer error|session not found' bridge.log || true
+    } >> "$artifacts/trezor-events.log"
+  fi
+  for pidfile in bridge.pid emulator.pid; do
+    [[ -f "$pidfile" ]] || continue
+    pid=$(cat "$pidfile")
+    kill "$pid" 2>/dev/null || true
+    for _ in {1..50}; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    rm "$pidfile"
+  done
+}
+
+case "$1" in
+  stop) stop ;;
+  start)
+    stop
+    trap stop ERR
+    export TREZOR_PROFILE_DIR
+    export SDL_VIDEODRIVER=dummy TREZOR_DISABLE_ANIMATION=1 TREZOR_DISABLE_FADE=1
+    for launch in 1 2; do
+      TREZOR_PROFILE_DIR=$(mktemp -d "$PWD/profile.XXXXXX")
+      ./firmware-emu -O0 -X heapsize=20M -m main </dev/null >emulator.log 2>&1 &
+      echo $! > emulator.pid
+      node bin.js udp </dev/null >bridge.log 2>&1 &
+      echo $! > bridge.pid
+      if venv/bin/python device.py start; then
+        exit 0
+      else
+        status=$?
+      fi
+      stop
+      if [[ $status != 75 || $launch == 2 ]]; then
+        exit "$status"
+      fi
+      echo "::warning::Trezor startup transfer failed; restarting Bridge and emulator with a fresh profile" >&2
+      echo "Trezor startup recovery" >> "$artifacts/trezor-events.log"
+    done
+    ;;
+  status) venv/bin/python device.py status ;;
+  approve-send) exec venv/bin/python device.py approve-send ;;
+  *) exit 2 ;;
+esac

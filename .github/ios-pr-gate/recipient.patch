@@ -1,0 +1,28 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 8a6d79d..4079f44 100644
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -232,4 +232,23 @@ export async function actAndExpect(
+     await action();
+     const destinations = outcome.anyVisible;
++    const [input, button] = outcome.all ?? [];
++    if (driver.isIOS && !destinations?.length && !outcome.appeared?.length && !stableTargets.length &&
++        outcome.all?.length === 2 && 'inputValue' in input && input.inputValue.id === 'RecipientInput' &&
++        'enabled' in button && button.enabled.id === 'AddressContinue' && button.enabled.value) {
++      const deadline = performance.now() + (outcome.timeout ?? 30_000);
++      do {
++        const value = await observe(input);
++        const enabled = value.passed && (await driver.findElements(
++          '-ios predicate string', 'name == "AddressContinue" AND visible == 1 AND enabled == 1'
++        )).length === 1;
++        observed = { exactRecipient: value.passed, continueEnabled: enabled };
++        if (enabled) {
++          record.status = 'passed';
++          return;
++        }
++        await new Promise((resolve) => setTimeout(resolve, 200));
++      } while (performance.now() < deadline);
++      throw new Error(`${name}: recipient or Continue not ready`);
++    }
+     if (
+       driver.isIOS && !stableTargets.length && !outcome.appeared?.length &&

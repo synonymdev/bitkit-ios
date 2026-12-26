@@ -1,0 +1,163 @@
+diff --git a/test/helpers/spark-payment.ts b/test/helpers/spark-payment.ts
+new file mode 100644
+index 0000000..c39b03c
+--- /dev/null
++++ b/test/helpers/spark-payment.ts
+@@ -0,0 +1,107 @@
++import { execFile } from 'node:child_process';
++import { writeFileSync } from 'node:fs';
++import { setTimeout as delay } from 'node:timers/promises';
++import { promisify } from 'node:util';
++import { decode } from 'bolt11';
++
++const run = promisify(execFile);
++type NodeName = 'alice' | 'ssp';
++type Channel = {
++  channel_id: string;
++  counterparty_node_id: string;
++  is_usable: boolean;
++  outbound_capacity_msat: number;
++  inbound_capacity_msat: number;
++  next_outbound_htlc_limit_msat: number;
++  next_outbound_htlc_minimum_msat: number;
++};
++
++async function ldk(node: NodeName, ...args: string[]) {
++  const config = `${process.env.LOCAL_DIR}/ldk-${node}.toml`;
++  const { stdout } = await run('ldk-server-cli', ['--config', config, ...args], { timeout: 5000 });
++  return JSON.parse(stdout);
++}
++
++async function snapshot(node: NodeName) {
++  const [info, channels] = await Promise.all([ldk(node, 'get-node-info'), ldk(node, 'list-channels')]);
++  return {
++    id: info.node_id as string,
++    block: info.current_best_block?.block_hash as string,
++    channels: (channels.channels ?? []) as Channel[],
++  };
++}
++
++async function readyInvoice(invoice: string, sats: number) {
++  const decoded = decode(invoice);
++  const msat = sats * 1000;
++  const hash = decoded.tagsObject.payment_hash;
++  if (decoded.network?.bech32 !== 'bcrt' || decoded.millisatoshis !== String(msat) ||
++      !hash || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('Invalid Spark regtest invoice or amount');
++  const deadline = Date.now() + 60_000;
++  let reason = '';
++  do {
++    if ((decoded.timeExpireDate ?? 0) * 1000 <= Date.now()) throw new Error('Expired Spark invoice');
++    const nodes = await Promise.all([snapshot('alice'), snapshot('ssp')]).catch(() => null);
++    if (!nodes) {
++      reason = 'LDK status unavailable';
++    } else {
++      const [alice, ssp] = nodes;
++      if (!ssp.id || decoded.payeeNodeKey !== ssp.id) throw new Error('Unexpected Spark invoice payee');
++      const out = alice.channels.find(c => c.counterparty_node_id === ssp.id);
++      const incoming = ssp.channels.find(c => c.counterparty_node_id === alice.id && c.channel_id === out?.channel_id);
++      if (!out || !incoming) {
++        reason = 'missing shared channel';
++      } else if (!out.is_usable || !incoming.is_usable) {
++        reason = 'channel not usable on both nodes';
++        if (!reconnectAttempted) {
++          const peers = await ldk('alice', 'list-peers').catch(() => null);
++          if (peers && !peers.peers?.some((p: { node_id: string; is_connected: boolean }) =>
++            p.node_id === ssp.id && p.is_connected)) {
++            reconnectAttempted = true;
++            console.warn('[infrastructure-retry] reconnecting Alice to the SSP');
++            await ldk('alice', 'connect-peer', ssp.id, '127.0.0.1:9735', '--persist')
++              .catch(() => console.warn('LDK peer reconnect did not return success'));
++          }
++        }
++      } else if (!alice.block || alice.block !== ssp.block) {
++        reason = 'LDK chain tips differ';
++      } else if (out.outbound_capacity_msat >= msat && incoming.inbound_capacity_msat >= msat &&
++                 out.next_outbound_htlc_limit_msat >= msat && out.next_outbound_htlc_minimum_msat <= msat) {
++        console.info(`[spark-route] both peers ready for ${msat} msat`);
++        return hash;
++      } else {
++        reason = `capacity out=${out.outbound_capacity_msat} in=${incoming.inbound_capacity_msat} ` +
++          `htlc=${out.next_outbound_htlc_minimum_msat}..${out.next_outbound_htlc_limit_msat}`;
++      }
++    }
++    console.info(`[spark-route] ${reason}`);
++    await delay(1500);
++  } while (Date.now() < deadline);
++  throw new Error(`Spark payment not submitted: ${reason}`);
++}
++
++let reconnectAttempted = false;
++
++export async function paySparkInvoice(
++  scenario: string, invoice: string, sats: number, fixture: (...args: string[]) => Promise<string>,
++  verifyReceipt: () => Promise<void>
++) {
++  let paymentId = await readyInvoice(invoice, sats);
++  writeFileSync(`artifacts/${scenario}-submitted`, new Date().toISOString(), { flag: 'wx' });
++  let submitted = false;
++  try {
++    const result = JSON.parse(await fixture('spark-pay', invoice));
++    if (!/^[0-9a-f]{64}$/.test(result.payment_id)) throw new Error('Missing LDK payment ID');
++    paymentId = result.payment_id;
++    submitted = true;
++    await verifyReceipt();
++  } catch (error) {
++    const status = await ldk('alice', 'get-payment-details', paymentId)
++      .then(result => result.payment?.status).catch(() => undefined);
++    console.error(`[spark-payment] ${scenario} Alice status=${status ?? 'unknown'}; not resubmitting`);
++    if (submitted) throw error;
++    const reason = error instanceof Error && error.message.includes('Payment Sending Failed')
++      ? 'LDK rejected send' : 'no valid LDK response';
++    throw new Error(`Spark payment submission failed: ${reason}`);
++  }
++}
+diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
+index 0312b4b..410c6e8 100644
+--- a/test/specs/spark.e2e.ts
++++ b/test/specs/spark.e2e.ts
+@@ -31,4 +31,5 @@ import { editGateLightningInvoice } from '../helpers/receive-invoice';
+ import { launchFreshApp, reinstallApp } from '../helpers/setup';
+ import { ciIt } from '../helpers/suite';
++import { paySparkInvoice } from '../helpers/spark-payment';
+
+ const runCommand = promisify(execFile);
+@@ -91,5 +92,5 @@ async function openSparkConnection() {
+ }
+
+-async function receiveSparkLightning(amount = lightningFundingSats) {
++async function receiveSparkLightning(scenario: string, amount = lightningFundingSats) {
+   const originalInvoice = await getReceiveAddress('lightning');
+   await editGateLightningInvoice();
+@@ -102,7 +103,8 @@ async function receiveSparkLightning(amount = lightningFundingSats) {
+   await swipeFullScreen('down');
+
+-  await sparkFixture('spark-pay', invoice);
+-  await acknowledgeReceivedPayment({ timeout: 90_000 });
+-  await expectFundedSparkWallet(amount);
++  await paySparkInvoice(scenario, invoice, amount, sparkFixture, async () => {
++    await acknowledgeReceivedPayment({ timeout: 90_000 });
++    await expectFundedSparkWallet(amount);
++  });
+ }
+
+@@ -261,5 +263,5 @@ describeSpark('Spark on local regtest', () => {
+   ciIt('@spark_1 - Receive a Lightning payment into Spark', async () => {
+     await doNavigationClose();
+-    await receiveSparkLightning();
++    await receiveSparkLightning('spark_1');
+     await expectTextWithin('ActivityShort-0', '+');
+     await expectTextWithin('ActivityShort-0', formatSats(lightningFundingSats));
+@@ -276,5 +278,5 @@ describeSpark('Spark on local regtest', () => {
+     const fundingSats = sendSats + expectedFeeSats;
+     await doNavigationClose();
+-    await receiveSparkLightning(fundingSats);
++    await receiveSparkLightning('spark_2', fundingSats);
+
+     const { invoice, payment_hash: paymentHash } = JSON.parse(
+@@ -421,5 +423,5 @@ describeSpark('Spark on local regtest', () => {
+     const fundingSats = 100_000;
+     await doNavigationClose();
+-    await receiveSparkLightning(fundingSats);
++    await receiveSparkLightning('spark_5', fundingSats);
+
+     await tapAndExpect({ id: 'ActivitySpending' }, { anyVisible: [{ id: 'TransferToSavings' }] });

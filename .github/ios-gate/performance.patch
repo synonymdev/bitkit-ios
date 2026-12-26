@@ -1,0 +1,376 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 8b0f1e7..7c3fb7e 100644
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -33,6 +33,53 @@ function label(target: VisibleTarget) {
+   return 'id' in target ? `id:${target.id}` : `text:${target.text}`;
+ }
+
++const screenIds = new Set([
++  'BoostedButton',
++  'CPFPBoost',
++  'ExternalSuccess',
++  'HardwareSendOpenTrezorConnect',
++  'HardwareWalletFoundScreen',
++  'HardwareWalletIntroScreen',
++  'HardwareWalletPairedScreen',
++  'HardwareWalletScreen',
++  'HardwareWalletsScreen',
++  'RBFBoost',
++  'ReceiveScreen',
++  'RecipientInput',
++  'RecipientManual',
++  'SendSuccess',
++  'ShowQrReceive',
++  'StatusConfirmed',
++]);
++
++function isScreen(target: VisibleTarget) {
++  return 'id' in target && screenIds.has(target.id);
++}
++
++function pollInterval(outcome: Outcome) {
++  if (!driver.isIOS || outcome.appeared?.length) return 200;
++  const targets = [...(outcome.anyVisible ?? [])];
++  for (const condition of outcome.all ?? []) {
++    if (!('visible' in condition)) return 200;
++    targets.push(condition.visible);
++  }
++  if (!targets.every(isScreen)) return 200;
++  return targets.every((target) => 'id' in target && target.id === 'StatusConfirmed') ? 1000 : 500;
++}
++
++async function visible(target: VisibleTarget, transient = false) {
++  if (!driver.isIOS || (!transient && !isScreen(target))) return element(target).isDisplayed();
++  // A separate displayed request can outlive a toast already found by XCTest.
++  const value = JSON.stringify('id' in target ? target.id : target.text);
++  const match =
++    'id' in target
++      ? `name == ${value}`
++      : `type IN {"XCUIElementTypeStaticText", "XCUIElementTypeButton", "XCUIElementTypeOther"} AND (label == ${value} OR value == ${value})`;
++  const matches = await driver.findElements('-ios predicate string', `(${match}) AND visible == 1`);
++  if (!transient && matches.length > 1) return element(target).isDisplayed();
++  return matches.length > 0;
++}
++
+ function xpathLiteral(value: string): string {
+   if (!value.includes("'")) return `'${value}'`;
+   return `concat(${value
+@@ -51,11 +98,13 @@ async function observe(condition: Condition): Promise<{ actual: unknown; passed:
+   if ('keyboardShown' in condition) {
+-    const actual = await driver.isKeyboardShown();
++    const actual = driver.isIOS
++      ? await iosKeyboardVisible()
++      : await driver.isKeyboardShown();
+     return { actual, passed: actual === condition.keyboardShown };
+   }
+   if ('visible' in condition || 'hidden' in condition) {
+-    const actual = await element(
+-      'visible' in condition ? condition.visible : condition.hidden
+-    ).isDisplayed();
++    const actual = 'visible' in condition
++      ? await visible(condition.visible)
++      : await element(condition.hidden).isDisplayed();
+     return { actual, passed: 'visible' in condition ? actual : !actual };
+   }
+   const id = 'inputValue' in condition ? condition.inputValue.id : condition.textWithin.id;
+@@ -147,7 +194,7 @@ export async function actAndExpect(
+   console.info(`[outcome:start] ${JSON.stringify(record)}`);
+   try {
+     for (const target of outcome.appeared ?? []) {
+-      if (await element(target).isDisplayed()) {
++      if (await visible(target, true)) {
+         throw new Error(`Transient target ${label(target)} was already visible before action`);
+       }
+     }
+@@ -161,6 +210,48 @@ export async function actAndExpect(
+     }
+     await action();
++    const destinations = outcome.anyVisible;
++    if (
++      driver.isIOS && !stableTargets.length && !outcome.appeared?.length &&
++      destinations?.length && destinations.every((target) => 'id' in target) &&
++      (destinations.length > 1 || destinations.every(isScreen)) &&
++      (outcome.all ?? []).every((condition) => 'hidden' in condition && 'id' in condition.hidden)
++    ) {
++      const names = destinations.map((target) => JSON.stringify('id' in target ? target.id : target.text));
++      const selector = names.length === 1 ? `name == ${names[0]}` : `name IN {${names.join(',')}}`;
++      const interval = names.length > 1 ? 500 : pollInterval(outcome);
++      const deadline = performance.now() + (outcome.timeout ?? 30_000);
++      // Finish the read already in flight, but never start another poll after the deadline.
++      do {
++        const matches = await driver.findElements(
++          '-ios predicate string', `(${selector}) AND visible == 1`
++        );
++        observed = { visibleDestinations: matches.length };
++        let passed = matches.length > 0;
++        if (matches.length > 1) {
++          passed = false;
++          for (const target of destinations) {
++            if (await element(target).isDisplayed()) {
++              passed = true;
++              break;
++            }
++          }
++        }
++        for (const condition of outcome.all ?? []) {
++          if (!passed) break;
++          const result = await observe(condition);
++          observed[JSON.stringify(condition)] = result.actual;
++          passed = result.passed;
++        }
++        if (passed) {
++          record.status = 'passed';
++          return;
++        }
++        if (performance.now() + interval >= deadline) break;
++        await new Promise((resolve) => setTimeout(resolve, interval));
++      } while (performance.now() < deadline);
++      throw new Error(`${name}: expected ${JSON.stringify(record.expected)}`);
++    }
+     await withObservationIdleTimeout(
+       previousIdle,
+       () =>
+         browser.waitUntil(
+@@ -170,7 +217,7 @@ export async function actAndExpect(
+             // expires while persistent input/button state is being read.
+             for (const target of outcome.appeared ?? []) {
+               const key = label(target);
+-              if (!appeared.has(key) && (await element(target).isDisplayed())) appeared.add(key);
++              if (!appeared.has(key) && (await visible(target, true))) appeared.add(key);
+               sample[`appeared ${key}`] = appeared.has(key);
+             }
+             observed = sample;
+@@ -183,8 +230,11 @@ export async function actAndExpect(
+             let anyPassed = !outcome.anyVisible?.length;
+             for (const target of outcome.anyVisible ?? []) {
+               observed[label(target)] = false;
+-              observed[label(target)] = await element(target).isDisplayed();
+-              if (observed[label(target)]) anyPassed = true;
++              observed[label(target)] = await visible(target);
++              if (observed[label(target)]) {
++                anyPassed = true;
++                break;
++              }
+             }
+             let allPassed = true;
+             for (const condition of outcome.all ?? []) {
+@@ -220,7 +270,7 @@ export async function actAndExpect(
+           },
+           {
+             timeout: outcome.timeout ?? 30_000,
+-            interval: 200,
++            interval: pollInterval(outcome),
+             timeoutMsg: `${name}: expected ${JSON.stringify(record.expected)}`,
+           }
+         ),
+@@ -281,6 +333,39 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
+   await actAndExpect(
+     `tap ${label(target)}`,
+     async () => {
++      if (driver.isIOS && 'id' in target && [
++        'AddressContinue', 'DialogConfirm', 'HardwareWalletPairedFinish', 'UsdtRecipientContinue',
++      ].includes(target.id)) {
++        let triedDismissal = false;
++        let previous = '';
++        let ready: { click(): Promise<void> } | undefined;
++        await browser.waitUntil(
++          async () => {
++            const last = previous;
++            previous = '';
++            const button = element(target);
++            if (!(await button.isDisplayed()) || !(await button.isEnabled())) return false;
++            if (String(await button.getAttribute('hittable')) !== 'true') {
++              if (!triedDismissal && (await iosKeyboardVisible())) {
++                triedDismissal = true;
++                await dismissIosKeyboard();
++              }
++              return false;
++            }
++            const rect = await driver.getElementRect(await button.elementId);
++            if (rect.width <= 0 || rect.height <= 0) return false;
++            previous = JSON.stringify(rect);
++            if (previous !== last) return false;
++            ready = button;
++            return true;
++          },
++          { timeout: outcome.timeout ?? 30_000, interval: 200,
++            timeoutMsg: `${target.id} did not become actionable` }
++        );
++        if (!ready) throw new Error(`${target.id} was not ready`);
++        await ready.click();
++        return;
++      }
+       const current = element(target);
+       await withMoveToSparkIntroRecovery(() =>
+         current.waitForDisplayed({ timeout: outcome.timeout ?? 30_000 })
+@@ -362,14 +412,19 @@ export async function typeAndExpect(
+     async () => {
+       const current = elementById(id);
+       await withMoveToSparkIntroRecovery(() => current.waitForDisplayed());
+-      await current.clearValue();
++      const checkBeforeClear = driver.isIOS && verifyClear && id === 'RecipientInput';
++      let cleared = !checkBeforeClear;
++      if (cleared) await current.clearValue();
+       if (verifyClear) {
+         let emptySeen = false;
++        let firstRead = checkBeforeClear;
+         let actual: unknown;
+         await browser.waitUntil(
+           async () => {
+-            const input = elementById(id);
+-            if (!(await input.isDisplayed())) {
++            const input = firstRead ? current : elementById(id);
++            const alreadyVisible = firstRead;
++            firstRead = false;
++            if (!alreadyVisible && !(await input.isDisplayed())) {
+               emptySeen = false;
+               return false;
+             }
+@@ -377,6 +432,10 @@ export async function typeAndExpect(
+             actual = await input.getAttribute(driver.isAndroid ? 'text' : 'value');
+             if (actual !== '' && actual !== null) {
+               emptySeen = false;
++              if (!cleared) {
++                cleared = true;
++                await input.clearValue();
++              }
+               return false;
+             }
+             const stable = emptySeen;
+@@ -399,7 +493,31 @@ export async function typeAndExpect(
+ }
+
++async function iosKeyboardVisible() {
++  const keyboards = await driver.findElements(
++    '-ios predicate string',
++    'type == "XCUIElementTypeKeyboard" AND visible == 1'
++  );
++  return keyboards.length > 0;
++}
++
++async function dismissIosKeyboard() {
++  if (!(await iosKeyboardVisible())) return;
++  const key = $(
++    '-ios class chain:**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`label IN[c] {"return", "done", "go"} AND visible == 1`]'
++  );
++  if (await key.isDisplayed()) await key.click();
++  if (await iosKeyboardVisible()) {
++    try {
++      await driver.execute('mobile: hideKeyboard', { keys: ['done', 'return', 'go'] });
++    } catch (error) {
++      if (await iosKeyboardVisible()) throw error;
++    }
++  }
++}
++
+ export async function dismissKeyboardAndExpect() {
+-  await actAndExpect('confirm keyboard input', confirmInputOnKeyboard, {
++  const dismiss = driver.isIOS ? dismissIosKeyboard : confirmInputOnKeyboard;
++  await actAndExpect('confirm keyboard input', dismiss, {
+     all: [{ keyboardShown: false }],
+   });
+ }
+diff --git a/test/specs/lightning.e2e.ts b/test/specs/lightning.e2e.ts
+--- a/test/specs/lightning.e2e.ts
++++ b/test/specs/lightning.e2e.ts
+@@ -122,7 +122,8 @@
+     await tapAndExpect({ id: 'ReceiveNumberPadSubmit' }, { anyVisible: [{ id: 'ReceiveNote' }] });
+     const note1 = 'note 111';
+     await typeAndExpect('ReceiveNote', note1, {}, { verifyClear: true });
+-    await confirmInputOnKeyboard();
++    if (driver.isIOS) await elementById('ReceiveNote').addValue('\n');
++    else await confirmInputOnKeyboard();
+     await tapAndExpect({ id: 'TagsAdd' }, { anyVisible: [{ id: 'TagInputReceive' }] });
+     await typeAndExpect('TagInputReceive', 'rtag', {}, { verifyClear: true });
+     await tapAndExpect({ id: 'ReceiveTagsSubmit' }, { anyVisible: [{ id: 'ShowQrReceive' }] });
+diff --git a/test/unit/confirm-feedback.test.ts b/test/unit/confirm-feedback.test.ts
+index 9c2c9d9..fddd02b 100644
+--- a/test/unit/confirm-feedback.test.ts
++++ b/test/unit/confirm-feedback.test.ts
+@@ -28,6 +28,12 @@ for (const mode of [
+       driver: {
+         isIOS: mode !== 'android',
+         isAndroid: mode === 'android',
++        findElements: async (using: string, predicate: string) => {
++          assert.equal(using, '-ios predicate string');
++          assert.match(predicate, scoped ? /name == "BoostSuccessToast"/ : /name == "SendSuccess"/);
++          assert.match(predicate, /visible == 1/);
++          return feedback ? [{ elementId: 'toast' }] : [];
++        },
+         getSettings: async () => (mode === 'unavailable' ? {} : { ...settings }),
+         updateSettings: async (value: typeof original) => {
+           updates++;
+@@ -54,7 +60,8 @@ for (const mode of [
+       },
+       browser: {
+         pause: async () => {},
+-        waitUntil: async (probe: () => Promise<boolean>, options: { timeoutMsg: string }) => {
++        waitUntil: async (probe: () => Promise<boolean>, options: { timeoutMsg: string; interval: number }) => {
++          assert.equal(options.interval, mode === 'persistent' ? 500 : 200);
+           for (let p = 0; p < 3; p++) if (await probe()) return;
+           throw new Error(options.timeoutMsg);
+         },
+diff --git a/test/unit/lnurl-auth.test.ts b/test/unit/lnurl-auth.test.ts
+index 45fbb24..e3c96a3 100644
+--- a/test/unit/lnurl-auth.test.ts
++++ b/test/unit/lnurl-auth.test.ts
+@@ -23,6 +23,12 @@ for (const mode of [
+       driver: {
+         isIOS: true,
+         isAndroid: false,
++        findElements: async (using: string, predicate: string) => {
++          assert.equal(using, '-ios predicate string');
++          assert.match(predicate, /label == "Signed In"/);
++          assert.match(predicate, /visible == 1/);
++          return appeared ? [{ elementId: 'toast' }] : [];
++        },
+         getSettings: async () => (mode === 'unavailable' ? {} : { ...settings }),
+         updateSettings: async (value: typeof original) => {
+           updates++;
+diff --git a/wdio.conf.ts b/wdio.conf.ts
+index e0c3636..ca129a6 100644
+--- a/wdio.conf.ts
++++ b/wdio.conf.ts
+@@ -49,6 +49,7 @@ export const config: WebdriverIO.Config = {
+   tsConfigPath: './tsconfig.json',
+
+   port: appiumPort,
++  ...(process.env.EXTERNAL_APPIUM === 'true' ? { hostname: '127.0.0.1', path: '/' } : {}),
+   //
+   // ==================
+   // Specify Test Files
+@@ -113,15 +114,21 @@ export const config: WebdriverIO.Config = {
+       : {
+           platformName: 'iOS',
+           'appium:automationName': 'XCUITest',
+-          // Declare XCTest's defaults (seconds) so scoped transient steps can restore them.
+-          'appium:settings': { waitForIdleTimeout: 10, animationCoolOffTimeout: 2 },
++          'appium:skipLogCapture': true,
++          'appium:reduceMotion': true,
++          'appium:connectHardwareKeyboard': false,
++          'appium:forceSimulatorSoftwareKeyboardPresence': true,
++          'appium:disableAutomaticScreenshots': true,
++          'appium:settings': { waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3 },
+           ...(process.env.IOS_WDA_LOCAL_PORT
+             ? { 'appium:wdaLocalPort': Number(process.env.IOS_WDA_LOCAL_PORT) }
+             : {}),
+           ...(process.env.IOS_PREBUILT_WDA_PATH
+             ? {
+                 'appium:usePreinstalledWDA': true,
+-                'appium:prebuiltWDAPath': process.env.IOS_PREBUILT_WDA_PATH,
++                ...(process.env.IOS_WDA_INSTALLED === 'true'
++                  ? {}
++                  : { 'appium:prebuiltWDAPath': process.env.IOS_PREBUILT_WDA_PATH }),
+               }
+             : {}),
+           'appium:udid': process.env.SIMULATOR_UDID || 'auto',
+@@ -197,7 +201,7 @@ export const config: WebdriverIO.Config = {
+   // Services take over a specific job you don't want to take care of. They enhance
+   // your test setup with almost no effort. Unlike plugins, they don't add new
+   // commands. Instead, they hook themselves up into the test process.
+-  services: [
++  services: process.env.EXTERNAL_APPIUM === 'true' ? [] : [
+     [
+       'appium',
+       {

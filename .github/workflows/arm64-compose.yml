@@ -1,0 +1,482 @@
+name: Bitkit native E2E on hosted ARM64 macOS
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/arm64-compose.yml
+      - .github/native-trezor/**
+      - .github/native-regtest/**
+      - .github/ios-gate/**
+      - .github/ios-pr-gate/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SIMULATOR_NAME: iPhone 17
+  GIT_LFS_SKIP_SMUDGE: "1"
+
+concurrency:
+  group: arm64-gate-ios27-video-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-trezor:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      FIRMWARE: ac0b9396ef4f54b5d546758159ab7bb6aeb2529b
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/native-trezor
+      - uses: actions/cache@v5
+        id: binaries
+        with:
+          path: native
+          key: trezor-t2t1-macos26-arm64-v2-${{ env.FIRMWARE }}-${{ hashFiles('.github/native-trezor/install-bridge.sh') }}
+      - uses: actions/checkout@v7
+        if: steps.binaries.outputs.cache-hit != 'true'
+        with:
+          repository: trezor/trezor-firmware
+          ref: ${{ env.FIRMWARE }}
+          submodules: recursive
+          path: firmware
+          persist-credentials: false
+      - name: Build native Model T emulator and Python client, install Node Bridge
+        if: steps.binaries.outputs.cache-hit != 'true'
+        env:
+          RUSTUP_TOOLCHAIN: nightly-2026-03-16
+        run: |
+          brew install uv sdl3 sdl3_image jpeg-turbo pkgconf protobuf
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src,rustfmt
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          export PKG_CONFIG_PATH="$(brew --prefix jpeg-turbo)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig"
+          pkg-config --modversion sdl3 sdl3-image libjpeg
+          mkdir native
+          bash .github/native-trezor/install-bridge.sh
+          cd firmware
+          uv sync --frozen --python 3.13
+          uv build --wheel python --out-dir "$GITHUB_WORKSPACE/native"
+          CFLAGS_aarch64_apple_darwin="-Wno-error=gnu-folding-constant -Wno-error=double-promotion" \
+            uv run --no-sync make -C core build_unix_frozen TREZOR_MODEL=T2T1 PYOPT=0
+          cp core/build/artifacts/latest/firmware-emu ../native/
+      - name: Package native Trezor
+        run: tar -cf native.tar -C native . -C "$GITHUB_WORKSPACE/.github/native-trezor" launcher device.py bridge-timeout.cjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-trezor
+          path: native.tar
+          retention-days: 1
+
+  build-local:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.6"
+      - run: brew install xcbeautify
+      - uses: ./.github/actions/swift-packages
+      - name: Build iOS app (local)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/ios-pr-gate/fee-overlay.py
+          xcodebuild -workspace Bitkit.xcodeproj/project.xcworkspace \
+            -scheme Bitkit -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+            -derivedDataPath DerivedData.noindex \
+            -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
+            -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            OTHER_SWIFT_FLAGS="\$(inherited) -vfsoverlay $RUNNER_TEMP/boost-vfs.json" \
+            BITKIT_CONSOLE_LOGS=NO \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
+            TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 \
+            build
+      - name: Package simulator app with executable permissions
+        run: |
+          products=DerivedData.noindex/Build/Products/Debug-iphonesimulator
+          test "$(plutil -extract BITKIT_CONSOLE_LOGS raw "$products/Bitkit.app/Info.plist")" = NO
+          tar -C "$products" -cf Bitkit.tar Bitkit.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: simulator-app
+          path: Bitkit.tar
+          retention-days: 1
+
+  native-regtest:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/native-regtest
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.6"
+      - uses: ./.github/native-regtest
+        timeout-minutes: 45
+      - run: tar -cf regtest.tar -C "$RUNNER_TEMP/regtest" bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-regtest
+          path: regtest.tar
+          retention-days: 1
+
+  regtest:
+    name: regtest-${{ matrix.shard }}
+    needs: native-regtest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [onchain, channels, payments]
+    runs-on: xcode-27
+    timeout-minutes: 210
+    defaults:
+      run:
+        working-directory: gate.noindex
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SIMULATOR_OS_VERSION: "27.2"
+      BITCOIN_FALLBACK_FEE: "0.00001"
+      BACKEND: local
+      LND_HOST: 127.0.0.1
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Check out the Bitkit E2E backend launcher
+        uses: actions/checkout@v7
+        with:
+          repository: synonymdev/bitkit-e2e-tests
+          ref: 0ff5003ebf198d5da97d018da1cd3642c51913dd
+          path: gate.noindex
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          path: gate.noindex/.ci
+          sparse-checkout: |
+            .github/native-regtest
+            .github/ios-gate
+            .github/ios-pr-gate
+          persist-credentials: false
+      - name: Apply hosted iOS gate performance and synchronization changes
+        run: |
+          git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
+          git apply --whitespace=error .ci/.github/ios-gate/stability.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/send-tag.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/amount-warning.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/lightning.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/send-funding.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/recipient.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/onboarding.patch
+      - uses: actions/checkout@v7
+        with:
+          repository: synonymdev/react-native-ldk
+          ref: d55269e5f52a80e373590f87af8cf3d353cbde42
+          path: gate.noindex/.ldk
+          sparse-checkout: backup-server
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "27.2"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: gate.noindex/package-lock.json
+      - run: npm ci
+      - name: Download prebuilt WebDriverAgent for the iOS simulator
+        timeout-minutes: 5
+        run: |
+          ./node_modules/.bin/appium driver run xcuitest download-wda -- \
+            --outdir="$RUNNER_TEMP/wda" --kind=sim --platform=ios
+          app="$RUNNER_TEMP/wda/WebDriverAgentRunner-Runner.app"
+          test -x "$app/WebDriverAgentRunner-Runner"
+          echo "IOS_PREBUILT_WDA_PATH=$app" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-regtest
+          path: gate.noindex
+      - name: Install native backend on this runner
+        run: |
+          brew install uv
+          if [[ "$SHARD" == channels ]]; then brew install sdl3 sdl3_image jpeg-turbo; fi
+          mkdir -p "$RUNNER_TEMP/regtest"
+          tar -xf regtest.tar -C "$RUNNER_TEMP/regtest"
+          echo "$RUNNER_TEMP/regtest/bin" >> "$GITHUB_PATH"
+          npm ci --prefix .ldk/backup-server --omit=dev
+          ./scripts/local-backend prepare
+          ./scripts/local-backend github-env | grep -vE '^LND_(TLS|MACAROON)_PATH=' >> "$GITHUB_ENV"
+
+      - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
+        id: backend
+        timeout-minutes: 25
+        run: |
+          uv run --no-project --python 3.13 --with pyyaml==6.0.3 python \
+            .ci/.github/native-regtest/backend.py start "$BITKIT_LOCAL_BACKEND_ROOT" .ldk/backup-server
+
+      - name: Wait for the Trezor fixture
+        if: matrix.shard == 'channels'
+        timeout-minutes: 50
+        uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            await require('./gate.noindex/.ci/.github/ios-gate/wait.cjs')(github, context, 'native-trezor')
+      - uses: actions/download-artifact@v8
+        if: matrix.shard == 'channels'
+        with:
+          name: native-trezor
+          path: gate.noindex
+      - name: Verify native Trezor startup, address and signing through Bridge
+        id: trezor
+        if: matrix.shard == 'channels'
+        timeout-minutes: 5
+        run: |
+          native="$RUNNER_TEMP/native-trezor"
+          mkdir "$native"
+          tar -xf native.tar -C "$native"
+          node "$native/bridge-timeout.cjs" "$native/bin.js"
+          uv venv --python 3.13 "$native/venv"
+          uv pip install --python "$native/venv/bin/python" "$native"/*.whl
+          install -m 755 "$native/launcher" scripts/trezor-emulator
+          trap './scripts/trezor-emulator stop' EXIT
+          TREZOR_SIGNING_SMOKE_TEST=1 ./scripts/trezor-emulator start --json
+          ./scripts/trezor-emulator status --json
+          "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
+
+      - name: Prepare Appium and WebdriverIO before simulator boot
+        timeout-minutes: 7
+        run: |
+          export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache.noindex"
+          echo "NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE" >> "$GITHUB_ENV"
+          ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --prepare
+          node --input-type=module -e "await Promise.all(['@wdio/cli', '@wdio/local-runner', 'webdriverio'].map(name => import(name)))"
+
+      - name: Boot the iOS simulator after native regtest is ready
+        timeout-minutes: 10
+        run: |
+          defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
+          udid=$(xcrun simctl list devices available -j | jq -er \
+            --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
+            --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Install prebuilt WebDriverAgent
+        timeout-minutes: 7
+        run: |
+          bundle=$(plutil -extract CFBundleIdentifier raw "$IOS_PREBUILT_WDA_PATH/Info.plist")
+          if [[ "$bundle" == com.facebook.WebDriverAgentRunner.xctrunner ]] &&
+            xcrun simctl install "$SIMULATOR_UDID" "$IOS_PREBUILT_WDA_PATH" &&
+            xcrun simctl get_app_container "$SIMULATOR_UDID" "$bundle" app >/dev/null; then
+            echo "IOS_WDA_INSTALLED=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Wait for the shared simulator app
+        timeout-minutes: 65
+        uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            await require('./gate.noindex/.ci/.github/ios-gate/wait.cjs')(github, context, 'build-local')
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-app
+          path: gate.noindex
+      - run: |
+          mkdir -p aut
+          tar -xf Bitkit.tar -C aut
+
+      - name: Run E2E Tests (${{ matrix.shard }})
+        id: gate
+        timeout-minutes: 120
+        shell: bash
+        run: |
+          gate=.ci/.github/ios-gate/shards.mjs
+          mkdir -p artifacts
+          (
+            while true; do
+              date -u
+              sysctl vm.swapusage kern.memorystatus_vm_pressure_level || true
+              vm_stat
+              ps -axo pid,pcpu,rss,comm | sort -k2,2nr | head -15 || true
+              sleep 60
+            done
+          ) > artifacts/host-resources.log 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          logs=()
+          for attempt in 1 2 3; do
+            filter=$(node "$gate" grep "$SHARD" "${logs[@]}")
+            log="$RUNNER_TEMP/ios-gate-$attempt.log"
+            logs+=("$log")
+            echo "$SHARD attempt $attempt: $filter"
+            if [[ "$attempt" == 2 ]] && ! command -v ffmpeg >/dev/null; then
+              brew install ffmpeg
+            fi
+            if [[ "$attempt" == 2 ]]; then
+              ffmpeg -hide_banner -encoders | grep -w libx264
+            fi
+            if ATTEMPT="$attempt" bash .ci/.github/ios-gate/run-attempt.sh "$filter" 2>&1 | tee "$log"; then
+              node "$gate" check "$SHARD" "${logs[@]}" | tee "$RUNNER_TEMP/$SHARD.json"
+              exit 0
+            fi
+            if [[ "$SHARD" == channels ]]; then
+              python3 .ci/.github/ios-pr-gate/receipt-timeline.py "artifacts/attempt-$attempt" ||
+                echo "::warning::Could not summarize LNURL receipt history"
+            fi
+            if ! grep -q '🧪 Start:' "$log"; then
+              echo "::error::No tests started; stopping after infrastructure failure"
+              exit 1
+            fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            echo "::warning::$SHARD attempt $attempt failed; retrying only outstanding tests"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gate-results-${{ matrix.shard }}
+          path: ${{ runner.temp }}/${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Stop any unused prepared Appium server
+        if: always() && env.NODE_COMPILE_CACHE != ''
+        run: ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --stop
+
+      - name: Sample simulator log volume by process and subsystem
+        if: always() && steps.gate.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          start=$(date -v-3M '+%Y-%m-%d %H:%M:%S')
+          end=$(date -v-150S '+%Y-%m-%d %H:%M:%S')
+          xcrun simctl spawn "$SIMULATOR_UDID" log show --start "$start" --end "$end" --style ndjson 2>/dev/null |
+            python3 .ci/.github/ios-gate/log-counts.py > artifacts/log-counts.json
+
+      - name: Capture macOS resources on failure
+        if: failure()
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/resources"
+          {
+            date -u
+            df -h
+            sysctl vm.swapusage kern.memorystatus_vm_pressure_level || true
+            vm_stat
+            ps -axo pid,pcpu,rss,comm
+          } | tee "$RUNNER_TEMP/resources/host.log"
+          ps -axo pid,pcpu,rss,comm | sort -k2,2nr | head -15 > "$RUNNER_TEMP/resources/top.log" || true
+
+      - name: Upload failure snapshot
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hosted-arm64-resources-${{ matrix.shard }}
+          path: ${{ runner.temp }}/resources/
+          retention-days: 7
+
+      - name: Upload E2E artifacts
+        if: always() && (steps.gate.outcome != 'skipped' || steps.trezor.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: hosted-arm64-e2e-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: gate.noindex/artifacts/
+          retention-days: 7
+
+      - name: Diagnose failures
+        if: failure()
+        timeout-minutes: 2
+        run: |
+          tail -n 30 "$RUNNER_TEMP/regtest/logs/"*.log || true
+
+      - name: Stop native Trezor
+        if: always() && matrix.shard == 'channels' && steps.gate.outcome != 'skipped'
+        run: ./scripts/trezor-emulator stop
+
+      - name: Stop native backend
+        if: always() && steps.backend.outcome != 'skipped'
+        timeout-minutes: 2
+        run: python3 .ci/.github/native-regtest/backend.py stop
+      - name: Upload native service logs
+        if: always() && steps.backend.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-regtest-logs-${{ matrix.shard }}
+          path: ${{ runner.temp }}/regtest/logs/*.log
+          retention-days: 7
+
+  timings:
+    needs: [build-local, native-trezor, native-regtest, regtest]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/ios-gate
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        if: needs.regtest.result == 'success'
+        with:
+          pattern: gate-results-*
+          merge-multiple: true
+          path: results
+      - name: Require 13 unique passing tests
+        env:
+          SHARD_RESULT: ${{ needs.regtest.result }}
+        run: |
+          if [[ "$SHARD_RESULT" != success ]]; then
+            echo "::error::E2E shards: $SHARD_RESULT. Inspect the individual shard logs."
+            exit 1
+          fi
+          node .github/ios-gate/shards.mjs verify results
+      - uses: actions/github-script@v9
+        if: always() && !cancelled()
+        with:
+          retries: 3
+          script: |
+            const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
+              ...context.repo, run_id: context.runId
+            })
+            const build = jobs.find(job => job.name === 'build-local')
+            const native = jobs.find(job => job.name === 'native-trezor')
+            const backend = jobs.find(job => job.name === 'native-regtest')
+            const tests = jobs.filter(job => job.name.startsWith('regtest-'))
+            const gates = tests.map(job => job.steps?.find(step => step.name.startsWith('Run E2E Tests')))
+            const span = items => {
+              if (!items.length || items.some(item => item?.conclusion !== 'success')) return NaN
+              const start = Math.min(...items.map(item => Date.parse(item.started_at)))
+              const end = Math.max(...items.map(item => Date.parse(item.completed_at)))
+              return (end - start) / 1000
+            }
+            const time = s => Number.isFinite(s) ? `${Math.floor(s / 60)}m ${s % 60}s` : 'N/A'
+            await core.summary
+              .addHeading('Bitkit ARM64: parallel iOS gate')
+              .addLink('Single runner: 85m 43s E2E, 94m 09s workflow', 'https://github.com/synonymdev/bitkit-ios/actions/runs/51696533334')
+              .addTable([
+                ['Job', 'Job duration', 'E2E step'].map(data => ({data, header: true})),
+                ...[build, native, backend].map(job => [job.name, time(span([job])), 'N/A']),
+                ...tests.map((job, i) => [job.name, time(span([job])), time(span([gates[i]]))]),
+                ['Wall clock', time(span([build, native, backend, ...tests])), time(span(gates))]
+              ])
+              .addRaw('Wall clock spans the first start to the last finish, excluding this summary job. Only successful stages are timed.')
+              .write()
