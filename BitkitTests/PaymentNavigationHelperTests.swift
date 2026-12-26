@@ -717,6 +717,30 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertFalse(context.acceptsLightningInvoiceAmount(satoshis: 500))
     }
 
+    func testARequestOpenedWhileItsChannelConnectsGoesOnToConfirm() async throws {
+        let context = requestContext([destination(PaykitBitcoin.lightningBolt11, "invoice")])
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                          totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: false,
+                                          hasChannelFreeRail: true, channelOutboundSats: 10000) },
+                canSendLightning: { _ in false },
+                decodeInvoice: { .lightning(invoice: LightningInvoice(
+                    bolt11: $0, paymentHash: Data([1]), amountSatoshis: 1000, timestampSeconds: 1, expirySeconds: 3600, isExpired: false,
+                    description: nil, networkType: .regtest, payeeNodeId: nil
+                )) }
+            )
+        )
+
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        try await app.handleScannedData("invoice", claimedContactPaymentContext: context)
+
+        XCTAssertFalse(app.didRejectScannedPayment, "Refused, it would never open by itself again")
+        XCTAssertEqual(contactPaymentRoute(for: app), .confirm)
+    }
+
     func testOnchainInvoiceWithAmountOpensConfirm() {
         let app = appWithOnchainInvoice(amountSatoshis: 10000)
 

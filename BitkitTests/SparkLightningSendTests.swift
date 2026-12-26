@@ -70,6 +70,29 @@ final class SparkLightningSendTests: XCTestCase {
         XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
     }
 
+    func testAnInvoiceAConnectingChannelCouldPayOpensThoughSparkCannotPayIt() async throws {
+        let app = makeUnifiedApp(channelOutboundSats: 5000) { _ in false }
+
+        try await app.handleScannedData("lnbcrt1sparkonly")
+
+        XCTAssertFalse(app.didRejectScannedPayment, "Refused before the channel connected")
+        XCTAssertNotNil(app.scannedLightningInvoice)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+    }
+
+    func testAnInvoiceNoChannelCouldPayIsStillRefused() async throws {
+        // A channel can't send the whole of what it has, as the fee comes on top.
+        let connecting = makeUnifiedApp(channelOutboundSats: 100) { _ in false }
+        let usable = makeUnifiedApp(hasUsableChannels: true, channelOutboundSats: 5000) { _ in false }
+
+        for app in [connecting, usable] {
+            try await app.handleScannedData("lnbcrt1sparkonly")
+
+            XCTAssertTrue(app.didRejectScannedPayment)
+            XCTAssertNil(app.scannedLightningInvoice)
+        }
+    }
+
     func testAnUnsyncedSavingsRefusalWaitsForTheFirstSync() async throws {
         // The node runs but its on-chain wallet has not synced, so a deposit made while the app was closed is missing.
         let app = makeOnchainApp(lightning: nil)
@@ -292,7 +315,9 @@ final class SparkLightningSendTests: XCTestCase {
 
     private static let unifiedUri = "bitcoin:bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3?lightning=lnbcrt1sparkonly"
 
-    private func makeUnifiedApp(channelOutboundSats: UInt64, canSendLightning: @escaping (UInt64) -> Bool) -> AppViewModel {
+    private func makeUnifiedApp(
+        hasUsableChannels: Bool = false, channelOutboundSats: UInt64, canSendLightning: @escaping (UInt64) -> Bool
+    ) -> AppViewModel {
         AppViewModel(
             sheetViewModel: SheetViewModel(),
             navigationViewModel: NavigationViewModel(),
@@ -303,7 +328,7 @@ final class SparkLightningSendTests: XCTestCase {
                         spendableOnchainBalanceSats: 50000,
                         totalLightningBalanceSats: 0,
                         hasChannels: true,
-                        hasUsableChannels: false,
+                        hasUsableChannels: hasUsableChannels,
                         hasChannelFreeRail: true,
                         channelOutboundSats: channelOutboundSats
                     )
