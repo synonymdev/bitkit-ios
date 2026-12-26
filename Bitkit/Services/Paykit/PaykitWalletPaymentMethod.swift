@@ -1020,7 +1020,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     func followOpenAttempts(_ lookups: PaykitAttemptLookups = .shared) async {
         // One that can't be looked up now stays open.
         async let recentEnd: Void = lookups.runRecent(
-            recent: { ((try? journal.recentUsdt(at: now())) ?? []).filter { $0.state == .submitting }.map(\.attemptId) },
+            recent: { try? journal.recentUsdt(at: now()).filter { $0.state == .submitting }.map(\.attemptId) },
             lookUp: { _ = try? await payment(attemptId: $0) }
         )
         await lookups.run(

@@ -42,6 +42,10 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
         lock.withLock { failing = true }
     }
 
+    func repairStore() {
+        lock.withLock { failing = false }
+    }
+
     func load() throws -> [PaykitMethodAttempt] {
         try lock.withLock {
             if failing {

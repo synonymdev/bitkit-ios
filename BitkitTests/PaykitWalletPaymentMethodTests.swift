@@ -3721,6 +3721,48 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         await following.value
     }
 
+    func testAJournalThatCantBeReadOnceLeavesAUsdtPaymentJustMadeLookedUp() async {
+        store = PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "usdt", endpoint: PaykitUsdt.identifier, payload: usdtAddress, amountValue: "1", rail: .usdt, createdAtMs: 1,
+            usdtQuoteId: "quote"
+        )])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        let usdt = FakeUsdt()
+        usdt.storedTransfer = .some(UsdtTransfer(
+            sender: nil, id: "quote", txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: usdtAddress,
+            destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: nil, isIncoming: false, status: .pending, timestamp: 1
+        ))
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        usdt.lookupGate = { asked.withLock { $0 += 1 } }
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let begun = OSAllocatedUnfairLock(initialState: 0)
+        let ended = OSAllocatedUnfairLock(initialState: 0)
+        let lookups = PaykitAttemptLookups { pause in
+            // The lookup of all open payments isn't repeated here.
+            guard pause == .seconds(2) else { return try await Task.sleep(for: .seconds(60)) }
+            let number = begun.withLock {
+                $0 += 1
+                return $0
+            }
+            while ended.withLock({ $0 }) < number {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let following = Task { await subject.followOpenAttempts(lookups) }
+        await eventually("all were looked up, and the first pause began") { asked.withLock { $0 } == 1 && begun.withLock { $0 } == 1 }
+
+        store.breakStore()
+        ended.withLock { $0 = 1 }
+        await eventually("the journal is read again after another pause") { begun.withLock { $0 } == 2 }
+        store.repairStore()
+        ended.withLock { $0 = 3 }
+        await eventually("the payment is looked up again") { asked.withLock { $0 } == 2 }
+
+        following.cancel()
+        await following.value
+    }
+
     func testAPaidAttemptIsReadBackAfterARestart() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningPaymentStatus = lightningPaid()
