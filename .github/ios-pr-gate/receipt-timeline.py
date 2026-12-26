@@ -5,8 +5,9 @@ from pathlib import Path
 
 
 events = re.compile(
-    r"Showing sheet (?:lnurlWithdraw|receivedTx|send)(?: after delay)?"
-    r"|Hiding sheet (?:lnurlWithdraw|receivedTx|send)"
+    r"Showing sheet (?:scanner|lnurlWithdraw|receivedTx|send)(?: after delay)?"
+    r"|Hiding sheet (?:scanner|lnurlWithdraw|receivedTx|send)"
+    r"|hideSheetIfActive skipped for (?:scanner|lnurlWithdraw|receivedTx) \(active: none\)"
     r"|Skipping received-transaction sheet while send is active"
     r"|LNURL withdraw completed"
     r"|Payment received: .*?amountMsat: (\d+)"
@@ -44,7 +45,7 @@ def missing_receipt(case, rows):
             return received
         if event.startswith("Received "):
             received = True
-        if event in ("Hiding sheet receivedTx", "Showing sheet send", "Showing sheet send after delay"):
+        if event == "Hiding sheet receivedTx" or event.startswith(("Showing sheet send", "Showing sheet scanner")):
             return False
     return False
 
