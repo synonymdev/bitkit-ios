@@ -1766,21 +1766,46 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Adds a wallet backup's requests that are missing here. The feed finds their records by request hash. One that is here
-    /// already can have another ID there, as Paykit's record lists it anew on each phone without its order.
+    /// Adds a wallet backup's requests that are missing here, and to the others what only the backup knows. The feed finds their
+    /// records by request hash. One that is here already can have another ID there, as Paykit's record lists it anew on each phone
+    /// without its order.
     func restore(_ backedUp: [PaykitSentRequest]) throws {
         guard !backedUp.isEmpty else { return }
         var isChanged = false
         try mutateOrders { orders in
-            var ids = Set(orders.map(\.id))
-            var hashes = Set(orders.compactMap(\.requestHash))
-            let missing = backedUp.filter { ids.insert($0.id).inserted && $0.requestHash.map { hashes.insert($0).inserted } ?? true }
-            isChanged = !missing.isEmpty
-            orders += missing
+            let saved = orders
+            for var copy in backedUp {
+                let index = Self.index(of: copy, in: orders)
+                // One transfer shows with one order only.
+                if orders.indices.contains(where: { $0 != index && orders[$0].hasReceived(copy.usdtReceived) }) {
+                    copy.usdtReceived = nil
+                }
+                if let index {
+                    orders[index].fill(from: copy)
+                } else {
+                    orders.append(copy)
+                }
+            }
+            isChanged = orders != saved
         }
         if isChanged {
             notifyChanged()
         }
+    }
+
+    /// Where the request of a backup's `copy` is, also when this phone doesn't know that it went out.
+    private static func index(of copy: PaykitSentRequest, in orders: [PaykitSentRequest]) -> Int? {
+        if let index = orders.firstIndex(where: { $0.id == copy.id || $0.requestHash != nil && $0.requestHash == copy.requestHash }) {
+            return index
+        }
+        guard copy.requestHash != nil else { return nil }
+        let unclear = orders.indices.filter { index in
+            let order = orders[index]
+            return order.isSendUnclear && order.frequency == nil && PubkyPublicKeyFormat.matches(order.payer, copy.payer) &&
+                order.price == copy.price && order.note == copy.note && order.invoice == copy.invoice && order.address == copy.address &&
+                isSameExpiry(order.proposalExpiresAtMs, copy.proposalExpiresAtMs)
+        }
+        return unclear.count == 1 ? unclear[0] : nil
     }
 
     func cancelSentRequest(_ id: UUID) async throws {

@@ -153,6 +153,30 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         status = .requested
     }
 
+    /// Takes on what `copy`, the same request from a wallet backup, knows and this one lacks.
+    mutating func fill(from copy: PaykitSentRequest) {
+        if isSendUnclear, copy.requestHash != nil {
+            requestHash = copy.requestHash
+            status = copy.status
+        }
+        // Paykit's record doesn't tell that the payer never got it.
+        if status == .requested, copy.status == .failed {
+            status = .failed
+        }
+        if paidAtMs == nil, status != .paid {
+            paidAtMs = copy.paidAtMs
+            paidWith = copy.paidWith
+        }
+        guard receipt == nil else { return }
+        // A receipt says what paid it.
+        usdtReceived = copy.receipt == nil ? usdtReceived ?? copy.usdtReceived : copy.usdtReceived
+        receipt = copy.receipt
+    }
+
+    func hasReceived(_ usdt: PaykitUsdtReceived?) -> Bool {
+        usdt.map { $0.transfer == usdtReceived?.transfer } ?? false
+    }
+
     /// The app that sent it was removed from the identity, so nobody can pay it any more. Only one still open ends with that.
     mutating func endWithItsApp(at now: Date) {
         guard [.sending, .requested].contains(shownStatus(at: now)) else { return }
