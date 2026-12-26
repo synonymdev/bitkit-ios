@@ -145,7 +145,24 @@ final class OnchainWalletNativeTests: XCTestCase {
         XCTAssertTrue(result.recoveredCorruptStore)
         XCTAssertNotNil(result.fullScanError, "there is no server to scan with")
         XCTAssertEqual(result.pendingFullScan, OnchainPendingFullScan(stopGap: nil))
-        try await assertRevealedToIndexOneAndNoNewAddress()
+        try await assertRevealedToIndexOneAndNoNewAddress(stopGap: nil)
+    }
+
+    func testAStoreThatGoesMissingBeforeTheFirstAddressIsALostStore() async throws {
+        _ = try await service.open(walletIndex: 0)
+        try await service.stop()
+        try FileManager.default.removeItem(at: storeFile)
+
+        let result = try await service.open(walletIndex: 0)
+
+        XCTAssertTrue(result.storeWasMissing)
+        XCTAssertEqual(result.pendingFullScan, OnchainPendingFullScan(stopGap: 1000))
+        do {
+            _ = try await service.newAddress(account: nil)
+            XCTFail("an address was handed out before the scan")
+        } catch {
+            XCTAssertEqual(error as? OnchainWalletFullScanPending, OnchainWalletFullScanPending(stopGap: 1000), "\(error)")
+        }
     }
 
     func testAStoreFileThatIsEmptyOrGoneIsALostStore() async throws {
@@ -160,23 +177,25 @@ final class OnchainWalletNativeTests: XCTestCase {
         XCTAssertTrue(afterEmpty.storeWasMissing)
         XCTAssertFalse(afterEmpty.recoveredCorruptStore)
         XCTAssertNotNil(afterEmpty.fullScanError, "there is no server to scan with")
-        try await assertRevealedToIndexOneAndNoNewAddress()
+        try await assertRevealedToIndexOneAndNoNewAddress(stopGap: 1000)
         try await service.stop()
 
         try FileManager.default.removeItem(at: storeFile)
         let afterGone = try await service.open(walletIndex: 0)
         XCTAssertTrue(afterGone.storeWasMissing)
-        try await assertRevealedToIndexOneAndNoNewAddress()
+        try await assertRevealedToIndexOneAndNoNewAddress(stopGap: 1000)
     }
 
     /// Index 0 and 1 were handed out before the store was lost. The new store is revealed up to them and hands out
     /// nothing until it has been scanned.
-    private func assertRevealedToIndexOneAndNoNewAddress(file: StaticString = #filePath, line: UInt = #line) async throws {
+    private func assertRevealedToIndexOneAndNoNewAddress(
+        stopGap: UInt32?, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
         do {
             _ = try await service.newAddress(account: nil)
             XCTFail("an address was handed out before the scan", file: file, line: line)
         } catch {
-            XCTAssertEqual(error as? OnchainWalletFullScanPending, OnchainWalletFullScanPending(stopGap: nil), "\(error)", file: file, line: line)
+            XCTAssertEqual(error as? OnchainWalletFullScanPending, OnchainWalletFullScanPending(stopGap: stopGap), "\(error)", file: file, line: line)
         }
         let second = try await service.addressAt(account: nativeSegwit, keychain: .receive, index: 1)
         XCTAssertEqual(second.address, Self.secondReceive, file: file, line: line)

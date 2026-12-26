@@ -21,8 +21,8 @@ actor OnchainWalletService: OnchainBackend {
     /// One reveal call goes 10,000 addresses ahead at most, so this reaches ten million.
     private static let maxRevealSteps = 1000
 
-    /// The widest scan bitkit-core runs, for a store rebuilt from floors that were lost once.
-    static let incompleteFloorsStopGap: UInt32 = 1000
+    /// The widest scan bitkit-core runs, for a store that went missing or is rebuilt from floors that were lost once.
+    static let wideStopGap: UInt32 = 1000
 
     private let core: OnchainWalletCore
     private let environment: OnchainWalletEnvironment
@@ -43,6 +43,9 @@ actor OnchainWalletService: OnchainBackend {
     private let serverChange = OnchainTurnGate()
 
     private var opened: OpenedWallet?
+
+    /// The scan that is owed, while it runs.
+    private var owedScan: (wallet: any OnchainWalletHandle, task: Task<Void, Error>)?
 
     /// Wallets whose stop failed. They may still hold their store, so they are stopped again when a store is in use.
     private var unstopped: [any OnchainWalletHandle] = []
@@ -75,7 +78,7 @@ actor OnchainWalletService: OnchainBackend {
 
         // Outside the turn, so that a stop does not wait for the scan: it ends the scan instead.
         do {
-            try await runFullScan(wallet, stopGap: scan.stopGap)
+            try await runOwedScan(wallet, stopGap: scan.stopGap)
             result.pendingFullScan = nil
         } catch {
             Logger.warn("Failed full scan of replaced on-chain store: \(Self.redacted(error))", context: Self.context)
@@ -108,11 +111,12 @@ actor OnchainWalletService: OnchainBackend {
 
     /// Brings the store up to date with the Electrum server. A call made while a sync runs joins it.
     ///
-    /// While the full scan of a replaced store is pending, this runs that scan instead, until one has ended.
+    /// While a full scan is owed, this runs that scan instead, until one has succeeded. Calls made meanwhile wait for
+    /// the same scan.
     func sync() async throws {
         let open = try requireOpen()
         if let scan = open.pendingFullScan {
-            try await runFullScan(open.wallet, stopGap: scan.stopGap)
+            try await runOwedScan(open.wallet, stopGap: scan.stopGap)
         } else {
             _ = try await open.wallet.sync()
         }
@@ -121,6 +125,40 @@ actor OnchainWalletService: OnchainBackend {
     /// Scans every account again until `stopGap` unused addresses in a row, 20 when `nil`.
     func fullScan(stopGap: UInt32? = nil) async throws {
         try await runFullScan(wallet(), stopGap: stopGap)
+    }
+
+    /// Says that the seed of `walletIndex` was used before this store saw it: it was restored, or ldk-node ran it.
+    /// Called before the first `open`, and after a `wipe` if there was one. The wallet then hands out no new address
+    /// until a full scan with at least `stopGap` has succeeded, as after a lost store. Floors can still be raised and
+    /// revealed meanwhile, which the import of ldk-node's indexes needs.
+    func oweFullScan(walletIndex: Int, stopGap: UInt32? = nil) async throws {
+        try await floorGate.withTurn {
+            let floors = try floorStore.setFullScanPending(walletIndex: walletIndex, true, stopGap: stopGap)
+            if opened?.walletIndex == walletIndex {
+                opened?.pendingFullScan = Self.pendingFullScan(floors)
+            }
+        }
+    }
+
+    /// bitkit-core does not join full scans, so the callers that find a scan owed share one here.
+    private func runOwedScan(_ wallet: any OnchainWalletHandle, stopGap: UInt32?) async throws {
+        if let running = owedScan, running.wallet === wallet {
+            return try await running.task.value
+        }
+        let task = Task { try await self.runFullScan(wallet, stopGap: stopGap) }
+        owedScan = (wallet, task)
+        defer {
+            if owedScan?.task == task {
+                owedScan = nil
+            }
+        }
+        try await task.value
+    }
+
+    private static func pendingFullScan(_ floors: OnchainRevealFloors) -> OnchainPendingFullScan? {
+        guard floors.isFullScanPending else { return nil }
+        let incompleteGap = floors.isComplete ? nil : wideStopGap
+        return OnchainPendingFullScan(stopGap: OnchainPendingFullScan.wider(floors.fullScanStopGap, incompleteGap))
     }
 
     private func runFullScan(_ wallet: any OnchainWalletHandle, stopGap: UInt32?) async throws {
@@ -212,7 +250,8 @@ actor OnchainWalletService: OnchainBackend {
 
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws {
         try await floorGate.withTurn {
-            let open = try requireOpenForNewAddresses()
+            // Not refused while a scan is owed: this hands out nothing, and the import of earlier indexes runs then
+            let open = try requireOpen()
             // The store first: a floor is only ever an index the wallet accepted for this account. One it refuses
             // would make every later open fail, since an open reveals up to the floors.
             try await Self.reveal(open.wallet, account, to: toIndex)
@@ -351,9 +390,7 @@ actor OnchainWalletService: OnchainBackend {
             let floors = try await revealToFloors(store.wallet, walletIndex: walletIndex)
             // bitkit-core opened the store although the caller was cancelled; the wallet is stopped below
             try Task.checkCancellation()
-            let pendingFullScan = floors.isFullScanPending
-                ? OnchainPendingFullScan(stopGap: floors.isComplete ? nil : Self.incompleteFloorsStopGap)
-                : nil
+            let pendingFullScan = Self.pendingFullScan(floors)
             opened = OpenedWallet(wallet: store.wallet, walletIndex: walletIndex, pendingFullScan: pendingFullScan)
             Logger.info("Opened on-chain wallet \(walletIndex)", context: Self.context)
             let result = OnchainWalletOpenResult(
@@ -474,16 +511,20 @@ actor OnchainWalletService: OnchainBackend {
         throw OnchainWalletOpenError.storeInUse
     }
 
-    /// bitkit-core opens a missing or empty store file as a new store, without an error. When the app has handed out
-    /// addresses before, that is a lost store, and the new one needs the same full scan as one that replaces a
-    /// corrupt store. The mark is on disk before bitkit-core creates the file.
+    /// bitkit-core opens a missing or empty store file as a new store, without an error. When the floor file shows
+    /// that a store was there before, that is a lost store, and the new one owes a full scan. The mark is on disk
+    /// before bitkit-core creates the file.
+    ///
+    /// The tag alone is such a trace: it is written at the first open, and a sync reveals addresses in the store
+    /// before the app hands one out. The scan is the wide one, because the floor file may be as old as the store was
+    /// new: a device backup holds the floors and not the store.
     private func markLostStore(_ request: OpenRequest) async throws -> Bool {
         guard !core.storeExists(request.storePath) else { return false }
         return try await floorGate.withTurn {
             let floors = try floorStore.load(walletIndex: request.walletIndex)
-            guard !floors.floors.isEmpty || !floors.isComplete || floors.isFullScanPending else { return false }
+            guard floors.walletTag != nil || !floors.floors.isEmpty || !floors.isComplete else { return false }
             Logger.error("On-chain store of wallet \(request.walletIndex) is missing", context: Self.context)
-            try floorStore.setFullScanPending(walletIndex: request.walletIndex, true)
+            try floorStore.setFullScanPending(walletIndex: request.walletIndex, true, stopGap: Self.wideStopGap)
             return true
         }
     }
@@ -679,9 +720,15 @@ struct OnchainSendAllQuote: Equatable, Sendable {
     let leftOutSats: UInt64
 }
 
-/// The full scan of a store that replaced a corrupt one. `stopGap` is `nil` for bitkit-core's own, 20.
+/// A full scan the wallet owes before it hands out a new address. `stopGap` is `nil` for bitkit-core's own, 20.
 struct OnchainPendingFullScan: Equatable {
     let stopGap: UInt32?
+
+    /// The stop gap that looks as far as both.
+    static func wider(_ first: UInt32?, _ second: UInt32?) -> UInt32? {
+        let gap = max(first ?? defaultStopGap, second ?? defaultStopGap)
+        return gap > defaultStopGap ? gap : nil
+    }
 
     /// Whether a scan with this stop gap looks at least as far as `other`.
     func covers(_ other: OnchainPendingFullScan) -> Bool {

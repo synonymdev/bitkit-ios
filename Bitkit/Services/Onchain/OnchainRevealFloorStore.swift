@@ -8,8 +8,10 @@ struct OnchainRevealFloors: Equatable {
     var floors: [OnchainAccount: UInt32] = [:]
     /// False once the file was unreadable and started again, so indexes revealed before are missing.
     var isComplete = true
-    /// A corrupt store was deleted and the full scan of the store that replaces it has not ended yet.
+    /// A full scan is owed: the store replaced a lost one, or the seed was used before, and no scan has succeeded yet.
     var isFullScanPending = false
+    /// The stop gap of that scan when it is wider than bitkit-core's own.
+    var fullScanStopGap: UInt32?
 }
 
 /// The highest receive index the app revealed per account, in a file outside the wallet store.
@@ -41,7 +43,11 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
             if let current = file.walletTag, current != walletTag {
                 Logger.warn("Dropping reveal floors of another wallet at index \(walletIndex)", context: Self.context)
                 // A scan that is owed stays owed, with its stop gap
-                file = FloorFile(isComplete: file.isComplete || !file.isFullScanPending, isFullScanPending: file.isFullScanPending)
+                file = FloorFile(
+                    isComplete: file.isComplete || !file.isFullScanPending,
+                    isFullScanPending: file.isFullScanPending,
+                    fullScanStopGap: file.fullScanStopGap
+                )
             }
             file.walletTag = walletTag
         }
@@ -56,8 +62,14 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
         }
     }
 
-    func setFullScanPending(walletIndex: Int, _ isPending: Bool) throws {
-        _ = try update(walletIndex) { $0.isFullScanPending = isPending }
+    /// Writes that a full scan is owed, or that it was done. A scan that is already owed keeps the wider stop gap.
+    @discardableResult
+    func setFullScanPending(walletIndex: Int, _ isPending: Bool, stopGap: UInt32? = nil) throws -> OnchainRevealFloors {
+        try update(walletIndex) { file in
+            let owedGap = file.isFullScanPending ? file.fullScanStopGap : nil
+            file.isFullScanPending = isPending
+            file.fullScanStopGap = isPending ? OnchainPendingFullScan.wider(owedGap, stopGap) : nil
+        }
     }
 
     /// Forgets the floors of a wallet that was wiped.
@@ -83,9 +95,12 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
         var floors: [String: UInt32] = [:]
         var isComplete = true
         var isFullScanPending = false
+        var fullScanStopGap: UInt32?
 
         var floorsByAccount: OnchainRevealFloors {
-            var result = OnchainRevealFloors(walletTag: walletTag, isComplete: isComplete, isFullScanPending: isFullScanPending)
+            var result = OnchainRevealFloors(
+                walletTag: walletTag, isComplete: isComplete, isFullScanPending: isFullScanPending, fullScanStopGap: fullScanStopGap
+            )
             for (key, index) in floors {
                 guard let account = OnchainRevealFloorStore.account(key) else {
                     Logger.error("Skipping reveal floor with unknown account '\(key)'", context: OnchainRevealFloorStore.context)
@@ -196,7 +211,8 @@ private extension OnchainRevealFloorStore.FloorFile {
             walletTag: container.decodeIfPresent(String.self, forKey: .walletTag),
             floors: container.decode([String: UInt32].self, forKey: .floors),
             isComplete: container.decodeIfPresent(Bool.self, forKey: .isComplete) ?? true,
-            isFullScanPending: container.decodeIfPresent(Bool.self, forKey: .isFullScanPending) ?? false
+            isFullScanPending: container.decodeIfPresent(Bool.self, forKey: .isFullScanPending) ?? false,
+            fullScanStopGap: container.decodeIfPresent(UInt32.self, forKey: .fullScanStopGap)
         )
     }
 }

@@ -104,6 +104,21 @@ final class OnchainRevealFloorStoreTests: XCTestCase {
         XCTAssertFalse(floors.isComplete)
     }
 
+    func testAnOwedScanKeepsTheWiderStopGapUntilItIsCleared() throws {
+        XCTAssertNil(try store.setFullScanPending(walletIndex: 0, true).fullScanStopGap)
+        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true, stopGap: 1000).fullScanStopGap, 1000)
+        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true, stopGap: 200).fullScanStopGap, 1000)
+        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true).fullScanStopGap, 1000)
+        XCTAssertEqual(try store.adopt(walletIndex: 0, walletTag: "a").fullScanStopGap, 1000)
+        XCTAssertEqual(try store.adopt(walletIndex: 0, walletTag: "b").fullScanStopGap, 1000)
+
+        let cleared = try store.setFullScanPending(walletIndex: 0, false)
+        XCTAssertFalse(cleared.isFullScanPending)
+        XCTAssertNil(cleared.fullScanStopGap)
+        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true, stopGap: 200).fullScanStopGap, 200)
+        XCTAssertNil(try store.setFullScanPending(walletIndex: 1, true, stopGap: 20).fullScanStopGap, "20 is bitkit-core's own gap")
+    }
+
     func testThePendingFullScanIsStored() throws {
         try store.raise(walletIndex: 0, account: nativeSegwit, to: 2)
         try store.setFullScanPending(walletIndex: 0, true)
