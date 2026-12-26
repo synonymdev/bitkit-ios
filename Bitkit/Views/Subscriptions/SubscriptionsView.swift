@@ -739,7 +739,7 @@ struct SubscriptionSheet: View {
     @State private var route: SubscriptionSheetItem.Route
     @State private var previousRoute: SubscriptionSheetItem.Route?
     @State private var model = SubscriptionsModel()
-    @State private var allowances = PaykitAllowancesModel()
+    @State private var allowances: PaykitAllowancesModel
     @State private var now = Date()
     /// This sheet's own acceptance, until it shows how that went.
     @State private var isAccepting = false
@@ -752,6 +752,7 @@ struct SubscriptionSheet: View {
 
     init(
         config: SubscriptionSheetItem,
+        allowances: PaykitAllowancesModel? = nil,
         answerLimit: Duration = PaykitRequestSend.answerLimit,
         askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() }
     ) {
@@ -760,6 +761,7 @@ struct SubscriptionSheet: View {
         self.askAboutNotifications = askAboutNotifications
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
+        _allowances = State(initialValue: allowances ?? PaykitAllowancesModel())
     }
 
     var body: some View {
@@ -860,7 +862,10 @@ struct SubscriptionSheet: View {
         .onReceive(model.underWay.foundEarlier) { contact, allowance in
             guard case let .allowanceSet(chosen) = route, chosen.publicKey == contact, isPresented else { return }
             route = .allowanceDetail(allowance)
-            allowances.showsEarlier(for: contact)
+            // In a sheet that slides out the user doesn't get to see it, so the next try shows it.
+            if isOpen {
+                allowances.showsEarlier(for: contact)
+            }
         }
         .task(id: awaited) {
             guard awaited != nil else { return }

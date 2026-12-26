@@ -153,6 +153,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await withCheckedContinuation { heldChanges.append($0) }
         }
 
+        private var whileCatchingUp: (@Sendable () async -> Void)?
+
+        /// What happens while the feed is read.
+        func set(whileCatchingUp: @escaping @Sendable () async -> Void) {
+            self.whileCatchingUp = whileCatchingUp
+        }
+
         private var whileEnding: (@Sendable () async -> Void)?
 
         /// Runs once Paykit is asked to end an Allowance, before it has.
@@ -309,6 +316,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         func catchUp() async throws -> PaykitFeedReadEnd {
             let start = ContinuousClock.now
             calls.append("catchUp")
+            await whileCatchingUp?()
             if let catchUpError, readEnds.count == 1 {
                 throw catchUpError
             }
@@ -877,6 +885,49 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         } catch WalletError.Closed {}
         let calls = await wallet.calls
         XCTAssertEqual(calls, [], "There is nothing to look for")
+    }
+
+    /// Once the user closes the sheet while it looks for the first one, they don't get to see that.
+    @MainActor
+    func testAnAllowanceFoundCountsAsShownOnlyInASheetTheUserIsStillIn() async throws {
+        let key = try counterparty().publicKey
+        let contact = PubkyContact(publicKey: key, profile: .placeholder(publicKey: key))
+        for isSwipedDown in [false, true] {
+            wallet = FakeWallet()
+            await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+            let host = host()
+            let model = PaykitAllowancesModel(host: host)
+            do {
+                try await model.propose(to: key, terms: Self.terms, limits: Self.limits)
+                XCTFail("Nothing says that it was set")
+            } catch WalletError.OutcomeUnknown {}
+            await wallet.failProposals(with: nil)
+            let first = try view(1, status: .proposed)
+            await wallet.set(views: [first])
+
+            let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(.allowanceSet(contact), allowances: model)
+            let hide = try await PaykitActionsUnderWayTests.present(sheet)
+            defer { hide() }
+            if isSwipedDown {
+                await wallet.set(whileCatchingUp: { @MainActor in
+                    sheet.dismiss(animated: true)
+                    XCTAssertTrue(sheet.isBeingDismissed)
+                    XCTAssertTrue(sheets.isAnySheetOpen)
+                })
+            }
+            try await model.propose(to: key, terms: Self.terms, limits: Self.limits, besides: [first.record])
+
+            // From a sheet opened again, which has the first one in the list behind it.
+            do {
+                try await host.propose(to: key, terms: Self.terms, limits: Self.limits, besides: [first.record])
+                XCTAssertFalse(isSwipedDown, "The user saw no other one")
+            } catch let PaykitAllowanceError.alreadySet(allowance) {
+                XCTAssertTrue(isSwipedDown, "The user saw it")
+                XCTAssertEqual(allowance.record, first.record)
+            }
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, isSwipedDown ? 1 : 2)
+        }
     }
 
     @MainActor
