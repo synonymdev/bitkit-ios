@@ -813,7 +813,7 @@ extension AppViewModel {
     func toastAllowanceFailure(_ error: Error) {
         guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
         guard PaykitWalletService.lacksConnection(error) else { return toast(error) }
-        Logger.error("Allowance not changed: \(PaykitWalletService.describe(error))", context: "AppViewModel")
+        Logger.error("Allowance may not have changed: \(PaykitWalletService.describe(error))", context: "AppViewModel")
         toast(type: .error, title: t("common__error"), description: t("pubky_auth__identity_unavailable_desc"))
     }
 
