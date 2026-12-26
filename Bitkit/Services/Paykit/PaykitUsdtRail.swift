@@ -44,6 +44,10 @@ final class SubmissionMark: @unchecked Sendable {
 final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     static let shared = PaykitUsdtLiveRail()
 
+    /// Far more than one takes.
+    private static let longestRequest: Duration = .seconds(120)
+    private static let closingPoll: Duration = .milliseconds(250)
+
     private let manager: @MainActor () -> UsdtWalletManager?
     private let lock = NSLock()
     private var balance: UInt64?
@@ -153,16 +157,30 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
 
     func transfer(id: String) async throws -> UsdtTransfer? {
         let wallet = try await wallet()
-        await wallet.waitForTransfer(id)
+        // Once, as an open payment is looked up again and again.
+        _ = await Self.untilClosing { await wallet.waitForTransfer(id, upTo: .zero) }
         return try await wallet.storedTransfer(id)
     }
 
     func proof(transferId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
-        try await wallet().paymentProof(quoteId: transferId, binding: binding)
+        let wallet = try await wallet()
+        return await Self.untilClosing { try? await wallet.paymentProof(quoteId: transferId, binding: binding) } ?? nil
     }
 
     func verify(binding: UsdtPaymentProofBinding, proof: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
         try await wallet().verifyPayment(binding: binding, proof: proof)
+    }
+
+    /// Nil once the Paykit wallet closes, as it waits for the lookups: the app's own are cancelled then, but Paykit's are not. The
+    /// request itself runs out, and `UsdtWalletManager` counts it until then. One that begins later isn't made.
+    private static func untilClosing<T>(_ request: @escaping () async -> T) async -> T? {
+        guard !PaykitPaymentWaits.isClosing else { return nil }
+        return await withDeadline(until: {
+            let end = ContinuousClock.now + longestRequest
+            while !PaykitPaymentWaits.isClosing, ContinuousClock.now < end {
+                try await Task.sleep(for: closingPoll)
+            }
+        }, request)
     }
 
     private func wallet() async throws -> UsdtWalletManager {

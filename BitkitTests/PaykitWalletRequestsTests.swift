@@ -6755,6 +6755,89 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(acknowledged, [outcome])
     }
 
+    func testARecentUsdtPaymentIsAwaitedUntilPaykitKnowsHowItEnded() async throws {
+        await wallet.set(payments: [paymentEntry("a1", stage: .paying)], outcomes: [])
+        try journalStore.save([usdtAttempt("a1", at: 0)])
+        let host = host(now: { Date(timeIntervalSince1970: 10) })
+        let hasEnded = OSAllocatedUnfairLock(initialState: false)
+        let waiting = Task { [wallet] in
+            let answer = try await host.recentUsdtEnded(in: XCTUnwrap(wallet), pause: .milliseconds(10)) { true }
+            hasEnded.withLock { $0 = true }
+            return answer
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        try journalStore.save([usdtAttempt("a1", at: 0, .paid)])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(hasEnded.withLock { $0 }, "Paykit has no proof to send before it knows")
+
+        await wallet.set(onResume: ([paymentEntry("a1")], [.paid(attemptId: "a1", proofMessageId: nil)]))
+        _ = try await host.resumePayments(wallet)
+
+        let answer = try await waiting.value
+        XCTAssertTrue(answer)
+        let resumes = await wallet.resumes
+        XCTAssertEqual(resumes, 1, "The wait asks Paykit for nothing itself")
+    }
+
+    func testARecentUsdtPaymentIsAwaitedWhilePaykitLacksHowItEnded() async throws {
+        await wallet.set(payments: [], outcomes: [])
+        try journalStore.save([usdtAttempt("a1", at: 0)])
+        let host = host(now: { Date(timeIntervalSince1970: 10) })
+        let hasEnded = OSAllocatedUnfairLock(initialState: false)
+        let waiting = Task { [wallet] in
+            let answer = try await host.recentUsdtEnded(in: XCTUnwrap(wallet), pause: .milliseconds(10)) { true }
+            hasEnded.withLock { $0 = true }
+            return answer
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        try journalStore.save([usdtAttempt("a1", at: 0, .paid)])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(hasEnded.withLock { $0 }, "The call that pays still runs, so the payments last read lack it")
+
+        await wallet.set(payments: [paymentEntry("a1", paidByMethod: false)], outcomes: [])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(hasEnded.withLock { $0 }, "For Paykit it failed")
+
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
+        let answer = try await waiting.value
+        XCTAssertTrue(answer)
+    }
+
+    func testNoPaymentIsAwaitedWithoutARecentUsdtOneOrOnceTheWalletEnds() async throws {
+        await wallet.set(payments: [paymentEntry("a1", stage: .paying)], outcomes: [])
+        let seconds = OSAllocatedUnfairLock(initialState: TimeInterval(60))
+        let host = host(now: { Date(timeIntervalSince1970: seconds.withLock { $0 }) })
+        let isOpen = OSAllocatedUnfairLock(initialState: true)
+        func ended() async throws -> Bool {
+            try await host.recentUsdtEnded(in: wallet, pause: .milliseconds(10)) { isOpen.withLock { $0 } }
+        }
+        var answer = try await ended()
+        XCTAssertFalse(answer, "None was made")
+        try journalStore.save([usdtAttempt("a1", at: 0)])
+        answer = try await ended()
+        XCTAssertFalse(answer, "It is a minute old")
+
+        seconds.withLock { $0 = 10 }
+        for end in ["the wallet closed", "the payment isn't recent anymore"] {
+            let waiting = Task { try await ended() }
+            try await Task.sleep(for: .milliseconds(50))
+            if end == "the wallet closed" {
+                isOpen.withLock { $0 = false }
+            } else {
+                seconds.withLock { $0 = 60 }
+            }
+            answer = try await waiting.value
+            XCTAssertFalse(answer, end)
+            isOpen.withLock { $0 = true }
+        }
+    }
+
+    private func usdtAttempt(_ id: String, at createdAtMs: UInt64, _ state: PaykitMethodAttempt.State = .submitting) -> PaykitMethodAttempt {
+        PaykitMethodAttempt(
+            attemptId: id, endpoint: PaykitUsdt.identifier, payload: "address", amountValue: "1", rail: .usdt, createdAtMs: createdAtMs, state: state
+        )
+    }
+
     func testAResumeThatHadNothingToLearnKeepsOnlyThePaymentsRead() async throws {
         await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
         let host = host()

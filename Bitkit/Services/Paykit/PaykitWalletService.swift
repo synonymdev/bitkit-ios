@@ -338,6 +338,21 @@ final class PaykitWalletService: Sendable {
         await Self.sendWaiting(wallet)
     }
 
+    /// Waits until Paykit knows how a USDT payment just made ended, which leaves its proof to send. False without such a payment,
+    /// and once the wallet isn't the open one anymore or stands still. What settles the payment runs beside the feed.
+    func recentPaymentEnded() async -> Bool {
+        guard let wallet = await nativeWallet else { return false }
+        do {
+            return try await PaykitWalletRequests.shared.recentUsdtEnded(in: wallet) {
+                await nativeWallet === wallet && !PaykitWalletPause.shared.stands
+            }
+        } catch {
+            guard !Task.isCancelled else { return false }
+            Logger.warn("Not known how a payment just made ended: \(Self.describe(error))", context: Self.context)
+            return false
+        }
+    }
+
     /// Closes the wallet until `openAfterBackground`. The user stays signed in, and neither a request to Pubky Ring nor what
     /// the screens show ends.
     func closeForBackground() async {

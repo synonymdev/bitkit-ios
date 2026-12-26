@@ -154,6 +154,14 @@ final class PaykitMethodJournal: @unchecked Sendable {
         try lock.withLock { try store.load() }
     }
 
+    /// The USDT payments begun in the minute before `nowMs`, without those that failed. One that went out is confirmed within
+    /// seconds, and only asking the network tells so.
+    func recentUsdt(at nowMs: UInt64) throws -> [PaykitMethodAttempt] {
+        try attempts().filter {
+            $0.rail == .usdt && $0.state != .failed && $0.createdAtMs <= nowMs && nowMs - $0.createdAtMs < 60 * 1000
+        }
+    }
+
     /// Payment hashes are hex, which either case spells.
     static func isSameHash(_ hash: String?, _ other: String) -> Bool {
         hash?.caseInsensitiveCompare(other) == .orderedSame

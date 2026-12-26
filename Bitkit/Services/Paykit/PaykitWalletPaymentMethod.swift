@@ -365,7 +365,7 @@ struct PaykitPaymentPlan: Equatable {
 /// The wallet's payment method: Lightning (BOLT11 and LNURL) and on-chain bitcoin, journaled per Paykit attempt ID so a
 /// payment is never submitted twice and its lookup survives a restart. Paykit calls it off the main thread.
 /// Set while the Paykit wallet closes, from its shutdown until its drain ended, so a payment's wait for its Lightning
-/// outcome ends at once rather than hold the close.
+/// outcome and a lookup's for a USDT server end at once rather than hold the close.
 enum PaykitPaymentWaits {
     private static let closing = OSAllocatedUnfairLock(initialState: false)
 
@@ -1024,11 +1024,22 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Looks up the attempts still open whenever `lookups` tells to, so the journal learns how each ended also when Paykit doesn't ask.
     func followOpenAttempts(_ lookups: PaykitAttemptLookups = .shared) async {
-        await lookups.run(
-            open: { ((try? journal.attempts()) ?? []).filter { $0.state == .submitting }.map(\.attemptId) },
-            // One that can't be looked up now stays open.
+        // One that can't be looked up now stays open.
+        async let recentEnd: Void = lookups.runRecent(
+            recent: { try? journal.recentUsdt(at: now()).filter { $0.state == .submitting }.map(\.attemptId) },
             lookUp: { _ = try? await payment(attemptId: $0) }
         )
+        // On its own, as a USDT server that doesn't answer holds up the others.
+        async let usdtEnd: Void = lookups.run(
+            open: { openAttempts { $0.rail == .usdt } }, lookUp: { _ = try? await payment(attemptId: $0) }
+        )
+        await lookups.run(open: { openAttempts { $0.rail != .usdt } }, lookUp: { _ = try? await payment(attemptId: $0) })
+        await recentEnd
+        await usdtEnd
+    }
+
+    private func openAttempts(where isIncluded: (PaykitMethodAttempt) -> Bool) -> [String] {
+        ((try? journal.attempts()) ?? []).filter { $0.state == .submitting && isIncluded($0) }.map(\.attemptId)
     }
 
     /// The attempt's outcome, or nil when the journal has none. Every lookup marks the attempt's `pay` calls first, then

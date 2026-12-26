@@ -51,6 +51,61 @@ final class PaykitAttemptLookupsTests: XCTestCase {
         await task.value
     }
 
+    /// Nothing tells that the network confirmed a USDT payment, and its servers take only so many requests.
+    func testRecentAttemptsAreLookedUpInTurnEveryTwoSeconds() async throws {
+        let recent = OSAllocatedUnfairLock(initialState: [String]())
+        let ends = OSAllocatedUnfairLock(initialState: AsyncStream<Void>.Continuation?.none)
+        let lookups = PaykitAttemptLookups { [pauses] pause in
+            let (stream, end) = AsyncStream<Void>.makeStream()
+            ends.withLock { $0 = end }
+            pauses.withLock { $0.append(pause) }
+            for await _ in stream {}
+            try Task.checkCancellation()
+        }
+        let task = Task { [lookedUp] in
+            await lookups.runRecent(recent: { recent.withLock { $0 } }, lookUp: { attempt in lookedUp.withLock { $0.append(attempt) } })
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(pauses.withLock { $0 }, [], "None is recent")
+
+        recent.withLock { $0 = ["u1", "u2"] }
+        lookups.attemptMayHaveChanged()
+        let turns = ["u1", "u2", "u1", "u2"]
+        for index in turns.indices {
+            try await waitUntil("look-up \(index)") { pauses.withLock { $0.count } == index + 1 }
+            XCTAssertEqual(pauses.withLock { $0.last }, .seconds(2))
+            XCTAssertEqual(lookedUp.withLock { $0 }, Array(turns[..<index]))
+            if index == turns.count - 1 {
+                recent.withLock { $0 = [] }
+            }
+            ends.withLock { $0 }?.finish()
+        }
+
+        try await waitUntil { lookedUp.withLock { $0.count } == turns.count }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(pauses.withLock { $0.count }, turns.count, "None is recent anymore")
+        task.cancel()
+        await task.value
+    }
+
+    func testOnlyAUsdtPaymentOfTheLastMinuteThatDidNotFailIsRecent() throws {
+        func attempt(_ id: String, _ rail: PaykitMethodAttempt.Rail = .usdt, at seconds: UInt64, _ state: PaykitMethodAttempt.State = .submitting)
+            -> PaykitMethodAttempt
+        {
+            PaykitMethodAttempt(
+                attemptId: id, endpoint: "endpoint", payload: "payload", amountValue: "1", rail: rail, createdAtMs: seconds * 1000, state: state
+            )
+        }
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore([
+            attempt("recent", at: 41), attempt("paid", at: 99, .paid), attempt("failed", at: 99, .failed), attempt("old", at: 40),
+            attempt("lightning", .lightning, at: 99), attempt("clock set back since", at: 101),
+        ]))
+
+        let recent = try journal.recentUsdt(at: 100_000)
+
+        XCTAssertEqual(recent.map(\.attemptId), ["recent", "paid"])
+    }
+
     /// A pause can end just when news cancels it.
     func testAPauseThatIsCancelledHasNothingLookedUp() async throws {
         let lookups = PaykitAttemptLookups { [pauses] pause in

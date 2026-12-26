@@ -213,6 +213,10 @@ final class UsdtWalletManager {
             transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
             // Also those of before the app started.
             sending.formUnion(Self.pendingSends(transfers))
+            // A sync keeps core busy for up to 20 seconds, and a payment just made has to be looked up and to get its proof.
+            let hasJustSent = transfers.contains {
+                !$0.isIncoming && $0.status == .pending && now().timeIntervalSince1970 < Double($0.timestamp) + 60
+            }
             if receiptsSince == nil {
                 receiptsSince = Self.receiptBaseline(now())
                 announcedReceiptIds.formUnion(Self.receiptIds(transfers))
@@ -230,7 +234,7 @@ final class UsdtWalletManager {
                 settlementError = error
             }
             try Task.checkCancellation()
-            if historyRefreshRequested, !isSendPresented, now() >= nextHistoryRefresh {
+            if historyRefreshRequested, !isSendPresented, !hasJustSent, now() >= nextHistoryRefresh {
                 historyRefreshRequested = false
                 nextHistoryRefresh = now().addingTimeInterval(10)
                 let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }
@@ -437,10 +441,12 @@ final class UsdtWalletManager {
     func paymentProof(quoteId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
         try beginOperation()
         defer { finishOperation() }
-        let core = try await wallet()
-        let credentials = try await loadCredentials()
-        return try await BackgroundTime.during("usdt createPaymentProof") {
-            try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+        return try await withRateLimit {
+            let core = try await wallet()
+            let credentials = try await loadCredentials()
+            return try await BackgroundTime.during("usdt createPaymentProof") {
+                try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+            }
         }
     }
 
@@ -472,7 +478,8 @@ final class UsdtWalletManager {
         return try await wallet().verifyPaymentProof(binding: binding, proof: proof)
     }
 
-    func waitForTransfer(_ id: String) async {
+    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case.
+    func waitForTransfer(_ id: String, upTo limit: Duration = .seconds(5)) async {
         guard isConfigured, !wiping, !refreshing, !Task.isCancelled, now() >= rateLimitedUntil else { return }
         refreshing = true
         defer { refreshing = false }
@@ -481,8 +488,8 @@ final class UsdtWalletManager {
             defer { finishOperation() }
             let wallet = try await wallet()
             let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: .seconds(5))
-            while clock.now < deadline {
+            let deadline = clock.now.advanced(by: limit)
+            repeat {
                 try Task.checkCancellation()
                 let transfer = try await Task
                     .detached { try await BackgroundTime.during("usdt checkRecentExecution") { try await wallet.checkRecentExecution(id: id) } }.value
@@ -491,11 +498,9 @@ final class UsdtWalletManager {
                 transfers.removeAll { $0.id == transfer.id }
                 transfers.insert(transfer, at: 0)
                 errorMessage = nil
-                if transfer.status != .pending {
-                    return
-                }
+                guard transfer.status == .pending, clock.now < deadline else { return }
                 try await Task.sleep(for: .seconds(1))
-            }
+            } while clock.now < deadline
         } catch is CancellationError {
         } catch {
             if let error = error as? UsdtError, case .RateLimited = error {
