@@ -124,8 +124,8 @@ final class TrezorManager: Sendable {
     private var hasSetupSubscriptions = false
     private var isConnectionOperationActive = false
     private var connectionOperationWaiters: [CheckedContinuation<Void, Never>] = []
-    private var staleDisconnectsInFlight = 0
-    private var staleDisconnectWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Stale-session disconnects that have not returned. Set from outside only by tests.
+    var staleDisconnectsInFlight = 0
 
     // MARK: - Initialization
 
@@ -389,10 +389,21 @@ final class TrezorManager: Sendable {
     /// connect can still be on its way, and would then cancel this connect as if the user had. So this connect
     /// starts after those disconnects are through.
     private func connectService(device: TrezorDeviceInfo, selection: WalletSelection) async throws -> TrezorFeatures {
-        while staleDisconnectsInFlight > 0 {
-            await withCheckedContinuation { staleDisconnectWaiters.append($0) }
-        }
+        try await waitForStaleDisconnects()
         return try await trezorService.connect(deviceId: device.path, selection: selection)
+    }
+
+    /// Ends when no stale-session disconnect is in flight. A disconnect that hangs must not block every later
+    /// connect, so after `limit` this fails the connect, which is better than starting one that the disconnect then
+    /// cancels. It also ends when the caller is cancelled.
+    func waitForStaleDisconnects(limit: Duration = .seconds(10)) async throws {
+        let deadline = ContinuousClock.now + limit
+        while staleDisconnectsInFlight > 0 {
+            guard ContinuousClock.now < deadline else {
+                throw AppError(message: "Reconnect Hardware Device", debugMessage: "A stale session disconnect did not finish")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     private func connectWithSessionRetry(device: TrezorDeviceInfo) async throws -> TrezorFeatures {
@@ -1108,14 +1119,7 @@ final class TrezorManager: Sendable {
         preserveWalletMode: Bool
     ) async {
         staleDisconnectsInFlight += 1
-        defer {
-            staleDisconnectsInFlight -= 1
-            if staleDisconnectsInFlight == 0 {
-                let waiters = staleDisconnectWaiters
-                staleDisconnectWaiters = []
-                waiters.forEach { $0.resume() }
-            }
-        }
+        defer { staleDisconnectsInFlight -= 1 }
         await Task.detached { @MainActor [weak self] in
             guard let self else { return }
             let path = transportPath ?? knownDevices.first(where: { $0.id == deviceId })?.path ?? deviceId

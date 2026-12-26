@@ -14,6 +14,45 @@ final class TrezorManagerSessionTests: XCTestCase {
         XCTAssertTrue(manager.isSessionActive)
     }
 
+    func testAConnectWaitsForAStaleDisconnectInFlight() async throws {
+        let manager = TrezorManager()
+        manager.staleDisconnectsInFlight = 1
+        let wait = Task { try await manager.waitForStaleDisconnects() }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(wait.isCancelled)
+
+        manager.staleDisconnectsInFlight = 0
+
+        try await wait.value
+    }
+
+    func testAConnectFailsWhenAStaleDisconnectDoesNotFinish() async {
+        let manager = TrezorManager()
+        manager.staleDisconnectsInFlight = 1
+
+        do {
+            try await manager.waitForStaleDisconnects(limit: .milliseconds(100))
+            XCTFail("no error")
+        } catch {
+            XCTAssertEqual((error as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(error)")
+        }
+    }
+
+    func testTheWaitForAStaleDisconnectEndsWhenTheCallerIsCancelled() async {
+        let manager = TrezorManager()
+        manager.staleDisconnectsInFlight = 1
+        let wait = Task { try await manager.waitForStaleDisconnects(limit: .seconds(60)) }
+
+        wait.cancel()
+
+        do {
+            try await wait.value
+            XCTFail("no error")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+    }
+
     func testReleasingCancelsAPendingForegroundReconnect() async {
         let manager = TrezorManager()
         manager.startAutoReconnect()
