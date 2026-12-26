@@ -687,6 +687,46 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(try record(), before)
     }
 
+    func testAnAccountTheScanLeavesUncoveredCostsOneScanForEachSyncOnceAllIsImported() async throws {
+        settings.addressTypes = (.nativeSegwit, [.taproot])
+        settings.ldkIndexes = [index("native_segwit", 3)]
+        let wallet = try await openUsedSeed()
+        try await service.sync()
+        XCTAssertEqual(scans(wallet).count, 1)
+        XCTAssertEqual(try record().imported, mainKeys)
+        try await service.stop()
+
+        // A used seed stays one that owed the import. Its scans leave taproot out, so that account keeps owing one.
+        let reopened = core.willOpen()
+        reopened.scanSkips = [.init(addressType: .taproot, accountIndex: 0)]
+        _ = try await service.open(walletIndex: 0, requiredGap: 1000)
+        for round in 1 ... 3 {
+            try await service.sync()
+            XCTAssertEqual(scans(reopened).count, round, "one scan for each sync")
+        }
+        XCTAssertEqual(settings.ldkReads.count, 1)
+        await assertScanOwed(taproot)
+    }
+
+    func testAnImportThatEndsWithinTheGraceIsCoveredByTheOneScan() async throws {
+        settings.addressTypes = (.nativeSegwit, [.taproot])
+        settings.ldkIndexes = [index("native_segwit", 6), index("taproot", 2)]
+        // The read answers at once, so the wait ends long before the grace does, on a slow machine too
+        settings.ldkImportGrace = 20
+        let wallet = try await openUsedSeed()
+        // Taproot still owes a scan after the first one; that is no reason for a second in the same sync
+        wallet.scanSkips = [.init(addressType: .taproot, accountIndex: 0)]
+
+        try await service.sync()
+
+        XCTAssertEqual(settings.ldkReads.count, 1)
+        XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 6, taproot.floorKey: 2])
+        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 7)
+        await assertScanOwed(taproot)
+    }
+
     func testAnImportThatEndsDuringTheScanIsCoveredByTheSameSync() async throws {
         let readHold = Hold()
         let scanHold = Hold()

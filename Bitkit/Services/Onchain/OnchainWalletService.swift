@@ -124,8 +124,10 @@ actor OnchainWalletService: OnchainBackend {
     ///
     /// While the import of ldk-node's indexes is pending it is tried between the two, so that the scan covers what it
     /// reveals. The scan waits `ldkImportGrace` for it and no longer: a restored wallet shows its balance without the
-    /// VSS server. An import that ends later leaves its accounts owing a scan, which the next sync runs. A failed
-    /// import does not fail the sync, and a failed sync does not keep the import from being tried.
+    /// VSS server. An import that had not ended when the scan began may reveal more during it, so the sync looks
+    /// once more after the scan and scans again if an account owes one; what ends later still is left to the next
+    /// sync. An import that ended before the scan is covered by it, and the sync scans once. A failed import does not
+    /// fail the sync, and a failed sync does not keep the import from being tried.
     func sync() async throws {
         let open = try requireOpen()
         let synced: Result<Void, Error>
@@ -135,17 +137,18 @@ actor OnchainWalletService: OnchainBackend {
         } catch {
             synced = .failure(error)
         }
-        // A wallet that owes no import starts none, and so waits for no other wallet's read
-        var importing: Task<Void, Never>?
-        if (try? floors(open).importOwed) == true {
+        // A wallet with no account left to import starts no import, and so waits for no read
+        var importOutlivedGrace = false
+        if (try? floors(open).importOwed) == true, await (try? accountsToImport(open, reread: false).isEmpty) == false {
             let task = Task { await importDuringSync(open) }
-            importing = task
-            _ = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { await task.value }
+            let ended: Void? = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { await task.value }
+            importOutlivedGrace = ended == nil
         }
         try synced.get()
         try await runOwedScan(open)
-        if importing != nil {
-            // For what an import revealed that ended during the scan
+        if importOutlivedGrace {
+            // For what the import revealed if it ended during the scan. An account the scan itself left uncovered
+            // is not scanned twice in one sync for that.
             try await runOwedScan(open)
         }
     }
@@ -156,7 +159,8 @@ actor OnchainWalletService: OnchainBackend {
             try await running.task.value
             // A scan that began before the import revealed more does not count for those accounts
             guard let stillOwed = try await owedScanStopGap(open) else { return }
-            if let next = owedScan, next.wallet === open.wallet {
+            // The scan that just ended may still be the one on record, until the sync that began it goes on
+            if let next = owedScan, next.wallet === open.wallet, next.task != running.task {
                 return try await next.task.value
             }
             stopGap = stillOwed
