@@ -241,6 +241,7 @@
 "lightning__savings_confirm__label" = "تحويل إلى المدخرات";
 "lightning__savings_confirm__amount_too_low" = "المبلغ منخفض جدًا للتحويل إلى المدخرات.";
 "lightning__savings_confirm__spark_fee" = "رسوم Spark";
+"lightning__savings_confirm__spark_pending" = "رصيد Spark ليس جاهزًا للنقل بعد. إذا حوّلت الآن، فسيبقى في رصيد الإنفاق.";
 "lightning__savings_progress__title" = "الأموال\n<accent>قيد التحويل</accent>";
 "lightning__savings_progress__text" = "يرجى الانتظار، تحويل أموالك قيد التنفيذ. يجب أن يستغرق هذا <accent>±10 ثوانٍ.</accent>";
 "lightning__savings_interrupted__nav_title" = "تحويل\n<accent>متقطع</accent>";

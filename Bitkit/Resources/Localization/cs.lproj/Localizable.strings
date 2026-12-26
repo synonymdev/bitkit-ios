@@ -275,6 +275,7 @@
 "lightning__savings_confirm__label" = "Převést do úspor";
 "lightning__savings_confirm__amount_too_low" = "Částka je příliš nízká pro převod do úspor.";
 "lightning__savings_confirm__spark_fee" = "Poplatek Spark";
+"lightning__savings_confirm__spark_pending" = "Zůstatek Spark ještě není připraven k přesunu. Pokud převod provedete teď, zůstane ve vašem zůstatku na útratu.";
 "lightning__savings_progress__title" = "Finanční prostředky\n<accent>v převodu</accent>";
 "lightning__savings_progress__text" = "Počkejte prosím, probíhá převod finančních prostředků. To by mělo trvat <accent>±10 sekund.</accent>";
 "lightning__savings_interrupted__nav_title" = "Převod\n<accent>přerušen</accent>";

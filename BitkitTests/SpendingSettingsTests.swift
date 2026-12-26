@@ -32,6 +32,21 @@ final class SpendingSettingsTests: XCTestCase {
         XCTAssertEqual(content(status: .error, balanceOutsideSpark: true), .unreachable)
     }
 
+    func testAnUnreadSparkListedByAnEarlierExitShowsNoBalanceAndOffersRetry() {
+        XCTAssertEqual(content(listed: true, status: .error), .spark)
+        XCTAssertEqual(SparkConnectionRow.balance(isReady: false, balanceSats: 0, status: .error), .unreachable)
+        XCTAssertEqual(SparkConnectionRow.balance(isReady: false, balanceSats: 0, status: .pending), .connecting)
+        XCTAssertTrue(SpendingSettingsView.offersRetry(isSparkReady: false, sparkStatus: .error))
+        XCTAssertFalse(SpendingSettingsView.offersRetry(isSparkReady: false, sparkStatus: .pending))
+    }
+
+    func testASparkThatWasReadShowsItsBalance() {
+        XCTAssertEqual(SparkConnectionRow.balance(isReady: true, balanceSats: 0, status: .ready), .known(0))
+        XCTAssertEqual(SparkConnectionRow.balance(isReady: true, balanceSats: 5000, status: .error), .known(5000), "Offline after Spark was read")
+        XCTAssertFalse(SpendingSettingsView.offersRetry(isSparkReady: true, sparkStatus: .error))
+        XCTAssertFalse(SpendingSettingsView.offersRetry(isSparkReady: false, sparkStatus: nil), "A build without Spark")
+    }
+
     func testTheScreenOffersToFundSpendingOnlyWhenSparkIsKnownToBeUnused() {
         XCTAssertEqual(content(ready: true, status: .ready), .empty)
         XCTAssertEqual(content(ready: true, status: .error), .empty, "Offline after Spark was read")

@@ -268,6 +268,7 @@
 "lightning__savings_confirm__label" = "Transferir a estalvis";
 "lightning__savings_confirm__amount_too_low" = "L'import és massa baix per transferir-lo a estalvis.";
 "lightning__savings_confirm__spark_fee" = "Tarifa de Spark";
+"lightning__savings_confirm__spark_pending" = "El teu saldo Spark encara no està a punt per moure's. Si transfereixes ara, es queda al teu saldo de despesa.";
 "lightning__savings_progress__title" = "Fons\n<accent>en transferència</accent>";
 "lightning__savings_progress__text" = "Si us plau, espera, la transferència de fons està en curs. Això hauria de trigar <accent>±10 segons.</accent>";
 "lightning__savings_interrupted__nav_title" = "Transferència\n<accent>interrompuda</accent>";

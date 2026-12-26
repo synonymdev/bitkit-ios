@@ -273,6 +273,7 @@
 "lightning__savings_confirm__label" = "Überweisung zu den Ersparnissen";
 "lightning__savings_confirm__amount_too_low" = "Der Betrag ist zu niedrig für eine Übertragung auf das Sparkonto.";
 "lightning__savings_confirm__spark_fee" = "Spark-Gebühr";
+"lightning__savings_confirm__spark_pending" = "Dein Spark-Guthaben kann noch nicht verschoben werden. Wenn du jetzt überträgst, bleibt es in deinem Ausgabenguthaben.";
 "lightning__savings_progress__title" = "Mittel\n<accent>bei der Übertragung</accent>";
 "lightning__savings_progress__text" = "Bitte warten Sie, Ihre Überweisung ist in Arbeit. Dies sollte dauern<accent>±10 Sekunden.</accent>";
 "lightning__savings_interrupted__nav_title" = "Transfer\n<accent>unterbrochen</accent>";

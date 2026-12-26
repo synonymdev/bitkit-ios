@@ -142,7 +142,6 @@ final class SparkWithdrawalTests: XCTestCase {
         let transfer = TransferViewModel()
         transfer.priceSparkWithdrawal = { _ in throw URLError(.notConnectedToInternet) }
         transfer.loadSparkWithdrawFee(balanceSats: 5000, savingsAddress: "bcrt1q-savings")
-        XCTAssertTrue(transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000).withdrawsSpark, "Spark left before its quote failed")
         await waitUntilPriced(transfer)
 
         let selection = transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000)
@@ -157,6 +156,32 @@ final class SparkWithdrawalTests: XCTestCase {
         transfer.priceSparkWithdrawal = { _ in 1250 }
         transfer.loadSparkWithdrawFee(balanceSats: 5000, savingsAddress: "bcrt1q-savings")
         await waitUntilPriced(transfer)
+        XCTAssertTrue(transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000).withdrawsSpark)
+    }
+
+    @MainActor
+    func testTheChannelsMoveAloneWhileSparksFirstQuoteIsPending() async throws {
+        let transfer = TransferViewModel()
+        let gate = PriceGate()
+        transfer.priceSparkWithdrawal = { _ in
+            await gate.wait()
+            return 1250
+        }
+        transfer.loadSparkWithdrawFee(balanceSats: 5000, savingsAddress: "bcrt1q-savings")
+        XCTAssertTrue(transfer.isPricingSparkWithdrawal)
+
+        let pending = transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000)
+        XCTAssertEqual(pending, SavingsSelection(channelIds: ["channel"], withdrawsSpark: false))
+        XCTAssertTrue(transfer.isSparkWithdrawalPriced(withdrawsSpark: pending.withdrawsSpark), "The channels waited for Spark")
+        let withdrawn = WithdrawnFee()
+        transfer.sparkBalanceSats = { 5000 }
+        transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
+        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: pending.withdrawsSpark)
+
+        await gate.open()
+        await waitUntilPriced(transfer)
+        _ = try await transfer.closeSelectedChannels()
+        XCTAssertNil(withdrawn.feeSats, "A quote that arrived after the swipe moved Spark's balance")
         XCTAssertTrue(transfer.savingsSelection(readyChannelIds: ["channel"], sparkSats: 5000).withdrawsSpark)
     }
 

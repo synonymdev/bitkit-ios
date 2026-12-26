@@ -66,12 +66,13 @@ struct SavingsConfirmView: View {
             }
 
             if !hideSwipeButton {
+                let shown = selection
                 SwipeButton(
                     title: t("lightning__transfer__swipe"),
                     accentColor: .brandAccent,
-                    isLoading: transfer.isPricingSparkWithdrawal
+                    isLoading: shown.withdrawsSpark && transfer.isPricingSparkWithdrawal
                 ) {
-                    try await confirmSwipe()
+                    try await confirmSwipe(shown)
                     do {
                         try await Task.sleep(nanoseconds: 300_000_000)
 
@@ -85,7 +86,9 @@ struct SavingsConfirmView: View {
                         throw error
                     }
                 }
-                .disabled(selection.isEmpty || !transfer.isSparkWithdrawalPriced(withdrawsSpark: selection.withdrawsSpark))
+                .disabled(shown.isEmpty || !transfer.isSparkWithdrawalPriced(withdrawsSpark: shown.withdrawsSpark))
+                // A swipe under way when Spark joins or leaves the transfer starts over, so it approves what is shown.
+                .id(shown.withdrawsSpark)
             }
         }
         .navigationBarHidden(true)
@@ -122,11 +125,17 @@ struct SavingsConfirmView: View {
         }
 
         if selection.leavesSpark(sparkSats: sparkSats) {
-            BodyMText(t("lightning__savings_spark_failed__text"))
+            BodyMText(t(sparkStaysKey))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 16)
                 .accessibilityIdentifier("SavingsSparkStays")
         }
+    }
+
+    private var sparkStaysKey: String {
+        transfer.hasSparkQuoteFailed || transfer.isSparkWithdrawTooSmall
+            ? "lightning__savings_spark_failed__text"
+            : "lightning__savings_confirm__spark_pending"
     }
 
     /// Spark's withdrawal fee could not be priced, so it can be retried here. Meanwhile the swipe moves only the channels,
@@ -156,9 +165,12 @@ struct SavingsConfirmView: View {
 
     /// Commits the swipe. Asks for another swipe when Spark's withdrawal fee rose since it was shown, or is being priced
     /// again for a new balance, which the swipe shows as loading.
-    private func confirmSwipe() async throws {
+    private func confirmSwipe(_ shown: SavingsSelection) async throws {
         do {
-            try await transfer.confirmSavingsSwipe(channels: channels, withdrawsSpark: selection.withdrawsSpark)
+            try await transfer.confirmSavingsSwipe(
+                channels: readyChannels.filter { shown.channelIds.contains($0.channelId) },
+                withdrawsSpark: shown.withdrawsSpark
+            )
         } catch is SavingsCommitRefused {
             throw SavingsCommitRefused()
         } catch let increase as SparkWithdrawalFeeIncreased {

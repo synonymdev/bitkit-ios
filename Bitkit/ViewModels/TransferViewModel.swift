@@ -83,14 +83,14 @@ class TransferViewModel: ObservableObject {
 
     // MARK: - Savings Transfer Methods
 
-    /// What Transfer to Savings moves: every ready channel and Spark's balance, or the channels alone while Spark's
-    /// withdrawal can't be priced.
+    /// What Transfer to Savings moves: every ready channel and Spark's balance, or the channels alone until Spark's
+    /// withdrawal is priced.
     func savingsSelection(readyChannelIds: [String], sparkSats: UInt64) -> SavingsSelection {
         SavingsSelection.resolve(
             readyChannelIds: readyChannelIds,
             sparkSats: sparkSats,
             isSparkTooSmall: isSparkWithdrawTooSmall,
-            hasSparkQuoteFailed: hasSparkQuoteFailed
+            isSparkPriced: sparkWithdrawFeeSats != nil
         )
     }
 
@@ -502,15 +502,15 @@ struct SavingsSelection: Equatable {
     }
 
     /// Every ready channel moves. Spark moves when it holds a balance its withdrawal fee leaves something of, so one too
-    /// small to move, or whose fee can't be priced, never holds the channels back. Its balance is 0 during an emergency
+    /// small to move, or whose fee is not priced, never holds the channels back. Its balance is 0 during an emergency
     /// exit.
     static func resolve(
         readyChannelIds: [String],
         sparkSats: UInt64,
         isSparkTooSmall: Bool = false,
-        hasSparkQuoteFailed: Bool = false
+        isSparkPriced: Bool
     ) -> SavingsSelection {
-        let staysOnSpark = isSparkTooSmall || hasSparkQuoteFailed && !readyChannelIds.isEmpty
+        let staysOnSpark = isSparkTooSmall || !isSparkPriced && !readyChannelIds.isEmpty
         return SavingsSelection(
             channelIds: readyChannelIds,
             withdrawsSpark: sparkSats > 0 && !staysOnSpark

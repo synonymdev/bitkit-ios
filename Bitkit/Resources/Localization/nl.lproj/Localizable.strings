@@ -273,6 +273,7 @@
 "lightning__savings_confirm__label" = "Overboeking naar spaargeld";
 "lightning__savings_confirm__amount_too_low" = "Bedrag is te laag om naar spaargeld over te boeken.";
 "lightning__savings_confirm__spark_fee" = "Spark-vergoeding";
+"lightning__savings_confirm__spark_pending" = "Je Spark-saldo kan nog niet worden verplaatst. Als je nu overboekt, blijft het in je bestedingssaldo.";
 "lightning__savings_progress__title" = "Geld\n<accent>in overboeking</accent>";
 "lightning__savings_progress__text" = "Even geduld, uw overboeking is bezig. Dit duurt ongeveer <accent>±10 seconden.</accent>";
 "lightning__savings_interrupted__nav_title" = "Overboeking\n<accent>onderbroken</accent>";

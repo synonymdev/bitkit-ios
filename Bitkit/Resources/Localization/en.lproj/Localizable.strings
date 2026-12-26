@@ -268,6 +268,7 @@
 "lightning__savings_confirm__label" = "Transfer to savings";
 "lightning__savings_confirm__amount_too_low" = "Amount is too low to transfer to savings.";
 "lightning__savings_confirm__spark_fee" = "Spark fee";
+"lightning__savings_confirm__spark_pending" = "Your Spark balance isn't ready to move yet. If you transfer now, it stays in your spending balance.";
 "lightning__savings_progress__title" = "Funds\n<accent>in transfer</accent>";
 "lightning__savings_progress__text" = "Please wait, your funds transfer is in progress. This should take <accent>±10 seconds.</accent>";
 "lightning__savings_interrupted__nav_title" = "Transfer\n<accent>interrupted</accent>";

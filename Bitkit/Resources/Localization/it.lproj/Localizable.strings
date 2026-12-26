@@ -271,6 +271,7 @@
 "lightning__savings_confirm__label" = "Trasferisci ai risparmi";
 "lightning__savings_confirm__amount_too_low" = "L'importo è troppo basso per essere trasferito ai risparmi.";
 "lightning__savings_confirm__spark_fee" = "Commissione Spark";
+"lightning__savings_confirm__spark_pending" = "Il tuo saldo Spark non è ancora pronto per essere spostato. Se trasferisci ora, resta nel tuo saldo di spesa.";
 "lightning__savings_progress__title" = "Fondi\n<accent>in trasferimento</accent>";
 "lightning__savings_progress__text" = "Attendi, il trasferimento dei fondi è in corso. Dovrebbe richiedere <accent>±10 secondi.</accent>";
 "lightning__savings_interrupted__nav_title" = "Trasferimento\n<accent>interrotto</accent>";

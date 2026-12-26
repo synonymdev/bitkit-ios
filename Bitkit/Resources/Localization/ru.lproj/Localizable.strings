@@ -272,6 +272,7 @@
 "lightning__savings_confirm__label" = "Перевести в Сбережения";
 "lightning__savings_confirm__amount_too_low" = "Сумма слишком мала для перевода в сбережения.";
 "lightning__savings_confirm__spark_fee" = "Комиссия Spark";
+"lightning__savings_confirm__spark_pending" = "Баланс Spark ещё не готов к переводу. Если выполнить перевод сейчас, он останется на балансе расходов.";
 "lightning__savings_progress__title" = "Средства\n<accent>в Процессе Перевода</accent>";
 "lightning__savings_progress__text" = "Пожалуйста, подождите, ваш перевод средств выполняется. Это займёт <accent>±10 секунд.</accent>";
 "lightning__savings_interrupted__nav_title" = "Перевод\n<accent>Прерван</accent>";

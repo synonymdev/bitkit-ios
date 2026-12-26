@@ -53,6 +53,15 @@ struct SpendingSettingsView: View {
         return hasBalanceOutsideSpark ? .balanceOnly : .empty
     }
 
+    private var offersRetry: Bool {
+        Self.offersRetry(isSparkReady: spark.isReady, sparkStatus: AppStatusHelper.sparkStatus(network: network))
+    }
+
+    /// Also while an emergency exit keeps an unread Spark listed.
+    nonisolated static func offersRetry(isSparkReady: Bool, sparkStatus: HealthStatus?) -> Bool {
+        !isSparkReady && sparkStatus == .error
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             NavigationBar(title: t("lightning__funding__nav_title"))
@@ -94,7 +103,7 @@ struct SpendingSettingsView: View {
                                     navigation.navigate(.fundingOptions)
                                 }
                                 .accessibilityIdentifier("add_connection_button")
-                            } else if content == .unreachable {
+                            } else if offersRetry {
                                 CustomButton(title: t("common__retry")) {
                                     await startSpark()
                                 }

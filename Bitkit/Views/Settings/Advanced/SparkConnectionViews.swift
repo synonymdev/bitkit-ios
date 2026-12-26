@@ -3,6 +3,12 @@ import SwiftUI
 /// The Spark wallet behind the spending balance: shown once it holds a balance or a deposit, and always on regtest so testers
 /// reach its deposit address to fund it from the faucet.
 struct SparkConnectionRow: View {
+    enum Balance: Equatable {
+        case known(UInt64)
+        case connecting
+        case unreachable
+    }
+
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var network: NetworkMonitor
 
@@ -15,6 +21,22 @@ struct SparkConnectionRow: View {
         // An earlier exit's address stays reachable once Spark holds nothing.
         return SparkExitManager.shared.showsResult || !SparkExitManager.shared.shownEarlierAddresses.isEmpty
             || spark.isReady && (spark.shownBalanceSats > 0 || !spark.deposits.isEmpty || hasExit || Env.network == .regtest)
+    }
+
+    private var balance: Balance {
+        Self.balance(
+            isReady: spark.isReady,
+            balanceSats: spark.shownBalanceSats,
+            status: AppStatusHelper.sparkStatus(network: network)
+        )
+    }
+
+    /// An emergency exit lists Spark before it was read, when its balance is unknown rather than 0.
+    nonisolated static func balance(isReady: Bool, balanceSats: UInt64, status: HealthStatus?) -> Balance {
+        if isReady {
+            return .known(balanceSats)
+        }
+        return status == .pending ? .connecting : .unreachable
     }
 
     var body: some View {
@@ -32,7 +54,7 @@ struct SparkConnectionRow: View {
                 }
                 .padding(.bottom, 6)
 
-                SparkBalanceBar(balanceSats: spark.shownBalanceSats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
+                balanceContent
                     .padding(.bottom, 16)
 
                 CustomDivider()
@@ -41,6 +63,20 @@ struct SparkConnectionRow: View {
         }
         .buttonStyle(PlainButtonStyle())
         .accessibilityIdentifier("SparkConnection")
+    }
+
+    @ViewBuilder
+    private var balanceContent: some View {
+        switch balance {
+        case let .known(sats):
+            SparkBalanceBar(balanceSats: sats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
+        case .connecting:
+            BodySText(t("settings__status__spark__pending"), textColor: .yellowAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .unreachable:
+            BodySText(t("settings__status__spark__error"), textColor: .redAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -111,10 +147,12 @@ struct SparkConnectionDetailView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    SparkBalanceBar(balanceSats: spark.shownBalanceSats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
-                        .padding(.bottom, 16)
+                    if spark.isReady {
+                        SparkBalanceBar(balanceSats: spark.shownBalanceSats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
+                            .padding(.bottom, 16)
 
-                    CustomDivider()
+                        CustomDivider()
+                    }
 
                     VStack(alignment: .leading, spacing: 0) {
                         SettingsSectionHeader(t("lightning__status"))
@@ -148,14 +186,16 @@ struct SparkConnectionDetailView: View {
                         CustomDivider()
                     }
 
-                    VStack(alignment: .leading, spacing: 0) {
-                        SettingsSectionHeader(t("lightning__balance"))
-                        if AppStatusHelper.isSparkReceiving(network: network) {
-                            detailRow(label: t("lightning__receiving_label"), value: t("lightning__spark_receiving_unlimited"))
+                    if spark.isReady {
+                        VStack(alignment: .leading, spacing: 0) {
+                            SettingsSectionHeader(t("lightning__balance"))
+                            if AppStatusHelper.isSparkReceiving(network: network) {
+                                detailRow(label: t("lightning__receiving_label"), value: t("lightning__spark_receiving_unlimited"))
+                            }
+                            amountRow(label: t("lightning__spending_label"), amount: spark.shownBalanceSats)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityIdentifier("SparkBalance")
                         }
-                        amountRow(label: t("lightning__spending_label"), amount: spark.shownBalanceSats)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("SparkBalance")
                     }
 
                     if !spark.deposits.isEmpty {
