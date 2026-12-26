@@ -1526,16 +1526,15 @@ final class PaykitWalletService: Sendable {
                     await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
-                await followFeed(wallet, attempt: attempt, passes: passes) { read in
+                await followFeed(wallet, attempt: attempt, passes: passes, resumes: resumes) { read in
                     if let read {
                         lastReads.ended(read)
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
                         if read.isWhole {
                             firstRead.continuation.finish()
-                            // What decides a payment can be in the message.
-                            if !read.hasDeferred {
-                                resumes.feedWasRead()
-                            }
+                        }
+                        if let number = read.wholeRead {
+                            resumes.feedWasRead(number)
                         }
                     }
                     publications.ended(read)
@@ -1562,7 +1561,8 @@ final class PaykitWalletService: Sendable {
         let reconciliationVersion: Int
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
-        let hasDeferred: Bool
+        /// The number `PaykitPaymentResumes` counts it by, nil when a message still waits, as what decides a payment can be in it.
+        let wholeRead: Int?
         let keepsBatches: Bool
         /// `PaykitAutomaticPayments.goneAtMs` before it.
         let gone: [String: UInt64]
@@ -1753,7 +1753,8 @@ final class PaykitWalletService: Sendable {
     /// Reads the feed until the wallet closes or stands still. Only what the requests need to show right comes before they show.
     /// `wasRead` gets nil after a read that left more to read at once.
     private static func followFeed(
-        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses, wasRead: (FeedRead?) -> Void
+        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses, resumes: PaykitPaymentResumes,
+        wasRead: (FeedRead?) -> Void
     ) async {
         do {
             try PaykitBackedUpRecords().restore()
@@ -1775,7 +1776,14 @@ final class PaykitWalletService: Sendable {
             let awaitingRead = PaykitAutomaticPayments.shared.awaitingRead
             let contactChanges = await PaykitContactLists.shared.contactChanges
             do {
-                let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
+                var wholeRead: Int?
+                let report = try await PaykitWalletRequests.shared.reading(wallet) {
+                    let report = try await wallet.readFeed()
+                    if feedStep(of: report) == .waitForMore, !report.hasDeferred {
+                        wholeRead = resumes.feedAnswered()
+                    }
+                    return report
+                }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
                 if report.stopped {
                     await lookForLoss(of: wallet, at: lossVersion)
@@ -1798,7 +1806,7 @@ final class PaykitWalletService: Sendable {
                 guard !Task.isCancelled else { return }
                 try await acknowledgeHandled(pending, wallet: wallet)
                 guard !Task.isCancelled else { return }
-                let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
+                let step = feedStep(of: report)
                 var earlyRead: Task<Void, Error>?
                 defer { earlyRead?.cancel() }
                 if step != .readAgain {
@@ -1835,7 +1843,7 @@ final class PaykitWalletService: Sendable {
                     wasRead(FeedRead(
                         end: end, generation: report.generation, isReconciled: isReconciled,
                         reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore,
-                        hasDeferred: report.hasDeferred, keepsBatches: report.keepsBatches, gone: gone, awaitingRead: awaitingRead
+                        wholeRead: wholeRead, keepsBatches: report.keepsBatches, gone: gone, awaitingRead: awaitingRead
                     ))
                 } else {
                     wasRead(nil)
@@ -2091,6 +2099,10 @@ final class PaykitWalletService: Sendable {
             return .backOff
         }
         return more || recordsUnlisted ? .readAgain : .waitForMore
+    }
+
+    private static func feedStep(of report: WalletReceiveReport) -> FeedStep {
+        feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
     }
 
     /// Acknowledges through the last of the leading events this layer handles, so the rest stay in

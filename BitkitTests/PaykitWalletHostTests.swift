@@ -4378,11 +4378,34 @@ final class PaykitWalletServiceTests: XCTestCase {
         let (resumes, pauses) = resumesWithPauses()
         try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
             for read in 1 ... 2 {
-                try await waitUntil("The first ask is over, and what follows the read began") {
-                    pauses.withLock { $0 } >= 1 && wallet.calls.withLock { $0.filter { $0 == "notices" }.count } >= read
+                try await waitUntil("The first ask is over, and the read is handled") {
+                    pauses.withLock { $0 } >= 1 && wallet.feedWaits == read
                 }
                 wallet.endWait()
             }
+            try await waitUntil("Not only after the pause") { wallet.paymentResumes == 2 }
+            XCTAssertEqual(wallet.readsBeforeResumes, [1, 3])
+        }
+    }
+
+    func testAReadStillHandledWhenPaykitAnswersIsNotTheOneAnUncertainPaymentWaitsFor() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet()
+        wallet.paymentEntries = [payment(.paying)]
+        wallet.afterResume = ([payment(.paying)], [.uncertain(attemptId: "a1")])
+        wallet.holdsResumes = true
+        wallet.heldRead = 2
+        let (resumes, pauses) = resumesWithPauses()
+        try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
+            try await waitUntil("Paykit is asked") { wallet.paymentResumes == 1 }
+            wallet.endWait()
+            try await waitUntil("The second read is answered") { wallet.isReadHeld }
+            wallet.endResume()
+            try await waitUntil("What Paykit learned is handled") { pauses.withLock { $0 } == 1 }
+            wallet.holdsResumes = false
+            wallet.endHeldRead()
+            try await waitUntil("The second read is handled") { wallet.feedWaits == 2 }
+            wallet.endWait()
             try await waitUntil("Not only after the pause") { wallet.paymentResumes == 2 }
             XCTAssertEqual(wallet.readsBeforeResumes, [1, 3])
         }
@@ -6445,6 +6468,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     /// The reads of the feed, from 1, that leave a message in it waiting.
     var deferringReads: Set<Int> = []
     var areKeysAwaited = false
+    /// The read of the feed, from 1, that is handled only from `endHeldRead` on.
+    var heldRead: Int?
+    private(set) var isReadHeld = false
+    private let heldReadEnds = AsyncStream<Void>.makeStream()
     /// Whether a message waits, which the next read of the feed judges.
     var hasUnjudgedMessage = false
     /// Whether it admits whoever it is asked about.
@@ -6567,10 +6594,24 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         if let eventsError {
             throw eventsError
         }
+        if heldRead == receives {
+            heldRead = nil
+            isReadHeld = true
+            for await _ in heldReadEnds.stream {
+                break
+            }
+        }
         return events
     }
 
+    func endHeldRead() {
+        heldReadEnds.continuation.yield()
+    }
+
     var paymentEntries: [PaymentEntry] = []
+    /// Whether each resume of the payments lasts until `endResume`.
+    var holdsResumes = false
+    private let resumeEnds = AsyncStream<Void>.makeStream()
     private(set) var paymentResumes = 0
     /// How many reads of the feed began before each.
     private(set) var readsBeforeResumes: [Int] = []
@@ -6584,12 +6625,21 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     override func resumePayments() async throws -> [PaymentOutcome] {
         paymentResumes += 1
         readsBeforeResumes.append(receives)
+        if holdsResumes {
+            for await _ in resumeEnds.stream {
+                break
+            }
+        }
         if let resumeError {
             throw resumeError
         }
         guard let afterResume else { return [] }
         paymentEntries = afterResume.entries
         return afterResume.outcomes
+    }
+
+    func endResume() {
+        resumeEnds.continuation.yield()
     }
 
     /// Whether each reconciliation lasts until `endReconcile`.
@@ -6772,8 +6822,11 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     private let waitEnds = AsyncStream<Void>.makeStream()
+    /// How many waits for news began, each once a read of the feed is handled.
+    private(set) var feedWaits = 0
 
     override func feedWait(seconds _: UInt32) async throws -> FeedWake {
+        feedWaits += 1
         for await _ in waitEnds.stream {
             break
         }

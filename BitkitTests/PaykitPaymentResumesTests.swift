@@ -645,3 +645,10 @@ final class PaykitPaymentResumesTests: XCTestCase {
         }
     }
 }
+
+private extension PaykitPaymentResumes {
+    /// The feed was read to its end, and what that brought is handled at once.
+    func feedWasRead() {
+        feedWasRead(feedAnswered())
+    }
+}

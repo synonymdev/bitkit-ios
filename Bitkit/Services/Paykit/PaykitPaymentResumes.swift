@@ -54,8 +54,10 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// closed asks again.
     private var isSettled = false
     private var lastUncertain: Set<String> = []
-    private var readsEnded = 0
-    /// How many reads had ended when Paykit couldn't tell of a payment, until it is asked after the next one.
+    private var readsAnswered = 0
+    /// The last whole read of which all it brought is handled, by its number.
+    private var readHandled = 0
+    /// How many whole reads there were when Paykit couldn't tell of a payment, until it is asked after the next one.
     private var uncertainSince: Int?
     private var callsRunning = 0
     private var callsMade = 0
@@ -73,9 +75,9 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         lock.withLock { lastUncertain }
     }
 
-    /// How often the feed was read to its end, with no message left waiting.
+    /// How often the feed was read to its end, with no message left waiting. What the last ones brought may still be handled.
     var wholeReads: Int {
-        lock.withLock { readsEnded }
+        lock.withLock { readsAnswered }
     }
 
     /// The app came back to the front or online. Nothing is asked again when nothing can have changed since.
@@ -110,9 +112,18 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         news { $0.reports[attempt.attemptId] = attempt.state }
     }
 
-    /// The wallet's feed was read to its end, with no message left waiting.
-    func feedWasRead() {
-        news { $0.readsEnded += 1 }
+    /// The wallet answered a read of its feed to the end, with no message left waiting. Counts here, as Paykit can answer how the
+    /// payments ended before what the read brought is handled. Answers with its number, for `feedWasRead`.
+    func feedAnswered() -> Int {
+        lock.withLock {
+            readsAnswered += 1
+            return readsAnswered
+        }
+    }
+
+    /// What the whole read with this number brought is handled.
+    func feedWasRead(_ number: Int) {
+        news { $0.readHandled = max($0.readHandled, number) }
     }
 
     /// The next wallet can be another one, or have paid on another phone.
@@ -181,7 +192,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     }
 
     private func ask(_ reason: Reason, _ isNodeRunning: () -> Bool, _ resume: () async throws -> PaykitResumedPayments) async -> Set<String>? {
-        let (callsBefore, readsBefore) = lock.withLock { (callsMade, readsEnded) }
+        let (callsBefore, readsBefore) = lock.withLock { (callsMade, readHandled) }
         Logger.info("Paykit asks how the payments ended: \(reason.rawValue)", context: "PaykitPaymentResumes")
         do {
             let resumed = try await resume()
@@ -210,7 +221,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         } catch {
             Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
             // What a read had it ask is made up for after the next one, whatever else did too.
-            lock.withLock { uncertainSince = uncertainSince.map { _ in readsBefore } }
+            lock.withLock { uncertainSince = uncertainSince.map { max($0, readsBefore) } }
             return nil
         }
     }
@@ -221,7 +232,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         let news: (reason: Reason?, isPaymentNew: Bool, reports: [String: PaykitMethodAttempt.State]) = lock.withLock {
             guard callsRunning == 0 else { return (nil, false, [:]) }
             defer { (reason, isPaymentNew, reports) = (nil, false, [:]) }
-            let isReadSince = uncertainSince.map { readsEnded > $0 } ?? false
+            let isReadSince = uncertainSince.map { readHandled > $0 } ?? false
             return (reason ?? (isReadSince ? .read : nil), isPaymentNew, reports)
         }
         switch news.reason {
