@@ -134,6 +134,11 @@ class PubkyProfileManager: ObservableObject {
         publicKey == nil && (!isInitialized || hasUnrestoredSession)
     }
 
+    /// The stored profile isn't signed in as something couldn't be reached. Its restoration is tried again.
+    var isProfileSignInDeferred: Bool {
+        publicKey == nil && hasUnrestoredSession && sessionRestorationDeferred
+    }
+
     private var readOnlySignOutRevision: UUID?
     private var savedIdentityLookup: (revision: UUID, exists: Bool)?
     private static var isRingAdoptionInFlight = false

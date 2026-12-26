@@ -338,10 +338,11 @@ struct PaymentRequestsFooterButton: View {
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var sheets: SheetViewModel
+    @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     var body: some View {
         CustomButton(title: t("wallet__payment_request_request_payment")) {
-            if !pubkyProfile.isAuthenticated || (contactsManager.hasLoaded && contactsManager.contacts.isEmpty) {
+            if Self.asksForContact(pubkyProfile, contactsManager, paymentRequests) {
                 await ContactsIntroView.openContacts(
                     app: app,
                     navigation: navigation,
@@ -356,6 +357,14 @@ struct PaymentRequestsFooterButton: View {
             }
         }
         .accessibilityIdentifier("PaymentRequestRequestPayment")
+    }
+
+    /// Whether there is nobody to ask, so the user gets to Contacts first. Nothing says so of a profile whose wallet waits for its sign-in.
+    static func asksForContact(
+        _ pubkyProfile: PubkyProfileManager, _ contactsManager: ContactsManager, _ paymentRequests: PaymentRequestsModel
+    ) -> Bool {
+        guard pubkyProfile.isAuthenticated else { return !(pubkyProfile.isProfileSignInDeferred && paymentRequests.lacksWallet) }
+        return contactsManager.hasLoaded && contactsManager.contacts.isEmpty
     }
 }
 
@@ -416,10 +425,8 @@ struct PaymentRequestsView: View {
     var body: some View {
         Group {
             if paymentRequests.active.isEmpty, paymentRequests.history.isEmpty {
-                if paymentRequests.hasLoaded {
+                PaykitEmptyList(hasLoaded: paymentRequests.hasLoaded, lacksWallet: paymentRequests.lacksWallet) {
                     emptyState
-                } else {
-                    PaymentRequestsLoadingView()
                 }
             } else {
                 // Not lazy: with VoiceOver on, a lazy stack can lay itself out without end when a sheet opens over it.

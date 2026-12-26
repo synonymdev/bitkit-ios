@@ -85,10 +85,15 @@ extension ContactsManager {
     }
 
     var paymentRequestTargetsStatus: PaykitPaymentRequestTargetsStatus {
+        paymentRequestTargetsStatus()
+    }
+
+    /// Nothing loads the contacts while the sign-in is deferred.
+    func paymentRequestTargetsStatus(isSignInDeferred: Bool = false) -> PaykitPaymentRequestTargetsStatus {
         if hasLoaded {
             return contacts.allSatisfy { paymentRequestReach[$0.publicKey] != nil } ? .loaded : .loading
         }
-        return listLoadError == nil ? .loading : .failed
+        return listLoadError == nil && !isSignInDeferred ? .loading : .failed
     }
 
     func paymentRequestTarget(publicKey: String) -> PaykitPaymentRequestTarget? {

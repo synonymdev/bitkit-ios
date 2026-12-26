@@ -16,6 +16,11 @@ final class PaykitAllowancesModel {
         listRead != .unread && !walletStarts.isOpening
     }
 
+    /// Whether the list is empty because no wallet was open to read it from.
+    var lacksWallet: Bool {
+        listRead == .noWallet
+    }
+
     private var listRead = PaykitListRead.unread
     /// Whether `entries` are the wallet's, as last read. Without it nothing says that an Allowance is gone.
     private var hasEntries = false
@@ -182,10 +187,10 @@ struct AllowancesTab: View {
     var body: some View {
         if !model.entries.isEmpty {
             list
-        } else if model.hasLoaded {
-            emptyState
         } else {
-            PaymentRequestsLoadingView(identifier: "AllowancesLoading")
+            PaykitEmptyList(hasLoaded: model.hasLoaded, lacksWallet: model.lacksWallet, loadingIdentifier: "AllowancesLoading") {
+                emptyState
+            }
         }
     }
 
@@ -550,22 +555,30 @@ extension UInt64 {
 
 struct AllowanceContactView: View {
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     let onSelect: (PubkyContact) -> Void
+
+    private var status: PaykitPaymentRequestTargetsStatus {
+        contactsManager.paymentRequestTargetsStatus(isSignInDeferred: pubkyProfile.isProfileSignInDeferred)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: t("subscriptions__allowance_choose_contact"))
 
-            if contactsManager.isAwaitingFirstLoad {
+            if contactsManager.isAwaitingFirstLoad || (contactsManager.contacts.isEmpty && status == .loading && pubkyProfile.isAuthenticated) {
                 Spacer()
                 ActivityIndicator(size: 32)
                     .frame(maxWidth: .infinity)
                 Spacer()
             } else if contactsManager.contacts.isEmpty {
-                BodyMText(t("subscriptions__allowance_no_contacts"), textColor: .white64)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 16)
+                BodyMText(
+                    t(status == .failed ? "wallet__payment_request_recipient_failed" : "subscriptions__allowance_no_contacts"),
+                    textColor: .white64
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 16)
                 Spacer()
             } else {
                 ScrollView {

@@ -45,6 +45,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     func testTheTargetsStatusFollowsTheContactsLoad() {
         let manager = ContactsManager()
         XCTAssertEqual(manager.paymentRequestTargetsStatus, .loading)
+        XCTAssertEqual(manager.paymentRequestTargetsStatus(isSignInDeferred: true), .failed, "Nothing loads them")
         XCTAssertEqual(manager.paymentRequestTargets, [])
 
         manager.loadErrorMessage = "failed"
@@ -52,6 +53,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
 
         manager.hasLoaded = true
         XCTAssertEqual(manager.paymentRequestTargetsStatus, .loaded, "No contacts, so none to check")
+        XCTAssertEqual(manager.paymentRequestTargetsStatus(isSignInDeferred: true), .loaded)
     }
 
     @MainActor

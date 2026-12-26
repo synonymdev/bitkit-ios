@@ -593,6 +593,48 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
+    func testTheAllowancesComeByThemselvesOnceAWalletThatCouldntOpenIsOpen() async throws {
+        snapshotAppDefaultsDomain()
+        let (isOpen, isAway) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
+        try await wallet.set(views: [view(1)])
+        let model = PaykitAllowancesModel(host: PaykitWalletAllowances(
+            wallet: { [wallet] in isOpen.withLock { $0 } ? wallet : nil }, state: stateFile, walletBackup: walletBackup, identity: { nil },
+            automaticPayments: idlePayments(), isEnabled: { true }, tell: { _ in }, storeChanged: {},
+            isAway: { isAway.withLock { $0 } }
+        ))
+        await model.load()
+        let starts = PaykitWalletStarts.shared
+        PaykitWalletStarts.setUnreached(true)
+        defer { PaykitWalletStarts.setUnreached(false) }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: AllowancesTab(model: model) { _ in }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .environmentObject(AppViewModel())
+            .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(SettingsViewModel.shared)
+            .preferredColorScheme(.dark))
+        window.makeKeyAndVisible()
+        defer { close(window) }
+        let (unreached, listed) = ("check your connection and try again", "monthly limit")
+        try await assertReview(window, shows: [unreached], hides: [listed, "spending limits"], "closed")
+
+        isOpen.withLock { $0 = true }
+        await model.load()
+        PaykitWalletStarts.setUnreached(false)
+        try await assertReview(window, shows: [listed], hides: [unreached], "open")
+
+        isOpen.withLock { $0 = false }
+        isAway.withLock { $0 = true }
+        await model.load()
+        PaykitWalletStarts.setUnreached(true)
+        try await waitUntil { starts.isUnreached }
+        try await assertReview(window, shows: [listed], hides: [unreached], "closed for the background")
+    }
+
+    @MainActor
     func testAProposalThatIsGoneCanOnlyBeClosed() async throws {
         snapshotAppDefaultsDomain()
         for (name, isShownBefore, views) in try [

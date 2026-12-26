@@ -368,6 +368,7 @@ enum PaykitRecipientEmptyState: Equatable {
 
 struct PaykitRecipientPicker<Header: View, Footer: View>: View {
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     let selectedTarget: PaykitPaymentRequestTarget?
     let onSelect: (PaykitPaymentRequestTarget) -> Void
@@ -409,7 +410,7 @@ struct PaykitRecipientPicker<Header: View, Footer: View>: View {
                         hasRecipients: !recipientTargets.isEmpty,
                         hasEligibleTargets: !contactsManager.paymentRequestTargets.isEmpty,
                         query: recipientQuery,
-                        status: contactsManager.paymentRequestTargetsStatus
+                        status: contactsManager.paymentRequestTargetsStatus(isSignInDeferred: pubkyProfile.isProfileSignInDeferred)
                     ) {
                     case nil:
                         EmptyView()

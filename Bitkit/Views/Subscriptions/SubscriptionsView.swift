@@ -35,6 +35,11 @@ final class SubscriptionsModel {
         listRead != .unread && !walletStarts.isOpening
     }
 
+    /// Whether the list is empty because no wallet was open to read it from.
+    var lacksWallet: Bool {
+        listRead == .noWallet
+    }
+
     private var listRead = PaykitListRead.unread
 
     let underWay: PaykitActionsUnderWay
@@ -249,10 +254,13 @@ struct SubscriptionsView: View {
             }
         } else if hasVisibleSubscriptions {
             overview
-        } else if model.hasLoaded || paymentRequests.hasLoaded {
-            emptyState
         } else {
-            PaymentRequestsLoadingView(identifier: "SubscriptionsLoading")
+            PaykitEmptyList(
+                hasLoaded: model.hasLoaded || paymentRequests.hasLoaded, lacksWallet: model.lacksWallet || paymentRequests.lacksWallet,
+                loadingIdentifier: "SubscriptionsLoading"
+            ) {
+                emptyState
+            }
         }
     }
 

@@ -970,18 +970,8 @@ final class PaymentRequestsModelTests: XCTestCase {
             ("details", AnyView(PaymentRequestDetailView(id: .incoming(received(1).id)))),
         ]
         for (name, screen) in screens {
-            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-            window.rootViewController = UIHostingController(rootView: screen
-                .environmentObject(AppViewModel())
-                .environmentObject(NavigationViewModel())
-                .environmentObject(PubkyProfileManager())
-                .environmentObject(ContactsManager())
-                .environmentObject(SheetViewModel())
-                .environmentObject(TagManager())
-                .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
-                .environmentObject(SettingsViewModel.shared)
-                .environment(model))
-            window.makeKeyAndVisible()
+            let window = show(screen)
+            defer { close(window) }
             // The spinner fades in, which takes a runner that stands still longer.
             var pixels = 0
             for _ in 0 ..< 60 {
@@ -991,13 +981,73 @@ final class PaymentRequestsModelTests: XCTestCase {
             }
             XCTAssertGreaterThan(pixels, 50, "Blank: \(name)")
             XCTAssertFalse(model.hasLoaded)
-            window.isHidden = true
-            window.rootViewController = nil
         }
 
         gate.continuation.finish()
         _ = await loading.value
         XCTAssertTrue(model.hasLoaded)
+    }
+
+    func testTheRequestsComeByThemselvesOnceAWalletThatCouldntOpenIsOpen() async throws {
+        let unreached = "check your connection and try again"
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.load()
+        PaykitWalletStarts.setUnreached(true)
+        defer { PaykitWalletStarts.setUnreached(false) }
+        let window = show(AnyView(PaymentRequestsScreen()))
+        defer { close(window) }
+        try await assert(window, shows: unreached, hides: "coffee")
+
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        host.failure = nil
+        host.incoming = [received(1)]
+        host.legacy = [
+            LegacyPaykitPayment(id: "old", contact: "pubkyold", amount: Amount(asset: "usd", value: "12.34"), at: 1_799_000_000_000, kind: .paid),
+        ]
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        PaykitWalletStarts.setUnreached(false)
+        try await assert(window, shows: "coffee", hides: unreached)
+
+        // Closed for the background, a wallet that can't open again leaves what the phone has.
+        host.failure = PaykitRequestsError.walletUnavailable
+        host.isWalletAway = true
+        await model.load()
+        PaykitWalletStarts.setUnreached(true)
+        try await waits { PaykitWalletStarts.shared.isUnreached }
+        try await assert(window, shows: "coffee", hides: unreached)
+        XCTAssertEqual(model.history.count, 1, "The payment made on Bitkit 3.2")
+    }
+
+    private func assert(_ window: UIWindow, shows shown: String, hides hidden: String, line: UInt = #line) async throws {
+        var text = ""
+        for _ in 0 ..< 30 {
+            text = try renderedText(window)
+            guard !text.contains(shown) else { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(text.contains(shown) && !text.contains(hidden), text, line: line)
+    }
+
+    private func show(_ screen: AnyView) -> UIWindow {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: screen
+            .environmentObject(AppViewModel())
+            .environmentObject(NavigationViewModel())
+            .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
+            .environmentObject(SheetViewModel())
+            .environmentObject(TagManager())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(SettingsViewModel.shared)
+            .environment(model))
+        window.makeKeyAndVisible()
+        return window
+    }
+
+    private func close(_ window: UIWindow) {
+        window.isHidden = true
+        window.rootViewController = nil
     }
 
     private func brightPixels(atTheCenterOf window: UIWindow) throws -> Int {
