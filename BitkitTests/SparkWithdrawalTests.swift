@@ -205,6 +205,8 @@ final class SparkWithdrawalTests: XCTestCase {
 
         XCTAssertEqual(withdrawn.feeSats, 1470)
         XCTAssertEqual(transfer.savingsProgress, .ended(.success))
+        XCTAssertFalse(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false), "Its result was not shown yet")
+        XCTAssertEqual(transfer.takeSavingsResult(), .success)
         XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false), "No transfer is possible after one ended")
     }
 
@@ -229,7 +231,6 @@ final class SparkWithdrawalTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is SavingsCommitRefused, "Unexpected error: \(error)")
         }
-        XCTAssertFalse(transfer.savingsConfirmState(readyChannelIds: ["channel"], channelsSats: 40000, sparkSats: 99901).canSwipe)
 
         await gate.open()
         await waitUntilEnded(transfer)
@@ -250,13 +251,36 @@ final class SparkWithdrawalTests: XCTestCase {
     }
 
     @MainActor
+    func testAFailureIsToldOnlyWhileProgressIsClosed() async throws {
+        let transfer = await pricedTransfer()
+        transfer.withdrawSpark = { _, _ in throw URLError(.notConnectedToInternet) }
+        var messages: [String] = []
+        transfer.onSavingsFailure = { messages.append($0) }
+
+        for isOpen in [true, false] {
+            try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+            transfer.isSavingsProgressOpen = isOpen
+            await waitUntilEnded(transfer)
+            XCTAssertEqual(messages.count, isOpen ? 0 : 1)
+            XCTAssertEqual(transfer.takeSavingsResult(), .sparkFailed(channelsMoved: false), "The result is kept for the next visit")
+        }
+
+        XCTAssertEqual(messages, [transfer.sparkWithdrawError])
+    }
+
+    @MainActor
     func testChannelsThatFailToCloseEndTheTransferAsInterrupted() async {
         let transfer = TransferViewModel()
         // No node runs in the tests, so the close fails.
+        var messages: [String] = []
+        transfer.onSavingsFailure = { messages.append($0) }
         XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [.mock(isChannelReady: true)], withdrawsSpark: false))
+        transfer.isSavingsProgressOpen = false
 
         await waitUntilEnded(transfer)
 
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertFalse(messages.contains { $0.contains("<accent>") })
         XCTAssertEqual(transfer.takeSavingsResult(), .channelsInterrupted)
     }
 

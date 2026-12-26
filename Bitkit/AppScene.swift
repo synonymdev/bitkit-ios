@@ -530,11 +530,12 @@ struct AppScene: View {
             pubkyProfile: pubkyProfile,
             receiveSessionIsCurrent: sessionManager.receiveSessionIsCurrent
         )
-        _app = StateObject(wrappedValue: AppViewModel(
+        let appVm = AppViewModel(
             sheetViewModel: sheetViewModel,
             navigationViewModel: navigationViewModel,
             usdtBalance: { walletVm.usdtWallet.balance }
-        ))
+        )
+        _app = StateObject(wrappedValue: appVm)
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
@@ -546,11 +547,13 @@ struct AppScene: View {
         let jadeManager = JadeManager()
         let hwWalletManager = HwWalletManager(trezorSession: trezorManager, jadeSession: jadeManager)
 
-        _transfer = StateObject(wrappedValue: TransferViewModel(
+        let transferVm = TransferViewModel(
             transferService: transferService,
             sheetViewModel: sheetViewModel,
             onBalanceRefresh: { await walletVm.updateBalanceState() }
-        ))
+        )
+        transferVm.onSavingsFailure = { appVm.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: $0) }
+        _transfer = StateObject(wrappedValue: transferVm)
         _widgets = StateObject(wrappedValue: WidgetsViewModel())
         _settings = StateObject(wrappedValue: SettingsViewModel.shared)
 

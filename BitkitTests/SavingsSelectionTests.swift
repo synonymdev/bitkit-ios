@@ -57,8 +57,7 @@ final class SavingsSelectionTests: XCTestCase {
             sparkFeeSats: sparkFeeSats,
             isPricingSpark: sparkFeeSats == nil,
             hasSparkQuoteFailed: false,
-            isSparkTooSmall: false,
-            isTransferRunning: false
+            isSparkTooSmall: false
         )
     }
 

@@ -145,12 +145,11 @@ struct SavingsProgressView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var transfer: TransferViewModel
     @State private var progressState: SavingsProgressState = .inProgress
-    @State private var isVisible = false
 
     var body: some View {
         SavingsProgressContentView(progressState: progressState)
             .onAppear {
-                isVisible = true
+                transfer.isSavingsProgressOpen = true
                 // Disable screen timeout while the transfer runs
                 UIApplication.shared.isIdleTimerDisabled = transfer.isSavingsTransferRunning
                 if transfer.savingsProgress == nil, progressState == .inProgress {
@@ -163,7 +162,7 @@ struct SavingsProgressView: View {
                 showResult()
             }
             .onDisappear {
-                isVisible = false
+                transfer.isSavingsProgressOpen = false
                 // Ensure we re-enable screen timeout when view disappears
                 UIApplication.shared.isIdleTimerDisabled = false
             }
@@ -171,7 +170,7 @@ struct SavingsProgressView: View {
 
     /// Shows the transfer's result once it ended, also when it ended while no progress screen was open.
     private func showResult() {
-        guard isVisible, let outcome = transfer.takeSavingsResult() else { return }
+        guard transfer.isSavingsProgressOpen, let outcome = transfer.takeSavingsResult() else { return }
         UIApplication.shared.isIdleTimerDisabled = false
         if let message = transfer.sparkWithdrawError {
             app.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: message)
