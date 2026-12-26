@@ -2780,7 +2780,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
-    /// The end can have been kept, and the other app pays under it until it is sent.
+    /// The end can have been kept, and the other app pays under it until the next read of the feed sends it.
     @MainActor
     func testAnAllowanceAnotherAppPaysUnderCanBeEndedOnceMoreAsSoonAsItsListIsRead() async throws {
         for (payer, executor, isUsable) in [("another app", Data([8]), true), ("this wallet", Data([7]), false)] {
@@ -2789,7 +2789,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             view.executorAppId = executor
             view.acceptanceCreatedAtMs = 1
             let app = try await app([view], file: automaticFile())
-            let underWay = PaykitActionsUnderWay()
+            var feedReads = 0
+            let underWay = PaykitActionsUnderWay { feedReads += 1 }
             let model = PaykitAllowancesModel(host: app.host, underWay: underWay)
             await model.load()
             let shown = try XCTUnwrap(model.entries.first)
@@ -2798,12 +2799,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
             try await model.end(shown)
 
-            XCTAssertEqual(underWay.action(on: subject), nil, payer)
+            XCTAssertEqual(feedReads, isUsable ? 1 : 0, "\(payer): Asked for at once")
+            XCTAssertEqual(underWay.action(on: subject), nil, "\(payer): Before that read is over")
             XCTAssertEqual(model.entries.map(\.canEnd), [isUsable], payer)
             if isUsable {
                 try await model.end(XCTUnwrap(model.entries.first))
                 let ends = await wallet.calls.filter { $0.hasPrefix("end") }.count
                 XCTAssertEqual(ends, 2, "Paykit is asked again")
+                XCTAssertEqual(feedReads, 2)
             }
         }
     }
