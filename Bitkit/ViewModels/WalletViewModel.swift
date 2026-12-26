@@ -507,34 +507,10 @@ class WalletViewModel: ObservableObject {
 
                 // MARK: Onchain Transaction Events
 
-                case let .ldk(.onchainTransactionReceived(_, details)):
-                    Task {
-                        await self.refreshAndSyncState()
-                        if self.isPaykitUIActive {
-                            await PrivatePaykitService.shared.handleOnchainActivity(
-                                receivedAddresses: details.outputs.compactMap(\.scriptpubkeyAddress),
-                                wallet: self
-                            )
-                        }
-                    }
-
-                case let .ldk(.onchainTransactionConfirmed(_, _, _, _, details)):
-                    Task {
-                        await self.refreshAndSyncState()
-                        if self.isPaykitUIActive {
-                            await PrivatePaykitService.shared.handleOnchainActivity(
-                                receivedAddresses: details.outputs.compactMap(\.scriptpubkeyAddress),
-                                wallet: self
-                            )
-                        }
-                    }
-
-                case .ldk(.onchainTransactionReplaced), .ldk(.onchainTransactionReorged), .ldk(.onchainTransactionEvicted):
-                    Task {
-                        await self.refreshAndSyncState()
-                        if self.isPaykitUIActive {
-                            await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
-                        }
+                case .ldk(.onchainTransactionReceived), .ldk(.onchainTransactionConfirmed), .ldk(.onchainTransactionReplaced),
+                     .ldk(.onchainTransactionReorged), .ldk(.onchainTransactionEvicted):
+                    if case let .ldk(onchainEvent) = event {
+                        LdkOnchainEventAdapter(effects: self.onchainEventEffects).list(onchainEvent)
                     }
 
                 // MARK: Sync Events
@@ -1589,6 +1565,38 @@ class WalletViewModel: ObservableObject {
     func clearNetworkGraph() async throws {
         try await VssBackupClient.shared.deleteLdkNetworkGraph()
         try await lightningService.deleteNetworkGraph()
+    }
+
+    /// What the wallet does when the on-chain wallet's transactions change. Only `listed` and `unlisted` are set here;
+    /// the app view model has `notice`. ldk-node's events never say that a transaction is history, so nothing here
+    /// reads that yet: the wiring of the bitkit-core wallet decides what a transaction of a first scan skips.
+    var onchainEventEffects: OnchainEventEffects {
+        OnchainEventEffects(
+            listed: { [weak self] _, _, _, outputAddresses in
+                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainListed(outputAddresses: outputAddresses) }
+            },
+            unlisted: { [weak self] _ in
+                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainUnlisted() }
+            }
+        )
+    }
+
+    private func refreshAfterOnchainListed(outputAddresses: [String]) {
+        Task {
+            await self.refreshAndSyncState()
+            if self.isPaykitUIActive {
+                await PrivatePaykitService.shared.handleOnchainActivity(receivedAddresses: outputAddresses, wallet: self)
+            }
+        }
+    }
+
+    private func refreshAfterOnchainUnlisted() {
+        Task {
+            await self.refreshAndSyncState()
+            if self.isPaykitUIActive {
+                await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
+            }
+        }
     }
 
     /// Refreshes cache and syncs all UI state including balance

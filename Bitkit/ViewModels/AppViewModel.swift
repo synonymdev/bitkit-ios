@@ -2078,6 +2078,63 @@ extension AppViewModel {
         return true
     }
 
+    /// What the app tells the user when the on-chain wallet's transactions change. Only `notice` is set here; the
+    /// wallet view model has `listed` and `unlisted`.
+    var onchainEventEffects: OnchainEventEffects {
+        OnchainEventEffects(notice: { [weak self] notice in
+            onMainActorNowOrSoon { [weak self] in self?.showOnchainNotice(notice) }
+        })
+    }
+
+    /// The checks ldk-node's on-chain events pass before `onchainEventEffects` is called.
+    var ldkOnchainEventChecks: LdkOnchainEventAdapter.Checks {
+        LdkOnchainEventAdapter.Checks(
+            holdsReceive: { [weak self] txid, amountSats, blockHeight, confirmationTime in
+                self?.holdReceiveDuringRestore(
+                    txid: txid, amountSats: amountSats, blockHeight: blockHeight, confirmationTime: confirmationTime
+                ) ?? true
+            },
+            isNewConfirmedReceive: { Self.shouldPresentConfirmedOnlyReceive(confirmationTime: $0, blockHeight: $1) },
+            isReceived: { await CoreService.shared.activity.isReceivedTransaction(txid: $0) },
+            wasReplaced: { await CoreService.shared.activity.wasTransactionReplaced(txid: $0) }
+        )
+    }
+
+    func showOnchainNotice(_ notice: OnchainEventNotice) {
+        switch notice {
+        case let .received(txid, sats):
+            presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: Int64(clamping: sats))
+        case .receivedReplaced:
+            toast(
+                type: .info,
+                title: t("wallet__toast_received_transaction_replaced_title"),
+                description: t("wallet__toast_received_transaction_replaced_description"),
+                accessibilityIdentifier: "ReceivedTransactionReplacedToast"
+            )
+        case .sentReplaced:
+            toast(
+                type: .info,
+                title: t("wallet__toast_transaction_replaced_title"),
+                description: t("wallet__toast_transaction_replaced_description"),
+                accessibilityIdentifier: "TransactionReplacedToast"
+            )
+        case .unconfirmed:
+            toast(
+                type: .warning,
+                title: t("wallet__toast_transaction_unconfirmed_title"),
+                description: t("wallet__toast_transaction_unconfirmed_description"),
+                accessibilityIdentifier: "TransactionUnconfirmedToast"
+            )
+        case .removed:
+            toast(
+                type: .warning,
+                title: t("wallet__toast_transaction_removed_title"),
+                description: t("wallet__toast_transaction_removed_description"),
+                accessibilityIdentifier: "TransactionRemovedToast"
+            )
+        }
+    }
+
     /// Shows the "received" sheet for an incoming on-chain tx, unless it was already shown.
     /// Used by both the received (mempool) and confirmed (straight-to-confirmed) LDK events so a
     /// tx that skips the mempool still notifies the user. See issue #455.
@@ -2313,76 +2370,10 @@ extension AppViewModel {
 
         // MARK: New Onchain Transaction Events
 
-        case let .ldk(.onchainTransactionReceived(txid, details)):
-            // Show notification for incoming transactions seen in the mempool, once any restore hold lifts
-            if !holdReceiveDuringRestore(txid: txid, amountSats: details.amountSats) {
-                presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: details.amountSats)
-            }
-        case let .ldk(.onchainTransactionConfirmed(txid, _, blockHeight, confirmationTime, details)):
-            Logger.info("Transaction confirmed: \(txid) at block \(blockHeight)")
-            // Also notify when a tx goes straight to confirmed without a prior received event
-            if holdReceiveDuringRestore(
-                txid: txid,
-                amountSats: details.amountSats,
-                blockHeight: blockHeight,
-                confirmationTime: confirmationTime
-            ) {
-                break
-            }
-            if Self.shouldPresentConfirmedOnlyReceive(confirmationTime: confirmationTime, blockHeight: blockHeight) {
-                presentReceivedSheetForOnchainTransaction(txid: txid, amountSats: details.amountSats)
-            } else {
-                Logger.debug("Skipping received sheet for confirmed-only tx \(txid) confirmed at \(confirmationTime), height \(blockHeight)")
-            }
-        case let .ldk(.onchainTransactionReplaced(txid, conflicts)):
-            Logger.info("Transaction replaced: \(txid) by \(conflicts.count) conflict(s)")
-            Task {
-                if await CoreService.shared.activity.isReceivedTransaction(txid: txid) {
-                    await MainActor.run {
-                        toast(
-                            type: .info,
-                            title: t("wallet__toast_received_transaction_replaced_title"),
-                            description: t("wallet__toast_received_transaction_replaced_description"),
-                            accessibilityIdentifier: "ReceivedTransactionReplacedToast"
-                        )
-                    }
-                } else {
-                    await MainActor.run {
-                        toast(
-                            type: .info,
-                            title: t("wallet__toast_transaction_replaced_title"),
-                            description: t("wallet__toast_transaction_replaced_description"),
-                            accessibilityIdentifier: "TransactionReplacedToast"
-                        )
-                    }
-                }
-            }
-        case let .ldk(.onchainTransactionReorged(txid)):
-            Logger.warn("Transaction reorged: \(txid)")
-            toast(
-                type: .warning,
-                title: t("wallet__toast_transaction_unconfirmed_title"),
-                description: t("wallet__toast_transaction_unconfirmed_description"),
-                accessibilityIdentifier: "TransactionUnconfirmedToast"
-            )
-        case let .ldk(.onchainTransactionEvicted(txid)):
-            Task {
-                let wasReplaced = await CoreService.shared.activity.wasTransactionReplaced(txid: txid)
-
-                await MainActor.run {
-                    if wasReplaced {
-                        Logger.info("Transaction \(txid) was replaced, skipping evicted toast", context: "AppViewModel")
-                        return
-                    }
-
-                    Logger.warn("Transaction removed from mempool: \(txid)")
-                    toast(
-                        type: .warning,
-                        title: t("wallet__toast_transaction_removed_title"),
-                        description: t("wallet__toast_transaction_removed_description"),
-                        accessibilityIdentifier: "TransactionRemovedToast"
-                    )
-                }
+        case .ldk(.onchainTransactionReceived), .ldk(.onchainTransactionConfirmed), .ldk(.onchainTransactionReplaced),
+             .ldk(.onchainTransactionReorged), .ldk(.onchainTransactionEvicted):
+            if case let .ldk(onchainEvent) = event {
+                LdkOnchainEventAdapter(effects: onchainEventEffects).announce(onchainEvent, checks: ldkOnchainEventChecks)
             }
 
         // MARK: Splice Events
