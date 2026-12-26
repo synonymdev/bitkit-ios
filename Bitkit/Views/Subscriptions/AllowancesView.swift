@@ -297,8 +297,7 @@ private struct AllowancesPausedNotice: View {
         do {
             try await model.resumeAutomaticPayments(paused)
         } catch {
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
-            app.toast(error)
+            app.toastAllowanceFailure(error)
         }
     }
 }
@@ -726,9 +725,7 @@ struct SetAllowanceView: View {
         do {
             try await model.propose(to: contact.publicKey, terms: terms, limits: limits, besides: seen)
         } catch {
-            // A wipe or sign-out ended it: nothing to report.
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
-            app.toast(error)
+            app.toastAllowanceFailure(error)
         }
     }
 }
@@ -984,9 +981,7 @@ struct AllowanceReviewView: View {
                 try await model.reject(entry)
             }
         } catch {
-            // A wipe or sign-out ended it: nothing to report.
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
-            app.toast(error)
+            app.toastAllowanceFailure(error)
         }
     }
 }
@@ -1068,9 +1063,7 @@ struct AllowanceDetailView: View {
         do {
             try await model.end(reviewed)
         } catch {
-            if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
-                app.toast(error)
-            }
+            app.toastAllowanceFailure(error)
             throw error
         }
     }

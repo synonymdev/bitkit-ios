@@ -809,6 +809,14 @@ extension AppViewModel {
         toast(type: .error, title: t("common__error"), description: Self.toastDescription(for: error))
     }
 
+    /// Says why an Allowance wasn't set, answered, ended or resumed. A wipe or sign-out that ended the call has nothing to report.
+    func toastAllowanceFailure(_ error: Error) {
+        guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
+        guard PaykitWalletService.lacksConnection(error) else { return toast(error) }
+        Logger.error("Allowance not changed: \(PaykitWalletService.describe(error))", context: "AppViewModel")
+        toast(type: .error, title: t("common__error"), description: t("pubky_auth__identity_unavailable_desc"))
+    }
+
     /// Says that another phone took over the Paykit wallet when that is why it refused, and returns whether it was.
     func showWalletPaused(_ error: Error) -> Bool {
         guard PaykitWalletPause.isRefusal((error as? AppError)?.underlyingError ?? error) else { return false }

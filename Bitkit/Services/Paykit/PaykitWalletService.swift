@@ -455,6 +455,14 @@ final class PaykitWalletService: Sendable {
         return failure.code() == "transport_no_answer"
     }
 
+    /// Whether the call ended because its server couldn't be connected to, or gave no answer in time.
+    static func lacksConnection(_ error: Error) -> Bool {
+        if case let WalletError.RetryLater(failure) = error {
+            return failure.code() == "transport"
+        }
+        return hadNoAnswer(error)
+    }
+
     /// How long a server that limits the rate asks to wait before the next try, an hour at most.
     static func pauseAsked(by failure: Error) -> Duration {
         guard case let WalletError.RetryLater(failure) = failure, let asked = failure.retryAfterMs() else { return .zero }
