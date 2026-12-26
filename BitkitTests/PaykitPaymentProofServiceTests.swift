@@ -324,7 +324,7 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
     func testARequestWithoutARecordIsCancelledAndItsProofRemoved() async throws {
         for state in [PaymentRequestLifecycleState.accepted, .canceled] {
             let (service, attempts, proofs, attempt) = try await unknownRequestPayment(state: state, records: false)
-            let offered = await service.onchainCancelIsOffered(attempt, wallet: ReleaseWalletMock())
+            let offered = await service.onchainCancelIsOffered(attempt, coinsSpentElsewhere: false)
             XCTAssertTrue(offered)
             let wallet = ReleaseWalletMock()
             try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
@@ -341,7 +341,7 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
                 state: .accepted, records: records, seedProof: false, payer: false
             )
             XCTAssertNil(attempt.recoveryContext?.paymentIdentity)
-            let offered = await service.onchainCancelIsOffered(attempt, wallet: ReleaseWalletMock())
+            let offered = await service.onchainCancelIsOffered(attempt, coinsSpentElsewhere: false)
             XCTAssertTrue(offered)
             // The proof of another payer for the same request is none of this attempt's
             let foreign = try PendingPaykitPaymentProof(
@@ -420,6 +420,28 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         wallet.knownTxids = [wallet.releaseTxid]
         try await service.abandonUnbroadcastOnchainPayment(context: context(pending), wallet: wallet, approveRelease: { _ in })
         XCTAssertEqual(wallet.prepared, 1)
+        XCTAssertTrue(attempts.snapshot().isEmpty)
+    }
+
+    func testASecondCancelWhileTheFirstIsAtTheNetworkFreesNothing() async throws {
+        let (service, attempts, _, attempt) = try await unknownRequestPayment(state: .canceled)
+        let wallet = ReleaseWalletMock()
+        var second: [String] = []
+        wallet.onBroadcast = { [self] in
+            wallet.onBroadcast = nil
+            do {
+                try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+                second.append("finished")
+            } catch {
+                second.append("refused")
+            }
+            second.append("releases \(wallet.releases)")
+            second.append(attempts.snapshot().first?.releaseTxid == wallet.releaseTxid ? "record kept" : "record changed")
+        }
+        try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+        XCTAssertEqual(second, ["refused", "releases 0", "record kept"])
+        XCTAssertEqual(wallet.broadcasts, 1)
+        XCTAssertEqual(wallet.releases, 0, "The release on its way keeps its coins")
         XCTAssertTrue(attempts.snapshot().isEmpty)
     }
 
@@ -4424,6 +4446,8 @@ private final class ReleaseWalletMock: TestSendWallet, @unchecked Sendable {
     var prepared = 0
     var broadcasts = 0
     var releases = 0
+    /// Runs while the release is at the network.
+    var onBroadcast: (() async -> Void)?
     var status: OnchainBroadcastStatus = .unlisted
 
     func candidatesNeverReachedNetwork(_: OnchainSendAttempt) async throws -> Bool {
@@ -4451,6 +4475,7 @@ private final class ReleaseWalletMock: TestSendWallet, @unchecked Sendable {
             txid: releaseTxid, inputs: attempt.recoveryContext?.inputs ?? [], recipientAmountSats: 500, miningFeeSats: fee,
             broadcast: { [self] in
                 broadcasts += 1
+                await onBroadcast?()
                 if let broadcastError {
                     throw broadcastError
                 }

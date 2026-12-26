@@ -136,44 +136,82 @@ final class OnchainSendSettleTests: XCTestCase {
 
     // MARK: - Settle beside the attempt's own work
 
-    func testSettleDuringALiveSendWritesNothingAndTheSendRecordsItsOwnOutcome() async throws {
+    func testSettleDuringALiveSendWritesNothingAndTheSendReadsTheWalletAfterIt() async throws {
         let store = MemoryAttemptStore()
         let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
         let wallet = PreparedAttemptNodeMock()
         wallet.txid = original
-        wallet.status = .accepted(txid: third, feeSats: 900)
         var settledInFlight: String?? = nil
-        wallet.onBroadcast = { settledInFlight = try await service.settle(using: wallet) }
+        var duringFlight: [OnchainSendAttempt] = []
+        wallet.onBroadcast = {
+            // An event of the wallet arrives while the broadcast is under way
+            wallet.status = .accepted(txid: self.third, feeSats: 900)
+            settledInFlight = try await service.settle(using: wallet)
+            duringFlight = store.snapshot()
+        }
         let outcome = try await service.send(
             using: wallet, address: address, amountSats: wallet.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false
         )
-        XCTAssertEqual(outcome, .unknown(txid: original))
         XCTAssertEqual(settledInFlight, .some(nil))
+        XCTAssertEqual(duringFlight.first?.status, .pending, "Nothing is written while the send is at the network")
+        XCTAssertEqual(duringFlight.first?.recoveryContext?.candidateTxids, [original])
+        // The send's own outcome is unknown, so it reads the wallet once: the event is not lost
+        XCTAssertEqual(outcome, .accepted(txid: third))
         let saved = try XCTUnwrap(store.snapshot().first)
-        XCTAssertEqual(saved.status, .unknown)
-        XCTAssertEqual(saved.txid, original)
-        XCTAssertEqual(saved.recoveryContext?.candidateTxids, [original])
+        XCTAssertEqual(saved.status, .accepted)
+        XCTAssertEqual(saved.recoveryContext?.candidateTxids, [original, third])
     }
 
-    func testSettleDuringALiveRetryWritesNothing() async throws {
+    func testSettleDuringALiveRetryWritesNothingAndTheRetryReadsTheWalletAfterIt() async throws {
         let (service, store) = try journal([attempt()])
         let wallet = PreparedAttemptNodeMock()
         wallet.txid = second
         wallet.inputs = [OnchainOutpoint(txid: parent, vout: 0)]
         var settledInFlight: String?? = nil
+        var duringFlight: [OnchainSendAttempt] = []
         wallet.onBroadcast = {
             wallet.status = .accepted(txid: self.third, feeSats: 900)
             settledInFlight = try await service.settle(using: wallet)
+            duringFlight = store.snapshot()
         }
         let outcome = try await service.retrySamePayment(
             using: wallet, context: .init(attemptId: XCTUnwrap(store.snapshot().first).id, walletId: walletId, txid: original),
             satsPerVbyte: 3, authorize: { _, _ in }
         )
-        XCTAssertEqual(outcome, .unknown(txid: second))
         XCTAssertEqual(settledInFlight, .some(nil))
-        let saved = try XCTUnwrap(store.snapshot().first)
-        XCTAssertEqual(saved.status, .unknown)
-        XCTAssertEqual(saved.recoveryContext?.candidateTxids, [original, second])
+        XCTAssertEqual(duringFlight.first?.status, .unknown)
+        XCTAssertEqual(duringFlight.first?.recoveryContext?.candidateTxids, [original, second])
+        XCTAssertEqual(outcome, .accepted(txid: third))
+        XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids, [original, second, third])
+    }
+
+    func testAnOutcomeTheBroadcastGaveIsNotReadAgain() async throws {
+        // Accepted and rejected are the wallet's own answer for this transaction
+        for result in [OnchainSendOutcome.accepted(txid: original), .rejected(txid: original, reason: "refused")] {
+            let store = MemoryAttemptStore()
+            let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
+            let wallet = PreparedAttemptNodeMock()
+            wallet.txid = original
+            wallet.result = result
+            wallet.statusError = OnchainWalletError.Internal(reason: "must not be read")
+            let outcome = try await service.send(
+                using: wallet, address: address, amountSats: wallet.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false
+            )
+            XCTAssertEqual(outcome, result)
+        }
+    }
+
+    func testAWalletThatCannotBeReadAfterAnUnknownOutcomeLeavesItUnknown() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
+        let wallet = PreparedAttemptNodeMock()
+        wallet.txid = original
+        wallet.statusError = OnchainWalletError.Timeout
+        let outcome = try await service.send(
+            using: wallet, address: address, amountSats: wallet.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false
+        )
+        XCTAssertEqual(outcome, .unknown(txid: original))
+        XCTAssertEqual(store.snapshot().first?.status, .unknown)
     }
 
     func testARetryAsksTheWalletOnceMoreBeforeItsBroadcast() async throws {
@@ -270,6 +308,23 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(followup.saved.first?.amountSats, 1000)
     }
 
+    func testAPaymentFoundWithAnotherValueKeepsTheAmountItsProofWasStartedWith() async throws {
+        for paid in [UInt64(1000), 1300] {
+            let (service, store) = try journal([attempt(.request)])
+            let wallet = PreparedAttemptNodeMock()
+            wallet.spender = spender(pays: paid)
+            _ = try await service.settle(using: wallet)
+            let saved = try XCTUnwrap(store.snapshot().first)
+            XCTAssertEqual(saved.amountSats, paid)
+            XCTAssertEqual(saved.askedAmountSats, 1234)
+            XCTAssertEqual(saved.proofAmountSats, 1234, "The proof was started for what the request asked")
+            // A second settle does not take the paid value for the asked one
+            _ = try await service.settle(using: wallet)
+            XCTAssertEqual(store.snapshot().first?.askedAmountSats, 1234)
+        }
+        XCTAssertEqual(attempt(.request).proofAmountSats, 1234)
+    }
+
     func testARequestPaidInFullKeepsItsProofPath() async throws {
         let (service, store) = try journal([attempt(.request)])
         let wallet = PreparedAttemptNodeMock()
@@ -298,6 +353,26 @@ final class OnchainSendSettleTests: XCTestCase {
                 XCTAssertTrue(store.snapshot().isEmpty)
             }
         }
+    }
+
+    func testAClosedAttemptLeavesNoMetadataOfItsTransactions() async throws {
+        let followup = RecordingFollowup()
+        let closed = attempt(.ordinary, .unknown, candidates: [original, second])
+        let (service, store) = try journal([closed], followup: followup)
+        try await service.closeUnpayable(closed)
+        XCTAssertTrue(store.snapshot().isEmpty)
+        XCTAssertEqual(followup.unstaged, [original, second])
+    }
+
+    func testAnAttemptThatIsNotClosedKeepsItsMetadata() async throws {
+        let followup = RecordingFollowup()
+        let accepted = attempt(.ordinary, .accepted)
+        let (service, _) = try journal([accepted], followup: followup)
+        do {
+            try await service.closeUnpayable(accepted)
+            XCTFail("removed an accepted payment")
+        } catch {}
+        XCTAssertTrue(followup.unstaged.isEmpty)
     }
 
     func testWithoutANamedSpenderNothingIsAcceptedOrClosed() async throws {
@@ -337,6 +412,153 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertNil(settled)
         XCTAssertEqual(wallet.excluded, [original, third])
         XCTAssertEqual(store.snapshot(), [releasing])
+    }
+
+    // MARK: - A cancel that the journal does not start
+
+    private func release(_ txid: String, broadcast: @escaping () async throws -> OnchainSendOutcome) -> Bitkit.PreparedOnchainSend {
+        Bitkit.PreparedOnchainSend(
+            txid: txid, inputs: [OnchainOutpoint(txid: parent, vout: 0)], recipientAmountSats: 700, miningFeeSats: 900, broadcast: broadcast
+        )
+    }
+
+    func testAReleaseTheJournalDoesNotStartSaysThatNothingWasSent() async throws {
+        var approved = attempt(.request)
+        approved.releaseApproved = true
+        approved.releaseTxid = third
+        let (service, store) = try journal([approved])
+        var broadcasts = 0
+        // The attempt changed since the caller read it, and a release with another ID than the saved one
+        var stale = approved
+        stale.releaseTxid = second
+        for (expected, txid) in [(stale, third), (approved, second)] {
+            do {
+                _ = try await service.broadcastRelease(expected, release(txid) {
+                    broadcasts += 1
+                    return .accepted(txid: txid)
+                })
+                XCTFail("broadcast")
+            } catch is PreparedOnchainSendNotSubmitted {
+                let mayBeOut = await service.releaseMayBeOut(txid: txid)
+                XCTAssertFalse(mayBeOut, "The caller frees its coins")
+            }
+        }
+        XCTAssertEqual(broadcasts, 0)
+        XCTAssertEqual(store.snapshot(), [approved])
+    }
+
+    func testASecondCancelDuringAReleaseOnItsWayNeitherFreesItNorChangesItsRecord() async throws {
+        var approved = attempt(.request)
+        approved.releaseApproved = true
+        approved.releaseTxid = third
+        let (service, store) = try journal([approved])
+        var second: [String] = []
+        var broadcasts = 0
+        let again = release(third) {
+            broadcasts += 1
+            return .accepted(txid: self.third)
+        }
+        let first = release(third) {
+            broadcasts += 1
+            // The second tap builds the same release while the first is at the network
+            do {
+                _ = try await service.recordRelease(approved, txid: self.second)
+                second.append("recorded another release")
+            } catch {}
+            do {
+                _ = try await service.broadcastRelease(approved, again)
+                second.append("broadcast")
+            } catch is PreparedOnchainSendNotSubmitted {
+                second.append("nothing was sent")
+            } catch {
+                second.append("unresolved")
+            }
+            let mayBeOut = await service.releaseMayBeOut(txid: self.third.uppercased())
+            second.append(mayBeOut ? "kept" : "freed")
+            return .unknown(txid: self.third)
+        }
+        let outcome = try await service.broadcastRelease(approved, first)
+        XCTAssertEqual(outcome, .unknown(txid: third))
+        XCTAssertEqual(second, ["unresolved", "kept"], "Not said to be unsent, and its coins are not freed")
+        XCTAssertEqual(broadcasts, 1)
+        XCTAssertEqual(store.snapshot().first?.releaseTxid, third)
+        // After an outcome that is not known the release may still be out
+        let later = await service.releaseMayBeOut(txid: third)
+        XCTAssertTrue(later)
+    }
+
+    func testAReleaseThatWasNotSentOrWasRefusedIsNotKeptAsOut() async throws {
+        var approved = attempt(.request)
+        approved.releaseApproved = true
+        approved.releaseTxid = third
+        let (service, _) = try journal([approved])
+        do {
+            _ = try await service.broadcastRelease(approved, release(third) {
+                throw PreparedOnchainSendNotSubmitted(underlying: OnchainWalletError.WalletStopped)
+            })
+            XCTFail("sent")
+        } catch is PreparedOnchainSendNotSubmitted {}
+        var mayBeOut = await service.releaseMayBeOut(txid: third)
+        XCTAssertFalse(mayBeOut)
+
+        let outcome = try await service.broadcastRelease(approved, release(third) { .rejected(txid: self.third, reason: "refused") })
+        XCTAssertEqual(outcome, .rejected(txid: third, reason: "refused"))
+        mayBeOut = await service.releaseMayBeOut(txid: third)
+        XCTAssertFalse(mayBeOut)
+
+        do {
+            _ = try await service.broadcastRelease(approved, release(third) { throw OnchainWalletError.Timeout })
+            XCTFail("no error")
+        } catch is PreparedOnchainSendNotSubmitted {
+            XCTFail("An error that does not say so is not 'nothing was sent'")
+        } catch {}
+        mayBeOut = await service.releaseMayBeOut(txid: third)
+        XCTAssertTrue(mayBeOut)
+    }
+
+    // MARK: - The fee and rate of the winner's activity
+
+    func testTheActivityGetsOnlyWhatIsKnownOfTheWinner() {
+        let context = OnchainSendFollowupContext(feeSats: 500, feeRate: 2, tags: [], contact: nil, createdAt: 1)
+        var winner = attempt(.ordinary, .accepted, candidates: [original, second])
+
+        // The first transaction: what the send was built with; an existing activity keeps its own
+        var fees = OnchainSendLocalFollowup.activityFees(winner, txid: original.uppercased(), context: context)
+        XCTAssertEqual([fees.feeSats, UInt64(fees.feeRate)], [500, 2])
+        XCTAssertEqual([fees.overwritesFee, fees.overwritesRate], [false, false])
+
+        // A later transaction with nothing known: never the first one's fee or rate
+        fees = OnchainSendLocalFollowup.activityFees(winner, txid: second, context: context)
+        XCTAssertEqual([fees.feeSats, UInt64(fees.feeRate)], [0, 0])
+        XCTAssertEqual([fees.overwritesFee, fees.overwritesRate], [false, false])
+
+        // Its fee is known and its rate is not: the fee is written, the rate is left
+        winner.recoveryContext?.candidateFeeSats?[second] = 410
+        fees = OnchainSendLocalFollowup.activityFees(winner, txid: second, context: context)
+        XCTAssertEqual([fees.feeSats, UInt64(fees.feeRate)], [410, 0])
+        XCTAssertEqual([fees.overwritesFee, fees.overwritesRate], [true, false])
+
+        // Both known
+        winner.recoveryContext?.candidateFeeRates?[second] = 5
+        fees = OnchainSendLocalFollowup.activityFees(winner, txid: second, context: context)
+        XCTAssertEqual([fees.feeSats, UInt64(fees.feeRate)], [410, 5])
+        XCTAssertEqual([fees.overwritesFee, fees.overwritesRate], [true, true])
+    }
+
+    func testTheFeeOfASpenderFoundByTheWalletIsKeptForItsActivity() async throws {
+        let followup = RecordingFollowup()
+        let (service, store) = try journal([attempt()], followup: followup)
+        let wallet = PreparedAttemptNodeMock()
+        wallet.spender = spender(pays: 1234, fee: 410)
+        _ = try await service.settle(using: wallet)
+        _ = try? await service.resumeAcceptedOrdinarySend(walletId: walletId)
+        let saved = try XCTUnwrap(followup.saved.first)
+        let context = try XCTUnwrap(saved.followupContext)
+        let settled = try XCTUnwrap(store.snapshot().first)
+        let fees = OnchainSendLocalFollowup.activityFees(settled, txid: third, context: context)
+        XCTAssertEqual(fees.feeSats, 410)
+        XCTAssertTrue(fees.overwritesFee)
+        XCTAssertFalse(fees.overwritesRate, "Its rate is not known: the first transaction's rate is not written as its own")
     }
 
     // MARK: - Every prepared transaction that is not sent is released
@@ -391,6 +613,41 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(wallet.releases, [wallet.txid])
         XCTAssertTrue(store.snapshot().isEmpty)
         XCTAssertEqual(followup.unstaged, [wallet.txid])
+    }
+
+    func testASendWhoseOwnTransactionIsTheSettledOneKeepsIt() async throws {
+        let store = MemoryAttemptStore()
+        let followup = RecordingFollowup()
+        let service = OnchainSendAttemptService(store: store, localFollowup: followup, winningFee: { _ in nil })
+        let wallet = PreparedAttemptNodeMock()
+        wallet.txid = original
+        let outcome = try await service.send(
+            using: wallet, address: address, amountSats: wallet.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
+            beforeBroadcastAttempt: {
+                // The wallet's own answer for this transaction arrives before the broadcast call
+                try await service.record(.accepted(txid: self.original), attemptId: XCTUnwrap(store.snapshot().first).id)
+            }
+        )
+        XCTAssertEqual(outcome, .accepted(txid: original))
+        XCTAssertEqual(wallet.broadcasts, 0)
+        XCTAssertTrue(wallet.releases.isEmpty, "The accepted transaction keeps its coins")
+        XCTAssertTrue(followup.unstaged.isEmpty)
+    }
+
+    func testASendThatCannotReadItsJournalBeforeTheBroadcastReleasesItsTransaction() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil })
+        let wallet = PreparedAttemptNodeMock()
+        wallet.txid = original
+        do {
+            _ = try await service.send(
+                using: wallet, address: address, amountSats: wallet.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
+                beforeBroadcastAttempt: { store.failLoad = true }
+            )
+            XCTFail("sent without its journal")
+        } catch {}
+        XCTAssertEqual(wallet.broadcasts, 0)
+        XCTAssertEqual(wallet.releases, [original])
     }
 
     func testASentOrUnknownTransactionIsNotReleased() async throws {
@@ -554,6 +811,22 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertEqual(store.snapshot().first?.status, .accepted)
     }
 
+    func testARetryTheWalletRefusesAsTooLowCarriesTheRateItNames() async throws {
+        let (service, store) = try journal([attempt()])
+        let wallet = PreparedAttemptNodeMock()
+        wallet.onPrepare = { throw OnchainWalletError.ReplacementFeeTooLow(minSatPerKwu: 3001) }
+        do {
+            _ = try await service.retrySamePayment(
+                using: wallet, context: .init(attemptId: XCTUnwrap(store.snapshot().first).id, walletId: walletId, txid: original),
+                satsPerVbyte: 3, authorize: { _, _ in }
+            )
+            XCTFail("retried")
+        } catch let OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte) {
+            XCTAssertEqual(minSatsPerVByte, 13)
+        }
+        XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids, [original])
+    }
+
     func testARetryWhoseCoinsChangedSettlesFirst() async throws {
         let before = attempt()
         let (service, store) = try journal([before])
@@ -593,71 +866,114 @@ final class OnchainSendSettleTests: XCTestCase {
         XCTAssertFalse(accepted, "An accepted payment is boosted as any other")
     }
 
-    // MARK: - Every open attempt has a way out
+    // MARK: - Every open attempt has a way out or is a named known case
 
     /// What a Spark exit says about a savings send to its funding address.
     enum Exit: CaseIterable {
         case none, needsIt, noLongerNeedsIt, unreadable
     }
 
-    /// What ends the attempt: by itself, or by an action Send Pending offers. Built from the app's own rules; what the
-    /// request and the exit say is given, as the services that read them are tested on their own.
-    private func waysOut(
-        _ attempt: OnchainSendAttempt, wallet: OnchainBroadcastStatus, spender: OnchainSpender?, requestEnded: Bool, exit: Exit
-    ) async throws -> Set<String> {
+    /// What the services outside the journal answer for one attempt. They are tested on their own; here each answer
+    /// is given, the refusals included.
+    struct Answers {
+        var wallet: OnchainBroadcastStatus
+        var spender: OnchainSpender?
+        var requestEnded: Bool
+        var exit: Exit
+        /// The wallet builds the cancel. False for coins that are not worth its fee, and for a payment with a
+        /// transaction that may have reached the network.
+        var cancelBuilds: Bool
+        /// The request's record carries a proof: the proof service refuses the retry.
+        var recordHasProof: Bool
+        /// The wallet builds the retry of a send max at its stored rate.
+        var maxRetryBuilds: Bool
+    }
+
+    /// What ends the attempt: by itself, or by an action Send Pending offers that is not refused when it is tried.
+    private func waysOut(_ attempt: OnchainSendAttempt, _ answers: Answers) async throws -> Set<String> {
         var ways: Set<String> = []
         let mock = PreparedAttemptNodeMock()
-        mock.status = wallet
-        mock.spender = spender
-        if spender?.paidSats(to: attempt.address) != nil {
+        mock.status = answers.wallet
+        mock.spender = answers.spender
+        if answers.spender?.paidSats(to: attempt.address) != nil {
             ways.insert("settles: another confirmed transaction paid the address")
         }
         if try await OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: mock) {
             ways.insert("close: a confirmed transaction spent its coins elsewhere")
         }
-        if case .unknown = wallet {
+        if case .unknown = answers.wallet {
             ways.insert("settles: the next syncs make the record accepted or dropped")
         }
         // A request without a payer or a record counts as ended; an order is never paid again
         let ended: Bool = if attempt.isBlocktankFunding {
             true
         } else if attempt.mayFundSparkExit {
-            exit == .noLongerNeedsIt
+            answers.exit == .noLongerNeedsIt
         } else {
-            requestEnded || attempt.recoveryContext?.paymentIdentity == nil
+            answers.requestEnded || attempt.recoveryContext?.paymentIdentity == nil
         }
         let cancelOffered = attempt.canBeAbandoned && ended
-        if cancelOffered {
+        if cancelOffered, answers.cancelBuilds {
             ways.insert("cancel")
         }
-        let isExitFunding = attempt.mayFundSparkExit && exit != .none
-        // Refused when tried: an order, a request that ended, an exit whose record cannot be read
-        let retryRefused = attempt.orderId != nil || (attempt.requestId != nil && requestEnded) || (isExitFunding && exit == .unreadable)
+        let isExitFunding = attempt.mayFundSparkExit && answers.exit != .none
+        // Refused when tried: an order, a request that ended or whose record has a proof, an exit whose record cannot
+        // be read, a send max the wallet cannot build again
+        let retryRefused = attempt.orderId != nil ||
+            (attempt.requestId != nil && (answers.requestEnded || answers.recordHasProof)) ||
+            (isExitFunding && answers.exit == .unreadable) ||
+            (attempt.isMaxAmount && !answers.maxRetryBuilds)
         if !retryRefused, SendPendingScreen.offersRetry(attempt, isSparkExitFunding: isExitFunding, releaseOffered: cancelOffered) {
             ways.insert("retry")
         }
         return ways
     }
 
-    func testNoOpenAttemptIsWithoutAWayOutOrAStatedKnownCase() async throws {
+    /// The attempts that stay open with nothing to tap, each with what ends it.
+    private enum Known {
+        static let unreadableExit = "savings send to an exit whose record cannot be read: ends when the record is readable"
+        static let cancelNotBuilt = "ended payment whose cancel the wallet does not build: ends when it builds, or a transaction confirms"
+        static let proofOnRecord = "request whose record has a proof and that has not ended: ends when the request does, or a transaction confirms"
+        static let maxNotRebuilt = "send max the wallet does not build again: ends when a transaction confirms"
+    }
+
+    func testEveryOpenAttemptHasAWayOutOrIsANamedKnownCase() async throws {
         var checked = 0
         var known: Set<String> = []
         let spenders: [OnchainSpender?] = [nil, spender(pays: 1234), spender(pays: nil)]
+        let flags = [false, true]
         for kind in Kind.allCases {
             for status in [OnchainSendAttempt.Status.pending, .unknown, .rejected] {
                 for wallet in [OnchainBroadcastStatus.unknown, .dropped, .unlisted] {
                     for spender in spenders {
-                        for requestEnded in [false, true] {
-                            for exit in Exit.allCases {
+                        for exit in Exit.allCases {
+                            for bits in 0 ..< 16 {
+                                let answers = Answers(
+                                    wallet: wallet, spender: spender, requestEnded: flags[bits & 1], exit: exit,
+                                    cancelBuilds: flags[bits >> 1 & 1], recordHasProof: flags[bits >> 2 & 1],
+                                    maxRetryBuilds: flags[bits >> 3 & 1]
+                                )
                                 let attempt = attempt(kind, status)
                                 XCTAssertTrue(attempt.blocksNewSend)
-                                let ways = try await waysOut(attempt, wallet: wallet, spender: spender, requestEnded: requestEnded, exit: exit)
+                                let ways = try await waysOut(attempt, answers)
                                 checked += 1
                                 guard ways.isEmpty else { continue }
+                                // Nothing settles it by itself, so no confirmed transaction spends its coins
+                                XCTAssertNil(spender)
+                                var building = answers
+                                building.cancelBuilds = true
+                                let cancelOffered = try await waysOut(attempt, building).contains("cancel")
                                 if attempt.mayFundSparkExit, exit == .unreadable {
-                                    known.insert("savings send to an exit whose record cannot be read: ends when the record is readable")
+                                    known.insert(Known.unreadableExit)
+                                } else if cancelOffered {
+                                    XCTAssertFalse(answers.cancelBuilds)
+                                    known.insert(Known.cancelNotBuilt)
+                                } else if kind == .request, answers.recordHasProof, !answers.requestEnded {
+                                    known.insert(Known.proofOnRecord)
+                                } else if attempt.isMaxAmount, !answers.maxRetryBuilds {
+                                    known.insert(Known.maxNotRebuilt)
                                 } else {
-                                    XCTFail("no way out: \(kind) \(status) \(wallet) spender \(spender != nil) ended \(requestEnded) \(exit)")
+                                    XCTFail("no way out: \(kind) \(status) \(answers)")
                                 }
                             }
                         }
@@ -665,8 +981,8 @@ final class OnchainSendSettleTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(checked, 6 * 3 * 3 * 3 * 2 * 4)
-        XCTAssertEqual(known, ["savings send to an exit whose record cannot be read: ends when the record is readable"])
+        XCTAssertEqual(checked, 6 * 3 * 3 * 3 * 4 * 16)
+        XCTAssertEqual(known, [Known.unreadableExit, Known.cancelNotBuilt, Known.proofOnRecord, Known.maxNotRebuilt])
     }
 }
 

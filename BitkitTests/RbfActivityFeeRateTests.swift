@@ -178,6 +178,24 @@ final class RbfActivityFeeRateTests: XCTestCase {
         try await assertReplacement(service, rate: 25)
     }
 
+    func testAReplacementIsRecordedByTheAppOnlyForAWalletWhoseEventsDoNotLinkIt() throws {
+        let txid = String(repeating: "cd", count: 32)
+        // ldk-node: the app records both kinds
+        XCTAssertEqual(try ActivityListViewModel.boostToRecord(.accepted(txid: txid), isCpfp: false, replacementsComeAsEvents: false), txid)
+        XCTAssertEqual(try ActivityListViewModel.boostToRecord(.accepted(txid: txid), isCpfp: true, replacementsComeAsEvents: false), txid)
+        // A wallet whose events link the replacement: only the child is recorded
+        XCTAssertNil(try ActivityListViewModel.boostToRecord(.accepted(txid: txid), isCpfp: false, replacementsComeAsEvents: true))
+        XCTAssertEqual(try ActivityListViewModel.boostToRecord(.accepted(txid: txid), isCpfp: true, replacementsComeAsEvents: true), txid)
+        // A boost that may be out is left to the events; a refused one fails
+        for linked in [false, true] {
+            XCTAssertNil(try ActivityListViewModel.boostToRecord(.unknown(txid: txid), isCpfp: false, replacementsComeAsEvents: linked))
+            XCTAssertThrowsError(
+                try ActivityListViewModel.boostToRecord(.rejected(txid: txid, reason: "refused"), isCpfp: false, replacementsComeAsEvents: linked)
+            )
+        }
+        XCTAssertFalse(LdkOnchainBackend.shared.replacementsComeAsEvents)
+    }
+
     func testSameTxidInHardwareWalletIsNotModifiedByNativeBoost() async throws {
         let service = makeService()
         var hardware = onchain(txid: replacementTxid, fee: 2500)

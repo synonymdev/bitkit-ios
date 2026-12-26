@@ -946,6 +946,47 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
         XCTAssertTrue(try decoded.restored(wallet: Self.goldenWallet(), proofs: []).0.isSparkFunding)
     }
 
+    func testAPaymentFoundWithAnotherValueKeepsItsAskedAmountThroughABackup() throws {
+        let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: Self.completeAttemptGolden())
+        let wire = try XCTUnwrap(envelope.paykitPaymentState?.activeOnchainAttempt)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(wire)) as? [String: Any])
+        // A record of an earlier version has neither key
+        XCTAssertNil(object["paidShort"])
+        XCTAssertNil(object["askedAmountSats"])
+        object["requestId"] = nil
+        object["payerIdentity"] = nil
+        object["status"] = "pending"
+        let plain = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self,
+                                             from: JSONSerialization.data(withJSONObject: object))
+        var found = try plain.restored(wallet: Self.goldenWallet(), proofs: []).0
+        XCTAssertNil(found.paidShort)
+        XCTAssertNil(found.askedAmountSats)
+
+        // An attempt without them writes neither key, so the record reads as before
+        let unchanged = try JSONEncoder().encode(PaykitPaymentStateBackup.ActiveOnchainAttempt(found, wallet: Self.goldenWallet()))
+        let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: unchanged) as? [String: Any]).keys
+        XCTAssertFalse(keys.contains("paidShort"))
+        XCTAssertFalse(keys.contains("askedAmountSats"))
+
+        found.askedAmountSats = found.amountSats + 100
+        found.paidShort = true
+        let backup = try PaykitPaymentStateBackup.ActiveOnchainAttempt(found, wallet: Self.goldenWallet())
+        let decoded = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self, from: JSONEncoder().encode(backup))
+        let restored = try decoded.restored(wallet: Self.goldenWallet(), proofs: []).0
+        XCTAssertEqual(restored.paidShort, true)
+        XCTAssertEqual(restored.askedAmountSats, found.amountSats + 100)
+        XCTAssertEqual(restored.amountSats, found.amountSats)
+
+        // Paid short of an amount that is not above what was paid, and a zero, are refused
+        var patched = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(backup)) as? [String: Any])
+        for asked in [String(found.amountSats), "0", "01"] {
+            patched["askedAmountSats"] = asked
+            let malformed = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self,
+                                                     from: JSONSerialization.data(withJSONObject: patched))
+            XCTAssertThrowsError(try malformed.restored(wallet: Self.goldenWallet(), proofs: []), asked)
+        }
+    }
+
     func testCandidateFeeRatesRoundtripAndRejectForeignOrMalformedRates() throws {
         let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: Self.completeAttemptGolden())
         let state = try XCTUnwrap(envelope.paykitPaymentState)
