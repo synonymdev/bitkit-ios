@@ -12,6 +12,8 @@ final class PaykitBackgroundCloseTests: XCTestCase {
         var isEnabled = true
         /// How long it takes to send what waits. Nil when nothing does.
         var sendTime: Duration?
+        /// How long the network takes to confirm a payment just made. Nil without one.
+        var confirmationTime: Duration?
         private var ended: [CheckedContinuation<Void, Never>] = []
 
         func startWork() {
@@ -35,6 +37,13 @@ final class PaykitBackgroundCloseTests: XCTestCase {
                 sendWaiting: {
                     guard let time = self.sendTime, await (try? Task.sleep(for: time)) != nil else { return }
                     self.events.append("sent")
+                },
+                recentPaymentEnded: {
+                    guard let time = self.confirmationTime else { return false }
+                    self.events.append("waits")
+                    guard await (try? Task.sleep(for: time)) != nil else { return false }
+                    self.events.append("confirmed")
+                    return true
                 },
                 isStoreLost: { self.isStoreLost },
                 close: {
@@ -129,6 +138,47 @@ final class PaykitBackgroundCloseTests: XCTestCase {
         await close(limit: .milliseconds(50)).sceneChanged(to: .background)?.value
 
         XCTAssertEqual(wallet.events, ["close"])
+    }
+
+    /// The network confirms it after the user left, and only then it has a proof.
+    func testAPaymentJustMadeIsAwaitedAndItsProofSentBeforeTheWalletCloses() async {
+        wallet.sendTime = .milliseconds(10)
+        wallet.confirmationTime = .milliseconds(30)
+
+        await close().sceneChanged(to: .background)?.value
+
+        XCTAssertEqual(wallet.events, ["sent", "waits", "confirmed", "sent", "close"])
+    }
+
+    func testWithoutAPaymentJustMadeWhatWaitsIsSentOnce() async {
+        wallet.sendTime = .milliseconds(10)
+
+        await close().sceneChanged(to: .background)?.value
+
+        XCTAssertEqual(wallet.events, ["sent", "close"])
+    }
+
+    func testAReturnEndsTheWaitForAPaymentJustMade() async throws {
+        let close = close()
+        wallet.sendTime = .milliseconds(10)
+        wallet.confirmationTime = .seconds(60)
+        let closing = close.sceneChanged(to: .background)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.events, ["sent", "waits"])
+
+        await close.sceneChanged(to: .active)?.value
+        await closing?.value
+
+        XCTAssertEqual(wallet.events, ["sent", "waits", "open"], "It neither closed nor sent anything again")
+    }
+
+    func testTheWalletClosesOnceTheTimeIsUpAlthoughAPaymentIsNotConfirmed() async {
+        wallet.sendTime = .milliseconds(10)
+        wallet.confirmationTime = .seconds(60)
+
+        await close(limit: .milliseconds(100)).sceneChanged(to: .background)?.value
+
+        XCTAssertEqual(wallet.events, ["sent", "waits", "close"])
     }
 
     func testAWalletThatLostItsStoreMeanwhileOpensAnew() async {

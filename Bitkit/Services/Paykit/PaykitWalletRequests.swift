@@ -1950,6 +1950,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await reads.payments(of: wallet)
     }
 
+    /// Waits until `wallet` knows how each USDT payment just made ended. False when there is none, once none is recent anymore, and
+    /// when `goesOn` says so.
+    func recentUsdtEnded(
+        in wallet: PaykitRequestsWallet, pause: Duration = .seconds(1), while goesOn: () async -> Bool
+    ) async throws -> Bool {
+        while await goesOn() {
+            let recent = try journal.recentUsdt(at: now().paykitMs)
+            guard !recent.isEmpty else { return false }
+            let open = try await Set(payments(of: wallet).filter(\.isOpen).map(\.attemptId))
+            // While it is being made, the payments last read can lack it.
+            guard recent.contains(where: { $0.state == .submitting || open.contains($0.attemptId) }) else { return true }
+            try await Task.sleep(for: pause)
+        }
+        return false
+    }
+
     /// Has Paykit ask the payment method how its payments ended, and acts on what it learned. Answers with the payments after that.
     /// Throws when Paykit couldn't ask.
     func resumePayments(_ wallet: PaykitRequestsWallet) async throws -> PaykitResumedPayments {
