@@ -1929,6 +1929,21 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(calls, ["end 01"])
     }
 
+    func testNoAllowanceResumesWhileWhichOnesTheUserEndedCantBeRead() async throws {
+        let file = try automaticFile()
+        let app = try await app([view(1)], file: file)
+        try Data("not a state".utf8).write(to: file.url)
+
+        await app.host.afterReceive(wallet)
+        var resumed = await wallet.resumed
+        XCTAssertEqual(resumed, [])
+
+        try FileManager.default.removeItem(at: file.url)
+        await app.host.afterReceive(wallet)
+        resumed = await wallet.resumed
+        XCTAssertEqual(resumed, [Data([1])])
+    }
+
     func testAnAllowanceStartsAnewOnceItIsResumed() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
