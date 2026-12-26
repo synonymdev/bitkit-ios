@@ -2540,15 +2540,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         nameOwedPayers(wallet)
     }
 
-    /// What this wallet asked for that `orders` don't have. A record that may be of an order without its request hash is left to
-    /// that one.
+    /// What this wallet asked for that `orders` don't have. A record that may be of an order whose send ended unclear, or is under
+    /// way, is left to that one.
     private static func unlisted(in records: [PayeeRequest], orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
         var listed = Set(orders.compactMap(\.requestHash))
-        let unlinked = orders.filter { $0.requestHash == nil }
+        let unclear = orders.filter(\.isSendUnclear)
         return records.compactMap { record in
             guard let hash = record.requestHash, !listed.contains(hash),
                   var request = record.recurring ? PaykitSentRequest(subscription: record) : PaykitSentRequest(oneTime: record),
-                  !unlinked.contains(where: { mayBe(record, of: $0) })
+                  !unclear.contains(where: { mayBe(record, of: $0) })
             else { return nil }
             listed.insert(hash)
             request.status = status(record, current: request.status)
@@ -2556,9 +2556,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Whether `record`, which no order holds, may be of `order`.
+    /// Whether `record`, which no order holds, may be of `order`, whose send is unclear.
     private static func mayBe(_ record: PayeeRequest, of order: PaykitSentRequest) -> Bool {
-        if order.isSendUnclear, order.frequency == nil, !record.recurring, let peer = try? PaykitWalletContacts.peer(order.payer),
+        if order.frequency == nil, !record.recurring, let peer = try? PaykitWalletContacts.peer(order.payer),
            record.payer == peer, record.paymentReference == PaykitPaymentReference.make(note: order.note, orderId: order.id)
         {
             return true

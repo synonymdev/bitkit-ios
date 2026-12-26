@@ -8153,6 +8153,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
+    func testARequestThatNeverWentOutHidesNoLaterOneOfTheSameTerms() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let host = host()
+        let usdt = try offer(.init(asset: .usd, atomic: 550), sats: 0, takesUsdt: true)
+        let sent = try await host.sendRequest(to: key(2).publicKey, offer: usdt, note: "Coffee", expiresAt: nil)
+        try await wallet.set(activity: [[recordOfLastSent()]])
+        var failed = Self.unclear(sent)
+        failed.status = .failed
+        try orders.save([failed])
+
+        host.noteRead(wallet, end: .complete)
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.map(\.requestHash), [nil, sent.requestHash])
+        XCTAssertEqual(orders.saved.map(\.status), [.failed, .requested])
+    }
+
     func testOnlyARequestBitkitSentAndCanShowIsListedFromItsRecord() async throws {
         await wallet.set(sendResult: .success(queued))
         let host = host()
