@@ -443,6 +443,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         )
         .environmentObject(AppViewModel())
         .environmentObject(sheets)
+        .environmentObject(PubkyProfileManager())
         .environmentObject(ContactsManager())
         .environmentObject(SettingsViewModel.shared)
         .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))

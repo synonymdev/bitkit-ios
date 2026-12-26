@@ -141,6 +141,57 @@ final class WalletUnreachedTests: XCTestCase {
         XCTAssertEqual(opened, 2)
     }
 
+    // MARK: - Contacts to ask
+
+    func testANewAllowanceAsksForAContactOnlyOnceTheContactsWereReadAndThereIsNone() async throws {
+        let (failed, noContacts) = ("couldn't check which contacts", "add a contact first")
+        let deferred = ProfileManager()
+        await deferred.initialize { .restorationDeferred }
+        profile.signIn()
+
+        let (reading, unread, read, waiting) = (ContactsManager(), ContactsManager(), ContactsManager(), ContactsManager())
+        unread.loadErrorMessage = "offline"
+        read.hasLoaded = true
+        let cases: [(name: String, profile: ProfileManager, contacts: ContactsManager, shown: String?)] = [
+            ("not read yet", profile, reading, nil), ("couldn't be read", profile, unread, failed), ("none", profile, read, noContacts),
+            ("waits for the sign-in", deferred, waiting, failed), ("no profile", ProfileManager(), waiting, noContacts),
+        ]
+        for (name, profile, contacts, shown) in cases {
+            let window = show(AllowanceContactView { _ in }, profile: profile, contacts: contacts)
+            defer { close(window) }
+            try await assert(window, name, shows: shown ?? "choose contact", hides: shown == failed ? noContacts : failed)
+            if shown == nil {
+                XCTAssertFalse(try renderedText(window).contains(noContacts), name)
+            }
+        }
+
+        // They are read once the wallet is open.
+        starts.begin()
+        for (profile, contacts) in [(profile, unread), (deferred, waiting)] {
+            let window = show(AllowanceContactView { _ in }, profile: profile, contacts: contacts)
+            defer { close(window) }
+            try await assert(window, "while the wallet opens", shows: "choose contact", hides: failed)
+            XCTAssertFalse(try renderedText(window).contains(noContacts))
+        }
+        starts.end()
+    }
+
+    func testAPaymentIsRequestedAlsoWhileTheContactsAreNotKnown() async {
+        let requests = PaymentRequestsModel()
+        await requests.load()
+        let (unread, none) = (ContactsManager(), ContactsManager())
+        none.hasLoaded = true
+        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, unread, requests), "No profile")
+
+        profile.signIn()
+        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(profile, unread, requests))
+        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, none, requests))
+
+        let deferred = ProfileManager()
+        await deferred.initialize { .restorationDeferred }
+        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(deferred, unread, requests), "It may have contacts")
+    }
+
     // MARK: - Helpers
 
     private func show(_ screen: some View, profile: PubkyProfileManager? = nil, contacts: ContactsManager? = nil) -> UIWindow {

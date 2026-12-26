@@ -555,22 +555,30 @@ extension UInt64 {
 
 struct AllowanceContactView: View {
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     let onSelect: (PubkyContact) -> Void
+
+    private var status: PaykitPaymentRequestTargetsStatus {
+        contactsManager.paymentRequestTargetsStatus(isSignInDeferred: pubkyProfile.isProfileSignInDeferred)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: t("subscriptions__allowance_choose_contact"))
 
-            if contactsManager.isAwaitingFirstLoad {
+            if contactsManager.isAwaitingFirstLoad || (contactsManager.contacts.isEmpty && status == .loading && pubkyProfile.isAuthenticated) {
                 Spacer()
                 ActivityIndicator(size: 32)
                     .frame(maxWidth: .infinity)
                 Spacer()
             } else if contactsManager.contacts.isEmpty {
-                BodyMText(t("subscriptions__allowance_no_contacts"), textColor: .white64)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 16)
+                BodyMText(
+                    t(status == .failed ? "wallet__payment_request_recipient_failed" : "subscriptions__allowance_no_contacts"),
+                    textColor: .white64
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 16)
                 Spacer()
             } else {
                 ScrollView {
