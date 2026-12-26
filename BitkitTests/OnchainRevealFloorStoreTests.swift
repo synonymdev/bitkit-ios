@@ -197,7 +197,7 @@ final class OnchainRevealFloorStoreTests: XCTestCase {
         XCTAssertTrue(scanned.unscanned(nativeSegwit).isScanOwed(nativeSegwit))
         XCTAssertTrue(scanned.withLostStore().isScanOwed(nativeSegwit))
         XCTAssertEqual(scanned.withLostStore().requiredGap, 1000, "a lost store owes the recovery gap, whatever was required before")
-        XCTAssertEqual(OnchainWalletFloors.lost, OnchainWalletFloors(requiredGap: 1000))
+        XCTAssertEqual(OnchainWalletFloors.lost, OnchainWalletFloors(requiredGap: 1000, importOwed: true))
     }
 
     func testTheRequiredGapOnlyRisesAndAWiderOneIsOwedAgain() {

@@ -10,8 +10,8 @@ struct OnchainWalletFloors: Codable, Equatable {
     static let recoveryGap = stopGaps.upperBound
 
     /// What stands in for a record that is gone or cannot be made sense of: no floors, and every account owes the
-    /// recovery scan.
-    static let lost = OnchainWalletFloors().withLostStore()
+    /// recovery scan and the import.
+    static let lost = OnchainWalletFloors().withLostRecord()
 
     /// The highest receive index handed out per account, by `OnchainAccount.floorKey`. An account without one handed
     /// out nothing.
@@ -28,6 +28,13 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Names the seed and network the record belongs to, without giving either away. A record of another wallet,
     /// left by a wipe that did not finish, is dropped and not applied.
     var walletTag: String?
+    /// Set for good once ldk-node may have run this seed: a caller asked for a gap at an open, or the record was lost.
+    /// ldk-node handed out addresses the new store knows nothing of, so an account hands out none until the indexes
+    /// ldk-node revealed are in `floors`. Only a wipe removes it.
+    var importOwed = false
+    /// The accounts whose ldk-node indexes are in `floors`, or were found to be none, or could not become a floor and
+    /// are left to the recovery scan. Without `importOwed` this is not read.
+    var imported: Set<String> = []
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -51,7 +58,7 @@ struct OnchainWalletFloors: Codable, Equatable {
     func withoutFloorsAbove(_ maxIndex: UInt32) -> OnchainWalletFloors {
         let kept = floors.filter { $0.value <= maxIndex }
         guard kept.count != floors.count else { return self }
-        var copy = withLostStore()
+        var copy = withLostRecord()
         copy.floors = kept
         return copy
     }
@@ -83,6 +90,34 @@ struct OnchainWalletFloors: Codable, Equatable {
         var copy = self
         copy.requiredGap = Self.recoveryGap
         copy.scanned = []
+        return copy
+    }
+
+    /// What the record said is gone as well: the floors that are left may lack what ldk-node handed out, so it is
+    /// read again.
+    func withLostRecord() -> OnchainWalletFloors {
+        var copy = withLostStore()
+        copy.importOwed = true
+        copy.imported = []
+        return copy
+    }
+
+    /// True while `account` must not hand out an address because what ldk-node handed out of it is not known.
+    func isImportOwed(_ account: OnchainAccount) -> Bool {
+        importOwed && !imported.contains(account.floorKey)
+    }
+
+    /// ldk-node may have run this seed. Accounts that were imported before stay so.
+    func oweImport() -> OnchainWalletFloors {
+        var copy = self
+        copy.importOwed = true
+        return copy
+    }
+
+    /// What ldk-node revealed of `account` is in the floors, or is left to the scan the record owes.
+    func imported(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.imported.insert(account.floorKey)
         return copy
     }
 
@@ -243,12 +278,16 @@ extension OnchainWalletFloors {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let requiredGap = try container.decodeIfPresent(UInt32.self, forKey: .requiredGap).map(Self.clamped)
         try self.init(
             floors: container.decodeIfPresent([String: UInt32].self, forKey: .floors) ?? [:],
-            requiredGap: container.decodeIfPresent(UInt32.self, forKey: .requiredGap).map(Self.clamped),
+            requiredGap: requiredGap,
             scanned: container.decodeIfPresent(Set<String>.self, forKey: .scanned) ?? [],
             requestedGap: container.decodeIfPresent(UInt32.self, forKey: .requestedGap).map(Self.clamped),
-            walletTag: container.decodeIfPresent(String.self, forKey: .walletTag)
+            walletTag: container.decodeIfPresent(String.self, forKey: .walletTag),
+            // A record from before the import existed that requires a gap is of a seed that was used before
+            importOwed: container.decodeIfPresent(Bool.self, forKey: .importOwed) ?? (requiredGap != nil),
+            imported: container.decodeIfPresent(Set<String>.self, forKey: .imported) ?? []
         )
     }
 }
