@@ -865,6 +865,36 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(limits, [nil])
     }
 
+    func testATryAfterOneThatMayHaveBeenSentFindsThatOneHoweverTheKeyOfTheContactIsWritten() async throws {
+        let contact = try counterparty().publicKey
+        let withoutPrefix = String(contact.dropFirst("pubky".count))
+        let first = try view(1, status: .proposed)
+        await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        let host = host()
+        func propose(to key: String, besides seen: [Data]) async throws {
+            try await host.propose(to: key, terms: Self.terms, limits: Self.limits, besides: seen)
+        }
+        do {
+            try await propose(to: contact, besides: [])
+            XCTFail("Nothing says that it was set")
+        } catch WalletError.OutcomeUnknown {}
+
+        await wallet.set(views: [first])
+        do {
+            try await propose(to: withoutPrefix, besides: [first.record])
+            XCTFail("Two would pay up to twice the limits")
+        } catch let PaykitAllowanceError.alreadySet(allowance) {
+            XCTAssertEqual(allowance.record, first.record)
+            XCTAssertEqual(allowance.limits, Self.limits)
+        }
+
+        await wallet.failProposals(with: nil)
+        host.showsEarlier(for: withoutPrefix)
+        try await propose(to: contact, besides: [first.record])
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 2, "The user saw the first one and wants another")
+    }
+
     /// iOS takes the store when the background time ends during the call, and Paykit then can't tell whether it kept the proposal.
     @MainActor
     func testAnAllowanceThatMayHaveBeenKeptIsLookedForAndFailsUnlessItIsThere() async throws {

@@ -271,7 +271,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private var mayHaveSentAt: ContinuousClock.Instant?
     /// The user's last try to set one for a contact, by its key, while they don't know how that ended: it may have been sent, or
     /// there was one already.
-    private var lastTries: [String: Attempt] = [:]
+    private var lastTries: [Data: Attempt] = [:]
     private let pendingChanges = PaykitPendingWork()
 
     init(
@@ -375,9 +375,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
         let identity = identity()
-        let last = lock.withLock { lastTries[publicKey] } ?? Attempt(seen: seen, terms: terms, limits: limits)
+        let last = lock.withLock { lastTries[peer] } ?? Attempt(seen: seen, terms: terms, limits: limits)
         if var unseen = try await unseenAllowance(for: publicKey, besides: last.seen, wallet) {
-            lock.withLock { lastTries[publicKey] = last }
+            lock.withLock { lastTries[peer] = last }
             keepLimits(of: last, for: &unseen, identity)
             notifyChanged()
             throw PaykitAllowanceError.alreadySet(unseen)
@@ -390,7 +390,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             let current = Attempt(seen: last.seen, terms: terms, limits: limits)
             lock.withLock {
                 mayHaveSentAt = .now
-                lastTries[publicKey] = current
+                lastTries[peer] = current
             }
             defer { notifyChanged() }
             // A read now would wait as long for the server again, so the next try makes it.
@@ -401,11 +401,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             let unseen = try? await unseenAllowance(for: publicKey, besides: last.seen, wallet)
             storeChanged()
             guard var unseen else { throw error }
-            lock.withLock { lastTries[publicKey] = nil }
+            lock.withLock { lastTries[peer] = nil }
             keepLimits(of: current, for: &unseen, identity)
             return unseen.record
         }
-        lock.withLock { lastTries[publicKey] = nil }
+        lock.withLock { lastTries[peer] = nil }
         storeChanged()
         keep(limits, for: sent.record, identity)
         notifyChanged()
@@ -433,7 +433,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// The user gets to see the earlier Allowance for the contact, so from now on they can set another one beside it.
     func showsEarlier(for publicKey: String) {
-        lock.withLock { lastTries[publicKey] = nil }
+        guard let peer = try? PaykitWalletContacts.peer(publicKey) else { return }
+        lock.withLock { lastTries[peer] = nil }
     }
 
     /// An Allowance for the contact that this wallet pays under or proposed, if it has one that the user didn't see listed. Throws
