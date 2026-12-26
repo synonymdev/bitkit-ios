@@ -113,6 +113,19 @@ class ToastWindowManager: ObservableObject {
         }
     }
 
+    /// Hides `toast`, but not another one that took its place meanwhile.
+    func hideToast(_ toast: Toast) {
+        guard currentToast?.id == toast.id else { return }
+        hideToast()
+    }
+
+    /// Hides the toast with `accessibilityIdentifier`, and drops the one that waits behind it.
+    func removeToast(_ accessibilityIdentifier: String) {
+        guard currentToast?.accessibilityIdentifier == accessibilityIdentifier else { return }
+        queuedToast = nil
+        hideToast()
+    }
+
     func pauseAutoHide() {
         guard autoHideStartTime != nil else { return } // No active auto-hide to pause
         cancelAutoHide()
@@ -269,7 +282,7 @@ struct ToastWindowView: View {
                 VStack {
                     ToastView(
                         toast: toast,
-                        onDismiss: toastManager.hideToast,
+                        onDismiss: { toastManager.hideToast(toast) },
                         onDragStart: toastManager.pauseAutoHide,
                         onDragEnd: toastManager.resumeAutoHide
                     )

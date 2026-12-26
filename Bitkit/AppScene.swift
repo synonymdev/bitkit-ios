@@ -1816,7 +1816,7 @@ struct AppScene: View {
         contactsManager.legacyPaykitImport.showDueNotice(for: session.publicKey) {
             app.toast(
                 type: .info, title: t("subscriptions__title"), description: t("subscriptions__ended_by_update"), autoHide: false,
-                accessibilityIdentifier: "SubscriptionsEndedToast", interruptible: false
+                accessibilityIdentifier: LegacyPaykitImport.noticeIdentifier, interruptible: false
             )
         }
     }

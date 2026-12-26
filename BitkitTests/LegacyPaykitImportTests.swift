@@ -740,6 +740,48 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(noticesShown(legacyImport), 1)
     }
 
+    func testANoticeThatWaitsOverTheEndOfThePeriodStaysDue() async throws {
+        state = .success(old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]))
+        now = try XCTUnwrap(BackupTimestamp.date("2026-08-20T12:00:00Z"))
+        try await run(start())
+
+        now = try XCTUnwrap(BackupTimestamp.date("2026-08-21T12:00:01Z"))
+        let nextStart = start()
+        try await run(nextStart)
+        XCTAssertEqual(noticesShown(nextStart), 1)
+        XCTAssertTrue(try isDone)
+    }
+
+    func testTheNoticeOnScreenGoesWithItsIdentityAndSoDoesWhatWaitsBehindIt() async throws {
+        let toasts = ToastWindowManager.shared
+        addTeardownBlock { @MainActor in toasts.hideToast() }
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+        legacyImport.showDueNotice(for: Self.owner) {
+            toasts.showToast(Bitkit.Toast(
+                type: .info, title: "Ended", autoHide: false, accessibilityIdentifier: LegacyPaykitImport.noticeIdentifier,
+                interruptible: false
+            ))
+        }
+        toasts.showToast(Bitkit.Toast(type: .success, title: "Paid Alex"))
+        XCTAssertEqual(toasts.currentToast?.title, "Ended")
+
+        let isFree = expectation(description: "No toast is left")
+        let subscription = toasts.becameFree.sink { isFree.fulfill() }
+        defer { subscription.cancel() }
+        legacyImport.reset()
+        XCTAssertNil(toasts.currentToast)
+        await fulfillment(of: [isFree], timeout: 10)
+        XCTAssertNil(toasts.currentToast)
+        XCTAssertTrue(try isDone, "It was shown")
+
+        toasts.showToast(Bitkit.Toast(type: .success, title: "Signed out"))
+        legacyImport.reset()
+        XCTAssertEqual(toasts.currentToast?.title, "Signed out", "Any other toast stays")
+    }
+
     func testANoticeCountsAsShownOnlyOnceNoOtherToastIsInFrontOfIt() async throws {
         let toasts = ToastWindowManager.shared
         addTeardownBlock { @MainActor in toasts.hideToast() }

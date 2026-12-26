@@ -22,6 +22,8 @@ protocol LegacyPaykitImportHost: Sendable {
 /// What the homeserver held is kept until all is in, so the wallet backup's older copy never counts once that was read.
 @MainActor
 final class LegacyPaykitImport {
+    /// Of the toast that `showDueNotice` shows.
+    static let noticeIdentifier = "SubscriptionsEndedToast"
     private nonisolated static let context = "LegacyPaykitImport"
     private static let retryDelay: TimeInterval = 60
     private static let waitLimit: TimeInterval = 24 * 3600
@@ -121,6 +123,8 @@ final class LegacyPaykitImport {
         finished = []
         retryAt = [:]
         dueNotice = nil
+        // Also one on screen, which would tell the next identity.
+        ToastWindowManager.shared.removeToast(Self.noticeIdentifier)
     }
 
     /// The names 3.2 had for `publicKey`'s contacts, by their public keys.
@@ -417,7 +421,10 @@ final class LegacyPaykitImport {
             return copy
         }
         if let state {
-            return try Old(state: legacyState(in: state), receipts: state.receipts, isNew: true, isAll: backup != nil)
+            var read = try legacyState(in: state)
+            // A notice that was due stays due, however long it waited.
+            read.hadSubscription = read.hadSubscription || lastRead?.hadSubscription == true
+            return Old(state: read, receipts: state.receipts, isNew: true, isAll: backup != nil)
         }
         if let lastRead {
             return Old(state: lastRead)
