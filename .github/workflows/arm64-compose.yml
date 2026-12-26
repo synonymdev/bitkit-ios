@@ -87,6 +87,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          python3 .github/ios-pr-gate/fee-overlay.py
           xcodebuild -workspace Bitkit.xcodeproj/project.xcworkspace \
             -scheme Bitkit -configuration Debug \
             -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
@@ -94,6 +95,7 @@ jobs:
             -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            OTHER_SWIFT_FLAGS="\$(inherited) -vfsoverlay $RUNNER_TEMP/boost-vfs.json" \
             BITKIT_CONSOLE_LOGS=NO \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
             TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 \

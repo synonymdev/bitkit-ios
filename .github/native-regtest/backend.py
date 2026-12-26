@@ -129,6 +129,11 @@ def up(stack, backup=None):
     www.mkdir()
     fixture = "btc-fee-estimates.json"
     (www / fixture).write_bytes((stack / fixture).read_bytes())
+    if backup is not None:
+        (www / "api").mkdir()
+        (www / "api/info").write_text(json.dumps({
+            "onchain": {"network": "regtest", "feeRates": {"fast": 10, "mid": 7, "slow": 3}},
+        }))
     fees = start("fees", sys.executable, "-m", "http.server", "23080", "--bind", loopback, cwd=www)
     fee_url = f"http://{loopback}:23080/{fixture}"
     wait_for(fees, "Fee server", lambda: urllib.request.urlopen(fee_url, timeout=2).status == 200)

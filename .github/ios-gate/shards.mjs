@@ -20,10 +20,11 @@ const nightly = {
 };
 if (command === 'verify') {
   const results = Object.keys(shards).flatMap(shard => {
-    const { ids, completed, retries } = JSON.parse(readFileSync(`${name}/${shard}.json`, 'utf8'));
+    const { ids, completed, retries, navigationRetries } = JSON.parse(readFileSync(`${name}/${shard}.json`, 'utf8'));
     assert.deepEqual(ids, shards[shard].toSorted());
     assert.deepEqual(completed, scenarios(ids), `Missing or unexpected ${shard} scenarios`);
     console.log(`${shard} retries: ${retries.map(ids => ids.join(', ')).join(' then ') || 'none'}`);
+    console.log(`${shard} navigation retries: ${navigationRetries.length}`, navigationRetries);
     return ids;
   });
   assert.deepEqual(results.sort(), gate);
@@ -37,12 +38,16 @@ if (command === 'verify') {
   const filter = ids => `^${tag}(?=.*@(?:${ids.join('|')})\\b)`;
   const passed = new Set();
   const retries = [];
+  const navigationRetries = [];
   let pending = expected;
   assert.ok(logs.length <= 3, 'Too many gate attempts');
   for (const [index, log] of logs.entries()) {
     assert.ok(pending.length, 'Unexpected retry after all tests passed');
     if (index > 0) retries.push(pending);
     const text = stripVTControlCharacters(readFileSync(log, 'utf8'));
+    for (const [, control] of text.matchAll(/\[navigation-retry\] (HeaderMenu|ReceiveScreen)\b/g)) {
+      navigationRetries.push({ attempt: index + 1, control });
+    }
     const starts = [...text.matchAll(/🧪 Start: (.+)/g)].map(([, title]) => {
       assert.match(title, new RegExp(filter(pending)));
       return title.match(/@(\w+_\d+)\b/)[1];
@@ -64,6 +69,6 @@ if (command === 'verify') {
   } else {
     assert.equal(command, 'check');
     assert.deepEqual(pending, [], 'Missing passing tests');
-    console.log(JSON.stringify({ ids, retries, ...(!isNightly && { completed: [...passed].sort() }) }));
+    console.log(JSON.stringify({ ids, retries, navigationRetries, ...(!isNightly && { completed: [...passed].sort() }) }));
   }
 }

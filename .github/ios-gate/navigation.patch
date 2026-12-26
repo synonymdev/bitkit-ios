@@ -1,8 +1,8 @@
 diff --git a/test/helpers/navigation.ts b/test/helpers/navigation.ts
-index 5a686f9..baf378e 100644
+index 5a686f9..a7f3f57 100644
 --- a/test/helpers/navigation.ts
 +++ b/test/helpers/navigation.ts
-@@ -19,7 +19,22 @@ export async function openSettings(tab: SettingsTab = 'general') {
+@@ -19,7 +19,23 @@ export async function openSettings(tab: SettingsTab = 'general') {
    );
    await sleep(500);
    await tap('HeaderMenu');
@@ -16,6 +16,7 @@ index 5a686f9..baf378e 100644
 +      if (!retried && Date.now() >= retryAfter && (await elementById('HeaderMenu').isDisplayed())) {
 +        retried = true;
 +        if (!(await elementById('DrawerSettings').isDisplayed()) && Date.now() < deadline) {
++          console.info('[navigation-retry] HeaderMenu');
 +          await elementById('HeaderMenu').click();
 +        }
 +      }

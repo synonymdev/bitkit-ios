@@ -1,5 +1,5 @@
 diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
-index ba2bdba..a4f72ca 100644
+index ba2bdba..781d271 100644
 --- a/test/helpers/actions.ts
 +++ b/test/helpers/actions.ts
 @@ -1010,8 +1010,34 @@ async function tapIntroButton(
@@ -69,48 +69,44 @@ index ba2bdba..a4f72ca 100644
      await deposit(address, satsPerAddressType);
      const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
      await mineBlocks(1);
-@@ -1455,8 +1471,40 @@ export async function getReceiveAddress(which: addressType = 'bitcoin'): Promise
+@@ -1455,8 +1471,36 @@ export async function getReceiveAddress(which: addressType = 'bitcoin'): Promise
    await sleep(500);
    return getAddressFromQRCode(which);
  }
 
-+export async function waitForPaymentHome(sheetControl: 'QRCode' | 'WithdrawConfirmButton') {
++export async function closeReceiveBeforePayment() {
++  await swipeFullScreen('down');
 +  let retries = 0;
 +  let retryAfter = Date.now() + 2_000;
 +  await browser.waitUntil(
 +    async () => {
-+      if (!(await elementById(sheetControl).isDisplayed())) {
++      if (!(await elementById('QRCode').isDisplayed())) {
 +        return (
 +          (await elementById('TotalBalance-primary').isDisplayed()) &&
 +          (await elementById('HeaderMenu').isDisplayed())
 +        );
 +      }
 +      if (
-+        sheetControl === 'QRCode' &&
 +        retries < 2 &&
 +        Date.now() >= retryAfter &&
 +        (await elementById('ReceiveScreen').isDisplayed())
 +      ) {
 +        retries++;
++        console.info('[navigation-retry] ReceiveScreen');
 +        await swipeFullScreen('down');
 +        retryAfter = Date.now() + 2_000;
 +      }
 +      return false;
 +    },
-+    { timeout: 30_000, timeoutMsg: `Home not ready after dismissing ${sheetControl}` }
++    { timeout: 30_000, timeoutMsg: 'Home not ready after dismissing QRCode' }
 +  );
-+}
-+
-+export async function closeReceiveBeforePayment() {
-+  await swipeFullScreen('down');
-+  await waitForPaymentHome('QRCode');
 +}
 +
  /** Reads the encoded string for the `QRCode` element (receive invoice/address URI, profile pubky, etc.). */
  export async function getUriFromQRCode({
    testId = 'QRCode',
  }: { testId?: string } = {}): Promise<string> {
-@@ -1541,9 +1589,9 @@ export async function fundOnchainWallet({
+@@ -1541,9 +1585,9 @@ export async function fundOnchainWallet({
    sats?: number;
    blocksToMine?: number;
  } = {}) {
@@ -121,7 +117,7 @@ index ba2bdba..a4f72ca 100644
    if (blocksToMine > 0) {
      await mineBlocks(blocksToMine);
    }
-@@ -1569,9 +1617,9 @@ export async function receiveOnchainFunds({
+@@ -1569,9 +1613,9 @@ export async function receiveOnchainFunds({
    verifyBalances?: boolean;
  } = {}) {
    // receive some first
@@ -132,7 +128,7 @@ index ba2bdba..a4f72ca 100644
 
    const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
 
-@@ -1818,28 +1866,26 @@ async function isTestIdDisplayed(testId: string): Promise<boolean> {
+@@ -1818,28 +1862,26 @@ async function isTestIdDisplayed(testId: string): Promise<boolean> {
      .isDisplayed()
      .catch(() => false);
  }
@@ -176,10 +172,11 @@ index ba2bdba..a4f72ca 100644
 
  /**
 diff --git a/test/helpers/gate-actions.ts b/test/helpers/gate-actions.ts
-index cc15972..ff26aab 100644
+index cc15972..f876cba 100644
 --- a/test/helpers/gate-actions.ts
 +++ b/test/helpers/gate-actions.ts
-@@ -85,6 +85,6 @@ export async function enterGateAddress(
+@@ -84,9 +84,9 @@ export async function enterGateAddress(
+     address,
      { all: [{ enabled: { id: 'AddressContinue', value: true } }], timeout: addressTimeout },
      { verifyClear: true }
    );
@@ -187,7 +184,10 @@ index cc15972..ff26aab 100644
 +  if (!driver.isIOS) await dismissKeyboardAndExpect();
    await continueGateRecipient();
  }
-@@ -113,7 +113,8 @@ export async function enterGateScanPrompt(address: string, { acceptCameraPermission = true } = {}) {
+
+ export async function enterGateScanPrompt(address: string, { acceptCameraPermission = true } = {}) {
+@@ -112,9 +112,10 @@ export async function enterGateScanPrompt(address: string, { acceptCameraPermiss
+   }
    if (acceptCameraPermission) await handleAndroidAlert('permission_allow_foreground_only_button');
    await tapAndExpect({ id: 'ScanPrompt' }, { anyVisible: [{ id: 'QRInput' }] });
    await typeAndExpect('QRInput', address, {}, { verifyClear: true });
@@ -197,7 +197,8 @@ index cc15972..ff26aab 100644
    await tapAndExpect(
      { id: 'DialogConfirm' },
      {
-@@ -128,15 +128,14 @@ export async function enterGateAmount(amountSats: number, toast?: string) {
+       ...paymentDestination,
+@@ -128,15 +129,14 @@ export async function enterGateAmount(amountSats: number, toast?: string) {
    const digits = String(amountSats);
    for (let index = 0; index < digits.length; index++) {
      const lastRejected = Boolean(toast) && index === digits.length - 1;
@@ -219,7 +220,7 @@ index cc15972..ff26aab 100644
    if (toast) await waitAndExpect({ all: [{ hidden: { id: toast } }] });
  }
 
-@@ -150,21 +149,25 @@ export async function confirmGateAction(outcome: Outcome) {
+@@ -150,21 +150,25 @@ export async function confirmGateAction(outcome: Outcome) {
    } else await confirm();
  }
 
@@ -353,16 +354,20 @@ index 1c931ed..e3bc80a 100644
      return await elementById(testId).isDisplayed();
    } catch {
 diff --git a/test/helpers/send-validation.ts b/test/helpers/send-validation.ts
-index ea96e41..0d09f93 100644
+index ea96e41..412c618 100644
 --- a/test/helpers/send-validation.ts
 +++ b/test/helpers/send-validation.ts
-@@ -51,5 +51,5 @@ async function acceptedRecipient(value: string) {
+@@ -50,9 +50,9 @@ async function acceptedRecipient(value: string) {
+     value,
      { all: [{ enabled: { id: 'AddressContinue', value: true } }] },
      { verifyClear: true }
    );
 -  await dismissKeyboardAndExpect();
 +  if (!driver.isIOS) await dismissKeyboardAndExpect();
  }
+
+ /** Same send_1 checks, with one action followed by bounded observations and no input retries. */
+ export async function runSendValidation({ negativeControl = false } = {}) {
 @@ -63,8 +63,9 @@ export async function runSendValidation({ negativeControl = false } = {}) {
    const expired =
      'lnbcrt1pn3zpqpdqqnp4qfh2x8nyvvzq4kf8j9wcaau2chr580l93pnyrh5027l8f7qtm48h6pp5lmwkulnpze4ek4zqwfepguahcr2ma3vfhwa6uepxfd378xlldprssp5wnq34d553g50suuvfy387csx5hx6mdv8zezem6f4tky7rhezycas9qyysgqcqpcxqrrssrzjqtr7pzpunxgwjddwdqucegdphm6776xcarz60gw9gxva0rhal5ntmapyqqqqqqqqpqqqqqlgqqqqqqgq2ql9zpeakxvff9cz5rd6ssc3cngl256u8htm860qv3r28vqkwy9xe3wp0l9ms3zcqvys95yf3r34ytmegz6zynuthh5s0kh7cueunm3mspg3uwpt';
@@ -374,7 +379,7 @@ index ea96e41..0d09f93 100644
    });
    const amount = 15000;
 diff --git a/test/helpers/setup.ts b/test/helpers/setup.ts
-index d746c46..610020f 100644
+index d746c46..7e646aa 100644
 --- a/test/helpers/setup.ts
 +++ b/test/helpers/setup.ts
 @@ -67,9 +67,9 @@ async function installAppGrantingPermissions(appPath: string) {
@@ -383,7 +388,7 @@ index d746c46..610020f 100644
   * Uninstalls and reinstalls the app (like Detox `launchApp({ delete: true })`)
   */
 -export async function reinstallApp() {
-+export async function reinstallApp({ fixedRegtestFees = false } = {}) {
++export async function reinstallApp({ localBoostFees = false } = {}) {
    console.info('→ Reinstalling app...');
    const appId = getAppId();
    const appPath = getAppPath();
@@ -394,10 +399,10 @@ index d746c46..610020f 100644
    await installAppGrantingPermissions(appPath);
    grantIOSCameraPermission(appId);
 -  await driver.activateApp(appId);
-+  if (driver.isIOS && fixedRegtestFees) {
++  if (driver.isIOS && localBoostFees) {
 +    await driver.execute('mobile: launchApp', {
 +      bundleId: appId,
-+      arguments: ['-devOverrideFeeEstimates', 'YES'],
++      arguments: ['-E2E_BOOST_FEES=1'],
 +      environment: { E2E_LOCAL_HOST: process.env.E2E_LOCAL_HOST ?? '127.0.0.1' },
 +    });
 +  } else {
@@ -408,44 +413,53 @@ index d746c46..610020f 100644
  export function getRnAppPath(): string {
    const appFileName = driver.isIOS ? 'bitkit_rn_regtest_ios.app' : 'bitkit_rn_regtest.apk';
 diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
-index 69b56e5..3ce78d3 100644
+index 69b56e5..4f85d37 100644
 --- a/test/specs/boost.e2e.ts
 +++ b/test/specs/boost.e2e.ts
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
 +import { execFileSync } from 'node:child_process';
++import { readFileSync } from 'node:fs';
  import { waitAndExpect, tapAndExpect } from '../helpers/outcome';
  import { enterGateAddress, confirmGateAction } from '../helpers/gate-actions';
  import {
    completeOnboarding,
-@@ -21,8 +22,16 @@ import { ensureLocalFunds, getExternalAddress, mineBlocks } from '../helpers/reg
+@@ -20,8 +22,23 @@ import { ciIt } from '../helpers/suite';
+ import { ensureLocalFunds, getExternalAddress, mineBlocks } from '../helpers/regtest';
 
  describe('@boost @ios_gate - Boost', () => {
    let electrum: { waitForSync: any; stop: any };
-
++  let initialRequests: number;
++
++  function feeRequests() {
++    const log = readFileSync(`${process.env.RUNNER_TEMP}/regtest/logs/fees.log`, 'utf8');
++    return (log.match(/"GET \/api\/info HTTP\/[\d.]+" 200 /g) ?? []).length;
++  }
++
 +  async function confirmBoost() {
 +    await electrum.waitForSync();
++    expect(feeRequests()).toBeGreaterThan(initialRequests);
 +    execFileSync('python3', ['.ci/.github/native-regtest/backend.py', 'check-fees'], {
 +      stdio: 'inherit',
 +    });
 +    await confirmGateAction({ appeared: [{ id: 'BoostSuccessToast' }] });
 +  }
-+
+
    before(async () => {
      await ensureLocalFunds();
      electrum = await initElectrum();
-   });
-@@ -31,9 +40,9 @@ describe('@boost @ios_gate - Boost', () => {
+@@ -31,9 +48,10 @@ describe('@boost @ios_gate - Boost', () => {
      electrum?.stop();
    });
 
    beforeEach(async () => {
 -    await reinstallApp();
-+    await reinstallApp({ fixedRegtestFees: true });
++    initialRequests = feeRequests();
++    await reinstallApp({ localBoostFees: true });
      await completeOnboarding();
    });
 
    ciIt('@boost_1 - Can do CPFP', async () => {
-@@ -54,13 +63,14 @@ describe('@boost @ios_gate - Boost', () => {
+@@ -54,13 +72,14 @@ describe('@boost @ios_gate - Boost', () => {
 
      // boost
      await tapAndExpect({ id: 'BoostButton' }, { all: [{ visible: { id: 'CPFPBoost' } }] });
@@ -461,7 +475,7 @@ index 69b56e5..3ce78d3 100644
 
      // check Activity
      await elementById('BoostingIcon').waitForDisplayed();
-@@ -173,13 +183,14 @@ describe('@boost @ios_gate - Boost', () => {
+@@ -173,13 +192,14 @@ describe('@boost @ios_gate - Boost', () => {
 
      // boost
      await tapAndExpect({ id: 'BoostButton' }, { all: [{ visible: { id: 'RBFBoost' } }] });
@@ -477,86 +491,8 @@ index 69b56e5..3ce78d3 100644
 
      // check Activity
      await elementById('BoostingIcon').waitForDisplayed();
-diff --git a/test/specs/lnurl.e2e.ts b/test/specs/lnurl.e2e.ts
-index bcd2553..03f0c0f 100644
---- a/test/specs/lnurl.e2e.ts
-+++ b/test/specs/lnurl.e2e.ts
-@@ -28,8 +28,9 @@ import {
-   doNavigationClose,
-   waitForToast,
-   dismissBackgroundPaymentsTimedSheet,
-   acknowledgeReceivedPayment,
-+  waitForPaymentHome,
-   acknowledgeExternalSuccess,
-   enterAmount,
- } from '../helpers/actions';
- import { reinstallApp } from '../helpers/setup';
-@@ -82,8 +83,27 @@ function msatsToCeilSatsString(msats: number): string {
-
- describe('@lnurl @ios_gate - LNURL', () => {
-   let electrum: Awaited<ReturnType<typeof initElectrum>> | undefined;
-   let lnurlServer: any;
-+  async function confirmWithdrawal() {
-+    const backend = lnurlServer.ln;
-+    const payInvoice = backend.payInvoice;
-+    let pending: string | undefined;
-+    // Accept the validated withdrawal first, then settle it once the app is back on home.
-+    backend.payInvoice = async (invoice: string) => {
-+      if (pending) throw new Error('Duplicate withdrawal invoice');
-+      pending = invoice;
-+    };
-+    try {
-+      await tap('WithdrawConfirmButton');
-+      await waitForPaymentHome('WithdrawConfirmButton');
-+      if (!pending) throw new Error('Withdrawal closed without a submitted invoice');
-+    } finally {
-+      backend.payInvoice = payInvoice;
-+    }
-+    await backend.payInvoice(pending);
-+    await acknowledgeReceivedPayment();
-+  }
-   // LND tests only work with BACKEND=local
-   let rpc: ReturnType<typeof getBitcoinRpc>;
-
-   before(async () => {
-@@ -289,10 +309,9 @@ describe('@lnurl @ios_gate - LNURL', () => {
-       await tapAndExpect(
-         { id: 'ContinueAmount' },
-         { anyVisible: [{ id: 'WithdrawConfirmButton' }] }
-       );
--      await tap('WithdrawConfirmButton');
--      await acknowledgeReceivedPayment();
-+      await confirmWithdrawal();
-       await expectTextWithin('ActivitySpending', '19 410'); // 19 308 + 102 = 19 410
-       await elementById('ActivityShort-0').waitForDisplayed();
-       await expectTextWithin('ActivityShort-0', '102');
-       await expectTextWithin('ActivityShort-0', '+');
-@@ -312,10 +331,9 @@ describe('@lnurl @ios_gate - LNURL', () => {
-
-       await enterGateScanPrompt(withdrawRequest2.encoded, { acceptCameraPermission: false });
-       const reviewAmtWithdraw = await elementByIdWithin('WithdrawAmount-primary', 'MoneyText');
-       await expect(reviewAmtWithdraw).toHaveText('303');
--      await tap('WithdrawConfirmButton');
--      await acknowledgeReceivedPayment();
-+      await confirmWithdrawal();
-       await expectTextWithin('ActivitySpending', '19 713'); // 19 410 + 303 = 19 713
-       await elementById('ActivityShort-0').waitForDisplayed();
-       await expectTextWithin('ActivityShort-0', '303');
-       await expectTextWithin('ActivityShort-0', '+');
-@@ -379,10 +397,9 @@ describe('@lnurl @ios_gate - LNURL', () => {
-
-         await elementById('WithdrawAmount-primary').waitForDisplayed({ timeout: 30_000 });
-         const reviewMoneyWithdraw = await elementByIdWithin('WithdrawAmount-primary', 'MoneyText');
-         await expect(reviewMoneyWithdraw).toHaveText(valueSatsStr);
--        await tap('WithdrawConfirmButton');
--        await acknowledgeReceivedPayment();
-+        await confirmWithdrawal();
-         balanceMsats = afterWithdraw;
-         await expectTextWithin(
-           'ActivitySpending',
-           spendingBalanceLabelSats(Number(balanceMsats / 1000n))
 diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
-index 90b04eb..bfa246b 100644
+index 90b04eb..49e7850 100644
 --- a/test/specs/send.e2e.ts
 +++ b/test/specs/send.e2e.ts
 @@ -1,10 +1,12 @@
@@ -572,7 +508,7 @@ index 90b04eb..bfa246b 100644
  import { tapAndExpect } from '../helpers/outcome';
  import { encode } from 'bip21';
 
-@@ -17,8 +18,9 @@ import {
+@@ -17,8 +19,9 @@ import {
    expectText,
    expectTextWithin,
    formatSats,
@@ -582,7 +518,7 @@ index 90b04eb..bfa246b 100644
    sleep,
    swipeFullScreen,
    multiTap,
-@@ -48,8 +50,16 @@ import { ensureLocalFunds, getBitcoinRpc, mineBlocks } from '../helpers/regtest'
+@@ -48,8 +51,16 @@ import { ensureLocalFunds, getBitcoinRpc, mineBlocks } from '../helpers/regtest'
  import { openSettings } from '../helpers/navigation';
 
  describe('@send - Send', () => {
@@ -599,7 +535,7 @@ index 90b04eb..bfa246b 100644
    before(async () => {
      await ensureLocalFunds();
      electrum = await initElectrum();
-@@ -129,9 +139,9 @@ describe('@send - Send', () => {
+@@ -129,9 +140,9 @@ describe('@send - Send', () => {
        await sleep(1000);
        receive = await getReceiveAddress('lightning');
      }
@@ -610,7 +546,7 @@ index 90b04eb..bfa246b 100644
      // const dec = await lnd.decodePayReq({ payReq: receive });
      // console.info(JSON.stringify(dec, null, 2));
      const response = await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
-@@ -144,8 +154,17 @@ describe('@send - Send', () => {
+@@ -144,8 +155,17 @@ describe('@send - Send', () => {
      const totalBalance = await elementByIdWithin('TotalBalance-primary', 'MoneyText');
      await expect(totalBalance).toHaveText('110 000'); // 100k onchain + 10k lightning
      await expectSpendingBalanceText('10 000');
@@ -628,7 +564,8 @@ index 90b04eb..bfa246b 100644
      console.info('Trying to send ln amount over balance...');
      const { paymentRequest: invoice0 } = await lnd.addInvoice({});
      console.info({ invoice0 });
-@@ -162,6 +182,10 @@ describe('@send - Send', () => {
+@@ -161,8 +181,12 @@ describe('@send - Send', () => {
+     await elementById('AssetButton-savings').waitForDisplayed();
      await tap('N1');
      await multiTap('N0', 4);
      await tapAndExpect({ id: 'ContinueAmount' }, { anyVisible: [{ id: 'GRAB' }] });
@@ -639,7 +576,8 @@ index 90b04eb..bfa246b 100644
      await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
      await elementById('SendSuccess').waitForDisplayed();
      await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
-@@ -303,13 +322,11 @@ describe('@send - Send', () => {
+     const amtAfterOnchain = await totalBalanceChangedFrom(totalBalance, '110 000');
+@@ -303,13 +327,11 @@ describe('@send - Send', () => {
 
      await enterGateAddress(unified5, { acceptCameraPermission: false });
      // max amount (lightning)
@@ -654,7 +592,7 @@ index 90b04eb..bfa246b 100644
      // max amount (onchain)
      await selectSendFundingSource('Savings');
      await tap('AvailableAmount');
-@@ -379,9 +396,9 @@ describe('@send - Send', () => {
+@@ -379,9 +401,9 @@ describe('@send - Send', () => {
      while (spendingSats < aboveCapSats + 2_000) {
        await mineBlocks(1);
        await electrum?.waitForSync();
@@ -665,7 +603,7 @@ index 90b04eb..bfa246b 100644
        if (funding.paymentError) throw new Error(`Lightning top-up failed: ${funding.paymentError}`);
        await acknowledgeReceivedPayment();
        spendingSats += 10_000;
-@@ -454,9 +471,9 @@ describe('@send - Send', () => {
+@@ -454,9 +476,9 @@ describe('@send - Send', () => {
        await sleep(1000);
        receive = await getReceiveAddress('lightning');
      }

@@ -1,5 +1,5 @@
 diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
-index a4f72ca..ba83443 100644
+index 781d271..01f5465 100644
 --- a/test/helpers/actions.ts
 +++ b/test/helpers/actions.ts
 @@ -1344,12 +1344,9 @@ export async function switchAndFundEachAddressType({
@@ -22,7 +22,7 @@ index a4f72ca..ba83443 100644
 -  await sleep(500);
    return getAddressFromQRCode(which);
  }
-@@ -1508,22 +1504,19 @@ export async function closeReceiveBeforePayment() {
+@@ -1504,22 +1500,19 @@ export async function closeReceiveBeforePayment() {
  export async function getUriFromQRCode({
    testId = 'QRCode',
 -}: { testId?: string } = {}): Promise<string> {
@@ -52,7 +52,7 @@ index a4f72ca..ba83443 100644
 +      timeoutMsg: `Timed out waiting for ${requireLightning ? 'Lightning invoice' : 'QR code URI'}`,
      }
    );
-@@ -1533,5 +1526,5 @@ export async function getUriFromQRCode({
+@@ -1529,5 +1522,5 @@ export async function getUriFromQRCode({
 
  export async function getAddressFromQRCode(which: addressType): Promise<string> {
 -  const uri = await getUriFromQRCode();
@@ -169,35 +169,35 @@ index 4799b19..9f036d1 100644
        let cleared = !checkBeforeClear;
        if (cleared) await current.clearValue();
 diff --git a/test/specs/lnurl.e2e.ts b/test/specs/lnurl.e2e.ts
-index 03f0c0f..7a2931f 100644
+index bcd2553..313c052 100644
 --- a/test/specs/lnurl.e2e.ts
 +++ b/test/specs/lnurl.e2e.ts
-@@ -219,5 +219,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+@@ -199,5 +199,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
        await confirmInputOnKeyboard();
        await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
 -      await elementById('SendSuccess').waitForDisplayed();
        await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
        await expectTextWithin('ActivitySpending', '19 851'); // 20 001 - 150
-@@ -255,5 +254,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+@@ -235,5 +234,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
        await expect(reviewAmt).toHaveText('222');
        await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
 -      await elementById('SendSuccess').waitForDisplayed();
        await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
        await expectTextWithin('ActivitySpending', '19 629'); // 19 851 - 222 = 19 629
-@@ -282,5 +280,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+@@ -262,5 +260,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
        await tapAndExpect({ id: 'ContinueAmount' }, { anyVisible: [{ id: 'GRAB' }] });
        await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
 -      await elementById('SendSuccess').waitForDisplayed();
        await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
        await expectTextWithin('ActivitySpending', '19 308'); // 19 629 - 321 = 19 308
-@@ -371,5 +368,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+@@ -353,5 +350,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
          await expect(reviewMoneyPay).toHaveText(valueSatsStr);
          await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
 -        await elementById('SendSuccess').waitForDisplayed();
          await expectText(valueSatsStr);
          await tap('Close');
 diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
-index 49e7850..5d23b9a 100644
+index 49e7850..6adeb24 100644
 --- a/test/specs/send.e2e.ts
 +++ b/test/specs/send.e2e.ts
 @@ -13,5 +13,4 @@ import { encode } from 'bip21';
@@ -350,9 +350,23 @@ index 49e7850..5d23b9a 100644
 -    // send to lightning invoice w/ amount (quickpay)
      console.info('Sending to lightning invoice w/ amount (quickpay)...');
      const { smallSats, aboveCapSats } = await quickPayInvoiceAmounts(amtAfterUnified5);
-@@ -422,21 +395,9 @@ describe('@send - Send', () => {
-     // sanity check activities displayed
+@@ -399,4 +372,5 @@ describe('@send - Send', () => {
+     // Leave room for the channel reserve and fees. Each inbound payment is limited
+     // to 10,000 sats on this 100,000-sat channel (bitkit-android#364).
++    const recentPayments = [`- ${formatSats(smallSats)}`, `- ${formatSats(smallSats)}`];
+     while (spendingSats < aboveCapSats + 2_000) {
+       await mineBlocks(1);
+@@ -408,4 +382,5 @@ describe('@send - Send', () => {
+       await acknowledgeReceivedPayment();
+       spendingSats += 10_000;
++      recentPayments.unshift('+ 10 000');
+       await expectSpendingBalanceText(formatSats(spendingSats));
+     }
+@@ -420,23 +395,9 @@ describe('@send - Send', () => {
+     await swipeFullScreen('down');
 
+-    // sanity check activities displayed
+-
 -    await elementById('ActivityShort-0').waitForDisplayed();
 -    await elementById('ActivityShort-1').waitForDisplayed();
 -    await elementById('ActivityShort-2').waitForDisplayed();
@@ -360,19 +374,19 @@ index 49e7850..5d23b9a 100644
 -    await elementById('Activity-1').waitForDisplayed();
 -    await elementById('Activity-2').waitForDisplayed();
 -    await elementById('Activity-3').waitForDisplayed();
-+    await expectActivityRows('ActivityShowAll', 3);
++    await expectActivityRows('ActivityShowAll', 3, recentPayments);
      await doNavigationClose();
 -    await swipeFullScreen('down');
 -    await swipeFullScreen('down');
 -    await tapAndExpect({ id: 'ActivitySavings' }, { all: [{ visible: { id: 'Activity-1' } }] });
 -    await elementById('Activity-1').waitForDisplayed();
 -    await elementById('Activity-2').waitForDisplayed();
-+    await expectActivityRows('ActivitySavings', 2);
++    await expectActivityRows('ActivitySavings', 2, ['Sent', '+ 100 000']);
      await doNavigationClose();
 -    await tapAndExpect({ id: 'ActivitySpending' }, { all: [{ visible: { id: 'Activity-1' } }] });
 -    await elementById('Activity-1').waitForDisplayed();
 -    await elementById('Activity-2').waitForDisplayed();
-+    await expectActivityRows('ActivitySpending', 2);
++    await expectActivityRows('ActivitySpending', 2, recentPayments);
    });
 
 @@ -465,17 +426,5 @@ describe('@send - Send', () => {
@@ -403,25 +417,33 @@ index 49e7850..5d23b9a 100644
 -      await elementById('ActivityShort-0').waitForDisplayed();
        await expectTextWithin('ActivityShort-0', '-');
        await expectTextWithin('ActivityShort-0', 'Sent');
-@@ -519,4 +466,22 @@ describe('@send - Send', () => {
+@@ -519,4 +466,30 @@ describe('@send - Send', () => {
  });
 
-+async function expectActivityRows(button: string, count: number) {
++async function expectActivityRows(button: string, count: number, expected: string[]) {
 +  if (button === 'ActivityShowAll') {
-+    await browser.waitUntil(async () => {
-+      const recent = await driver.findElements(
-+        '-ios predicate string', 'name IN {"ActivityShort-0","ActivityShort-1","ActivityShort-2"} AND visible == 1'
-+      );
-+      return recent.length === 3;
-+    }, { timeout: 30_000, interval: 500, timeoutMsg: 'Missing recent activities' });
++    for (let i = 0; i < count; i++) {
++      await elementById(`ActivityShort-${i}`).waitForDisplayed();
++    }
 +  }
 +  await tap(button);
++  const required = Math.max(count, expected.length);
++  let names: string[] = [];
 +  await browser.waitUntil(async () => {
-+    const rows = await driver.findElements(
-+      '-ios predicate string', 'name MATCHES "^Activity-[0-9]+$" AND visible == 1'
-+    );
-+    return rows.length >= count;
-+  }, { timeout: 30_000, interval: 500, timeoutMsg: `${button}: expected ${count} visible activities` });
++    const rows = await $$('-ios predicate string:name MATCHES "^Activity-[0-9]+$" AND visible == 1');
++    if (rows.length < required) return false;
++    names = [];
++    for (const row of rows) {
++      const name = await row.getAttribute('name');
++      if (!/^Activity-\d+$/.test(name) || names.includes(name)) return false;
++      names.push(name);
++      if (names.length === required) return true;
++    }
++    return false;
++  }, { timeout: 30_000, interval: 500, timeoutMsg: `${button}: expected ${required} distinct activities` });
++  for (const [index, text] of expected.entries()) {
++    await expectTextWithin(names[index], text, { strategy: 'exact' });
++  }
 +}
 +
  async function quickPayInvoiceAmounts(balanceText: string) {
