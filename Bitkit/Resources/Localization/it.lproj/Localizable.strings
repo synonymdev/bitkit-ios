@@ -648,7 +648,7 @@
 "other__connection_back_msg" = "Bitkit si è ricollegato correttamente a Internet.";
 "other__contact_restart__nav_title" = "Riavvia i pagamenti ai contatti";
 "other__contact_restart__title" = "Pagamenti ai contatti\n<accent>interrotti</accent>";
-"other__contact_restart__text" = "Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia per pagare di nuovo i contatti e ricevere richieste. I pagamenti automatici restano disattivati finché non li riprendi.";
+"other__contact_restart__text" = "Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia per pagare di nuovo i contatti e ricevere richieste. I pagamenti automatici restano disattivati finché non li riprendi. Potrebbe essere necessario ricollegare alcuni negozi.";
 "other__contact_restart__text_ring" = "Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Pubky Ring gestisce il tuo pubky: aprilo lì e tocca “Set up again”.";
 "other__contact_restart__continue" = "Riavvia";
 "other__contact_restart__open_ring" = "Apri Pubky Ring";
