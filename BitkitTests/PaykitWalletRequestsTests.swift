@@ -5308,8 +5308,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 await fulfillment(of: [told], timeout: 5)
                 XCTAssertEqual(orders.saved.map(\.id), [shown.id], name)
                 XCTAssertEqual(orders.saved.map(\.status), [.failed], name)
-                let created = subscriptionSections(subscriptions: orders.saved.compactMap { PaykitSubscription($0) }, now: shown.createdAt).created
-                XCTAssertEqual(created.count, proposals, "\(name): Subscriptions lists it")
+                let expired = subscriptionSections(subscriptions: orders.saved.compactMap { PaykitSubscription($0) }, now: shown.createdAt).expired
+                XCTAssertEqual(expired.count, proposals, "\(name): Subscriptions lists it")
                 let drafts = await wallet.drafts.count
                 XCTAssertEqual(drafts, earlier + 1, "\(name): Paykit is asked once")
             }

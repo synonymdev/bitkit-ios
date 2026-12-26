@@ -151,6 +151,11 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         status == .sending && requestHash == nil
     }
 
+    /// Whether it never went out. One Paykit has a record of may have reached the payer though its delivery failed.
+    var wasNeverSent: Bool {
+        shownStatus() == .failed && requestHash == nil
+    }
+
     /// The request went out, as `record` of it shows.
     mutating func link(_ record: PayeeRequest) {
         requestHash = record.requestHash

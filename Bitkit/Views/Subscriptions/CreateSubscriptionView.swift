@@ -445,7 +445,7 @@ struct SubscriptionProposalSentView: View {
                 title: "wallet__payment_request_sent_title", image: "check", headline: "subscriptions__proposal_sent_headline",
                 description: "subscriptions__proposal_sent_description"
             )
-        case .failed:
+        case .neverSent, .failed:
             .init(
                 title: "subscriptions__subscription", image: "cross", headline: "settings__support__title_unsuccess",
                 description: "wallet__payment_request_status_unavailable"

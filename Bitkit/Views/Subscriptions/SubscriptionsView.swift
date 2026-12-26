@@ -1209,9 +1209,18 @@ private struct SubscriptionProviderCard: View {
 }
 
 extension PaykitSubscription {
+    /// What a proposal the user created says once its sending failed.
+    private var failureText: String? {
+        switch deliveryStatus {
+        case .neverSent: t("settings__support__title_unsuccess")
+        case .failed: t("wallet__payment_request_status_unavailable")
+        case .sent, .queued, .sending, nil: nil
+        }
+    }
+
     func statusLabel(at now: Date) -> String {
-        if isProposalVisible(at: now) {
-            return t("subscriptions__pending")
+        if isProposalVisible(at: now) || deliveryStatus == .neverSent {
+            return failureText ?? t("subscriptions__pending")
         }
         if isUnavailable, !isExpired(at: now) {
             return t("wallet__payment_request_status_unavailable")
@@ -1229,13 +1238,13 @@ extension PaykitSubscription {
 
     func rowSubtitle(at now: Date) -> String {
         if isCreatedByUser {
-            if isProposalVisible(at: now) {
-                return switch deliveryStatus {
-                case .sent: t("subscriptions__proposal_sent_status")
-                case .failed: t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.failed))
-                case .queued: t("subscriptions__proposal_queued_status")
-                case .sending, nil: t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.sending))
+            if isProposalVisible(at: now) || deliveryStatus == .neverSent {
+                let key = switch deliveryStatus {
+                case .sent: "subscriptions__proposal_sent_status"
+                case .queued: "subscriptions__proposal_queued_status"
+                default: PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.sending)
                 }
+                return failureText ?? t(key)
             }
             if isActive(at: now) {
                 let key = paidPeriods.count == 1

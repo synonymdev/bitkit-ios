@@ -15,6 +15,8 @@ struct PaykitSubscription: Identifiable, Hashable {
         case queued
         /// Paykit didn't answer yet.
         case sending
+        case neverSent
+        /// Its delivery failed, though it may have reached the payer.
         case failed
     }
 
@@ -83,14 +85,16 @@ struct PaykitSubscription: Identifiable, Hashable {
         wasAccepted = isAccepted || !paidPeriods.isEmpty
         deliveryStatus = switch request.status {
         case .sending: request.isWithPaykit ? .queued : .sending
-        case .failed: .failed
+        case .failed: request.wasNeverSent ? .neverSent : .failed
         default: .sent
         }
         lifecycleState = switch request.status {
         case .accepted, .proofReceived, .paid: .activeRecurring
         case .declined: .rejected
         case .cancelled: .canceled
-        case .sending, .requested, .failed, .expired: .proposed
+        // One that was never sent is over, but the payer may have one whose delivery failed.
+        case .failed: request.wasNeverSent ? .rejected : .proposed
+        case .sending, .requested, .expired: .proposed
         }
     }
 
@@ -197,7 +201,8 @@ struct PaykitSubscription: Identifiable, Hashable {
     }
 
     func isExpiredVisible(at date: Date) -> Bool {
-        isUnavailable || isExpired(at: date) && (isPayer ? wasAccepted : !(paidPeriods + submittedPeriods).isEmpty)
+        isUnavailable || deliveryStatus == .neverSent ||
+            isExpired(at: date) && (isPayer ? wasAccepted : !(paidPeriods + submittedPeriods).isEmpty)
     }
 
     func canCancel(at date: Date) -> Bool {
