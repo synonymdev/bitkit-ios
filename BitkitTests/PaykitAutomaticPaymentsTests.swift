@@ -691,6 +691,26 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
     }
 
+    func testAnAllowanceWhoseEndFailedPaysOnlyWhatIsAskedForLater() async throws {
+        let service = try await service(paying: [allowance()])
+        let older = try request(1)
+        // No wallet is open, so its end fails in front of the user.
+        let allowances = PaykitWalletAllowances(wallet: { nil }, automaticPayments: service, tell: { _ in }, storeChanged: {})
+        do {
+            try await allowances.end(XCTUnwrap(PaykitAllowance(allowance())))
+            XCTFail("There was no wallet to end it")
+        } catch {}
+
+        pass(minutes: 1)
+        await read([older], by: service)
+        await read([older], by: service)
+        pass(minutes: 1)
+        let newer = try request(2)
+        await read([older, newer], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [newer.id], "It starts anew")
+    }
+
     func testARequestThatIsTheUsersStaysTheirsWhileRecordsAreLeftOut() async throws {
         var other = try allowance(2)
         other.counterparty = try peer(4).bytes

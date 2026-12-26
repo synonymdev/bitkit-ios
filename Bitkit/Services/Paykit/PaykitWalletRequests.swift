@@ -1033,7 +1033,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         plan.reviewedReference = request?.paymentReference
         plan.note = request?.note
         plan.paysFor = id.journalKey
-        plan.request = review(id, expiresAtMs: request?.payableUntilMs)
+        plan.request = review(id, expiresAtMs: request?.payableUntilMs, allowance: plan.allowance)
         return plan
     }
 
@@ -1041,9 +1041,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         review(request.id, expiresAtMs: request.expiresAtMs)
     }
 
-    private func review(_ id: PaykitIncomingRequest.ID, expiresAtMs: UInt64?) -> PaykitReviewedRequest {
+    /// `allowance` is the record, in hex, of the one that pays it without the user.
+    private func review(_ id: PaykitIncomingRequest.ID, expiresAtMs: UInt64?, allowance: String? = nil) -> PaykitReviewedRequest {
         let reviewed = PaykitReviewedRequest(
-            expiresAtMs: expiresAtMs, now: { [now] in UInt64(now().timeIntervalSince1970 * 1000) }
+            expiresAtMs: expiresAtMs, now: { [now] in UInt64(now().timeIntervalSince1970 * 1000) },
+            isStopped: { [automaticPayments] in allowance.map { automaticPayments().isEnding($0) } ?? false }
         )
         lock.withLock {
             reviewedRequests = reviewedRequests.filter { $0.value() != nil }

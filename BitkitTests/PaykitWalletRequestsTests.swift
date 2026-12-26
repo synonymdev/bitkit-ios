@@ -8476,6 +8476,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(opening, [])
     }
 
+    func testAPaymentOnItsWayOutStopsAsTheUserEndsItsAllowance() async throws {
+        let (wallet, plans) = try (XCTUnwrap(wallet), XCTUnwrap(plans))
+        let allowance = try allowance(from: key(5).bytes)
+        await wallet.set(allowances: [allowance])
+        var request = oneTime(payee: allowance.counterparty)
+        request.manualOnly = false
+        await wallet.set(requests: [request])
+        let app = app()
+        let ended = try XCTUnwrap(PaykitAllowance(allowance))
+        let refusals = OSAllocatedUnfairLock(initialState: [PaykitPaymentRefusal?]())
+        await wallet.set(beforePaying: {
+            let check = { @Sendable in
+                let refusal = plans.current?.request?.refusal
+                refusals.withLock { $0.append(refusal) }
+            }
+            check()
+            // The wallet is asked for once the user ended it.
+            let allowances = PaykitWalletAllowances(wallet: {
+                check()
+                return nil
+            }, automaticPayments: app.automatic, tell: { _ in }, storeChanged: {})
+            try? await allowances.end(ended)
+        })
+
+        await app.automatic.afterReceive(wallet, isReconciled: true).value
+
+        XCTAssertEqual(refusals.withLock { $0 }, [nil, .requestClosed])
+    }
+
     /// Whatever is sent to a deleted contact lets Paykit admit them again.
     func testADeletedContactIsntPaidAutomaticallyAfterAnAnswerToTheirOldRequest() async throws {
         let wallet = try XCTUnwrap(wallet)
