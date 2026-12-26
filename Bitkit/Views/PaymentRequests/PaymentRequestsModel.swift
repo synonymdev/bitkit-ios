@@ -311,6 +311,8 @@ final class PaymentRequestsModel {
         await load()
         for await _ in changes {
             update()
+            // One that can be paid again may expire before the load ends.
+            scheduleNextExpiration()
             Task { await load() }
         }
     }
@@ -337,6 +339,7 @@ final class PaymentRequestsModel {
     func loadForRetry(of id: PaykitIncomingRequest.ID) async {
         if host.paymentsNeverMade.contains(id) {
             update()
+            scheduleNextExpiration()
         } else {
             await load()
         }
