@@ -22,9 +22,17 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts a full scan with at least `requiredGap` has covered. Without a `requiredGap` no account needs a
     /// scan and this is not read.
     var scanned: Set<String> = []
+    /// What the caller of an open asked `requiredGap` to be, on disk from before the store is opened until the open
+    /// ends, so that it is still owed when the app dies in between.
+    var requestedGap: UInt32?
     /// Names the seed and network the record belongs to, without giving either away. A record of another wallet,
     /// left by a wipe that did not finish, is dropped and not applied.
     var walletTag: String?
+
+    /// False for the record written before a wallet's first store exists.
+    var isOfAStore: Bool {
+        walletTag != nil || !floors.isEmpty || requiredGap != nil || !scanned.isEmpty
+    }
 
     func floorOf(_ account: OnchainAccount) -> UInt32? {
         floors[account.floorKey]
@@ -226,6 +234,7 @@ extension OnchainWalletFloors {
             floors: container.decodeIfPresent([String: UInt32].self, forKey: .floors) ?? [:],
             requiredGap: container.decodeIfPresent(UInt32.self, forKey: .requiredGap).map(Self.clamped),
             scanned: container.decodeIfPresent(Set<String>.self, forKey: .scanned) ?? [],
+            requestedGap: container.decodeIfPresent(UInt32.self, forKey: .requestedGap).map(Self.clamped),
             walletTag: container.decodeIfPresent(String.self, forKey: .walletTag)
         )
     }

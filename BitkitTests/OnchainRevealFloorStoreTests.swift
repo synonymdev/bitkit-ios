@@ -64,7 +64,7 @@ final class OnchainRevealFloorStoreTests: XCTestCase {
     }
 
     func testEveryFieldSurvivesANewStoreObject() throws {
-        let record = OnchainWalletFloors(floors: ["taproot:0": 7], requiredGap: 50, scanned: ["taproot:0"], walletTag: "tag")
+        let record = OnchainWalletFloors(floors: ["taproot:0": 7], requiredGap: 50, scanned: ["taproot:0"], requestedGap: 200, walletTag: "tag")
         try store.update(walletIndex: 0) { _ in record }
 
         let directory = try XCTUnwrap(directory)
