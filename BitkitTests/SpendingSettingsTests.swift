@@ -36,6 +36,7 @@ final class SpendingSettingsTests: XCTestCase {
         XCTAssertEqual(content(listed: true, status: .error), .spark)
         XCTAssertEqual(SparkConnectionRow.balance(isReady: false, balanceSats: 0, status: .error), .unreachable)
         XCTAssertEqual(SparkConnectionRow.balance(isReady: false, balanceSats: 0, status: .pending), .connecting)
+        XCTAssertEqual(SparkConnectionRow.balance(isReady: false, balanceSats: 0, status: nil), .unavailable, "A build without Spark")
         XCTAssertTrue(SpendingSettingsView.offersRetry(isSparkReady: false, sparkStatus: .error))
         XCTAssertFalse(SpendingSettingsView.offersRetry(isSparkReady: false, sparkStatus: .pending))
     }

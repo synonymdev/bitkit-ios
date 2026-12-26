@@ -94,6 +94,18 @@ class TransferViewModel: ObservableObject {
         )
     }
 
+    /// What the confirm screen shows, and whether it can be swiped, as Spark is priced now.
+    func savingsConfirmState(readyChannelIds: [String], sparkSats: UInt64) -> SavingsConfirmState {
+        SavingsConfirmState(
+            selection: savingsSelection(readyChannelIds: readyChannelIds, sparkSats: sparkSats),
+            sparkSats: sparkSats,
+            sparkFeeSats: sparkWithdrawFeeSats,
+            isPricingSpark: isPricingSparkWithdrawal,
+            hasSparkQuoteFailed: hasSparkQuoteFailed,
+            isSparkTooSmall: isSparkWithdrawTooSmall
+        )
+    }
+
     /// Prices withdrawing Spark's `balanceSats` to `savingsAddress`, once per balance, as `withdrawSparkToSavings`
     /// then sends it. Gives up after `sparkFeeTimeout`, leaving the fee unpriced.
     func loadSparkWithdrawFee(balanceSats: UInt64, savingsAddress: String) {
@@ -515,6 +527,49 @@ struct SavingsSelection: Equatable {
             channelIds: readyChannelIds,
             withdrawsSpark: sparkSats > 0 && !staysOnSpark
         )
+    }
+}
+
+/// One moment of the Transfer to Savings confirm screen, kept as it was once its swipe is accepted.
+struct SavingsConfirmState: Equatable {
+    let selection: SavingsSelection
+    let sparkSats: UInt64
+    let sparkFeeSats: UInt64?
+    let isPricingSpark: Bool
+    let hasSparkQuoteFailed: Bool
+    let isSparkTooSmall: Bool
+
+    var movedSparkSats: UInt64 {
+        selection.withdrawsSpark ? sparkSats : 0
+    }
+
+    /// Only a transfer that includes Spark waits for its fee.
+    var isSwipeLoading: Bool {
+        selection.withdrawsSpark && isPricingSpark
+    }
+
+    var canSwipe: Bool {
+        !selection.isEmpty && (!selection.withdrawsSpark || sparkFeeSats != nil)
+    }
+
+    /// A swipe under way when Spark joins or leaves the transfer starts over, so it approves what is shown.
+    var swipeId: Bool {
+        selection.withdrawsSpark
+    }
+
+    var showsSparkFee: Bool {
+        selection.withdrawsSpark && (sparkFeeSats != nil || isPricingSpark)
+    }
+
+    var showsSparkFeeError: Bool {
+        guard sparkSats > 0, !showsSparkFee else { return false }
+        return selection.withdrawsSpark || hasSparkQuoteFailed || selection.isEmpty && isSparkTooSmall
+    }
+
+    /// Why Spark's balance stays while the channels move, or nil when it moves or there is none.
+    var sparkStaysKey: String? {
+        guard selection.leavesSpark(sparkSats: sparkSats) else { return nil }
+        return hasSparkQuoteFailed || isSparkTooSmall ? "lightning__savings_spark_failed__text" : "lightning__savings_confirm__spark_pending"
     }
 }
 

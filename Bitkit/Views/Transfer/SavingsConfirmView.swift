@@ -9,6 +9,8 @@ struct SavingsConfirmView: View {
     @EnvironmentObject var wallet: WalletViewModel
 
     @State private var hideSwipeButton = false
+    /// What was shown when the swipe was accepted, so a quote that lands before progress opens changes nothing.
+    @State private var acceptedState: SavingsConfirmState?
 
     private var readyChannels: [ChannelDetails] {
         wallet.channels?.filter(\.isChannelReady) ?? []
@@ -18,8 +20,8 @@ struct SavingsConfirmView: View {
         SparkManager.shared.isExiting ? 0 : SparkManager.shared.balanceSats
     }
 
-    private var selection: SavingsSelection {
-        transfer.savingsSelection(readyChannelIds: readyChannels.map(\.channelId), sparkSats: sparkSats)
+    private var state: SavingsConfirmState {
+        acceptedState ?? transfer.savingsConfirmState(readyChannelIds: readyChannels.map(\.channelId), sparkSats: sparkSats)
     }
 
     /// Spark is priced while it holds a balance, also once too small to move, so a receive can bring it back in.
@@ -27,17 +29,12 @@ struct SavingsConfirmView: View {
         sparkSats > 0
     }
 
-    private var channels: [ChannelDetails] {
-        let ids = selection.channelIds
-        return readyChannels.filter { ids.contains($0.channelId) }
-    }
-
-    private var totalSats: UInt64 {
-        channels.reduce(0) { $0 + $1.balanceOnCloseSats }
+    private func channels(in selection: SavingsSelection) -> [ChannelDetails] {
+        readyChannels.filter { selection.channelIds.contains($0.channelId) }
     }
 
     private var headlineSats: UInt64 {
-        totalSats + (selection.withdrawsSpark ? sparkSats : 0)
+        channels(in: state.selection).reduce(0) { $0 + $1.balanceOnCloseSats } + state.movedSparkSats
     }
 
     var body: some View {
@@ -66,13 +63,14 @@ struct SavingsConfirmView: View {
             }
 
             if !hideSwipeButton {
-                let shown = selection
+                let shown = state
                 SwipeButton(
                     title: t("lightning__transfer__swipe"),
                     accentColor: .brandAccent,
-                    isLoading: shown.withdrawsSpark && transfer.isPricingSparkWithdrawal
+                    isLoading: shown.isSwipeLoading
                 ) {
-                    try await confirmSwipe(shown)
+                    try await confirmSwipe(shown.selection)
+                    acceptedState = shown
                     do {
                         try await Task.sleep(nanoseconds: 300_000_000)
 
@@ -82,13 +80,13 @@ struct SavingsConfirmView: View {
                             hideSwipeButton = true
                         }
                     } catch {
+                        acceptedState = nil
                         app.toast(error)
                         throw error
                     }
                 }
-                .disabled(shown.isEmpty || !transfer.isSparkWithdrawalPriced(withdrawsSpark: shown.withdrawsSpark))
-                // A swipe under way when Spark joins or leaves the transfer starts over, so it approves what is shown.
-                .id(shown.withdrawsSpark)
+                .disabled(!shown.canSwipe)
+                .id(shown.swipeId)
             }
         }
         .navigationBarHidden(true)
@@ -109,22 +107,20 @@ struct SavingsConfirmView: View {
     /// stays when only the channels move.
     @ViewBuilder
     private var sparkSection: some View {
-        if selection.withdrawsSpark, transfer.sparkWithdrawFeeSats != nil || transfer.isPricingSparkWithdrawal {
+        if state.showsSparkFee {
             FeeDisplayRow(
                 label: t("lightning__savings_confirm__spark_fee"),
-                amount: transfer.sparkWithdrawFeeSats ?? 0,
-                isLoading: transfer.isPricingSparkWithdrawal
+                amount: state.sparkFeeSats ?? 0,
+                isLoading: state.isPricingSpark
             )
             .padding(.top, 32)
             .accessibilityIdentifier("SavingsSparkFee")
-        } else if selection.withdrawsSpark || pricesSpark && transfer.hasSparkQuoteFailed
-            || selection.isEmpty && pricesSpark && transfer.isSparkWithdrawTooSmall
-        {
+        } else if state.showsSparkFeeError {
             sparkFeeError
                 .padding(.top, 16)
         }
 
-        if selection.leavesSpark(sparkSats: sparkSats) {
+        if let sparkStaysKey = state.sparkStaysKey {
             BodyMText(t(sparkStaysKey))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 16)
@@ -132,17 +128,11 @@ struct SavingsConfirmView: View {
         }
     }
 
-    private var sparkStaysKey: String {
-        transfer.hasSparkQuoteFailed || transfer.isSparkWithdrawTooSmall
-            ? "lightning__savings_spark_failed__text"
-            : "lightning__savings_confirm__spark_pending"
-    }
-
     /// Spark's withdrawal fee could not be priced, so it can be retried here. Meanwhile the swipe moves only the channels,
     /// or waits when there are none. A balance too small to move after its fee has nothing to retry.
     @ViewBuilder
     private var sparkFeeError: some View {
-        if transfer.isSparkWithdrawTooSmall {
+        if state.isSparkTooSmall {
             BodyMText(t("lightning__savings_confirm__amount_too_low"), textColor: .redAccent)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("SavingsSparkTooLow")
@@ -167,10 +157,7 @@ struct SavingsConfirmView: View {
     /// again for a new balance, which the swipe shows as loading.
     private func confirmSwipe(_ shown: SavingsSelection) async throws {
         do {
-            try await transfer.confirmSavingsSwipe(
-                channels: readyChannels.filter { shown.channelIds.contains($0.channelId) },
-                withdrawsSpark: shown.withdrawsSpark
-            )
+            try await transfer.confirmSavingsSwipe(channels: channels(in: shown), withdrawsSpark: shown.withdrawsSpark)
         } catch is SavingsCommitRefused {
             throw SavingsCommitRefused()
         } catch let increase as SparkWithdrawalFeeIncreased {

@@ -7,6 +7,8 @@ struct SparkConnectionRow: View {
         case known(UInt64)
         case connecting
         case unreachable
+        /// This build has no Spark.
+        case unavailable
     }
 
     @EnvironmentObject var navigation: NavigationViewModel
@@ -36,7 +38,8 @@ struct SparkConnectionRow: View {
         if isReady {
             return .known(balanceSats)
         }
-        return status == .pending ? .connecting : .unreachable
+        guard let status else { return .unavailable }
+        return status == .error ? .unreachable : .connecting
     }
 
     var body: some View {
@@ -75,6 +78,9 @@ struct SparkConnectionRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .unreachable:
             BodySText(t("settings__status__spark__error"), textColor: .redAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .unavailable:
+            BodySText(t("wallet__payment_request_status_unavailable"))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -133,10 +139,11 @@ struct SparkConnectionDetailView: View {
         if let step = AppStatusHelper.exitStep(record: exit.record, fundingState: exit.fundingState) {
             return (t(step.descriptionKey), .yellowAccent)
         }
-        return switch AppStatusHelper.sparkStatus(network: network) ?? .error {
+        return switch AppStatusHelper.sparkStatus(network: network) {
         case .ready: (t("lightning__order_state__open"), .greenAccent)
         case .pending: (t("settings__status__spark__pending"), .yellowAccent)
         case .error: (t("settings__status__spark__error"), .redAccent)
+        case nil: (t("wallet__payment_request_status_unavailable"), .textSecondary)
         }
     }
 
