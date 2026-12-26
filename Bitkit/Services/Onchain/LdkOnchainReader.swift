@@ -5,6 +5,13 @@ import LDKNode
 /// ldk-node's side of `OnchainReader`: every number is the one `LightningService` caches or records already.
 struct LdkOnchainReader: OnchainReader, @unchecked Sendable {
     let lightning: LightningService
+    /// The node's payment list; tests replace it, as they run without a node.
+    let listPayments: () async -> [PaymentDetails]?
+
+    init(lightning: LightningService, listPayments: (() async -> [PaymentDetails]?)? = nil) {
+        self.lightning = lightning
+        self.listPayments = listPayments ?? { await lightning.listPayments() }
+    }
 
     @MainActor var lastBalance: OnchainBalance? {
         lightning.balances.map(OnchainBalance.init(ldk:))
@@ -30,6 +37,23 @@ struct LdkOnchainReader: OnchainReader, @unchecked Sendable {
     func balanceReadingWithOutputs() async -> OnchainBalanceReading? {
         await lightning.balancesAndOutputs().map {
             OnchainBalanceReading(node: $0.balances, onchain: OnchainBalance(ldk: $0.balances), outputs: $0.outputs.map(OnchainUtxo.init(ldk:)))
+        }
+    }
+
+    func walletTxids() async -> Set<String>? {
+        await onchainPayments().map { Set($0.map { $0.txid.lowercased() }) }
+    }
+
+    func confirmationHeight(txid: String) async -> UInt32? {
+        guard let payment = await onchainPayments()?.first(where: { $0.txid.lowercased() == txid.lowercased() }) else { return nil }
+        guard case let .confirmed(_, height, _) = payment.status else { return 0 }
+        return height
+    }
+
+    private func onchainPayments() async -> [(txid: String, status: ConfirmationStatus)]? {
+        await listPayments()?.compactMap { payment in
+            guard case let .onchain(txid, status) = payment.kind else { return nil }
+            return (txid, status)
         }
     }
 

@@ -21,6 +21,11 @@ protocol OnchainReader: Sendable {
     /// count. Nil when the wallet cannot be read now.
     func balanceReadingWithOutputs() async -> OnchainBalanceReading?
 
+    /// The transactions the wallet lists, in lower case. Nil when it has no list now.
+    func walletTxids() async -> Set<String>?
+    /// The height of the block `txid` is in, 0 while unconfirmed. Nil when the wallet does not list it.
+    func confirmationHeight(txid: String) async -> UInt32?
+
     /// The inputs and outputs of a transaction of the wallet `walletIndex`, read from the wallet without the network.
     /// Nil when the wallet does not have it or is another wallet's.
     func transactionDetails(txid: String, walletIndex: Int) async -> BitkitCore.TransactionDetails?

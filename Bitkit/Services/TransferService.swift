@@ -8,15 +8,18 @@ class TransferService {
     private static let creationLock = NSLock()
     private let storage: TransferStorage
     private let lightningService: LightningService
+    private let onchainReader: any OnchainReader
     private let coreService: CoreService
 
     init(
         storage: TransferStorage = TransferStorage.shared,
         lightningService: LightningService,
+        onchainReader: (any OnchainReader)? = nil,
         coreService: CoreService = .shared
     ) {
         self.storage = storage
         self.lightningService = lightningService
+        self.onchainReader = onchainReader ?? OnchainWallets.reading(node: lightningService)
         self.coreService = coreService
     }
 
@@ -213,29 +216,17 @@ class TransferService {
     /// LDK's fee floor; the sweeper never pays less.
     private static let feerateFloorSatPerKw: UInt64 = 253
 
-    /// The change type to judge dust by, or nil while the evidence is incomplete: the wallet's payments are unreadable,
+    /// The change type to judge dust by, or nil while the evidence is incomplete: the wallet's transactions are unreadable,
     /// the wallet already holds the sweep (which is then real whatever the change type is now), or an address type
     /// change is staged but not yet applied to the node. The flag and the selected type are read together after the
-    /// payment lookup, so a change started during it is seen.
-    private func dustJudgingChangeType(sweepTxid: String?) async -> AddressType? {
+    /// lookup, so a change started during it is seen.
+    func dustJudgingChangeType(sweepTxid: String?) async -> AddressType? {
         if let sweepTxid {
-            guard let payments = await lightningService.listPayments(),
-                  !Self.walletHolds(txid: sweepTxid, payments: payments)
-            else { return nil }
+            guard let walletTxids = await onchainReader.walletTxids(), !walletTxids.contains(sweepTxid.lowercased()) else { return nil }
         }
         return await MainActor.run {
             guard !SettingsViewModel.shared.isChangingAddressType else { return nil }
             return AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
-        }
-    }
-
-    /// Whether the on-chain wallet holds the transaction, synced or still unconfirmed.
-    static func walletHolds(txid: String, payments: [PaymentDetails]) -> Bool {
-        payments.contains { payment in
-            if case let .onchain(paymentTxid, _) = payment.kind {
-                return paymentTxid.caseInsensitiveCompare(txid) == .orderedSame
-            }
-            return false
         }
     }
 
