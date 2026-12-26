@@ -8071,18 +8071,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(named.withLock { $0 }, [sent.payer])
     }
 
-    /// Another phone was restored and listed it from its record, under an ID of its own.
+    /// Another phone was restored and listed it from its record, under an ID of its own and with the note as the record has it.
     func testABackupsCopyTellsThatAnUnclearSendWentOut() async throws {
         await wallet.set(sendResult: .success(queued))
         let host = host()
-        for note in ["Coffee", ""] {
+        for note in ["Coffee", "", "Lunch\nand coffee", "bitkit-0a1b2c3d"] {
             try orders.save([])
             let sent = try await host.sendRequest(
                 to: key(2).publicKey, sats: 1500, note: note, expiresAt: Date(paykitMs: expiresAtMs), endpoints: Self.ownEndpoints
             )
-            try await wallet.set(activity: [[recordOfLastSent()]])
+            let record = try await recordOfLastSent()
+            await wallet.set(activity: [[record]])
             let unclear = Self.unclear(sent)
-            let copy = try XCTUnwrap(PaykitBackedUpRequest(sent)?.order(id: UUID()))
+            let copy = try XCTUnwrap(PaykitSentRequest(oneTime: record).flatMap(PaykitBackedUpRequest.init)?.order(id: UUID()))
 
             try orders.save([unclear])
             try host.restore([copy])
@@ -8100,7 +8101,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 id: UUID(), payer: sent.payer, sats: sent.sats, note: "Tea", createdAt: sent.createdAt, expiresAt: sent.expiresAt,
                 invoice: sent.invoice, address: sent.address
             )
-            for (name, saved) in [("either could be it", [unclear, twin]), ("another request", [other])] {
+            var otherUsdt = unclear
+            otherUsdt.usdtUnits = 1
+            let others = [("either could be it", [unclear, twin]), ("another request", [other]), ("another USDT amount", [otherUsdt])]
+            for (name, saved) in others {
                 try orders.save(saved)
                 try host.restore([copy])
                 XCTAssertEqual(orders.saved, saved + [copy], name)
@@ -8114,20 +8118,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host()
         var sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
         (sent.status, sent.msgId) = (.requested, nil)
-        try await wallet.set(activity: [[recordOfLastSent()]])
+        let record = try await recordOfLastSent()
         let usdt = PaykitUsdtReceived(transfer: "0xab:1", units: 1, receivedAtMs: startMs)
         var (failed, paid, credited) = (sent, sent, sent)
         failed.status = .failed
         (paid.paidAtMs, paid.paidWith) = (startMs, .lightning)
         (credited.status, credited.usdtReceived) = (.paid, usdt)
         credited.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [usdt.transfer])
-        var holder = try XCTUnwrap(PaykitBackedUpRequest(failed)?.order(id: UUID()))
-        (holder.requestHash, holder.usdtReceived) = (nil, usdt)
+        // A proof named the same transfer for another request, which it doesn't pay.
+        var uncredited = try XCTUnwrap(PaykitBackedUpRequest(sent)?.order(id: UUID()))
+        (uncredited.requestHash, uncredited.status) = (Data([9]), .proofReceived)
+        (uncredited.usdtUnits, uncredited.usdtReceived) = (2, usdt)
+        XCTAssertEqual(uncredited.usdtPaymentFit, .underpaid)
         for id in [sent.id, UUID()] {
             func restore(_ known: PaykitSentRequest) throws -> PaykitSentRequest {
                 try host.restore([XCTUnwrap(PaykitBackedUpRequest(known)?.order(id: id))])
                 return try XCTUnwrap(orders.saved.last)
             }
+            await wallet.set(activity: [[record]])
             try orders.save([sent])
             XCTAssertEqual(try restore(sent), sent)
             XCTAssertEqual(try restore(failed).status, .failed)
@@ -8143,14 +8151,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(try restore(paid), received, "What is known here stays")
             (paid.paidAtMs, paid.paidWith) = (startMs, .lightning)
 
+            await wallet.set(activity: [[]])
             try orders.save([sent])
-            let receipted = try restore(credited)
-            XCTAssertEqual(receipted.receipt, credited.receipt)
-            XCTAssertEqual(receipted.usdtReceived, usdt)
+            XCTAssertEqual(try restore(credited).usdtReceived, usdt)
+            await host.afterReceive(wallet)
+            XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid], "Paykit has no record of it on this phone")
+            XCTAssertEqual(orders.saved.map(\.receiptState), [.sent])
+            XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [.verified])
 
-            try orders.save([holder, sent])
-            XCTAssertNil(try restore(credited).usdtReceived, "One transfer shows with one request only")
-            XCTAssertEqual(orders.saved.count, 2)
+            // One transfer shows with one request only, the one it was credited to, whichever is here first.
+            try orders.save([uncredited, sent])
+            _ = try restore(credited)
+            XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [nil, .verified])
+            XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.proofReceived, .paid])
+            try orders.save([credited])
+            try host.restore([uncredited])
+            XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [.verified, nil])
+            XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid, .proofReceived])
         }
     }
 

@@ -376,7 +376,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
             let request = #"{"payer":"a","sats":1,"note":"","createdAt":\#(time),"expiresAt":\#(time),"status":"requested"}"#
             let backedUp = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: Data(request.utf8))
             var order = try XCTUnwrap(backedUp.order(id: UUID()))
-            XCTAssertNotNil(PaykitBackedUpRequest(order))
+            XCTAssertEqual(try XCTUnwrap(PaykitBackedUpRequest(order)).expiresAt, expiry)
             XCTAssertEqual(order.proposalExpiresAtMs, expiry)
             order.usdCents = 1
             XCTAssertEqual(order.paymentDeadlineMs, expiry.map { $0 + 86_400_000 })
@@ -388,6 +388,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
             invoice: nil, address: nil, requestHash: Data([1])
         )
         XCTAssertEqual(PaykitBackedUpRequest(early)?.createdAt, 0)
+        XCTAssertNil(PaykitBackedUpRequest(early)?.expiresAt)
         XCTAssertNil(early.proposalExpiresAtMs)
     }
 

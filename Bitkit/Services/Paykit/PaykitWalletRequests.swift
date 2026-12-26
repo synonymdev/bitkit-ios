@@ -1776,9 +1776,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let saved = orders
             for var copy in backedUp {
                 let index = Self.index(of: copy, in: orders)
-                // One transfer shows with one order only.
-                if orders.indices.contains(where: { $0 != index && orders[$0].hasReceived(copy.usdtReceived) }) {
-                    copy.usdtReceived = nil
+                for other in orders.indices {
+                    guard other != index, let transfer = copy.usdtReceived?.transfer, orders[other].usdtReceived?.transfer == transfer
+                    else { continue }
+                    // One transfer shows with one order only: the one it was credited to.
+                    if copy.receipt != nil, orders[other].receipt == nil {
+                        orders[other].usdtReceived = nil
+                    } else {
+                        copy.usdtReceived = nil
+                    }
                 }
                 if let index {
                     orders[index].fill(from: copy)
@@ -1799,10 +1805,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return index
         }
         guard copy.requestHash != nil else { return nil }
+        // The other phone can have listed it from Paykit's record, which has the note as it was carried.
+        let note = PaykitPaymentReference.carried(copy.note)
         let unclear = orders.indices.filter { index in
             let order = orders[index]
             return order.isSendUnclear && order.frequency == nil && PubkyPublicKeyFormat.matches(order.payer, copy.payer) &&
-                order.price == copy.price && order.note == copy.note && order.invoice == copy.invoice && order.address == copy.address &&
+                order.price == copy.price && order.usdtUnits == copy.usdtUnits && PaykitPaymentReference.carried(order.note) == note &&
+                order.invoice == copy.invoice && order.address == copy.address &&
                 isSameExpiry(order.proposalExpiresAtMs, copy.proposalExpiresAtMs)
         }
         return unclear.count == 1 ? unclear[0] : nil

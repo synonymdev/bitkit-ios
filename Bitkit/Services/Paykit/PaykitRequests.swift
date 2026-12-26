@@ -168,13 +168,14 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             paidWith = copy.paidWith
         }
         guard receipt == nil else { return }
-        // A receipt says what paid it.
-        usdtReceived = copy.receipt == nil ? usdtReceived ?? copy.usdtReceived : copy.usdtReceived
-        receipt = copy.receipt
-    }
-
-    func hasReceived(_ usdt: PaykitUsdtReceived?) -> Bool {
-        usdt.map { $0.transfer == usdtReceived?.transfer } ?? false
+        if let paid = copy.receipt {
+            // It says that the request is paid, and what paid it. Paykit's record may not be on this phone to say so.
+            receipt = paid
+            usdtReceived = copy.usdtReceived
+            status = .paid
+        } else {
+            usdtReceived = usdtReceived ?? copy.usdtReceived
+        }
     }
 
     /// The app that sent it was removed from the identity, so nobody can pay it any more. Only one still open ends with that.
