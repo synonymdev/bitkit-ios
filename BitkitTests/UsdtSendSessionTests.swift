@@ -53,8 +53,11 @@ final class UsdtSendSessionTests: XCTestCase {
             let wallet = SendingUsdtWallet(noPointer: .init())
             wallet.holdsRequests = true
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let suite = "UsdtSendSession-" + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
             let manager = UsdtWalletManager(
-                storageDirectory: directory, rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                storageDirectory: directory, rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet, defaults: defaults,
                 loadCredentials: { ("mnemonic", nil) }
             )
             let rail = PaykitUsdtLiveRail(manager: { manager })
