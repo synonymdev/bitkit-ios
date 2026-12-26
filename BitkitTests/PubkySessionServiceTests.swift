@@ -2372,6 +2372,38 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertFalse(PaykitWalletPause.shared.stands)
     }
 
+    /// A new approval can come before the pubky is disconnected, and a button of its app waits for nothing of the removed one.
+    @MainActor
+    func testNothingOfAnAppPubkyRingRemovedStaysUnderWay() async throws {
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
+        let (marker, approved) = try ringMarker(of: identity)
+        var unapproved = approved
+        unapproved.appId = nil
+        unapproved.isSignedElsewhere = true
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
+        let (underWay, subject) = (PaykitActionsUnderWay.shared, PaykitActionsUnderWay.Subject.allowance(Data([1])))
+        defer { underWay.reset() }
+        let removals: [(name: String, marker: PaykitEnrollmentState, call: () async throws -> Void)] = [
+            ("removed", approved, { _ = try await PaykitWalletService.keepRemoval(of: Data([4])) { _ in } }),
+            ("found removed after a restore", approved, {
+                _ = try await PaykitWalletService.keepRestoredRemoval(of: Data([4]), adopted: (SharedPubkyKeychain.ringSourceApp, identity))
+            }),
+            ("session ended", approved, { try await PaykitWalletService.keepEndedSession(of: approved) { _ in } }),
+            ("session ended without an app", unapproved, { try await PaykitWalletService.keepEndedSession(of: unapproved) { _ in } }),
+        ]
+        for (name, state, remove) in removals {
+            try marker.save(state)
+            try await underWay.run(.accept, on: subject) {} isListed: { false }
+            let isEarlierKept = try await PaykitWalletService.keepRemoval(of: Data([3])) { _ in }
+            XCTAssertFalse(isEarlierKept, name)
+            XCTAssertEqual(underWay.action(on: subject), .accept, "\(name): it is of the app Ring approved since")
+
+            try await remove()
+
+            XCTAssertNil(underWay.action(on: subject), name)
+        }
+    }
+
     func testAnAppPubkyRingRemovedLeavesNoSessionBehind() async throws {
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
         let (marker, kept) = try ringMarker(of: identity)

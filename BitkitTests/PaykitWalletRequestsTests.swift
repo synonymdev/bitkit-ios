@@ -1624,6 +1624,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let started = try XCTUnwrap(ends.withLock { $0.first })
         XCTAssertTrue(before <= started && started <= during)
+        _ = await host.reading(wallet) { report(scopeKeysAwaited: true) }
+        XCTAssertEqual(ends.withLock { $0.count }, 2, "Keys can be awaited for days, and a button would stay locked until then")
+        _ = await host.reading(wallet) { report(events: [waiting], scopeKeysAwaited: true) }
+        XCTAssertEqual(ends.withLock { $0.count }, 2, "What this wallet did is still kept")
     }
 
     func testAWalletWasReadWholeOnceAReadSinceItOpenedGotToTheEndOfTheFeed() async throws {

@@ -701,10 +701,11 @@ final class PaymentRequestsModelTests: XCTestCase {
 
     // MARK: The first payment of a subscription
 
-    private func subscriptionSheet() throws -> (SheetViewModel, UUID) {
+    private func subscriptionSheet() throws -> (SheetViewModel, isOpen: () -> Bool) {
         let sheets = SheetViewModel(allowsWalletWork: { true })
         sheets.showSheet(.subscription)
-        return try (sheets, XCTUnwrap(sheets.activeSheetConfiguration?.presentationID))
+        let accepted = try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
+        return (sheets, { sheets.activeSheetConfiguration?.presentationID == accepted })
     }
 
     private func firstPayment(_ request: PaykitIncomingRequest, destinations: [PaykitDestination]? = nil) throws -> PaykitFirstPayment {
@@ -719,11 +720,11 @@ final class PaymentRequestsModelTests: XCTestCase {
             amount: PaykitBitcoin.amount(sats: 1500)
         )
         for destinations in [[approved], nil] {
-            let (sheets, accepted) = try subscriptionSheet()
+            let (sheets, isOpen) = try subscriptionSheet()
             host.incoming = [received(1)]
             model.opening.map { model.endOpening($0.id) }
 
-            let opens = try await model.openFirstPayment(firstPayment(received(1), destinations: destinations), from: accepted, in: sheets)
+            let opens = try await model.openFirstPayment(firstPayment(received(1), destinations: destinations), in: sheets, isOpen: isOpen)
 
             XCTAssertTrue(opens)
             XCTAssertNil(sheets.activeSheetConfiguration)
@@ -736,28 +737,42 @@ final class PaymentRequestsModelTests: XCTestCase {
     }
 
     func testTheFirstPaymentLeavesASheetThatCameUpMeanwhile() async throws {
-        let (sheets, accepted) = try subscriptionSheet()
+        let (sheets, isOpen) = try subscriptionSheet()
         host.incoming = [received(1)]
         host.whileReading = {
             sheets.hideSheet()
             sheets.showSheet(.receive)
         }
 
-        _ = try await model.openFirstPayment(firstPayment(received(1)), from: accepted, in: sheets)
+        _ = try await model.openFirstPayment(firstPayment(received(1)), in: sheets, isOpen: isOpen)
 
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receive)
         try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.2))
         XCTAssertNil(model.opening)
     }
 
+    /// SwiftUI keeps the item of a sheet that the user swipes down until it is gone.
+    func testTheFirstPaymentLeavesASheetThatSlidesOut() async throws {
+        let (sheets, _) = try subscriptionSheet()
+        host.incoming = [received(1)]
+        var isOpen = true
+        host.whileReading = { isOpen = false }
+
+        let opens = try await model.openFirstPayment(firstPayment(received(1)), in: sheets, isOpen: { isOpen })
+
+        XCTAssertTrue(opens, "It isn't over: its own review opens like that of any payment that is due")
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .subscription)
+        XCTAssertNil(model.opening)
+    }
+
     func testAFirstPaymentThatIsPaidAlreadyDoesntOpen() async throws {
-        let (sheets, accepted) = try subscriptionSheet()
+        let (sheets, isOpen) = try subscriptionSheet()
         host.incoming = [received(1, status: .paid)]
 
-        let opens = try await model.openFirstPayment(firstPayment(received(1)), from: accepted, in: sheets)
+        let opens = try await model.openFirstPayment(firstPayment(received(1)), in: sheets, isOpen: isOpen)
 
         XCTAssertFalse(opens, "The sheet then says that the subscription runs")
-        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, accepted)
+        XCTAssertTrue(isOpen())
     }
 
     func testARequestAlreadyExpiredWhenItLoadsIsNotTold() async {

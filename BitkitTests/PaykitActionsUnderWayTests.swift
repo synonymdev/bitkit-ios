@@ -111,6 +111,21 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         }
     }
 
+    /// The read that the call itself asks for can begin before the call returns, and then doesn't count for it.
+    func testOnlyWhatTheListDoesntShowYetHasTheFeedReadOnceMore() async throws {
+        var reads = 0
+        let underWay = PaykitActionsUnderWay { reads += 1 }
+        for (isListed, count) in [(true, 0), (false, 1)] {
+            reads = 0
+            try await underWay.run(.accept, on: subjects[0]) { XCTAssertEqual(reads, 0) } isListed: { isListed }
+            XCTAssertEqual(reads, count, "listed: \(isListed)")
+            underWay.reset()
+        }
+        reads = 0
+        _ = try? await underWay.run(.accept, on: subjects[0]) { throw Refused() } isListed: { false }
+        XCTAssertEqual(reads, 0, "It is over")
+    }
+
     /// The list says how it ended. A new Allowance could have gone out all the same, and its sheet would send a second one.
     func testASheetOpenedAgainStaysWhenPaykitRefusedWhatItHadKeptUnlessItIsForANewAllowance() async throws {
         var told = 0
@@ -212,6 +227,41 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         }
     }
 
+    /// SwiftUI keeps its item until it is gone, so only the dismissal tells that the user left.
+    func testASheetThatIsSwipedDownIsLeftAlreadyWhileItSlidesOut() async throws {
+        let allowance = try allowance()
+        for isSwipedDown in [false, true] {
+            var asked = 0
+            let (sheets, sheet) = try sheet(.allowanceReview(allowance)) { asked += 1 }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+            let previousKeyWindow = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            let root = UIViewController()
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+            defer {
+                hide(window)
+                previousKeyWindow?.makeKey()
+            }
+            sheet.modalPresentationStyle = .pageSheet
+            let shown = expectation(description: "The sheet is shown")
+            root.present(sheet, animated: false) { shown.fulfill() }
+            await fulfillment(of: [shown], timeout: 3)
+            sheet.view.layoutIfNeeded()
+            if isSwipedDown {
+                sheet.dismiss(animated: true)
+                XCTAssertTrue(sheet.isBeingDismissed)
+                XCTAssertTrue(sheets.isAnySheetOpen)
+            }
+
+            try await PaykitActionsUnderWay.shared.run(.accept, on: .allowance(allowance.record)) {}
+
+            XCTAssertEqual(asked, isSwipedDown ? 0 : 1)
+            try await waitUntil { !sheets.isAnySheetOpen }
+        }
+    }
+
     private func allowance() throws -> PaykitAllowance {
         try XCTUnwrap(PaykitAllowance(AllowanceView(
             record: Data([1]), counterparty: PaykitTestIdentity.payee, role: .allower, proposedHere: false,
@@ -222,6 +272,17 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     private func showSheet(
         _ route: SubscriptionSheetItem.Route, askAboutNotifications: @escaping () -> Void = {}
     ) throws -> (SheetViewModel, UIWindow) {
+        let (sheets, sheet) = try sheet(route, askAboutNotifications: askAboutNotifications)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = sheet
+        window.makeKeyAndVisible()
+        sheet.view.layoutIfNeeded()
+        return (sheets, window)
+    }
+
+    private func sheet(
+        _ route: SubscriptionSheetItem.Route, askAboutNotifications: @escaping () -> Void
+    ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
         let sheet = try SubscriptionSheet(config: XCTUnwrap(sheets.subscriptionSheetItem), askAboutNotifications: askAboutNotifications)
@@ -231,11 +292,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             .environmentObject(SettingsViewModel.shared)
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
             .environment(PaymentRequestsModel())
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = UIHostingController(rootView: sheet)
-        window.makeKeyAndVisible()
-        window.rootViewController?.view.layoutIfNeeded()
-        return (sheets, window)
+        return (sheets, UIHostingController(rootView: sheet))
     }
 
     private func hide(_ window: UIWindow) {

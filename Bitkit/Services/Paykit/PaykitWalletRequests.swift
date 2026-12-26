@@ -304,7 +304,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let accountLoss: PaykitAccountLoss
     /// Tells that the server refused for good something that Paykit had kept.
     private let keptWasRefused: @Sendable () async -> Void
-    /// Tells when a read of the feed began that got to its end.
+    /// Tells when a read of the feed began that shows what this wallet did before.
     private let wholeReadEnded: @Sendable (_ start: ContinuousClock.Instant) async -> Void
     private let namePayers: @Sendable () async -> Bool
     private let now: @Sendable () -> Date
@@ -1871,7 +1871,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if report.hasRefusedKept {
             await keptWasRefused()
         }
-        if isWhole {
+        if report.showsWhatWasDone {
             await wholeReadEnded(start)
         }
         return report
