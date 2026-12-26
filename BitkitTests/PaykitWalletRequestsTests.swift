@@ -3596,36 +3596,52 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    func testAPaymentByHandWaitsForASlowReadThatGoesOnAndForAnotherPayment() async throws {
-        let (plans, plan) = try (XCTUnwrap(plans), lightningPlan)
-        let isRead = OSAllocatedUnfairLock(initialState: false)
+    func testAReadMadeOnceMoreBeforeAPaymentByHandHasTheWholeWaitAgain() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        await wallet.set(catchUpError: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        let reads = OSAllocatedUnfairLock(initialState: 0)
         await wallet.set(duringCatchUp: {
-            try? await Task.sleep(for: .milliseconds(500))
-            isRead.withLock { $0 = true }
+            try? await Task.sleep(for: .milliseconds(1200))
+            if reads.withLock({ $0 += 1; return $0 }) == 2 {
+                await wallet.set(catchUpError: nil)
+            }
         })
+
+        let result = try await host(answerWait: .seconds(2)).pay(requestId, plan: lightningPlan).result
+
+        XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")))
+    }
+
+    func testAPaymentByHandWaitsWhileItsReadGoesOnOrAnotherPaymentRunsAndEndsSoonAfter() async throws {
+        let (plans, plan) = try (XCTUnwrap(plans), lightningPlan)
+        let isAnswered = await holdReads()
+        defer { isAnswered.withLock { $0 = true } }
         let wait = Duration.milliseconds(50)
+        let lastWrite = ContinuousClock.now + .milliseconds(500)
 
-        let slow = try await host(lastStoreWrite: { .now }, answerWait: wait).pay(requestId, plan: plan).result
-        XCTAssertEqual(slow, .outcome(.pending(attemptId: "a1")))
+        let slow = try await host(lastStoreWrite: { min(.now, lastWrite) }, answerWait: wait).pay(requestId, plan: plan).result
+        XCTAssertEqual(slow, unanswered)
+        XCTAssertGreaterThan(ContinuousClock.now, lastWrite)
 
-        isRead.withLock { $0 = false }
         let (started, hasStarted) = AsyncStream.makeStream(of: Void.self)
+        let isOtherOver = OSAllocatedUnfairLock(initialState: false)
         let other = Task {
             try await plans.during(plan) {
                 plans.began(attemptId: "other")
                 hasStarted.yield()
-                while !isRead.withLock({ $0 }) {
-                    try await Task.sleep(for: .milliseconds(10))
-                }
                 try await Task.sleep(for: .milliseconds(300))
+                isOtherOver.withLock { $0 = true }
             }
         }
         for await _ in started {
             break
         }
         let next = try await host(answerWait: wait).pay(requestId, plan: plan).result
-        XCTAssertEqual(next, .outcome(.pending(attemptId: "a1")))
+        XCTAssertEqual(next, unanswered)
+        XCTAssertTrue(isOtherOver.withLock { $0 })
         try await other.value
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains("pay"))
     }
 
     /// What the read brings is then written before another identity takes over.

@@ -1214,15 +1214,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// payment too, and would only wait for it anew, so it isn't told to pay. A read that fails otherwise doesn't stop a payment
     /// the user makes.
     private func readFeedByHand(_ wallet: PaykitRequestsWallet) async throws {
-        let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
-        let read = Task {
-            var isAnswered = await joinReadToPay(wallet).value
+        var isAnswered = await isReadToPayAnswered(wallet)
+        if isAnswered == false {
             // One that only lost its connection gets its answer over the next one.
-            if !isAnswered, !Task.isCancelled {
-                isAnswered = await joinReadToPay(wallet).value
-            }
-            answer.yield(isAnswered)
+            isAnswered = await isReadToPayAnswered(wallet)
         }
+        guard isAnswered == true else {
+            Logger.warn("No answer from Paykit's server before a payment", context: Self.context)
+            throw NothingSent(code: Self.noAnswer)
+        }
+    }
+
+    /// Nil once the read went on for too long without any sign of an answer.
+    private func isReadToPayAnswered(_ wallet: PaykitRequestsWallet) async -> Bool? {
+        let (answers, answer) = AsyncStream.makeStream(of: Bool?.self)
+        let read = Task { await answer.yield(joinReadToPay(wallet).value) }
         let silence = Task {
             var start = ContinuousClock.now
             while true {
@@ -1236,17 +1242,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     break
                 }
             }
-            answer.yield(false)
+            answer.yield(nil)
         }
         defer {
             read.cancel()
             silence.cancel()
         }
         // In a task of its own, as a payment goes on too when its caller is cancelled.
-        guard await Task(operation: { await answers.first { _ in true } }).value == true else {
-            Logger.warn("No answer from Paykit's server before a payment", context: Self.context)
-            throw NothingSent(code: Self.noAnswer)
-        }
+        return await Task { await answers.first { _ in true } ?? nil }.value
     }
 
     /// The read goes on when nobody waits for it any more, and the next payment joins it: the wallet makes only one at a time.
