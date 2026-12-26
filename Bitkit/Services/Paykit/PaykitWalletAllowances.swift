@@ -588,15 +588,18 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         do {
             let wallet = try await openWallet()
             _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
+            await automaticPayments.payWaiting()
         } catch {
-            // Else it stays ended.
             if !Self.mayGoOut(error) {
                 automaticPayments.noteEndFailed(of: allowance.record)
             }
-            notifyChanged()
-            throw error
+            // One that stays noted shows as ended, and `endAgain` goes on with it.
+            guard automaticPayments.endingAllowances.contains(allowance.record.hex) else {
+                notifyChanged()
+                throw error
+            }
+            Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        await automaticPayments.payWaiting()
         notifyChanged()
     }
 

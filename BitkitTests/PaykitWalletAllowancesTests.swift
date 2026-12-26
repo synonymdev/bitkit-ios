@@ -2527,11 +2527,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await wallet.reset()
             let file = try automaticFile()
             let first = try await app([view(1, status: status, consented: true)], file: file)
+            // The app closes before Paykit has the end.
             await wallet.failChanges(with: WalletError.Closed)
-            do {
-                try await first.host.end(XCTUnwrap(PaykitAllowance(view(1, status: status))))
-                XCTFail("The app closes before Paykit has the end")
-            } catch {}
+            try await first.host.end(XCTUnwrap(PaykitAllowance(view(1, status: status))))
             await wallet.failChanges(with: nil)
 
             let paid = OSAllocatedUnfairLock(initialState: 0)
@@ -2597,10 +2595,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let seen = try await app.host.pausedPayments()
             await wallet.failChanges(with: error)
 
-            try? await app.host.end(XCTUnwrap(PaykitAllowance(view(1))))
+            var isToldOf = false
+            do { try await app.host.end(XCTUnwrap(PaykitAllowance(view(1)))) } catch { isToldOf = true }
 
             let listed = try await app.host.allowances()
             XCTAssertEqual(listed.map { $0.status(at: Self.now) }, [status], "\(error)")
+            XCTAssertEqual(isToldOf, status == .active, "\(error): one that shows as ended goes on by itself")
             let paused = try await app.host.pausedPayments()
             XCTAssertEqual(paused == nil, status == .ended, "\(error)")
             try await app.host.resumeAutomaticPayments(XCTUnwrap(seen))
@@ -2619,6 +2619,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["end 01"])
+
+        await wallet.failChanges(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        do {
+            try await app.host.end(XCTUnwrap(PaykitAllowance(view(1))))
+            XCTFail("Nothing ends it again")
+        } catch WalletError.OutcomeUnknown {}
     }
 
     func testNoAllowanceResumesWhileWhichOnesTheUserEndedCantBeRead() async throws {
