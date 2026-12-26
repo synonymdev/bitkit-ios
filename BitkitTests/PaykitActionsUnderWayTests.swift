@@ -126,6 +126,19 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         XCTAssertEqual(reads, 0, "It is over")
     }
 
+    func testAnActionThatEndedWhileTheListWasReadHasNoFeedRead() async throws {
+        var reads = 0
+        let underWay = PaykitActionsUnderWay { reads += 1 }
+
+        try await underWay.run(.accept, on: subjects[0]) {} isListed: {
+            // The user signs out meanwhile.
+            underWay.reset()
+            return false
+        }
+
+        XCTAssertEqual(reads, 0)
+    }
+
     /// The list says how it ended. A new Allowance could have gone out all the same, and its sheet would send a second one.
     func testASheetOpenedAgainStaysWhenPaykitRefusedWhatItHadKeptUnlessItIsForANewAllowance() async throws {
         var told = 0

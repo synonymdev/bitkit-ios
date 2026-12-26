@@ -247,7 +247,7 @@ enum PaykitRouteOutcome: Equatable {
 extension AppViewModel {
     /// Asks bitkit-core's router how to pay the contact from `source`. Direct switches the send to the endpoint it
     /// names, a service leg is kept in `paykitRoute` for Confirm, and none shows the app's copy, its reason going to the
-    /// log only.
+    /// log only. A router that gives no answer by `deadline` is a payment without a route too.
     func routeContactPayment(
         _ route: PaykitRouteUi,
         amountSats: UInt64,
@@ -257,9 +257,8 @@ extension AppViewModel {
         request: PaykitIncomingRequest?,
         hasSwapFallback: Bool = false,
         holdsRefusal: Bool = false,
-        router: (PaykitRouteUi, UInt64, PaykitRouteService.Source, UInt64, UInt64) async throws -> PaykitRoute = {
-            try await PaykitRouteService.route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
-        },
+        deadline: Date = Date().addingTimeInterval(PaykitRouteService.screenTimeout),
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         decodeEndpoint: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) async -> PaykitRouteOutcome {
         var unrouted = route
@@ -293,7 +292,9 @@ extension AppViewModel {
         }
         do {
             // The known invoice and LNURL go to the router too, so it never picks an LNURL whose limits refuse the amount.
-            let picked = try await router(unrouted, amountSats, source, lightningSpendableSats, onchainSpendableSats)
+            let picked = try await PaykitRouteService.answer(by: deadline) { [unrouted] in
+                try await router(unrouted, amountSats, source, lightningSpendableSats, onchainSpendableSats)
+            }
             guard isCurrent() else { return .stale }
             switch picked {
             case let .direct(endpoint):
@@ -392,11 +393,8 @@ extension AppViewModel {
                 onchainSpendableSats: source == .savings ? UInt64(max(0, wallet.spendableOnchainSats)) : 0,
                 request: request,
                 holdsRefusal: holdsRefusal,
-                router: { route, amountSats, source, lightningSats, onchainSats in
-                    try await PaykitRouteService.answer(by: deadline) {
-                        try await router(route, amountSats, source, lightningSats, onchainSats)
-                    }
-                },
+                deadline: deadline,
+                router: router,
                 decodeEndpoint: decodeEndpoint
             )
         }
@@ -443,11 +441,7 @@ extension AppViewModel {
         let outcome = await routeContactPayment(
             route, amountSats: amountSats, source: .spending, lightningSpendableSats: lightningSpendableSats, onchainSpendableSats: 0,
             request: context.incomingPaymentRequest, hasSwapFallback: true,
-            router: { route, amountSats, source, lightningSats, onchainSats in
-                try await PaykitRouteService.answer(by: Date().addingTimeInterval(timeout)) {
-                    try await router(route, amountSats, source, lightningSats, onchainSats)
-                }
-            }
+            deadline: Date().addingTimeInterval(timeout), router: router
         )
         guard ownsContactPaymentContext(context) else { return false }
         if outcome == .direct || outcome == .leg {

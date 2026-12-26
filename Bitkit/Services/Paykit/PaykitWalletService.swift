@@ -621,7 +621,7 @@ final class PaykitWalletService: Sendable {
         guard let (open, attempt) = await lifecycle.openWallet(), open === wallet as AnyObject else {
             throw PaykitRequestsError.walletUnavailable
         }
-        try PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt).feedWasRead()
+        try await Self.noteFirstRead(by: open, in: attempt)
     }
 
     /// Opens the wallet before its profile is deleted, as only the open one tells which subscriptions still run. Throws while the
@@ -1513,12 +1513,16 @@ final class PaykitWalletService: Sendable {
     ) async {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
+                // Its first read brings what was asked for while no feed ran.
+                feedWaker.reset()
                 let reads = lastReads.start()
                 let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
+                let notable = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
                 beside.addTask { await followReads(reads, of: wallet) }
+                beside.addTask { await noteFirstRead(after: notable.stream, by: wallet, in: attempt) }
                 beside.addTask { await openMethod.withLock { $0 }?.followOpenAttempts() }
                 beside.addTask {
                     for await _ in firstRead.stream {}
@@ -1529,6 +1533,9 @@ final class PaykitWalletService: Sendable {
                 await followFeed(wallet, attempt: attempt, passes: passes, resumes: resumes) { read in
                     if let read {
                         lastReads.ended(read)
+                        if read.showsWhatWasDone {
+                            notable.continuation.yield()
+                        }
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
                         if read.isWhole {
                             firstRead.continuation.finish()
@@ -1563,6 +1570,8 @@ final class PaykitWalletService: Sendable {
         let isWhole: Bool
         /// The number `PaykitPaymentResumes` counts it by, nil when a message still waits, as what decides a payment can be in it.
         let wholeRead: Int?
+        /// As in its report.
+        let showsWhatWasDone: Bool
         let keepsBatches: Bool
         /// `PaykitAutomaticPayments.goneAtMs` before it.
         let gone: [String: UInt64]
@@ -1591,6 +1600,35 @@ final class PaykitWalletService: Sendable {
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
             guard !Task.isCancelled else { return }
         }
+    }
+
+    /// Notes the first read of a new app's feed after one of `reads`, which then shows what was done before. Only that waits for it.
+    /// After a failure the next read tries again.
+    private static func noteFirstRead(after reads: AsyncStream<Void>, by wallet: NativeWallet, in attempt: PaykitOpenAttempt) async {
+        for await _ in reads {
+            await PaykitScreenReads.shared.areDone()
+            guard !Task.isCancelled else { return }
+            do {
+                if try await noteFirstRead(by: wallet, in: attempt) {
+                    NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+                }
+            } catch {
+                Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
+            }
+        }
+    }
+
+    /// Notes the first read of a new app's feed, once `wallet` knows whom the user blocked. A read gets to its end without that list
+    /// too, which the wallet then has as empty, so this asks the server for it. False when no first read is awaited.
+    @discardableResult
+    private static func noteFirstRead(by wallet: NativeWallet, in attempt: PaykitOpenAttempt) async throws -> Bool {
+        let marker = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
+        guard try marker.load()?.awaitsFirstRead == true else { return false }
+        _ = try await wallet.allowList()
+        // Before the note, as the screens may still have the empty one.
+        PaykitWalletReads.shared.expireAllButPayments()
+        try marker.feedWasRead()
+        return true
     }
 
     /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first.
@@ -1828,13 +1866,6 @@ final class PaykitWalletService: Sendable {
                             break
                         }
                     }
-                    if [.complete, .deferred].contains(end) {
-                        do {
-                            try PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt).feedWasRead()
-                        } catch {
-                            Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
-                        }
-                    }
                     await PaykitWalletRequests.shared.showRead(of: wallet)
                     guard !Task.isCancelled else { return }
                     feedReads.read()
@@ -1843,12 +1874,13 @@ final class PaykitWalletService: Sendable {
                     wasRead(FeedRead(
                         end: end, generation: report.generation, isReconciled: isReconciled,
                         reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore,
-                        wholeRead: wholeRead, keepsBatches: report.keepsBatches, gone: gone, awaitingRead: awaitingRead
+                        wholeRead: wholeRead, showsWhatWasDone: report.showsWhatWasDone, keepsBatches: report.keepsBatches, gone: gone,
+                        awaitingRead: awaitingRead
                     ))
                 } else {
                     wasRead(nil)
                 }
-                if [.complete, .deferred].contains(end) {
+                if report.showsWhatWasDone {
                     await PaykitContactLists.shared.afterReceive(wallet, asOf: contactChanges)
                     guard !Task.isCancelled else { return }
                 }
