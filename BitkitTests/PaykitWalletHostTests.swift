@@ -5357,6 +5357,30 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testEveryFailureCanAskForAWait() {
+        let failure = PaykitFakeFailure(code: "body_unread", retryAfterMs: 5000)
+        let errors: [WalletError] = [
+            .OutcomeUnknown(failure: failure), .NeedsUser(failure: failure), .RetryLater(failure: failure), .NotSent(failure: failure),
+            .Permanent(failure: failure), .Recovery(failure: failure),
+        ]
+        for error in errors {
+            XCTAssertEqual(PaykitWalletService.pauseAsked(by: error), .seconds(5), "\(error)")
+        }
+        XCTAssertEqual(PaykitWalletService.pauseAsked(by: WalletError.Closed), .zero)
+    }
+
+    /// The wallet can come back before that time.
+    func testTheTimeAServerAskedForCountsAlsoWhereTheFeedEndedMeanwhile() async throws {
+        let wallet = FeedWallet()
+        wallet.receiveEnds = AsyncStream { _ in }
+        wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: 600_000))
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives == 1 }
+            XCTAssertNil(PaykitWalletService.feedReads.askedWait)
+        }
+        XCTAssertNotNil(PaykitWalletService.feedReads.askedWait)
+    }
+
     func testAFailureThatAsksForNoWaitLeavesTheOneAServerAskedFor() {
         let reads = PaykitFeedReads()
         reads.opened(identity: "identity")

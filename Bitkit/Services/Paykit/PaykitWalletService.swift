@@ -467,9 +467,8 @@ final class PaykitWalletService: Sendable {
     }
 
     /// How long a server that limits the rate asks to wait before the next try, an hour at most.
-    static func pauseAsked(by failure: Error) -> Duration {
-        guard case let WalletError.RetryLater(failure) = failure, let asked = failure.retryAfterMs() else { return .zero }
-        return .milliseconds(min(asked, 3_600_000))
+    static func pauseAsked(by error: Error) -> Duration {
+        .milliseconds(min(failure(of: error)?.retryAfterMs() ?? 0, 3_600_000))
     }
 
     /// Whether `error` proves that the identity's signer removed this app: the one place that decides it. Only `app_removed`
@@ -1739,6 +1738,7 @@ final class PaykitWalletService: Sendable {
                 feedReads.ended()
             } catch {
                 Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
+                feedReads.askedToWait(for: pauseAsked(by: error))
                 readFailed(with: error, in: attempt)
             }
         }
@@ -1747,7 +1747,6 @@ final class PaykitWalletService: Sendable {
     /// `error` ended a read of the feed, or the question whom the user blocked after it. Has the screens ask for a connection where that
     /// keeps the first read from its end, until which they hide what was done before.
     private static func readFailed(with error: Error, in attempt: PaykitOpenAttempt) {
-        feedReads.askedToWait(for: pauseAsked(by: error))
         feedReads.ended()
         let marker = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         guard couldNotReach(error), (try? marker.load())?.awaitsFirstRead == true else { return }
@@ -1899,12 +1898,17 @@ final class PaykitWalletService: Sendable {
 
     /// Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed.
     static func isKept(_ error: Error) -> Bool {
+        failure(of: error)?.keptBatch() != nil
+    }
+
+    /// What Paykit tells of the call that failed, if anything.
+    private static func failure(of error: Error) -> WalletFailure? {
         switch error as? WalletError {
         case let .OutcomeUnknown(failure), let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure),
              let .Recovery(failure):
-            failure.keptBatch() != nil
+            failure
         default:
-            false
+            nil
         }
     }
 
@@ -2059,6 +2063,8 @@ final class PaykitWalletService: Sendable {
                     try await Task.sleep(for: retryDelay)
                 }
             } catch {
+                // Also where the feed ended meanwhile, as the wallet can come back before that time.
+                feedReads.askedToWait(for: pauseAsked(by: error))
                 guard !Task.isCancelled, !PaykitWalletPause.shared.isTold(by: error) else { return }
                 Logger.warn("Paykit feed failed: \(describe(error))", context: context)
                 passes.askAfterRead()

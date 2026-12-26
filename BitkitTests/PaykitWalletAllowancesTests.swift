@@ -1062,24 +1062,30 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertNil(found)
     }
 
-    /// The word that the first one was shown comes only once the user set another one with the same limits.
+    /// The word that the first one was shown comes, or comes again, once the user set another one with the same limits. Before that word
+    /// none goes out beside an open one.
     func testWordThatAnAllowanceWasShownEndsNoNewerTry() async throws {
         let contact = try counterparty().publicKey
-        let (first, second) = try (view(1, status: .proposed), view(2, status: .proposed))
-        for isAnswered in [true, false] {
+        for (isAnswered, status) in [(true, .proposed), (false, .proposed), (true, .ended), (false, .ended)] as [(Bool, AllowanceStatus)] {
+            let name = "answered: \(isAnswered), the first one: \(status)"
             startAnew()
+            let (first, second) = try (view(1, status: status), view(2, status: .proposed))
             try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+            await wallet.set(views: [first])
+            if status == .proposed {
+                try show(first)
+            }
             await wallet.failProposals(with: isAnswered ? nil : noAnswer)
             _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits, besides: [first.record])
             let proposals = await wallet.proposals.count
-            XCTAssertEqual(proposals, 2)
+            XCTAssertEqual(proposals, 2, name)
 
             try show(first)
 
             await wallet.failProposals(with: nil)
-            await wallet.set(views: [second])
-            let found = try await earlier(than: (1000, 10000), besides: [second.record])
-            XCTAssertEqual(found?.record, second.record, "answered: \(isAnswered)")
+            await wallet.set(views: [first, second])
+            let found = try await earlier(than: (1000, 10000), besides: [first.record, second.record])
+            XCTAssertEqual(found?.record, second.record, name)
         }
     }
 
@@ -2640,6 +2646,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let calls = await wallet.calls
             XCTAssertEqual(calls, status == .ended ? ["end 01"] : ["end 01", "resume true"], "\(error)")
             await wallet.reset()
+        }
+    }
+
+    /// It can pay until Paykit has the end.
+    func testTheUserIsToldThatAnAllowanceUnderWhichAnotherAppPaysMayNotHaveEnded() async throws {
+        for (role, isTold) in [(AllowanceRole.allower, true), (.allowee, false)] {
+            await wallet.reset()
+            var view = try view(1, role: role)
+            view.executorAppId = Data([8])
+            let app = try await app([view], file: automaticFile())
+            let listed = try await app.host.allowances()
+            await wallet.failChanges(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+
+            var isToldOf = false
+            do { try await app.host.end(XCTUnwrap(listed.first)) } catch WalletError.OutcomeUnknown { isToldOf = true }
+
+            XCTAssertEqual(isToldOf, isTold, "\(role)")
+            let ended = try await app.host.allowances()
+            XCTAssertEqual(ended.map { $0.status(at: Self.now) }, [.ended], "\(role)")
+            await wallet.failChanges(with: nil)
+            await app.host.afterReceive(wallet)
+            let calls = await wallet.calls
+            XCTAssertEqual(calls, ["end 01", "end 01"], "\(role): Bitkit goes on ending it")
         }
     }
 

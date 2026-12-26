@@ -106,7 +106,7 @@ final class WalletUnreachedTests: XCTestCase {
         }
     }
 
-    func testTryAgainOpensTheWalletNow() async {
+    func testTryAgainOpensTheWalletNow() async throws {
         var opened = 0
         profile.signIn()
         await profile.openUnreachedWallet { opened += 1 }
@@ -118,7 +118,47 @@ final class WalletUnreachedTests: XCTestCase {
         XCTAssertEqual([opened, deferred.restorations], [1, 1], "The sign-in opens the wallet")
 
         await deferred.openUnreachedWallet(isOpen: true) { opened += 1 }
-        XCTAssertEqual([opened, deferred.restorations], [2, 2], "One that opened before the sign-in reads again")
+        XCTAssertEqual(opened, 2, "One that opened before the sign-in reads again")
+        try await waitUntil("And the sign-in is made too") { deferred.restorations == 2 }
+    }
+
+    func testTryAgainOfAnOpenWalletEndsWithItsReadWhileOneSignInGoesOn() async throws {
+        final class SlowProfileManager: PubkyProfileManager {
+            let (server, answer) = AsyncStream<Void>.makeStream()
+            private(set) var (asks, signIns, answers) = (0, 0, 0)
+
+            override func restoreSessionIfNeeded(
+                hasStoredIdentity _: () throws -> Bool, initializeSession _: @escaping @Sendable () async throws -> SessionInitializationResult
+            ) async {
+                asks += 1
+                await super.restoreSessionIfNeeded(hasStoredIdentity: { true }) { [self] in
+                    await noteSignIn()
+                    for await _ in server {}
+                    return .restorationDeferred
+                }
+                answers += 1
+            }
+
+            private func noteSignIn() {
+                signIns += 1
+            }
+        }
+        let profile = SlowProfileManager()
+        defer { profile.answer.finish() }
+        await profile.initialize { .restorationDeferred }
+        var (reads, taps) = (0, 0)
+        for tap in 1 ... 2 {
+            Task {
+                await profile.openUnreachedWallet(isOpen: true) { reads += 1 }
+                taps += 1
+            }
+            try await waitUntil("It ends with the read: \(tap)") { reads == tap && taps == tap }
+            try await waitUntil("The sign-in goes on: \(tap)") { profile.asks == tap && profile.signIns == 1 }
+        }
+
+        profile.answer.finish()
+        try await waitUntil("The sign-in under way is that of both") { profile.answers == 2 }
+        XCTAssertEqual(profile.signIns, 1)
     }
 
     /// One that is set up on this phone opens without the sign-in.
