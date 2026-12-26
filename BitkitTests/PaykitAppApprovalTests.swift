@@ -963,29 +963,6 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(accountLoss.offered, .none)
     }
 
-    func testNoAccountStartsAgainOnceAnotherPhoneTookOver() async throws {
-        defer { PaykitWalletPause.shared.set(false) }
-        let host = FakeAppHost()
-        host.isStartBusyOnce = true
-        let approval = approval(host)
-
-        // It waits for the signer, and the feed goes on meanwhile.
-        let start = Task { try await approval.startAccountAgain(nil) }
-        while host.startedLosses.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        PaykitWalletPause.shared.set(true)
-        do {
-            try await start.value
-            XCTFail("expected a refusal")
-        } catch WalletError.NotSigner {}
-        XCTAssertEqual(host.startedLosses.count, 1)
-
-        PaykitWalletPause.shared.set(false)
-        try await approval.startAccountAgain(nil)
-        XCTAssertEqual(host.startedLosses.count, 2)
-    }
-
     func testWhereRingSignsNoAccountStartsAgain() async throws {
         let wallet = PaykitSigningWallet(
             host: FakeAppHost(), publicKey: FakeAppHost.publicKey, sign: { _, _ in throw WalletError.Closed }, revokeStore: {}

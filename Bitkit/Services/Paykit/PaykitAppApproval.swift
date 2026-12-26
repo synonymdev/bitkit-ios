@@ -106,8 +106,7 @@ final class PaykitSigningWallet: Sendable {
 
     /// Only the user's tap calls it.
     func startAccountAgain(identitySecret: Data, _ loss: AccountLoss?) async throws {
-        // Where another phone took over, that one signs.
-        guard let signerCare, !PaykitWalletPause.shared.stands else { throw WalletError.NotSigner }
+        guard let signerCare else { throw WalletError.NotSigner }
         try await run { _ in try await signerCare.startAccountAgain(identitySecret, loss) }
     }
 
