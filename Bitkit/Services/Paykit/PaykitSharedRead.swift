@@ -93,9 +93,10 @@ final class PaykitWalletReads: Sendable {
 
     /// The wallet can list something else from now on. No screen reloads for that alone.
     func expire() {
-        expired.withLock { $0 += 1 }
         payments.expire()
         expireAllButPayments()
+        // Counted last, so a list asked for after it isn't one read before.
+        expired.withLock { $0 += 1 }
     }
 
     /// After a call that can have changed anything but the payments, which take the longest to read.
