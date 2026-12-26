@@ -24,8 +24,9 @@ class TransferViewModel: ObservableObject {
     private let sheetViewModel: SheetViewModel
     private let onBalanceRefresh: (() async -> Void)?
 
-    /// Whether the progress screen is open; without it, a failed transfer calls `onSavingsFailure` with its message.
+    /// Whether the progress screen is open, and shows that the closes are retried.
     var isSavingsProgressOpen = false
+    /// Told once, as the transfer ends, with why it failed.
     var onSavingsFailure: ((String) -> Void)?
 
     private let retryInterval: TimeInterval = 60 // 1 min
@@ -298,7 +299,7 @@ class TransferViewModel: ObservableObject {
             channelsFailedToClose: !failedChannels.isEmpty
         )
         savingsProgress = .ended(outcome)
-        if !isSavingsProgressOpen, let message = failureMessage(for: outcome) {
+        if let message = failureMessage(for: outcome) {
             onSavingsFailure?(message)
         }
         if !failedChannels.isEmpty {
@@ -306,12 +307,13 @@ class TransferViewModel: ObservableObject {
         }
     }
 
+    /// Why Spark's balance didn't move, and that the closes are retried unless the open progress screen says so.
     private func failureMessage(for outcome: SavingsTransferOutcome) -> String? {
-        switch outcome {
-        case .success: nil
-        case .channelsInterrupted: DisplayAutoSize.stripAccentTags(from: t("lightning__savings_interrupted__text"))
-        case .sparkFailed: sparkWithdrawError
-        }
+        let interrupted = outcome == .channelsInterrupted && !isSavingsProgressOpen
+            ? DisplayAutoSize.stripAccentTags(from: t("lightning__savings_interrupted__text"))
+            : nil
+        let messages = [interrupted, sparkWithdrawError].compactMap { $0 }
+        return messages.isEmpty ? nil : messages.joined(separator: " ")
     }
 
     /// The transfer's result for the progress screen to show, once: afterwards Transfer to Savings opens for another one.

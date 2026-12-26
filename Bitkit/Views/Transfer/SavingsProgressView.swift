@@ -141,7 +141,6 @@ struct SavingsProgressContentView: View {
 }
 
 struct SavingsProgressView: View {
-    @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var transfer: TransferViewModel
     @State private var progressState: SavingsProgressState = .inProgress
@@ -172,9 +171,6 @@ struct SavingsProgressView: View {
     private func showResult() {
         guard transfer.isSavingsProgressOpen, let outcome = transfer.takeSavingsResult() else { return }
         UIApplication.shared.isIdleTimerDisabled = false
-        if let message = transfer.sparkWithdrawError {
-            app.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: message)
-        }
         withAnimation {
             progressState = SavingsProgressState(outcome)
         }
