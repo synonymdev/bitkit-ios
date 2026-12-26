@@ -277,20 +277,29 @@ class NavigationViewModel: ObservableObject {
         path.append(.sparkExitProgress)
     }
 
-    /// Opens Transfer to Savings for the wallet's balances now; see `navigateToTransferSavings(isSparkOnly:)`.
-    func navigateToTransferSavings(wallet: WalletViewModel) {
+    /// Opens Transfer to Savings for the wallet's balances now; see `navigateToTransferSavings(isSparkOnly:transfer:)`.
+    func navigateToTransferSavings(wallet: WalletViewModel, transfer: TransferViewModel) {
         let spark = SparkManager.shared
         let isSparkOnly = Self.isSparkOnly(
             nodeLifecycleState: wallet.nodeLifecycleState,
             channels: wallet.channels,
             sparkSpendingSats: spark.isExiting ? 0 : spark.balanceSats
         )
-        navigateToTransferSavings(isSparkOnly: isSparkOnly)
+        navigateToTransferSavings(isSparkOnly: isSparkOnly, transfer: transfer)
     }
 
     /// Opens Transfer to Savings, past Network Fee & Availability when only Spark's balance moves: it lands at once.
-    func navigateToTransferSavings(isSparkOnly: Bool) {
-        navigate(isSparkOnly ? .savingsConfirm : .savingsAvailability)
+    func navigateToTransferSavings(isSparkOnly: Bool, transfer: TransferViewModel) {
+        guard isSparkOnly || transfer.savingsProgress != nil else {
+            navigate(.savingsAvailability)
+            return
+        }
+        navigateToSavingsConfirm(transfer: transfer)
+    }
+
+    /// Opens a new savings transfer's confirm screen, or the progress of one that runs or whose result was not shown.
+    func navigateToSavingsConfirm(transfer: TransferViewModel) {
+        navigate(transfer.savingsProgress == nil ? .savingsConfirm : .savingsProgress)
     }
 
     /// Spark holds the whole spending balance: the node runs, its channels are loaded, and none is open.

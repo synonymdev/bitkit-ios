@@ -13,9 +13,8 @@ class TransferViewModel: ObservableObject {
     @Published private(set) var hasSparkQuoteFailed = false
     /// While the swipe prices Spark's withdrawal again, nothing else may commit the transfer.
     @Published private(set) var isRecheckingSparkFee = false
-    /// From the swipe's commit until Spark's withdrawal and the channel closes ended; no other transfer to savings may be
-    /// committed meanwhile.
-    @Published private(set) var isSavingsTransferRunning = false
+    /// The transfer to savings that runs since its commit, or its result until a screen showed it; nil for none.
+    @Published private(set) var savingsProgress: SavingsTransferProgress?
     /// Why the last transfer's Spark withdrawal failed, so the progress screen shows it instead of success.
     @Published private(set) var sparkWithdrawError: String?
     @Published var channelsToClose: [ChannelDetails] = []
@@ -28,9 +27,6 @@ class TransferViewModel: ObservableObject {
     private let retryInterval: TimeInterval = 60 // 1 min
     private let giveUpInterval: TimeInterval = 30 * 60 // 30 min
     private var coopCloseRetryTask: Task<Void, Never>?
-
-    /// The committed transfer's work. It runs apart from the progress screen, so leaving that neither stops nor repeats it.
-    private var savingsTransferTask: Task<[ChannelDetails], Error>?
 
     /// Whether the committed transfer withdraws Spark's balance to savings.
     private var withdrawsSpark = false
@@ -98,6 +94,11 @@ class TransferViewModel: ObservableObject {
             isSparkTooSmall: isSparkWithdrawTooSmall,
             isSparkPriced: sparkWithdrawFeeSats != nil
         )
+    }
+
+    /// No other transfer to savings may be committed while one runs.
+    var isSavingsTransferRunning: Bool {
+        savingsProgress == .running
     }
 
     /// What the confirm screen shows, and whether it can be swiped, as Spark is priced now.
@@ -252,8 +253,8 @@ class TransferViewModel: ObservableObject {
         }
     }
 
-    /// Commit the transfer, unless one still runs. A Spark withdrawal commits only at a fee shown and not being priced
-    /// again, returning false otherwise, and pays at most `approvedSparkFeeSats` when the swipe rechecked one.
+    /// Commits and starts the transfer, unless one still runs. A Spark withdrawal commits only at a fee shown and not being
+    /// priced again, returning false otherwise, and pays at most `approvedSparkFeeSats` when the swipe rechecked one.
     @discardableResult
     func onTransferToSavingsConfirm(
         channels: [ChannelDetails],
@@ -263,36 +264,44 @@ class TransferViewModel: ObservableObject {
         guard !isSavingsTransferRunning,
               !withdrawsSpark || (isSparkWithdrawalPriced(withdrawsSpark: true) && !isRecheckingSparkFee)
         else { return false }
-        isSavingsTransferRunning = true
-        savingsTransferTask = nil
+        savingsProgress = .running
         channelsToClose = channels
         self.withdrawsSpark = withdrawsSpark
         // Spark withdraws at the fee shown now, even if the screen prices it again before the withdrawal runs.
         confirmedSparkFeeSats = withdrawsSpark ? approvedSparkFeeSats ?? sparkWithdrawFeeSats : nil
+        Task { await runSavingsTransfer(channels: channels) }
         return true
     }
 
-    /// Whether Transfer to Savings closes channels, rather than only withdrawing Spark's balance.
-    var hasChannelsToClose: Bool {
-        !channelsToClose.isEmpty
+    /// Withdraws Spark's balance when it moves, then closes the channels, and sets the result. A failed withdrawal doesn't
+    /// stop the closes; it is kept in `sparkWithdrawError` for the progress screen. Runs apart from the screens, so leaving
+    /// them neither stops nor repeats it.
+    private func runSavingsTransfer(channels: [ChannelDetails]) async {
+        if !channels.isEmpty {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        await withdrawSelectedSpark()
+        var failedChannels = channels
+        do {
+            failedChannels = try await closeChannels(channels: channels)
+        } catch {
+            Logger.error("Failed to close channels: \(error)", context: "TransferViewModel")
+        }
+        savingsProgress = .ended(SavingsTransferOutcome.resolve(
+            sparkFailed: sparkWithdrawError != nil,
+            movedChannels: !channels.isEmpty,
+            channelsFailedToClose: !failedChannels.isEmpty
+        ))
+        if !failedChannels.isEmpty {
+            startCoopCloseRetries(channels: failedChannels)
+        }
     }
 
-    /// Withdraws Spark's balance when it moves, then closes the channels. A failed withdrawal doesn't stop
-    /// the closes; it is kept in `sparkWithdrawError` for the progress screen. Runs once per committed transfer, and a
-    /// repeated call returns the same result.
-    func closeSelectedChannels() async throws -> [ChannelDetails] {
-        // Read before the withdrawal, as an earlier transfer's close retries change `channelsToClose` meanwhile.
-        let channels = channelsToClose
-        let task = savingsTransferTask ?? Task {
-            defer { isSavingsTransferRunning = false }
-            if !channels.isEmpty {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-            await withdrawSelectedSpark()
-            return try await closeChannels(channels: channels)
-        }
-        savingsTransferTask = task
-        return try await task.value
+    /// The transfer's result for the progress screen to show, once: afterwards Transfer to Savings opens for another one.
+    func takeSavingsResult() -> SavingsTransferOutcome? {
+        guard case let .ended(outcome) = savingsProgress else { return nil }
+        savingsProgress = nil
+        return outcome
     }
 
     private func withdrawSelectedSpark() async {
@@ -567,7 +576,7 @@ final class SavingsConfirmSwipe {
         acceptedState ?? current
     }
 
-    /// Commits the transfer `shown`, then always opens its progress, which runs it. A refused commit leaves the screen live.
+    /// Commits the transfer `shown`, then always opens its progress. A refused commit leaves the screen live.
     func accept(_ shown: SavingsConfirmState, commit: () async throws -> Void, openProgress: () -> Void) async throws {
         try await commit()
         acceptedState = shown
@@ -575,9 +584,9 @@ final class SavingsConfirmSwipe {
         openProgress()
     }
 
-    /// Makes the screen live again for another transfer, unless the accepted one still runs.
-    func thaw(isTransferRunning: Bool) {
-        guard acceptedState != nil, !isTransferRunning else { return }
+    /// Makes the screen live again for another transfer, once the accepted one ended and its result was shown.
+    func thaw(hasTransfer: Bool) {
+        guard acceptedState != nil, !hasTransfer else { return }
         acceptedState = nil
         visit += 1
     }
@@ -630,6 +639,12 @@ struct SavingsConfirmState: Equatable {
         guard selection.leavesSpark(sparkSats: sparkSats) else { return nil }
         return hasSparkQuoteFailed || isSparkTooSmall ? "lightning__savings_spark_failed__text" : "lightning__savings_confirm__spark_pending"
     }
+}
+
+/// A transfer to savings since its commit.
+enum SavingsTransferProgress: Equatable {
+    case running
+    case ended(SavingsTransferOutcome)
 }
 
 /// What the progress screen shows once a transfer to savings ran.

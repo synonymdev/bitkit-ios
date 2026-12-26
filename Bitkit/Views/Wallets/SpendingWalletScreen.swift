@@ -5,6 +5,7 @@ struct SpendingWalletScreen: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var sheets: SheetViewModel
+    @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var wallet: WalletViewModel
 
     private var shouldShowOnboarding: Bool {
@@ -132,7 +133,7 @@ struct SpendingWalletScreen: View {
                 .foregroundColor(.white80)
         ) {
             if app.hasSeenTransferToSavingsIntro {
-                navigation.navigateToTransferSavings(wallet: wallet)
+                navigation.navigateToTransferSavings(wallet: wallet, transfer: transfer)
             } else {
                 navigation.navigate(.savingsIntro)
             }

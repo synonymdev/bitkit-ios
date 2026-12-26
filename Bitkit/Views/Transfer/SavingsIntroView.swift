@@ -3,6 +3,7 @@ import SwiftUI
 struct SavingsIntroView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
+    @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var wallet: WalletViewModel
 
     var body: some View {
@@ -14,7 +15,7 @@ struct SavingsIntroView: View {
             buttonText: t("lightning__savings_intro__button"),
             onButtonPress: {
                 app.hasSeenTransferToSavingsIntro = true
-                navigation.navigateToTransferSavings(wallet: wallet)
+                navigation.navigateToTransferSavings(wallet: wallet, transfer: transfer)
             },
             imagePosition: .center,
             titleDescriptionSpacing: 8,

@@ -68,7 +68,7 @@ final class SavingsSelectionTests: XCTestCase {
         let approved = confirmState(channelsSats: 40000, sparkFeeSats: nil)
         let later = confirmState(channelsSats: 41000, sparkFeeSats: 1250)
         XCTAssertEqual(swipe.shown(later), later)
-        swipe.thaw(isTransferRunning: false)
+        swipe.thaw(hasTransfer: false)
         let firstVisit = swipe.visit
 
         var shownAsProgressOpens: SavingsConfirmState?
@@ -77,11 +77,11 @@ final class SavingsSelectionTests: XCTestCase {
         XCTAssertEqual(shownAsProgressOpens, approved, "The accepted screen changed before progress opened")
         XCTAssertEqual(swipe.shown(later).headlineSats, 40000)
 
-        swipe.thaw(isTransferRunning: true)
+        swipe.thaw(hasTransfer: true)
         XCTAssertEqual(swipe.shown(later), approved, "The screen went live while its transfer runs")
         XCTAssertEqual(swipe.visit, firstVisit, "A fresh swipe button came while the transfer runs")
 
-        swipe.thaw(isTransferRunning: false)
+        swipe.thaw(hasTransfer: false)
         XCTAssertEqual(swipe.shown(later), later, "The screen stayed frozen after its transfer ended")
         XCTAssertNotEqual(swipe.visit, firstVisit, "The used swipe button stayed after its transfer ended")
     }

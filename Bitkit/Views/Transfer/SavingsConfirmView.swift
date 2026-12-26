@@ -80,9 +80,15 @@ struct SavingsConfirmView: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
-        .onAppear { swipe.thaw(isTransferRunning: transfer.isSavingsTransferRunning) }
-        .onChange(of: transfer.isSavingsTransferRunning) { _, isRunning in
-            swipe.thaw(isTransferRunning: isRunning)
+        .onAppear {
+            // Opened in another way than Transfer to Savings while a transfer runs or its result was not shown yet.
+            if transfer.savingsProgress != nil, swipe.acceptedState == nil {
+                navigation.navigate(.savingsProgress)
+            }
+            swipe.thaw(hasTransfer: transfer.savingsProgress != nil)
+        }
+        .onChange(of: transfer.savingsProgress) { _, progress in
+            swipe.thaw(hasTransfer: progress != nil)
         }
         .task {
             // Pull the latest node balances so a just-received payment is reflected.

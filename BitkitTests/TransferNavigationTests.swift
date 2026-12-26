@@ -39,7 +39,7 @@ final class TransferNavigationTests: XCTestCase {
     func testSavingsTransferWithOnlySparkSkipsAvailability() {
         let navigation = NavigationViewModel()
 
-        navigation.navigateToTransferSavings(isSparkOnly: true)
+        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: TransferViewModel())
 
         XCTAssertEqual(navigation.path, [.savingsConfirm])
     }
@@ -47,9 +47,34 @@ final class TransferNavigationTests: XCTestCase {
     func testSavingsTransferWithAChannelOpensAvailability() {
         let navigation = NavigationViewModel()
 
-        navigation.navigateToTransferSavings(isSparkOnly: false)
+        navigation.navigateToTransferSavings(isSparkOnly: false, transfer: TransferViewModel())
 
         XCTAssertEqual(navigation.path, [.savingsAvailability])
+    }
+
+    func testSavingsTransferOpensTheProgressOfOneThatRunsOrHasAResultToShow() async throws {
+        let transfer = TransferViewModel()
+        let assertOpensProgress = { (state: String) in
+            for isSparkOnly in [true, false] {
+                let navigation = NavigationViewModel()
+                navigation.navigateToTransferSavings(isSparkOnly: isSparkOnly, transfer: transfer)
+                XCTAssertEqual(navigation.path, [.savingsProgress], state)
+            }
+        }
+
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+        assertOpensProgress("running")
+        for _ in 0 ..< 100 where transfer.isSavingsTransferRunning {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(transfer.savingsProgress, .ended(.success))
+        assertOpensProgress("ended")
+
+        XCTAssertEqual(transfer.takeSavingsResult(), .success)
+        XCTAssertNil(transfer.takeSavingsResult(), "The result shows twice")
+        let navigation = NavigationViewModel()
+        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: transfer)
+        XCTAssertEqual(navigation.path, [.savingsConfirm])
     }
 
     func testSparkOnlyNeedsARunningNodeWithNoOpenChannelAndASparkBalance() {

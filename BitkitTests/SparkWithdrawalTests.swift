@@ -150,7 +150,7 @@ final class SparkWithdrawalTests: XCTestCase {
         transfer.sparkBalanceSats = { 5000 }
         transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
         try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: selection.withdrawsSpark)
-        _ = try await transfer.closeSelectedChannels()
+        await waitUntilEnded(transfer)
         XCTAssertNil(withdrawn.feeSats, "Spark's balance moved without a price")
 
         transfer.priceSparkWithdrawal = { _ in 1250 }
@@ -185,7 +185,7 @@ final class SparkWithdrawalTests: XCTestCase {
 
         await gate.open()
         await waitUntilPriced(transfer)
-        _ = try await transfer.closeSelectedChannels()
+        await waitUntilEnded(transfer)
         XCTAssertNil(withdrawn.feeSats, "A quote that arrived after the swipe moved Spark's balance")
         let priced = transfer.savingsConfirmState(readyChannelIds: ["channel"], channelsSats: 40000, sparkSats: 5000)
         XCTAssertEqual(priced.headlineSats, 45000)
@@ -195,10 +195,22 @@ final class SparkWithdrawalTests: XCTestCase {
     }
 
     @MainActor
-    func testASecondCommitIsRefusedWhileATransferRunsWhateverTheScreenDoes() async throws {
+    func testATransferRunsAndEndsWithoutItsProgressScreen() async throws {
         let transfer = await pricedTransfer()
-        transfer.sparkReadsSavingsChain = { true }
-        transfer.sparkBalanceSats = { 99901 }
+        let withdrawn = WithdrawnFee()
+        transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
+
+        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+        await waitUntilEnded(transfer)
+
+        XCTAssertEqual(withdrawn.feeSats, 1470)
+        XCTAssertEqual(transfer.savingsProgress, .ended(.success))
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false), "No transfer is possible after one ended")
+    }
+
+    @MainActor
+    func testASecondCommitIsRefusedWhileATransferRuns() async throws {
+        let transfer = await pricedTransfer()
         let gate = PriceGate()
         var sent = 0
         transfer.withdrawSpark = { _, _ in
@@ -206,14 +218,10 @@ final class SparkWithdrawalTests: XCTestCase {
             await gate.wait()
         }
         try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
-        XCTAssertTrue(transfer.isSavingsTransferRunning, "The transfer runs from its commit, before progress starts it")
-
-        let progress = Task { try await transfer.closeSelectedChannels() }
-        try await Task.sleep(nanoseconds: 50_000_000)
-        progress.cancel()
         try await Task.sleep(nanoseconds: 50_000_000)
 
-        XCTAssertTrue(transfer.isSavingsTransferRunning, "Leaving progress ended the transfer")
+        XCTAssertTrue(transfer.isSavingsTransferRunning)
+        XCTAssertNil(transfer.takeSavingsResult())
         XCTAssertFalse(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
         do {
             try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
@@ -221,31 +229,35 @@ final class SparkWithdrawalTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is SavingsCommitRefused, "Unexpected error: \(error)")
         }
-        let shown = transfer.savingsConfirmState(readyChannelIds: ["channel"], channelsSats: 40000, sparkSats: 99901)
-        XCTAssertFalse(shown.canSwipe)
-        XCTAssertTrue(shown.isSwipeLoading)
+        XCTAssertFalse(transfer.savingsConfirmState(readyChannelIds: ["channel"], channelsSats: 40000, sparkSats: 99901).canSwipe)
 
-        let returned = Task { try await transfer.closeSelectedChannels() }
         await gate.open()
-        _ = try await returned.value
-        XCTAssertEqual(sent, 1, "Returning to progress sent Spark's balance again")
-        XCTAssertFalse(transfer.isSavingsTransferRunning)
-        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false), "No transfer is possible after one ended")
+        await waitUntilEnded(transfer)
+        XCTAssertEqual(sent, 1)
     }
 
     @MainActor
-    func testAFailedTransferEndsSoAnotherCanBeCommitted() async throws {
+    func testAFailedWithdrawalEndsTheTransferWithItsResult() async throws {
         let transfer = await pricedTransfer()
-        transfer.sparkReadsSavingsChain = { true }
-        transfer.sparkBalanceSats = { 99901 }
         transfer.withdrawSpark = { _, _ in throw URLError(.notConnectedToInternet) }
-        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
 
-        _ = try await transfer.closeSelectedChannels()
+        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+        await waitUntilEnded(transfer)
 
         XCTAssertNotNil(transfer.sparkWithdrawError)
-        XCTAssertFalse(transfer.isSavingsTransferRunning)
+        XCTAssertEqual(transfer.takeSavingsResult(), .sparkFailed(channelsMoved: false))
         XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+    }
+
+    @MainActor
+    func testChannelsThatFailToCloseEndTheTransferAsInterrupted() async {
+        let transfer = TransferViewModel()
+        // No node runs in the tests, so the close fails.
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [.mock(isChannelReady: true)], withdrawsSpark: false))
+
+        await waitUntilEnded(transfer)
+
+        XCTAssertEqual(transfer.takeSavingsResult(), .channelsInterrupted)
     }
 
     @MainActor
@@ -303,7 +315,7 @@ final class SparkWithdrawalTests: XCTestCase {
         let committed = transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true)
 
         XCTAssertFalse(committed, "A Spark withdrawal was committed with no fee shown")
-        XCTAssertFalse(transfer.hasChannelsToClose)
+        XCTAssertNil(transfer.savingsProgress)
     }
 
     @MainActor
@@ -390,19 +402,16 @@ final class SparkWithdrawalTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is SavingsCommitRefused, "Unexpected error: \(error)")
         }
-        let withdrawn = WithdrawnFee()
-        transfer.sparkBalanceSats = { 120_000 }
-        transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
-        _ = try await transfer.closeSelectedChannels()
-        XCTAssertNil(withdrawn.feeSats, "Spark withdrew at a fee the swipe did not approve")
+        XCTAssertNil(transfer.savingsProgress, "A transfer started at a fee the swipe did not approve")
     }
 
     @MainActor
     func testTheSwipeWithdrawsSparkAtTheFeeItConfirmedWhenSparkIsPricedAgainBeforeTheWithdrawal() async throws {
         let transfer = await pricedTransfer()
-        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
 
-        let withdrawnFeeSats = try await repriceAndWithdraw(transfer)
+        let withdrawnFeeSats = try await feeWithdrawnWhenRepriced(transfer) {
+            try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+        }
 
         XCTAssertEqual(withdrawnFeeSats, 1470, "Spark withdrew at a fee priced after the swipe")
     }
@@ -410,24 +419,25 @@ final class SparkWithdrawalTests: XCTestCase {
     @MainActor
     func testCommitWithdrawsSparkAtTheFeeShownWhenSparkIsPricedAgainBeforeTheWithdrawal() async throws {
         let transfer = await pricedTransfer()
-        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
 
-        let withdrawnFeeSats = try await repriceAndWithdraw(transfer)
+        let withdrawnFeeSats = try await feeWithdrawnWhenRepriced(transfer) {
+            XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
+        }
 
         XCTAssertEqual(withdrawnFeeSats, 1470, "Spark withdrew at a fee priced after the commit")
     }
 
     @MainActor
-    func testSparkIsNotWithdrawnToASavingsAddressOnAnotherChain() async throws {
+    func testSparkIsNotWithdrawnToASavingsAddressOnAnotherChain() async {
         let transfer = await pricedTransfer()
-        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
         // A regtest Savings wallet reads its own chain unless Spark is pointed at it.
         transfer.sparkReadsSavingsChain = { false }
         let withdrawn = WithdrawnFee()
         transfer.sparkBalanceSats = { 40000 }
         transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
 
-        _ = try await transfer.closeSelectedChannels()
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
+        await waitUntilEnded(transfer)
 
         XCTAssertNil(withdrawn.feeSats, "Spark sent its balance to a Savings address on another chain")
         XCTAssertNotNil(transfer.sparkWithdrawError, "the withdrawal was skipped without telling the user")
@@ -437,23 +447,31 @@ final class SparkWithdrawalTests: XCTestCase {
     private func pricedTransfer() async -> TransferViewModel {
         let transfer = TransferViewModel()
         transfer.sparkReadsSavingsChain = { true }
+        transfer.sparkBalanceSats = { 40000 }
         transfer.priceSparkWithdrawal = { _ in 1470 }
         transfer.loadSparkWithdrawFee(balanceSats: 40000, savingsAddress: "bcrt1q-savings")
         await waitUntilPriced(transfer)
         return transfer
     }
 
-    /// A receive lands during the transition, so the confirm screen prices Spark's new balance, then the transfer runs.
+    /// A receive lands right after the commit, so the confirm screen prices Spark's new balance before the withdrawal runs.
     @MainActor
-    private func repriceAndWithdraw(_ transfer: TransferViewModel) async throws -> UInt64? {
+    private func feeWithdrawnWhenRepriced(_ transfer: TransferViewModel, commit: () async throws -> Void) async throws -> UInt64? {
+        let withdrawn = WithdrawnFee()
+        transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
+        try await commit()
         transfer.priceSparkWithdrawal = { _ in 1620 }
         transfer.loadSparkWithdrawFee(balanceSats: 52000, savingsAddress: "bcrt1q-savings")
-        await waitUntilPriced(transfer)
-        let withdrawn = WithdrawnFee()
-        transfer.sparkBalanceSats = { 52000 }
-        transfer.withdrawSpark = { _, feeSats in withdrawn.feeSats = feeSats }
-        _ = try await transfer.closeSelectedChannels()
+        await waitUntilEnded(transfer)
         return withdrawn.feeSats
+    }
+
+    @MainActor
+    private func waitUntilEnded(_ transfer: TransferViewModel, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0 ..< 250 where transfer.isSavingsTransferRunning {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(transfer.isSavingsTransferRunning, "The transfer did not end", file: file, line: line)
     }
 
     // MARK: - Failed withdrawal
