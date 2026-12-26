@@ -6651,6 +6651,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(acknowledged, [uncertain])
     }
 
+    @MainActor
+    func testARequestWhosePaymentFailedCanBePaidAgainAlsoWhenAnOutcomeBeforeItCantBeHandled() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let failed = PaymentOutcome.failed(attemptId: "a1", reason: "no route")
+        await wallet.set(requests: [request])
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: []))
+        let host = host()
+        _ = try await host.pay(request.id, plan: lightningPlan)
+        let paying = try await host.incomingRequests()
+        XCTAssertEqual(paying.map(\.status), [.beingPaid])
+
+        await wallet.set(payments: [paymentEntry("a2", stage: .paying), paymentEntry("a1", of: request.id)], outcomes: [])
+        await effects.set(failingAttemptId: "a2")
+        do {
+            try await host.handleOutcomes([.uncertain(attemptId: "a2"), failed], wallet: wallet)
+            XCTFail("It counts as handled")
+        } catch {}
+
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.status), [.payable])
+        XCTAssertEqual(ledger.saved["a1"], .failed)
+        XCTAssertNil(ledger.saved["a2"])
+        let acknowledged = await wallet.acknowledged
+        XCTAssertEqual(acknowledged.last, failed)
+        XCTAssertFalse(acknowledged.contains(.uncertain(attemptId: "a2")))
+    }
+
     /// Paykit tells it only until it is acknowledged, to whichever call asks first, also before the app started again.
     func testAPaymentPaykitCantTellOfStaysUncertainUntilItIsOver() async throws {
         let uncertain = PaymentOutcome.uncertain(attemptId: "a1")

@@ -1778,11 +1778,11 @@ final class PaykitWalletService: Sendable {
             do {
                 var wholeRead: Int?
                 let report = try await PaykitWalletRequests.shared.reading(wallet) {
-                    let report = try await wallet.readFeed()
-                    if feedStep(of: report) == .waitForMore, !report.hasDeferred {
-                        wholeRead = resumes.feedAnswered()
+                    try await wallet.readFeed { report in
+                        if feedStep(of: report) == .waitForMore, !report.hasDeferred {
+                            wholeRead = resumes.feedAnswered()
+                        }
                     }
-                    return report
                 }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
                 if report.stopped {

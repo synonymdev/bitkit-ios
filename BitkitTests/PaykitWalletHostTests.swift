@@ -6545,6 +6545,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         if holdsPause {
             await waitForRelease()
         }
+        if heldRead == receives {
+            heldRead = nil
+            isReadHeld = true
+            for await _ in heldReadEnds.stream {
+                break
+            }
+        }
         return pause
     }
 
@@ -6593,13 +6600,6 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     override func unacknowledgedEvents() async throws -> [WalletEvent] {
         if let eventsError {
             throw eventsError
-        }
-        if heldRead == receives {
-            heldRead = nil
-            isReadHeld = true
-            for await _ in heldReadEnds.stream {
-                break
-            }
         }
         return events
     }

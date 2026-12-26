@@ -572,9 +572,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
             return .notPaid
         }
-        // Another Allowance that covers it can't be used just now, so it waits for that one. It can also be over by now, or
-        // the user's own.
-        guard candidate.usable.count == candidate.allowances.count, await isOpen(candidate.request.id) else { return .notPaid }
+        // Another Allowance that covers it can't be used just now, so it waits for that one.
+        guard candidate.usable.count == candidate.allowances.count else { return .notPaid }
         await reachLimit(candidate)
         return .notPaid
     }
@@ -629,6 +628,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func reachLimit(_ candidate: Candidate) async {
+        // It can be over by now, or the user's own.
+        guard await isOpen(candidate.request.id) else { return }
         // Last, as the user can delete the contact, another phone take over and the wallet close while the request is looked at
         // again.
         guard await !noteRemoval(of: candidate.request.id.payee), !PaykitWalletPause.shared.stands, !Task.isCancelled else { return }

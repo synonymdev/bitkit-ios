@@ -122,14 +122,17 @@ protocol PaykitBackupWallet: AnyObject, Sendable {
 extension NativeWallet: PaykitBackupWallet {
     /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs, a contact's list
     /// that is waited for, nor that another phone took over: the read that finds that out still answers, and Paykit refuses those
-    /// after it. A payment about to be made doesn't wait for that, as Paykit refuses it too.
-    func readFeed(waitsForPause: Bool = true) async throws -> WalletReceiveReport {
+    /// after it. A payment about to be made doesn't wait for that, as Paykit refuses it too. `onAnswer` comes before all of that.
+    func readFeed(
+        waitsForPause: Bool = true, onAnswer: (WalletReceiveReport) -> Void = { _ in }
+    ) async throws -> WalletReceiveReport {
         await PaykitAutomaticPayments.shared.beginRead(of: self)
         defer { PaykitAutomaticPayments.shared.endRead() }
         let version = PaykitWalletPause.shared.version
         do {
             // Also a read without events can change what the wallet lists.
             let report = try await PaykitWalletReads.shared.changing { try await receive() }
+            onAnswer(report)
             PaykitStoreBackups.shared.read(report)
             // Before whoever waits for a list hears of it.
             PaykitContactLists.shared.listsReceived(from: PaykitWalletRequests.listSenders(in: report.events))

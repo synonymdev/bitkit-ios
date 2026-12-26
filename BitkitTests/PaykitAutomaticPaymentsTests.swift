@@ -2956,6 +2956,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, changes.count)
     }
 
+    func testNoLimitIsToldOfARequestAboveItThatTheUserDeclinedOffline() async throws {
+        let service = try await service(paying: [allowance()])
+        let request = try request(sats: 6000)
+        var declined = request
+        declined.manualOnly = true
+
+        try await exceedOnePayment(request, by: service) { [wallet, declined] in await wallet?.set(requests: [declined]) }
+
+        XCTAssertEqual(told.withLock { $0 }, [])
+        XCTAssertFalse(try file.load().manualRequests.contains(request.id.key), "Paykit keeps it as the user's own")
+    }
+
     func testAnotherAllowanceWithTheContactIsTriedBeforeTheLimitIsReached() async throws {
         payer.answer(.success(.refused(code: "allowance_limit")))
         let service = try await service(paying: [allowance(1), allowance(2, perPayment: 100), allowance(3)])
