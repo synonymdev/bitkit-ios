@@ -6569,7 +6569,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let resumed = try await host.resumePayments(wallet)
 
         await fulfillment(of: [told], timeout: 5)
-        XCTAssertEqual(resumed.entries.map(\.stage), [.finished])
+        XCTAssertEqual(resumed.entries?.map(\.stage), [.finished])
         XCTAssertEqual(resumed.uncertain, [])
         let applied = await effects.applied
         XCTAssertEqual(applied.map(\.outcome), [outcome])
@@ -6601,7 +6601,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let resumed = try await host().resumePayments(wallet)
 
-        XCTAssertEqual(resumed.entries.map(\.stage), [.finished, .paying])
+        XCTAssertEqual(resumed.entries?.map(\.stage), [.finished, .paying])
     }
 
     /// It is no error, and Paykit is asked again after the next read. Its request says meanwhile that it may be paid.

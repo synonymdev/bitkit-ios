@@ -1977,11 +1977,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        // Paykit tells it only once, to whichever call asks first. After that the ledger has it.
+        // Paykit tells it only until that is acknowledged. After that the ledger has it.
         let told = Set(outcomes.filter(\.isUncertain).map(PaykitOutcomeRank.attemptId))
         let ranks = (try? ledger.load()) ?? [:]
-        let entries = try await reads.payments(of: wallet)
-        let uncertain = entries.filter { $0.isOpen && (told.contains($0.attemptId) || ranks[$0.attemptId] == .needsCheck) }
+        var entries: [PaymentEntry]?
+        do {
+            entries = try await reads.payments(of: wallet)
+        } catch {
+            Logger.warn("Payments not read after Paykit asked how they ended: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        let uncertain = (entries ?? before).filter { $0.isOpen && (told.contains($0.attemptId) || ranks[$0.attemptId] == .needsCheck) }
         return PaykitResumedPayments(entries: entries, uncertain: Set(uncertain.map(\.attemptId)))
     }
 

@@ -4334,6 +4334,32 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAPaymentPaykitCantTellOfIsAskedAboutAgainAfterTheNextReadAlsoWhenThePaymentsDidNotLoad() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet()
+        wallet.paymentEntries = [payment(.paying)]
+        wallet.afterResume = ([payment(.paying)], [.uncertain(attemptId: "a1")])
+        wallet.paymentsErrorAfterResume = URLError(.timedOut)
+        let (resumes, pauses) = resumesWithPauses()
+        try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
+            try await waitUntil("What it learned is handled") { pauses.withLock { $0 } == 1 }
+            wallet.paymentsErrorAfterResume = nil
+            wallet.afterResume = ([payment(.finished)], [])
+            wallet.endWait()
+            try await waitUntil("Not only after the pause") { wallet.paymentResumes == 2 }
+        }
+    }
+
+    /// The pauses begun, each of which comes once what Paykit learned is handled.
+    private func resumesWithPauses() -> (PaykitPaymentResumes, OSAllocatedUnfairLock<Int>) {
+        let pauses = OSAllocatedUnfairLock(initialState: 0)
+        let resumes = PaykitPaymentResumes { pause in
+            pauses.withLock { $0 += 1 }
+            try await Task.sleep(for: pause)
+        }
+        return (resumes, pauses)
+    }
+
     private func payment(_ stage: PaymentStage) -> PaymentEntry {
         PaymentEntry(
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: Data([2]), requestHash: nil, period: nil,
@@ -6503,6 +6529,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     private(set) var paymentResumes = 0
 
     var resumeError: Error?
+    /// What reads of the payments end with once Paykit was asked how they ended.
+    var paymentsErrorAfterResume: Error?
     /// What a resume leaves and learns.
     var afterResume: (entries: [PaymentEntry], outcomes: [PaymentOutcome])?
 
@@ -6553,6 +6581,9 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func payments() async throws -> [PaymentEntry] {
+        if paymentResumes > 0, let paymentsErrorAfterResume {
+            throw paymentsErrorAfterResume
+        }
         return paymentEntries
     }
 

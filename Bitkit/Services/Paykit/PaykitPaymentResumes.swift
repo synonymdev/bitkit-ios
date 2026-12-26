@@ -3,8 +3,8 @@ import Paykit
 
 /// What Paykit learned when it asked how the payments ended.
 struct PaykitResumedPayments {
-    /// The wallet's payments after that.
-    let entries: [PaymentEntry]
+    /// The wallet's payments after that, nil when they couldn't be read.
+    let entries: [PaymentEntry]?
     /// The open ones it couldn't tell of, as while something from their payee isn't judged yet.
     let uncertain: Set<String>
 }
@@ -177,7 +177,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         Logger.info("Paykit asks how the payments ended: \(reason.rawValue)", context: "PaykitPaymentResumes")
         do {
             let resumed = try await resume()
-            let open = Set(resumed.entries.filter(\.isOpen).map(\.attemptId))
+            let open = resumed.entries.map { Set($0.filter(\.isOpen).map(\.attemptId)) }
             let hadNode = isNodeRunning()
             lock.withLock {
                 // One that stays uncertain has it ask after one read only, as that holds the wallet. A pause that ends before the
@@ -186,7 +186,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
                 awaitsRead = !resumed.uncertain.isEmpty && (awaitsRead || isAnyNew || ![.read, .stillOpen].contains(reason))
                 uncertain = resumed.uncertain
                 if hadNode {
-                    isSettled = open.isEmpty && callsRunning == 0 && callsMade == callsBefore
+                    isSettled = open?.isEmpty == true && callsRunning == 0 && callsMade == callsBefore
                 } else {
                     // It stopped meanwhile, so this may have learned nothing.
                     self.reason = self.reason ?? reason

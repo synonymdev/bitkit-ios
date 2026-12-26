@@ -14,6 +14,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             var error: Error?
             var readError: Error?
             var uncertain: Set<String> = []
+            var areUnread = false
             var onResume: (() -> Void)?
             var hold: AsyncStream<Void>?
             var holdEnd: AsyncStream<Void>.Continuation?
@@ -46,6 +47,12 @@ final class PaykitPaymentResumesTests: XCTestCase {
         var uncertain: Set<String> {
             get { state.withLockUnchecked { $0.uncertain } }
             set { state.withLockUnchecked { $0.uncertain = newValue } }
+        }
+
+        /// Whether the payments can't be read after a resume.
+        var areUnread: Bool {
+            get { state.withLockUnchecked { $0.areUnread } }
+            set { state.withLockUnchecked { $0.areUnread = newValue } }
         }
 
         /// Runs during the next resume.
@@ -96,7 +103,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             if let error {
                 throw error
             }
-            return PaykitResumedPayments(entries: entries, uncertain: uncertain)
+            return PaykitResumedPayments(entries: areUnread ? nil : entries, uncertain: uncertain)
         }
     }
 
@@ -500,6 +507,23 @@ final class PaykitPaymentResumesTests: XCTestCase {
             try await expect(3)
             resumes.feedWasRead()
             try await expect(3)
+        }
+    }
+
+    /// It isn't new once they load again.
+    func testAPaymentNamedWhileThePaymentsDontLoadIsAskedAboutAfterOneReadOnly() async throws {
+        payments.entries = [payment(.paying), payment(.paying, "a2")]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            payments.uncertain = ["a1", "a2"]
+            payments.areUnread = true
+            resumes.feedWasRead()
+            try await expect(2)
+            payments.areUnread = false
+            resumes.feedWasRead()
+            try await expect(3, "Not only after the pause")
+            resumes.feedWasRead()
+            try await expect(3, "It was asked about again")
         }
     }
 
