@@ -1500,9 +1500,12 @@ extension AppViewModel {
                     return
                 }
 
-                // If channels are usable or Spark can pay, validate capacity immediately
+                // If channels are usable or Spark can pay, validate capacity immediately. A channel that still connects and
+                // could pay is waited for by the send sheet, whatever Spark holds.
                 if paymentState.hasUsableChannels || paymentState.hasChannelFreeRail {
-                    guard scanPaymentOperations.canSendLightning(paymentAmount) else {
+                    guard scanPaymentOperations.canSendLightning(paymentAmount) ||
+                        Self.awaitsChannel(paymentState, amountSats: paymentAmount)
+                    else {
                         showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
                         return
                     }
