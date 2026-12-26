@@ -574,9 +574,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
             return .notPaid
         }
-        // Another Allowance that covers it can't be used just now, so it waits for that one. It can also be over by now, or
-        // the user's own.
-        guard candidate.usable.count == candidate.allowances.count, await isOpen(candidate.request.id) else { return .notPaid }
+        // Another Allowance that covers it can't be used just now, so it waits for that one.
+        guard candidate.usable.count == candidate.allowances.count else { return .notPaid }
         await reachLimit(candidate)
         return .notPaid
     }
@@ -623,16 +622,20 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Whether the request can still be paid, and the user hasn't begun to.
+    /// Whether the request can still be paid, and the user neither began to nor declined it. One declined offline stays open until
+    /// that is sent.
     private func isOpen(_ id: RequestId) async -> Bool {
-        guard !lock.withLock({ leftForGood.contains(id.key) }) else { return false }
-        return await (try? wallet()?.requestNow(id))?.status == .open
+        guard !lock.withLock({ leftForGood.contains(id.key) }), let request = await (try? wallet()?.requestNow(id)) else { return false }
+        return request.status == .open && !request.manualOnly
     }
 
     private func reachLimit(_ candidate: Candidate) async {
+        // It can be over by now, or the user's own.
+        let isOpen = await isOpen(candidate.request.id)
         // Last, as the user can delete the contact, another phone take over and the wallet close while the request is looked at
-        // again.
-        guard await !noteRemoval(of: candidate.request.id.payee), !PaykitWalletPause.shared.stands, !Task.isCancelled else { return }
+        // again. Also for one that is over: the contact can be back before the next pass.
+        guard await !noteRemoval(of: candidate.request.id.payee), isOpen, !PaykitWalletPause.shared.stands, !Task.isCancelled
+        else { return }
         handBack(candidate, forGood: true)
         guard isEnabled(), let counterparty = try? PaykitWalletContacts.publicKey(candidate.request.id.payee) else { return }
         tell(.limitReached(counterparty: counterparty, sats: candidate.sats))

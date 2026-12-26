@@ -647,8 +647,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         private(set) var applied: [Applied] = []
+        /// The payment whose outcomes can't be handled.
+        private var failingAttemptId: String?
+
+        func set(failingAttemptId: String?) {
+            self.failingAttemptId = failingAttemptId
+        }
 
         func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws {
+            if let failingAttemptId, payment?.attemptId == failingAttemptId {
+                throw URLError(.cannotWriteToFile)
+            }
             applied.append(Applied(outcome: outcome, paymentAttemptId: payment?.attemptId, attempt: attempt, isShown: isShown))
         }
 
@@ -6697,7 +6706,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let resumed = try await host.resumePayments(wallet)
 
         await fulfillment(of: [told], timeout: 5)
-        XCTAssertEqual(resumed.entries.map(\.stage), [.finished])
+        XCTAssertEqual(resumed.entries?.map(\.stage), [.finished])
         XCTAssertEqual(resumed.uncertain, [])
         let applied = await effects.applied
         XCTAssertEqual(applied.map(\.outcome), [outcome])
@@ -6729,7 +6738,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let resumed = try await host().resumePayments(wallet)
 
-        XCTAssertEqual(resumed.entries.map(\.stage), [.finished, .paying])
+        XCTAssertEqual(resumed.entries?.map(\.stage), [.finished, .paying])
     }
 
     /// It is no error, and Paykit is asked again after the next read. Its request says meanwhile that it may be paid.
@@ -6754,6 +6763,49 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let acknowledged = await wallet.acknowledged
         XCTAssertEqual(acknowledged.count, 4)
+    }
+
+    func testAnUncertainOutcomeIsKeptAlsoWhenALaterOneCantBeHandled() async throws {
+        let uncertain = PaymentOutcome.uncertain(attemptId: "a1")
+        await wallet.set(payments: [paymentEntry("a1", stage: .paying), paymentEntry("a2", stage: .paying)], outcomes: [])
+        await effects.set(failingAttemptId: "a2")
+        do {
+            try await host().handleOutcomes(fromFeed: [uncertain, .failed(attemptId: "a2", reason: "expired")], wallet: wallet)
+            XCTFail("It counts as handled")
+        } catch {}
+
+        XCTAssertEqual(ledger.saved, ["a1": .needsCheck])
+        let acknowledged = await wallet.acknowledged
+        XCTAssertEqual(acknowledged, [uncertain])
+    }
+
+    @MainActor
+    func testARequestWhosePaymentFailedCanBePaidAgainAlsoWhenAnOutcomeBeforeItCantBeHandled() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let failed = PaymentOutcome.failed(attemptId: "a1", reason: "no route")
+        await wallet.set(requests: [request])
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: []))
+        let host = host()
+        _ = try await host.pay(request.id, plan: lightningPlan)
+        let paying = try await host.incomingRequests()
+        XCTAssertEqual(paying.map(\.status), [.beingPaid])
+
+        await wallet.set(
+            payments: [paymentEntry("a2", stage: .paying), paymentEntry("a1", of: request.id, paidByMethod: false)], outcomes: []
+        )
+        await effects.set(failingAttemptId: "a2")
+        do {
+            try await host.handleOutcomes([.uncertain(attemptId: "a2"), failed], wallet: wallet)
+            XCTFail("It counts as handled")
+        } catch {}
+
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.status), [.payable])
+        XCTAssertEqual(ledger.saved["a1"], .failed)
+        XCTAssertNil(ledger.saved["a2"])
+        let acknowledged = await wallet.acknowledged
+        XCTAssertEqual(acknowledged.last, failed)
+        XCTAssertFalse(acknowledged.contains(.uncertain(attemptId: "a2")))
     }
 
     /// Paykit tells it only until it is acknowledged, to whichever call asks first, also before the app started again.
@@ -6822,7 +6874,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let asking = Task {
                 await resumes.run(isNodeRunning: { true }, payments: { [] }, resume: {
                     asked.withLock { $0 += 1 }
-                    return PaykitResumedPayments(entries: [], uncertain: [])
+                    return PaykitResumedPayments(entries: [], uncertain: [], wholeReads: 0)
                 })
             }
             defer { asking.cancel() }
