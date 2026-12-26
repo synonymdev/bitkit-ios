@@ -335,6 +335,7 @@ final class OnchainSendSettleTests: XCTestCase {
         for paid in [UInt64?.some(1000), nil] {
             var before = attempt(.request, .rejected, candidates: [original, second])
             before.recoveryContext?.candidateFeeRates = [original: 2, second: 5]
+            before.rejectionReason = "refused"
             let (service, store) = try journal([before])
             let wallet = PreparedAttemptNodeMock()
             if let paid {
@@ -355,6 +356,14 @@ final class OnchainSendSettleTests: XCTestCase {
             XCTAssertFalse(record.attempt.paidShort)
             XCTAssertEqual(record.attempt.amountSats, 1234)
             XCTAssertEqual(record.attempt.followupContext?.feeSats, 500)
+            XCTAssertNil(record.attempt.rejectionReason, "Unknown, not rejected")
+
+            // Without a stored fee of the first transaction the record carries 0, never the found winner's fee
+            var unknownFee = settled
+            unknownFee.followupContext?.feeSats = 410
+            unknownFee.recoveryContext?.candidateFeeSats = [third: 410]
+            XCTAssertEqual(unknownFee.forBackup.attempt.followupContext?.feeSats, 0)
+            XCTAssertEqual(unknownFee.forBackup.attempt.recoveryContext?.candidateFeeSats, [:])
             // The journal itself keeps the winner
             XCTAssertEqual(store.snapshot().first, settled)
         }

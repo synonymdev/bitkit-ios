@@ -201,6 +201,17 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
                 )
                 let snapshot = try await service.backupSnapshot(wallet: wallet, proofs: [proof])
                 XCTAssertNil(snapshot)
+                // The proof of another payer for the same request says nothing about this attempt: its record is
+                // built, and fails only for the proof this attempt lacks
+                let foreign = PendingPaykitPaymentProof(
+                    identity: "another", requestId: requestId, paymentAppId: "bitkit", paymentEndpointIdentifier: "btc-regtest-p2wpkh",
+                    kind: .onchain, paymentStarted: true, paymentIdentifier: found, proofData: found,
+                    onchainAddress: "bcrt1qoriginal", onchainAmountSats: 1000, onchainAcceptanceVerified: true
+                )
+                do {
+                    _ = try await service.backupSnapshot(wallet: wallet, proofs: [foreign])
+                    XCTFail("dropped the attempt for the proof of another payer")
+                } catch {}
             } else {
                 let snapshot = try await service.backupSnapshot(wallet: wallet, proofs: [])
                 let restored = try XCTUnwrap(snapshot).restored(wallet: wallet, proofs: []).0

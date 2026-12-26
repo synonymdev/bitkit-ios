@@ -162,11 +162,11 @@ struct OnchainSendAttempt: Codable, Equatable {
         before.recoveryContext?.candidateTxids = own
         let kept = Set(own.map { $0.lowercased() })
         before.recoveryContext?.candidateFeeSats = recovery.candidateFeeSats?.filter { kept.contains($0.key.lowercased()) }
-        if let fee = before.recoveryContext?.candidateFeeSats?[own[0].lowercased()] {
-            // The follow-up's fee and rate were set to the found winner's; the record carries the first transaction's
-            before.followupContext?.feeSats = fee
-        }
+        // The follow-up's fee and rate were set to the found winner's. The record carries the first transaction's, and
+        // 0, the format's unknown fee, when that one is not stored. The state is unknown, so no reason of a rejection.
+        before.followupContext?.feeSats = before.recoveryContext?.candidateFeeSats?[own[0].lowercased()] ?? 0
         before.followupContext?.feeRate = recovery.satsPerVbyte
+        before.rejectionReason = nil
         return (before, winner)
     }
 
@@ -477,7 +477,8 @@ actor OnchainSendAttemptService {
             $0.requestId == attempt.requestId && $0.identity == attempt.recoveryContext?.paymentIdentity
         }?.billingPeriod
         if let found = attempt.forBackup.foundWinner, proofs.contains(where: {
-            $0.requestId == attempt.requestId && [$0.paymentIdentifier?.lowercased(), $0.proofData?.lowercased()].contains(found)
+            $0.requestId == attempt.requestId && $0.identity == attempt.recoveryContext?.paymentIdentity &&
+                [$0.paymentIdentifier?.lowercased(), $0.proofData?.lowercased()].contains(found)
         }) {
             // The request's proof already names a winner the journal did not build. The record of the attempt before
             // that settle would contradict it, and the proof needs no attempt to be presented: none is written.
