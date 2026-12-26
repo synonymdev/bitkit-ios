@@ -210,13 +210,10 @@ final class UsdtWalletManager {
                     PaykitAttemptLookups.shared.attemptMayHaveChanged()
                 }
             }
-            transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
+            let saved = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
+            transfers = saved
             // Also those of before the app started.
             sending.formUnion(Self.pendingSends(transfers))
-            // A sync keeps core busy for up to 20 seconds, and a payment just made has to be looked up and to get its proof.
-            let hasJustSent = transfers.contains {
-                !$0.isIncoming && $0.status == .pending && now().timeIntervalSince1970 < Double($0.timestamp) + 60
-            }
             if receiptsSince == nil {
                 receiptsSince = Self.receiptBaseline(now())
                 announcedReceiptIds.formUnion(Self.receiptIds(transfers))
@@ -234,7 +231,8 @@ final class UsdtWalletManager {
                 settlementError = error
             }
             try Task.checkCancellation()
-            if historyRefreshRequested, !isSendPresented, !hasJustSent, now() >= nextHistoryRefresh {
+            // Also not in the refresh that finds the payment confirmed, so that its proof comes first.
+            if historyRefreshRequested, !isSendPresented, !hasJustSent(saved + transfers), now() >= nextHistoryRefresh {
                 historyRefreshRequested = false
                 nextHistoryRefresh = now().addingTimeInterval(10)
                 let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }
@@ -262,6 +260,14 @@ final class UsdtWalletManager {
             }
             errorMessage = Self.message(for: error)
             Logger.warn("Failed to refresh USDT: \(Self.message(for: error))", context: "UsdtWalletManager")
+        }
+    }
+
+    /// Whether a payment made in the last minute is still pending. A sync keeps core busy for up to 20 seconds, and until it
+    /// ends the payment can't be looked up and gets no proof.
+    private func hasJustSent(_ transfers: [UsdtTransfer]) -> Bool {
+        transfers.contains {
+            !$0.isIncoming && $0.status == .pending && (0 ..< 60).contains(now().timeIntervalSince1970 - Double($0.timestamp))
         }
     }
 
