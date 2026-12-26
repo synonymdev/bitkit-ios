@@ -4428,6 +4428,30 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// The keys can take days. A contact whose removal Paykit kept stayed left out until then, and no other got a new list.
+    func testARemovalPaykitKeptIsSettledByAReadThatSentItWhileKeysAreAwaited() async throws {
+        let lists = PaykitContactLists.shared
+        let kept = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport", keptBatch: Data([1])))
+        let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        for (events, isSettled) in [([waiting], false), ([], true)] {
+            await lists.removalFailed("alice", with: kept)
+            let before = await lists.contactChanges
+            let wallet = FeedWallet()
+            wallet.feed = events
+            wallet.scopeKeysAwaited = true
+            wallet.endWait()
+
+            // What follows a read is done before the next one begins.
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil { wallet.receives == 2 }
+            }
+
+            let changes = await lists.contactChanges
+            XCTAssertEqual(changes > before, isSettled, "settled: \(isSettled)")
+            await lists.walletClosed()
+        }
+    }
+
     /// A stopped node can't say whether the public invoice was paid, so that is asked for once it runs.
     func testAStartedNodeBringsThePublicEndpointsUpToDateWithoutAReadOfTheFeed() async throws {
         let wallet = FeedWallet()
@@ -6385,6 +6409,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var receiveError: Error?
     /// Why a read of the feed couldn't list its records.
     var recordsUnlisted: String?
+    /// Whether records of others still wait for a key.
+    var scopeKeysAwaited = false
     var isAccountGone = false
     /// What the read of the events that follows ends with.
     var eventsError: Error?
@@ -6489,7 +6515,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             generation: generation, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, sendersAwaited: 0,
             events: feed, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-            certificateRefused: nil, recordsUnlisted: recordsUnlisted, scopeKeysAwaited: false, keyEpochsAwaited: [],
+            certificateRefused: nil, recordsUnlisted: recordsUnlisted, scopeKeysAwaited: scopeKeysAwaited, keyEpochsAwaited: [],
             accountGone: isAccountGone, divergent: [], appRecordOwed: nil
         )
     }

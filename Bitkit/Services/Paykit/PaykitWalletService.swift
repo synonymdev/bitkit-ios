@@ -1838,7 +1838,7 @@ final class PaykitWalletService: Sendable {
                 } else {
                     wasRead(nil)
                 }
-                if [.complete, .deferred].contains(end) {
+                if report.showsWhatWasDone {
                     await PaykitContactLists.shared.afterReceive(wallet, asOf: contactChanges)
                     guard !Task.isCancelled else { return }
                 }
