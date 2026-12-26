@@ -946,44 +946,57 @@ final class PaykitPaymentStateBackupTests: XCTestCase {
         XCTAssertTrue(try decoded.restored(wallet: Self.goldenWallet(), proofs: []).0.isSparkFunding)
     }
 
-    func testAPaymentFoundWithAnotherValueKeepsItsAskedAmountThroughABackup() throws {
+    func testAPaymentFoundWithAnotherValueKeepsBothAmountsThroughABackup() throws {
         let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: Self.completeAttemptGolden())
-        let wire = try XCTUnwrap(envelope.paykitPaymentState?.activeOnchainAttempt)
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(wire)) as? [String: Any])
-        // A record of an earlier version has neither key
-        XCTAssertNil(object["paidShort"])
-        XCTAssertNil(object["askedAmountSats"])
-        object["requestId"] = nil
-        object["payerIdentity"] = nil
-        object["status"] = "pending"
-        let plain = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self,
-                                             from: JSONSerialization.data(withJSONObject: object))
-        var found = try plain.restored(wallet: Self.goldenWallet(), proofs: []).0
-        XCTAssertNil(found.paidShort)
-        XCTAssertNil(found.askedAmountSats)
+        let state = try XCTUnwrap(envelope.paykitPaymentState)
+        let wire = try XCTUnwrap(state.activeOnchainAttempt)
+        // The request's proof, started for the 1234 sats the request asked
+        let proofs = try state.pendingProofs.map { try $0.restored() }
+        let golden = try wire.restored(wallet: Self.goldenWallet(), proofs: proofs).0
+        XCTAssertNotNil(golden.requestId)
+        XCTAssertNil(golden.paidAmountSats, "A record of a released version has no such key")
+        XCTAssertNil(try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(wire)) as? [String: Any])["paidAmountSats"])
 
-        // An attempt without them writes neither key, so the record reads as before
-        let unchanged = try JSONEncoder().encode(PaykitPaymentStateBackup.ActiveOnchainAttempt(found, wallet: Self.goldenWallet()))
-        let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: unchanged) as? [String: Any]).keys
-        XCTAssertFalse(keys.contains("paidShort"))
-        XCTAssertFalse(keys.contains("askedAmountSats"))
+        // Paid below and above what was asked
+        for paid in [UInt64(1000), 1500] {
+            var found = golden
+            found.paidAmountSats = paid
+            let backup = try PaykitPaymentStateBackup.ActiveOnchainAttempt(found, wallet: Self.goldenWallet())
+            let data = try JSONEncoder().encode(backup)
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(object["amountSats"] as? String, "1234", "The amount of the record stays the asked one")
+            XCTAssertEqual(object["paidAmountSats"] as? String, String(paid))
 
-        found.askedAmountSats = found.amountSats + 100
-        found.paidShort = true
-        let backup = try PaykitPaymentStateBackup.ActiveOnchainAttempt(found, wallet: Self.goldenWallet())
-        let decoded = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self, from: JSONEncoder().encode(backup))
-        let restored = try decoded.restored(wallet: Self.goldenWallet(), proofs: []).0
-        XCTAssertEqual(restored.paidShort, true)
-        XCTAssertEqual(restored.askedAmountSats, found.amountSats + 100)
-        XCTAssertEqual(restored.amountSats, found.amountSats)
+            // This version: the proof still matches, and both amounts come back
+            let decoded = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self, from: data)
+            let restored = try decoded.restored(wallet: Self.goldenWallet(), proofs: proofs).0
+            XCTAssertEqual(restored.amountSats, 1234)
+            XCTAssertEqual(restored.paidAmountSats, paid)
+            XCTAssertEqual(restored.paidShort, paid < 1234)
 
-        // Paid short of an amount that is not above what was paid, and a zero, are refused
-        var patched = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(backup)) as? [String: Any])
-        for asked in [String(found.amountSats), "0", "01"] {
-            patched["askedAmountSats"] = asked
-            let malformed = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self,
-                                                     from: JSONSerialization.data(withJSONObject: patched))
-            XCTAssertThrowsError(try malformed.restored(wallet: Self.goldenWallet(), proofs: []), asked)
+            // A released version ignores the key and applies its rules to the rest: the proof of 1234 sats matches
+            // the record's amount, so the record restores
+            object["paidAmountSats"] = nil
+            let released = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self,
+                                                    from: JSONSerialization.data(withJSONObject: object))
+            let asReleased = try released.restored(wallet: Self.goldenWallet(), proofs: proofs).0
+            XCTAssertEqual(asReleased.amountSats, 1234)
+            XCTAssertNil(asReleased.paidAmountSats)
+
+            // A proof of another amount than the record's is still refused
+            var foreign = proofs
+            for index in foreign.indices {
+                foreign[index].onchainAmountSats = paid
+            }
+            XCTAssertThrowsError(try decoded.restored(wallet: Self.goldenWallet(), proofs: foreign))
+
+            // A paid amount that is zero, malformed or the asked amount itself is refused
+            for malformed in ["0", "01", "1234"] {
+                object["paidAmountSats"] = malformed
+                let patched = try JSONDecoder().decode(PaykitPaymentStateBackup.ActiveOnchainAttempt.self,
+                                                       from: JSONSerialization.data(withJSONObject: object))
+                XCTAssertThrowsError(try patched.restored(wallet: Self.goldenWallet(), proofs: proofs), malformed)
+            }
         }
     }
 

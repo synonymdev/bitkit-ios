@@ -427,10 +427,11 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         let (service, attempts, _, attempt) = try await unknownRequestPayment(state: .canceled)
         let wallet = ReleaseWalletMock()
         var second: [String] = []
-        wallet.onBroadcast = { [self] in
+        let pending = context(attempt)
+        wallet.onBroadcast = {
             wallet.onBroadcast = nil
             do {
-                try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+                try await service.abandonUnbroadcastOnchainPayment(context: pending, wallet: wallet, approveRelease: { _ in })
                 second.append("finished")
             } catch {
                 second.append("refused")
@@ -438,7 +439,7 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
             second.append("releases \(wallet.releases)")
             second.append(attempts.snapshot().first?.releaseTxid == wallet.releaseTxid ? "record kept" : "record changed")
         }
-        try await service.abandonUnbroadcastOnchainPayment(context: context(attempt), wallet: wallet, approveRelease: { _ in })
+        try await service.abandonUnbroadcastOnchainPayment(context: pending, wallet: wallet, approveRelease: { _ in })
         XCTAssertEqual(second, ["refused", "releases 0", "record kept"])
         XCTAssertEqual(wallet.broadcasts, 1)
         XCTAssertEqual(wallet.releases, 0, "The release on its way keeps its coins")

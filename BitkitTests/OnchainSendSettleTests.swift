@@ -282,7 +282,9 @@ final class OnchainSendSettleTests: XCTestCase {
                     let saved = try XCTUnwrap(store.snapshot().first)
                     XCTAssertEqual(saved.status, .accepted)
                     XCTAssertEqual(saved.txid, third)
-                    XCTAssertEqual(saved.amountSats, paid, "the real value is stored for every kind")
+                    XCTAssertEqual(saved.settledAmountSats, paid, "the real value is stored for every kind")
+                    XCTAssertEqual(saved.amountSats, 1234, "the amount the send was made for stays")
+                    XCTAssertEqual(saved.paidAmountSats, paid == 1234 ? nil : paid)
                     XCTAssertEqual(saved.recoveryContext?.candidateFeeSats?[third], 410)
                     let isRequest = kind == .request || kind == .requestWithoutPayer
                     XCTAssertEqual(saved.provesRequest, isRequest && paid >= 1234, "\(kind) \(paid)")
@@ -298,14 +300,14 @@ final class OnchainSendSettleTests: XCTestCase {
         wallet.spender = spender(pays: 1000)
         _ = try await service.settle(using: wallet)
         let saved = try XCTUnwrap(store.snapshot().first)
-        XCTAssertEqual(saved.paidShort, true)
+        XCTAssertTrue(saved.paidShort)
         let proofTxid = try await service.acceptedTransactionId(for: XCTUnwrap(saved.requestId), paymentIdentity: "payer")
         XCTAssertNil(proofTxid, "No proof of payment may be written for less than the request asked")
         let owed = try await service.acceptedRequestAttempt()
         XCTAssertNil(owed)
         // Its follow-up is the ordinary one, so the attempt does not stay open for a proof that never comes
         _ = try? await service.resumeAcceptedOrdinarySend(walletId: walletId)
-        XCTAssertEqual(followup.saved.first?.amountSats, 1000)
+        XCTAssertEqual(followup.saved.first?.settledAmountSats, 1000, "The activity is created with what was paid")
     }
 
     func testAPaymentFoundWithAnotherValueKeepsTheAmountItsProofWasStartedWith() async throws {
@@ -315,14 +317,25 @@ final class OnchainSendSettleTests: XCTestCase {
             wallet.spender = spender(pays: paid)
             _ = try await service.settle(using: wallet)
             let saved = try XCTUnwrap(store.snapshot().first)
-            XCTAssertEqual(saved.amountSats, paid)
-            XCTAssertEqual(saved.askedAmountSats, 1234)
-            XCTAssertEqual(saved.proofAmountSats, 1234, "The proof was started for what the request asked")
-            // A second settle does not take the paid value for the asked one
-            _ = try await service.settle(using: wallet)
-            XCTAssertEqual(store.snapshot().first?.askedAmountSats, 1234)
+            XCTAssertEqual(saved.amountSats, 1234, "The proof was started for what the request asked, and compares with it")
+            XCTAssertEqual(saved.paidAmountSats, paid)
+            XCTAssertEqual(saved.settledAmountSats, paid)
+            XCTAssertEqual(saved.paidShort, paid < 1234)
         }
-        XCTAssertEqual(attempt(.request).proofAmountSats, 1234)
+        // Only a request can be paid short
+        var ordinary = attempt(.ordinary, .accepted)
+        ordinary.paidAmountSats = 1000
+        XCTAssertFalse(ordinary.paidShort)
+        XCTAssertEqual(attempt(.request).settledAmountSats, 1234)
+    }
+
+    func testTheMetadataOfALaterTransactionDoesNotCarryTheFirstOnesRate() {
+        let context = OnchainSendFollowupContext(feeSats: 500, feeRate: 2, tags: [], contact: nil, createdAt: 1)
+        var retried = attempt(.ordinary, .unknown, candidates: [original, second])
+        XCTAssertEqual(OnchainSendLocalFollowup.metadata(retried, txid: original, context: context).feeRate, 2)
+        XCTAssertEqual(OnchainSendLocalFollowup.metadata(retried, txid: second, context: context).feeRate, 0)
+        retried.recoveryContext?.candidateFeeRates?[second] = 5
+        XCTAssertEqual(OnchainSendLocalFollowup.metadata(retried, txid: second, context: context).feeRate, 5)
     }
 
     func testARequestPaidInFullKeepsItsProofPath() async throws {
@@ -331,7 +344,7 @@ final class OnchainSendSettleTests: XCTestCase {
         wallet.spender = spender(pays: 1300)
         _ = try await service.settle(using: wallet)
         let saved = try XCTUnwrap(store.snapshot().first)
-        XCTAssertNil(saved.paidShort)
+        XCTAssertFalse(saved.paidShort)
         let proofTxid = try await service.acceptedTransactionId(for: XCTUnwrap(saved.requestId), paymentIdentity: "payer")
         XCTAssertEqual(proofTxid, third)
     }
@@ -890,6 +903,15 @@ final class OnchainSendSettleTests: XCTestCase {
     }
 
     /// What ends the attempt: by itself, or by an action Send Pending offers that is not refused when it is tried.
+    ///
+    /// The journal's own rules are called: `isSpentWithoutPayment`, `paidSats`, `canBeAbandoned`, `isBlocktankFunding`,
+    /// `mayFundSparkExit` and `SendPendingScreen.offersRetry`. Three rules of the proof service are assumed here as a
+    /// table, and a change to them does not fail this test:
+    /// - `ended`: what `onchainRequestHasEnded` answers (an order always, an exit funding when the exit no longer needs
+    ///   it, a request when it ended or has no payer);
+    /// - `cancelOffered`: `onchainCancelIsOffered`, which is `canBeAbandoned` and `ended`;
+    /// - `retryRefused`: what `authorizeOnchainRecovery` and the retry refuse.
+    /// `PaykitPaymentProofServiceTests` covers them against the service.
     private func waysOut(_ attempt: OnchainSendAttempt, _ answers: Answers) async throws -> Set<String> {
         var ways: Set<String> = []
         let mock = PreparedAttemptNodeMock()
