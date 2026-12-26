@@ -1077,8 +1077,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             try show(first)
 
             await wallet.failProposals(with: nil)
-            await wallet.set(views: [first, second])
-            let found = try await earlier(than: (1000, 10000), besides: [first.record, second.record])
+            await wallet.set(views: [second])
+            let found = try await earlier(than: (1000, 10000), besides: [second.record])
             XCTAssertEqual(found?.record, second.record, "answered: \(isAnswered)")
         }
     }
@@ -1119,6 +1119,39 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try show(first)
         let another = try await earlier(than: (1000, 10000), besides: [first.record])
         XCTAssertNil(another, "The user saw it")
+    }
+
+    /// As with a full storage from the call on.
+    func testATryThatCouldKeepNeitherItsAllowanceNorItsDollarsIsLookedForThoughThatWasShown() async throws {
+        let contact = try counterparty().publicKey
+        let folder = stateFile.url.deletingLastPathComponent().path
+        let first = try view(1, status: .proposed)
+        for isListed in [false, true] {
+            startAnew()
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            await wallet.set(whileProposing: { [savesBackup] in
+                savesBackup.withLock { $0 = false }
+                try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+            })
+            let host = host()
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            savesBackup.withLock { $0 = true }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+            await wallet.set(whileProposing: nil)
+            await wallet.set(views: [first])
+            if isListed {
+                _ = try await host.allowances()
+            }
+
+            host.shows(first.record, for: contact)
+
+            let found = try await earlier(than: (1000, 10000), besides: [first.record])
+            XCTAssertEqual(found?.record, first.record, "listed: \(isListed)")
+            XCTAssertEqual(found?.limits, Self.limits, "listed: \(isListed)")
+            try show(first)
+            let another = try await earlier(than: (1000, 10000), besides: [first.record])
+            XCTAssertNil(another, "listed: \(isListed): the user saw it")
+        }
     }
 
     func testNoAllowanceIsSentThatTheNextTryWouldntLookFor() async throws {

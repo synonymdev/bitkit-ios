@@ -417,11 +417,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     /// The user is shown the Allowance `record` for the contact, a new one or one there was already, so from now on they can set another
-    /// one beside it. A try that may have sent one of its own since is still looked for, and one stays while nothing else has its limits.
+    /// one beside it. A try that may have sent one of its own since is still looked for, and one stays while nothing else has its limits. So does
+    /// one that doesn't know its Allowance, unless this is another one: the next try finds what came of it.
     func shows(_ record: Data, for publicKey: String) {
-        guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey) else { return }
-        let attempt = lock.withLock { try? state.load() }?.openTry(of: identity, for: peer)
-        if let limits = attempt?.limits, attempt?.record == record, !keep(limits, for: record, identity) {
+        guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey),
+              let attempt = lock.withLock({ try? state.load() })?.openTry(of: identity, for: peer)
+        else { return }
+        let isAnother = lock.withLock { lastShown.allowances }.contains { $0.record == record && !attempt.isOf($0) }
+        guard attempt.record != nil || isAnother else { return }
+        if let limits = attempt.limits, attempt.record == record, !keep(limits, for: record, identity) {
             return
         }
         note { $0.setOpenTry($0.openTry(of: identity, for: peer)?.shown(record), of: identity, for: peer) }
