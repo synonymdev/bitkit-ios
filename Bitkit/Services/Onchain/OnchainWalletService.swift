@@ -154,25 +154,25 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     private func runOwedScan(_ open: OpenedWallet) async throws {
-        guard var stopGap = try await owedScanStopGap(open) else { return }
-        if let running = owedScan, running.wallet === open.wallet {
-            try await running.task.value
-            // A scan that began before the import revealed more does not count for those accounts
-            guard let stillOwed = try await owedScanStopGap(open) else { return }
+        // A scan of another sync may have begun before the import revealed more, so it does not count for those
+        // accounts: after each one this looks again, until nothing is owed or it ran a scan of its own
+        var ended: Task<Void, Error>?
+        while let stopGap = try await owedScanStopGap(open) {
             // The scan that just ended may still be the one on record, until the sync that began it goes on
-            if let next = owedScan, next.wallet === open.wallet, next.task != running.task {
-                return try await next.task.value
+            if let running = owedScan, running.wallet === open.wallet, running.task != ended {
+                try await running.task.value
+                ended = running.task
+                continue
             }
-            stopGap = stillOwed
-        }
-        let task = Task { try await scan(open, stopGap: stopGap) }
-        owedScan = (open.wallet, task)
-        defer {
-            if owedScan?.task == task {
-                owedScan = nil
+            let task = Task { try await scan(open, stopGap: stopGap) }
+            owedScan = (open.wallet, task)
+            defer {
+                if owedScan?.task == task {
+                    owedScan = nil
+                }
             }
+            return try await task.value
         }
-        try await task.value
     }
 
     /// Scans every account again until `stopGap` unused addresses in a row: 20 when `nil`, 1 to 1000, and never less

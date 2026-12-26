@@ -2274,6 +2274,11 @@ final class CallLog: @unchecked Sendable {
 }
 
 /// Suspends a stand-in call until the test lets it go on.
+/// Names the task a test started, so that a fake can hold one caller and let another pass.
+enum TestCaller {
+    @TaskLocal static var name: String?
+}
+
 final class Hold: @unchecked Sendable {
     private let lock = NSLock()
     private var isReleased = false
@@ -2536,6 +2541,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var syncHold: Hold?
     var fullScanError: Error?
     var fullScanHold: Hold?
+    /// Holds the listing of the accounts for the callers that run under this `TestCaller.name`.
+    var listHolds: [String: Hold] = [:]
     var setServerHold: Hold?
     var revealError: Error?
     /// Reveals that fail for one account, by its label.
@@ -2723,7 +2730,10 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func listMonitoredAddressTypes() async throws -> [OnchainAddressType] {
-        try call("listAddressTypes") { [$0.primary] + $0.monitored }
+        if let caller = TestCaller.name {
+            await listHolds[caller]?.wait()
+        }
+        return try call("listAddressTypes") { [$0.primary] + $0.monitored }
     }
 
     func addAddressTypeToMonitor(addressType: OnchainAddressType) async throws {

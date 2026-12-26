@@ -713,6 +713,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         settings.ldkIndexes = [index("native_segwit", 6), index("taproot", 2)]
         // The read answers at once, so the wait ends long before the grace does, on a slow machine too
         settings.ldkImportGrace = 20
+        service = makeService()
         let wallet = try await openUsedSeed()
         // Taproot still owes a scan after the first one; that is no reason for a second in the same sync
         wallet.scanSkips = [.init(addressType: .taproot, accountIndex: 0)]
@@ -750,6 +751,57 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(scans(wallet).count, 2)
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 7)
+    }
+
+    func testASyncThatJoinsOneScanAfterAnotherDoesNotSettleForOneFromBeforeTheImport() async throws {
+        settings.addressTypes = (.nativeSegwit, [.taproot])
+        settings.ldkIndexes = [index("native_segwit", 12), index("taproot", 2)]
+        let readHold = Hold()
+        settings.ldkReadHold = readHold
+        let wallet = try await openUsedSeed()
+        let service = try XCTUnwrap(service)
+        // Taproot keeps owing a scan, so each look of the two syncs finds one to run or to join
+        wallet.scanSkips = [.init(addressType: .taproot, accountIndex: 0)]
+        let scanHolds = [Hold(), Hold(), Hold()]
+
+        // The read outlives the grace of both syncs. The first is in its scan, the other joins it.
+        wallet.fullScanHold = scanHolds[0]
+        let first = Task { try await TestCaller.$name.withValue("first") { try await service.sync() } }
+        await scanHolds[0].waitUntilReached()
+        let other = Task { try await TestCaller.$name.withValue("other") { try await service.sync() } }
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        // Twice the other sync runs the next scan, and the first one, held in its look until then, joins it
+        for next in 1 ... 2 {
+            let look = Hold()
+            wallet.listHolds["first"] = look
+            wallet.fullScanHold = scanHolds[next]
+            scanHolds[next - 1].release()
+            await scanHolds[next].waitUntilReached()
+            wallet.listHolds["first"] = nil
+            look.release()
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(scans(wallet).count, 2)
+
+        // The answer comes during the third scan, which so began before the import revealed
+        readHold.release()
+        for _ in 0 ..< 200 where try record().floors.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 12, taproot.floorKey: 2])
+        try await Task.sleep(nanoseconds: 30_000_000)
+        wallet.scanSkips = []
+        wallet.fullScanHold = nil
+        scanHolds[2].release()
+        try await first.value
+        try await other.value
+
+        // The first sync joined the second and the third scan, and then ran one of its own, and only one
+        XCTAssertEqual(scans(wallet).count, 4)
+        XCTAssertEqual(try record().scanned.sorted(), [nativeSegwit.floorKey, taproot.floorKey].sorted())
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 13)
     }
 
     func testACancelledSyncDoesNotWaitForTheServer() async throws {
