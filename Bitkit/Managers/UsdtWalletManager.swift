@@ -213,6 +213,10 @@ final class UsdtWalletManager {
             transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
             // Also those of before the app started.
             sending.formUnion(Self.pendingSends(transfers))
+            // A sync keeps core busy for up to 20 seconds, and a payment just made has to be looked up and to get its proof.
+            let hasJustSent = transfers.contains {
+                !$0.isIncoming && $0.status == .pending && now().timeIntervalSince1970 < Double($0.timestamp) + 60
+            }
             if receiptsSince == nil {
                 receiptsSince = Self.receiptBaseline(now())
                 announcedReceiptIds.formUnion(Self.receiptIds(transfers))
@@ -230,7 +234,7 @@ final class UsdtWalletManager {
                 settlementError = error
             }
             try Task.checkCancellation()
-            if historyRefreshRequested, !isSendPresented, now() >= nextHistoryRefresh {
+            if historyRefreshRequested, !isSendPresented, !hasJustSent, now() >= nextHistoryRefresh {
                 historyRefreshRequested = false
                 nextHistoryRefresh = now().addingTimeInterval(10)
                 let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }

@@ -529,6 +529,37 @@ final class UsdtWalletManagerTests: XCTestCase {
         try await assertLooksUpOpenAttempts { await manager.refresh() }
     }
 
+    /// A sync keeps the core busy, and only what the core answers gives a payment just made its end and its proof.
+    func testTheHistoryIsNotSyncedRightAfterASend() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        let sent = transfer("sent", incoming: false, timestamp: 1_800_000_000)
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending, timestamp: 1_800_000_000)]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        await manager.refresh(includeHistory: true)
+        XCTAssertEqual(wallet.syncCalls, 0)
+
+        clock.addTimeInterval(20)
+        wallet.refreshedTransfers = [sent]
+        await manager.refresh()
+        XCTAssertEqual(manager.transfers, [sent])
+        XCTAssertEqual(wallet.syncCalls, 0, "Its proof comes first")
+
+        clock.addTimeInterval(20)
+        wallet.transfers = [sent]
+        await manager.refresh()
+        XCTAssertEqual(wallet.syncCalls, 1)
+
+        // One that takes longer doesn't keep the history away.
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending, timestamp: 1_800_000_000)]
+        wallet.refreshedTransfers = nil
+        clock.addTimeInterval(20)
+        await manager.refresh(includeHistory: true)
+        XCTAssertEqual(wallet.syncCalls, 2)
+    }
+
     func testAServerThatLimitsTheRequestsForAProofIsAskedAgainOnlyAfterAMinute() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
