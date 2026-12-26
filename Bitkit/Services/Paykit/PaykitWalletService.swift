@@ -16,8 +16,8 @@ final class PaykitWalletStarts {
         count >= 1
     }
 
-    /// Whether the wallet is closed because something couldn't be reached. It stays so while it tries again, until it is open or
-    /// won't open by itself any more.
+    /// Whether the wallet is closed, or the open one still hides what was done before, because something couldn't be reached. It stays so
+    /// while that is tried again, until it works or won't be tried by itself any more.
     private(set) var isUnreached = false
     /// Whether it opens because the user asked for it.
     private(set) var isAsked = false
@@ -238,10 +238,20 @@ final class PaykitWalletService: Sendable {
         return await checkSession()
     }
 
-    /// Opens a wallet that couldn't open, as `PaykitWalletLifecycle.startOnTap` does. The screens go on saying why it is closed until it
-    /// is open, so this doesn't count as a start of theirs.
+    /// Opens a wallet that couldn't open, as `PaykitWalletLifecycle.startOnTap` does, and has one that is open read its feed again. The
+    /// screens go on saying why it is closed until it is open, so this doesn't count as a start of theirs.
     func startOnTap() async {
+        guard await lifecycle.openWallet() == nil else { return await Self.readAgain() }
         await lifecycle.startOnTap()
+    }
+
+    /// Has the feed read at once, or when it does by itself while a server asked to wait, and returns as a read ends.
+    static func readAgain() async {
+        let end = feedReads.nextEnd()
+        if !feedReads.isAskedToWait {
+            readFeedNow(alsoAfterFailure: true)
+        }
+        for await _ in end {}
     }
 
     /// Opens the wallet without waiting for its session.
@@ -1575,6 +1585,8 @@ final class PaykitWalletService: Sendable {
             if !PaykitWalletPause.shared.stands {
                 // Its first read brings what was asked for while no feed ran.
                 feedWaker.reset()
+                retryWaker.reset()
+                feedReads.feedStarted()
                 let reads = lastReads.start()
                 let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
@@ -1617,8 +1629,10 @@ final class PaykitWalletService: Sendable {
                 // The next feed doesn't join a wait on this one.
                 feedWaker.reset()
                 retryWaker.reset()
+                feedReads.feedEnded()
             }
         }
+        PaykitWalletStarts.setUnreached(false)
         // Only now, as a Paykit call goes on when its task is cancelled, and what follows it could remind and pay again.
         if PaykitWalletPause.shared.stands, !Task.isCancelled {
             await standStill(wallet)
@@ -1708,8 +1722,17 @@ final class PaykitWalletService: Sendable {
                 }
             } catch {
                 Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
+                firstReadFailed(with: error, in: attempt)
             }
         }
+    }
+
+    /// Has the screens ask for a connection where that keeps the first read from its end, until which they hide what was done before.
+    private static func firstReadFailed(with error: Error, in attempt: PaykitOpenAttempt) {
+        let marker = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
+        guard couldNotReach(error), (try? marker.load())?.awaitsFirstRead == true else { return }
+        feedReads.askedToWait(for: pauseAsked(by: error))
+        PaykitWalletStarts.setUnreached(true)
     }
 
     /// Notes the first read of a new app's feed, once `wallet` knows whom the user blocked. A read gets to its end without that list
@@ -1722,6 +1745,7 @@ final class PaykitWalletService: Sendable {
         // Before the note, as the screens may still have the empty one.
         PaykitWalletReads.shared.expireAllButPayments()
         try marker.feedWasRead()
+        PaykitWalletStarts.setUnreached(false)
         return true
     }
 
@@ -1819,8 +1843,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Has the feed read without waiting for something new.
-    static func readFeedNow() {
+    /// Has the feed read without waiting for something new, nor `alsoAfterFailure` for the pause after a read that failed.
+    static func readFeedNow(alsoAfterFailure: Bool = false) {
+        if alsoAfterFailure {
+            retryWaker.wake()
+        }
         feedWaker.wake()
     }
 
@@ -2000,6 +2027,7 @@ final class PaykitWalletService: Sendable {
                 }
                 guard !Task.isCancelled else { return }
                 try await PaykitStoreBackups.shared.received(wallet, cursor: cursor)
+                feedReads.ended()
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
                 case nil, .ready, .quiet, .readNow:
                     continue
@@ -2013,6 +2041,7 @@ final class PaykitWalletService: Sendable {
                 if isRemoved(error), await removalEndsFeed(of: wallet) {
                     return
                 }
+                firstReadFailed(with: error, in: attempt)
                 await lookForLoss(of: wallet, after: error, at: lossVersion)
                 try? await pauseBeforeRetry()
             }
@@ -2020,6 +2049,7 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func pauseBeforeRetry() async throws {
+        feedReads.ended()
         _ = try await retryWaker.wait { try await Task.sleep(for: retryDelay) }
     }
 
@@ -2433,6 +2463,9 @@ final class PaykitFeedReads: @unchecked Sendable {
     private var walletIdentity: String?
     private var lastRead: String?
     private var missesSession = false
+    private var waitsUntil = ContinuousClock.now
+    private var isFeedRunning = false
+    private var waiting: [AsyncStream<Void>.Continuation] = []
 
     var lastReadIdentity: String? {
         lock.withLock { lastRead }
@@ -2448,6 +2481,7 @@ final class PaykitFeedReads: @unchecked Sendable {
             walletIdentity = identity
             lastRead = nil
             missesSession = false
+            waitsUntil = .now
         }
     }
 
@@ -2456,6 +2490,7 @@ final class PaykitFeedReads: @unchecked Sendable {
             walletIdentity = nil
             lastRead = nil
         }
+        ended()
     }
 
     /// The wallet closed for the background: it comes back with the same identity, whose requests it hasn't read again yet.
@@ -2468,6 +2503,51 @@ final class PaykitFeedReads: @unchecked Sendable {
     /// The open wallet's feed made a complete read.
     func read() {
         lock.withLock { lastRead = walletIdentity }
+    }
+
+    /// Whether a server asked the open wallet to wait before it is asked again.
+    var isAskedToWait: Bool {
+        lock.withLock { waitsUntil > .now }
+    }
+
+    func askedToWait(for pause: Duration) {
+        lock.withLock { waitsUntil = max(waitsUntil, .now + pause) }
+    }
+
+    func feedStarted() {
+        lock.withLock { isFeedRunning = true }
+    }
+
+    /// No read follows until the next feed.
+    func feedEnded() {
+        lock.withLock { isFeedRunning = false }
+        ended()
+    }
+
+    /// Ends with the read of the feed that is under way, or else the next one, and at once when none follows.
+    func nextEnd() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let isFeedRunning = lock.withLock {
+            if self.isFeedRunning {
+                waiting.append(continuation)
+            }
+            return self.isFeedRunning
+        }
+        if !isFeedRunning {
+            continuation.finish()
+        }
+        return stream
+    }
+
+    /// A read of the feed ended, however it did.
+    func ended() {
+        let waiting = lock.withLock {
+            defer { self.waiting = [] }
+            return self.waiting
+        }
+        for wait in waiting {
+            wait.finish()
+        }
     }
 
     func sessionMissing() {

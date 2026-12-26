@@ -481,6 +481,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     // MARK: Payer
 
+    func hidesWhatWasDone() async -> Bool {
+        (try? awaitsFirstRead()) == true
+    }
+
     /// Tells the peers whose old rows stay hidden: the ones the user blocked, or everyone while a new app doesn't know them yet.
     private func hiddenPeers(_ wallet: PaykitRequestsWallet) async throws -> @Sendable (Data) -> Bool {
         if try awaitsFirstRead() {

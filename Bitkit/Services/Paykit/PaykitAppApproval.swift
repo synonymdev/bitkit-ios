@@ -602,7 +602,7 @@ struct PaykitAppApproval: Sendable {
             signer.wallet.progress.resumeSoon()
             if PaykitWalletService.isManagedElsewhere(error) {
                 signer.wallet.noteSigner(isElsewhere: true)
-                accountLoss.signerFound(isStopped: false, at: version)
+                accountLoss.signerIsElsewhere(at: version)
             } else if PaykitWalletService.isSignerStopped(error) {
                 accountLoss.signerFound(isStopped: true, at: version)
             }
@@ -671,7 +671,7 @@ struct PaykitAppApproval: Sendable {
             }
         } catch where PaykitWalletService.isManagedElsewhere(error) {
             signer.wallet.noteSigner(isElsewhere: true)
-            accountLoss.signerFound(isStopped: false, at: version)
+            accountLoss.signerIsElsewhere(at: version)
             throw error
         } catch where PaykitWalletService.isSignerStopped(error) {
             accountLoss.signerFound(isStopped: true, at: version)

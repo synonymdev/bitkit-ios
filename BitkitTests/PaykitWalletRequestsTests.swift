@@ -1174,8 +1174,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
         XCTAssertEqual(incoming.map(\.status), [.payable], "What can be paid shows at once")
         XCTAssertTrue(sent.isEmpty && legacy.isEmpty)
+        var isHidden = await host.hidesWhatWasDone()
+        XCTAssertTrue(isHidden)
 
         awaitsFirstRead.withLock { $0 = false }
+        isHidden = await host.hidesWhatWasDone()
+        XCTAssertFalse(isHidden)
         (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
         XCTAssertEqual([incoming.count, sent.count, legacy.count], [2, 1, 1])
     }

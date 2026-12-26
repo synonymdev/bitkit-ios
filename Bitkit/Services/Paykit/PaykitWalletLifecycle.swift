@@ -94,8 +94,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    /// What a server that asked an identity to wait refused its last start with, and until when it asked.
-    private var asked: (identity: String?, failure: Error, until: ContinuousClock.Instant)?
+    /// What a server that asked an identity to wait refused its last start with, and until when it asked, by the identity.
+    private var asked: [String?: (failure: Error, until: ContinuousClock.Instant)] = [:]
     /// The wait of a tap for that time.
     private var tapWait: Task<Void, Never>?
 
@@ -149,8 +149,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// What a start now would be refused with, and until when. None reaches the server before.
     private var serverWait: (failure: Error, until: ContinuousClock.Instant)? {
-        guard let asked, asked.until > .now, asked.identity == operations.identity() else { return nil }
-        return (asked.failure, asked.until)
+        guard let asked = asked[operations.identity()], asked.until > .now else { return nil }
+        return asked
     }
 
     /// The open wallet with the attempt it opened in, so a caller can tell when a shutdown or wipe ended it.
@@ -237,9 +237,17 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    /// Shuts down, then deletes the store; throws when it could not be deleted.
+    /// Shuts down, then deletes the store; throws when it could not be deleted. How long a server asked an identity to wait goes too, also
+    /// where it did so to a start that this ended.
     func wipe() async throws {
-        try await shutdown(identityLeaves: true, then: operations.removeStore)
+        try await shutdown(identityLeaves: true) { [operations] in
+            await self.forgetWaits()
+            try operations.removeStore()
+        }
+    }
+
+    private func forgetWaits() {
+        asked = [:]
     }
 
     // MARK: In the background
@@ -253,6 +261,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     func pause() async {
         guard !isPaused else { return }
         isPaused = true
+        tapWait?.cancel()
         reopening?.cancel()
         reopening = nil
         if walletAttempt?.isCurrent == true {
@@ -462,7 +471,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             // Also of a start that ended meanwhile, as when the app left the screen.
             let pause = PaykitWalletService.pauseAsked(by: error)
             if pause > .zero {
-                asked = (identity, error, .now.advanced(by: pause))
+                asked = asked.filter { $0.value.until > .now }
+                asked[identity] = (error, .now.advanced(by: pause))
             }
             guard attempt.isCurrent else { return }
             if PaykitWalletService.couldNotReach(error) {

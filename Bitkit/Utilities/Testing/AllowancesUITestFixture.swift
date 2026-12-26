@@ -9,6 +9,7 @@
         @StateObject private var app = AppViewModel()
         @StateObject private var contactsManager = ContactsManager()
         @StateObject private var currency = CurrencyViewModel()
+        @StateObject private var pubkyProfile = PubkyProfileManager()
 
         private let host: PaykitWalletAllowances
         private let wallet = FixtureAllowancesWallet()
@@ -35,6 +36,7 @@
             .environmentObject(app)
             .environmentObject(contactsManager)
             .environmentObject(currency)
+            .environmentObject(pubkyProfile)
             .environmentObject(SettingsViewModel.shared)
             .preferredColorScheme(.dark)
         }

@@ -9,8 +9,9 @@ final class PaykitAccountLoss: Sendable {
     static let shared = PaykitAccountLoss()
 
     static let changedNotification = Notification.Name("PaykitAccountLossChanged")
-    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`. What is `offered` also goes by whether another phone took over.
     static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
+        .merge(with: NotificationCenter.default.publisher(for: PaykitWalletPause.changedNotification))
         .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
     /// With the loss as Paykit told it, or nil where the server doesn't even know the account any more.
@@ -79,9 +80,10 @@ final class PaykitAccountLoss: Sendable {
         current.withLock { $0.state }
     }
 
-    /// As `state`, or else what stands for the signer on this phone where only that stopped, which the same start ends.
+    /// As `state`, or else what stands for the signer on this phone where only that stopped, which the same start ends. Nothing where
+    /// another phone took over, as that one starts the account again.
     var offered: State {
-        current.withLock { $0.offered }
+        PaykitWalletPause.shared.stands ? .none : current.withLock { $0.offered }
     }
 
     /// Rises with each change that a start or another identity makes, so an answer from before it doesn't count any more.
@@ -97,10 +99,7 @@ final class PaykitAccountLoss: Sendable {
         change { current in
             guard current.version == version, !current.state.isRunning else { return }
             let state = PaykitWalletPause.shared.stands ? .none : state
-            // Paykit already refused to start this one again here.
-            if case let .inRing(loss) = current.state, state == .lost(loss) {
-                return
-            }
+            guard !Self.isRefused(current.state, state) else { return }
             current.state = state
         }
     }
@@ -109,8 +108,25 @@ final class PaykitAccountLoss: Sendable {
     func signerFound(isStopped: Bool, at version: Int) {
         change { current in
             guard current.version == version, !current.state.isRunning else { return }
-            current.signer = isStopped && !PaykitWalletPause.shared.stands ? .lost(nil) : .none
+            let state = isStopped && !PaykitWalletPause.shared.stands ? State.lost(nil) : .none
+            guard !Self.isRefused(current.signer, state) else { return }
+            current.signer = state
         }
+    }
+
+    /// As `signerFound`, where the call was refused as this phone doesn't sign for the account any more. Then there is no start to
+    /// offer here, but one that is left to Ring stays, as nothing says that it was made.
+    func signerIsElsewhere(at version: Int) {
+        change { current in
+            guard current.version == version, !current.state.isRunning, case .lost = current.signer else { return }
+            current.signer = .none
+        }
+    }
+
+    /// Whether Paykit already refused to start again here what `found` would offer.
+    private static func isRefused(_ current: State, _ found: State) -> Bool {
+        guard case let .inRing(loss) = current else { return false }
+        return found == .lost(loss)
     }
 
     // MARK: Start
@@ -118,7 +134,7 @@ final class PaykitAccountLoss: Sendable {
     /// Begins the one start that runs at a time. There is none to begin while nothing is lost or Ring manages the pubky.
     func begin() -> (loss: AccountLoss?, version: Int)? {
         change { current in
-            guard case let .lost(loss) = current.offered else { return nil }
+            guard case let .lost(loss) = current.offered, !PaykitWalletPause.shared.stands else { return nil }
             current.before = current.state
             current.state = .running(loss)
             current.version += 1
@@ -223,7 +239,7 @@ final class PaykitAccountLoss: Sendable {
     }
 
     private var askedMark: String? {
-        switch state {
+        switch offered {
         case let .lost(loss?), let .inRing(loss?): "\(loss.dispatchOrigin) \(loss.generation)"
         case .none, .lost, .inRing, .running: nil
         }

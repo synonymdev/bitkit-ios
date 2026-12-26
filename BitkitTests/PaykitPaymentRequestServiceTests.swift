@@ -57,6 +57,17 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testTheTargetsAreStillLoadingWhileTheWalletOpensWithoutTheSignIn() {
+        let starts = PaykitWalletStarts()
+        starts.begin()
+        let manager = ContactsManager(walletStarts: starts, isPaykitUIEnabled: { false })
+        XCTAssertEqual(manager.paymentRequestTargetsStatus(isSignInDeferred: true), .loading)
+
+        manager.contacts = [PubkyContact(publicKey: key("y"), profile: .placeholder(publicKey: key("y")))]
+        XCTAssertEqual(manager.paymentRequestTargetsStatus(isSignInDeferred: true), .loading, "Remembered, but none is offered yet")
+    }
+
+    @MainActor
     func testOnlyAContactKnownToUseNoPaykitAppIsNotOffered() async throws {
         let (withApp, withoutApp, unreadable) = (key("y"), key("b"), key("n"))
         let manager = manager([withApp, withoutApp, unreadable]) { publicKey in

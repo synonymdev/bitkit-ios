@@ -86,11 +86,14 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     }
 
     func testWhatTheListDoesntShowYetIsUnderWayUntilAReadOfTheWholeFeedThatBeganAfterIt() async throws {
-        var told: [Subject] = []
-        let telling = underWay.wentThrough.sink { told.append($0.subject) }
+        var (told, records): ([Subject], [Data?]) = ([], [])
+        let telling = underWay.wentThrough.sink {
+            told.append($0.subject)
+            records.append($0.record)
+        }
         defer { telling.cancel() }
         for subject in subjects {
-            told = []
+            (told, records) = ([], [])
             let before = ContinuousClock.now
             let first = start(.propose, on: subject)
             await call.waitForCall()
@@ -99,7 +102,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             call.answer(.failure(Refused()))
             _ = try? await first.value
 
-            try await underWay.run(.propose, on: subject) {} isListed: { false }
+            try await underWay.run(.propose, on: subject) {} record: { Data([7]) } isListed: { false }
             XCTAssertEqual(told, [subject], "Its sheet closes at once")
             underWay.feedWasRead(since: before)
             XCTAssertEqual(underWay.action(on: subject), .propose)
@@ -107,6 +110,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             underWay.feedWasRead(since: .now)
             XCTAssertNil(underWay.action(on: subject))
             XCTAssertEqual(told, [subject, subject], "A sheet opened again meanwhile closes too")
+            XCTAssertEqual(records, [Data([7]), Data([7])], "Either shows which one was set")
             call = HangingCall()
         }
     }
@@ -299,19 +303,60 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     func testTheSheetOfANewAllowanceShowsTheOneItsContactHadAlready() async throws {
         let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
-        let (underWay, earlier) = try (PaykitActionsUnderWay.shared, allowance())
-        let allowances = PaykitAllowancesModel(underWay: PaykitActionsUnderWay())
+        let (underWay, earlier) = try (PaykitActionsUnderWay(), allowance())
+        let allowances = PaykitAllowancesModel(underWay: underWay)
         let (sheets, window) = try showSheet(.allowanceSet(contact), allowances: allowances)
         defer { Self.hide(window) }
 
         for found in ["another", contact.publicKey] {
-            allowances.underWay.foundEarlier.send((found, earlier))
+            underWay.foundEarlier.send((found, earlier))
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(sheets.isAnySheetOpen, "It doesn't only close")
             // Ending an Allowance closes the sheet that shows it, and no other.
             try await underWay.run(.end, on: .allowance(earlier.record)) {}
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(sheets.isAnySheetOpen, found == "another", found)
+        }
+    }
+
+    func testATryToSetAnAllowanceIsOverOnlyWhereTheUserIsShownWhatCameOfIt() async throws {
+        enum Hidden: CaseIterable { case swipedDown, inBackground, underThePinScreen }
+        let allowance = try allowance()
+        let contact = PubkyContact(publicKey: allowance.counterparty, profile: .placeholder(publicKey: allowance.counterparty))
+        let peer = try PaykitWalletContacts.peer(contact.publicKey)
+        let identity = Data(repeating: 4, count: 32)
+        let cases = [true, false].flatMap { isSet in ([nil] + Hidden.allCases).map { (isSet, $0) } }
+        for (isSet, hidden) in cases {
+            let state = PaykitStateFile<PaykitAllowanceState>(
+                url: FileManager.default.temporaryDirectory.appendingPathComponent("tries-\(UUID().uuidString).json")
+            )
+            defer { try? FileManager.default.removeItem(at: state.url) }
+            try state.mutate {
+                $0.setOpenTry(
+                    PaykitAllowanceTry(seen: [], perPaymentSats: 1000, monthlySats: 10000, limits: nil, record: allowance.record),
+                    of: identity, for: peer
+                )
+            }
+            let host = PaykitWalletAllowances(wallet: { nil }, state: state, identity: { identity })
+            let model = PaykitAllowancesModel(host: host, underWay: PaykitActionsUnderWay())
+            let app = AppViewModel()
+            let (_, sheet) = try Self.sheet(.allowanceSet(contact), allowances: model, app: app) { hidden == .inBackground }
+            let hide = try await Self.present(sheet)
+            defer { hide() }
+            switch hidden {
+            case .swipedDown: sheet.dismiss(animated: true)
+            case .underThePinScreen: app.noteAppLocked()
+            case .inBackground, nil: break
+            }
+
+            if isSet {
+                try await model.underWay.run(.propose, on: .contact(contact.publicKey)) {} record: { allowance.record }
+            } else {
+                model.underWay.foundEarlier.send((contact.publicKey, allowance))
+            }
+
+            let isOver = try state.load().openTry(of: identity, for: peer) == nil
+            XCTAssertEqual(isOver, hidden == nil, "set: \(isSet), \(String(describing: hidden))")
         }
     }
 
@@ -432,16 +477,17 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     static func sheet(
         _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
-        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {}
+        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {},
+        app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
         let config = try XCTUnwrap(sheets.subscriptionSheetItem)
         let sheet = SubscriptionSheet(
             config: config, allowances: allowances, answerLimit: answerLimit,
-            askAboutNotifications: askAboutNotifications
+            askAboutNotifications: askAboutNotifications, isInBackground: isInBackground
         )
-        .environmentObject(AppViewModel())
+        .environmentObject(app ?? AppViewModel())
         .environmentObject(sheets)
         .environmentObject(PubkyProfileManager())
         .environmentObject(ContactsManager())

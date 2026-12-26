@@ -16,9 +16,9 @@ final class PaykitAllowancesModel {
         listRead != .unread && !walletStarts.isOpening
     }
 
-    /// Whether the list is empty because no wallet was open to read it from.
-    var lacksWallet: Bool {
-        listRead == .noWallet
+    /// Whether something may be missing from the list: no wallet was open to read it from, or the open one can't list it yet.
+    var isIncomplete: Bool {
+        listRead != .read
     }
 
     private var listRead = PaykitListRead.unread
@@ -103,6 +103,8 @@ final class PaykitAllowancesModel {
         do {
             try await change(.propose, on: .contact(publicKey)) {
                 try await host.propose(to: publicKey, terms: terms, limits: limits, besides: seen)
+            } record: {
+                $0
             } isListed: { record in
                 entry(id: record) != nil
             }
@@ -111,9 +113,9 @@ final class PaykitAllowancesModel {
         }
     }
 
-    /// The user gets to see the one that was there already.
-    func showsEarlier(for publicKey: String) {
-        host.showsEarlier(for: publicKey)
+    /// The user is shown the Allowance `record` for the contact, a new one or one there was already.
+    func shows(_ record: Data, for publicKey: String) {
+        host.shows(record, for: publicKey)
     }
 
     func accept(_ allowance: PaykitAllowance) async throws {
@@ -163,10 +165,10 @@ final class PaykitAllowancesModel {
     /// Makes `call` and loads the list again, which says whether it shows that already.
     private func change<T>(
         _ action: PaykitActionsUnderWay.Action, on subject: PaykitActionsUnderWay.Subject, _ call: () async throws -> T,
-        isListed: (T) -> Bool
+        record: (T) -> Data? = { _ in nil }, isListed: (T) -> Bool
     ) async throws {
         do {
-            _ = try await underWay.run(action, on: subject, call) { answer in
+            _ = try await underWay.run(action, on: subject, call, record: record) { answer in
                 await load()
                 return isListed(answer)
             }
@@ -188,7 +190,7 @@ struct AllowancesTab: View {
         if !model.entries.isEmpty {
             list
         } else {
-            PaykitEmptyList(hasLoaded: model.hasLoaded, lacksWallet: model.lacksWallet, loadingIdentifier: "AllowancesLoading") {
+            PaykitEmptyList(hasLoaded: model.hasLoaded, isIncomplete: model.isIncomplete, loadingIdentifier: "AllowancesLoading") {
                 emptyState
             }
         }

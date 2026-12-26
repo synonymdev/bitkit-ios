@@ -54,7 +54,7 @@ final class WalletUnreachedTests: XCTestCase {
             starts.begin()
             let window = show(screen)
             defer { close(window) }
-            try await Task.sleep(for: .milliseconds(300))
+            try await assertSpinner(window, "\(name) while it opens for the first time")
             let opening = try renderedText(window)
             XCTAssertFalse(opening.contains(Self.unreached) || opening.contains(welcome), "\(name) while it opens for the first time: \(opening)")
 
@@ -80,9 +80,9 @@ final class WalletUnreachedTests: XCTestCase {
             starts.begin()
             let window = show(screen)
             defer { close(window) }
-            try await Task.sleep(for: .milliseconds(300))
+            try await assertSpinner(window, "\(name) while the phone's own wallet opens")
             let opening = try renderedText(window)
-            XCTAssertFalse(opening.contains(Self.unreached), "\(name) while the phone's own wallet opens: \(opening)")
+            XCTAssertFalse(opening.contains(Self.unreached) || opening.contains(welcome), "\(name) while the phone's own wallet opens: \(opening)")
             starts.end()
             try await assert(window, name, shows: Self.unreached, hides: welcome)
         }
@@ -115,7 +115,7 @@ final class WalletUnreachedTests: XCTestCase {
         let deferred = ProfileManager()
         await deferred.initialize { .restorationDeferred }
         await deferred.openUnreachedWallet { opened += 1 }
-        XCTAssertEqual([opened, deferred.restorations], [1, 1], "Signed in, the profile opens its wallet itself")
+        XCTAssertEqual([opened, deferred.restorations], [1, 1], "The sign-in opens the wallet")
     }
 
     func testASecondTapWhileTheWalletOpensDoesNothing() async throws {
@@ -177,19 +177,17 @@ final class WalletUnreachedTests: XCTestCase {
     }
 
     func testAPaymentIsRequestedAlsoWhileTheContactsAreNotKnown() async {
-        let requests = PaymentRequestsModel()
-        await requests.load()
         let (unread, none) = (ContactsManager(), ContactsManager())
         none.hasLoaded = true
-        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, unread, requests), "No profile")
+        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, unread), "No profile")
 
         profile.signIn()
-        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(profile, unread, requests))
-        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, none, requests))
+        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(profile, unread))
+        XCTAssertTrue(PaymentRequestsFooterButton.asksForContact(profile, none))
 
         let deferred = ProfileManager()
         await deferred.initialize { .restorationDeferred }
-        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(deferred, unread, requests), "It may have contacts")
+        XCTAssertFalse(PaymentRequestsFooterButton.asksForContact(deferred, unread), "It may have contacts")
     }
 
     // MARK: - Helpers
