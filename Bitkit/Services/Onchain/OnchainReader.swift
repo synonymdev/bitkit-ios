@@ -23,8 +23,9 @@ protocol OnchainReader: Sendable {
 
     /// The transactions the wallet lists, in lower case. Nil when it has no list now.
     func walletTxids() async -> Set<String>?
-    /// The height of the block `txid` is in, 0 while unconfirmed. Nil when the wallet does not list it.
-    func confirmationHeight(txid: String) async -> UInt32?
+    /// The height of the block each of `txids` is in, 0 while unconfirmed, from one read of the wallet's list. One the
+    /// wallet does not list is left out. Nil when it has no list now.
+    func confirmationHeights(txids: [String]) async -> [String: UInt32]?
 
     /// The inputs and outputs of a transaction of the wallet `walletIndex`, read from the wallet without the network.
     /// Nil when the wallet does not have it or is another wallet's.

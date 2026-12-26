@@ -85,19 +85,15 @@ final class LdkOnchainReaderTests: XCTestCase {
 
         let txids = await reader.walletTxids()
         XCTAssertEqual(txids, ["abcd", "ef01"])
-        let unconfirmed = await reader.confirmationHeight(txid: "abcd")
-        XCTAssertEqual(unconfirmed, 0)
-        let confirmed = await reader.confirmationHeight(txid: "EF01")
-        XCTAssertEqual(confirmed, 900)
-        let other = await reader.confirmationHeight(txid: "beef")
-        XCTAssertNil(other)
+        let heights = await reader.confirmationHeights(txids: ["abcd", "EF01", "beef"])
+        XCTAssertEqual(heights, ["abcd": 0, "EF01": 900], "By the asked spelling, without what is no on-chain payment")
     }
 
     func testAListThatCannotBeReadIsNotAnEmptyOne() async {
         let unreadable = await listing(nil).walletTxids()
         XCTAssertNil(unreadable)
-        let height = await listing(nil).confirmationHeight(txid: "abcd")
-        XCTAssertNil(height)
+        let heights = await listing(nil).confirmationHeights(txids: ["abcd"])
+        XCTAssertNil(heights)
         let empty = await listing([]).walletTxids()
         XCTAssertEqual(empty, [])
     }
@@ -110,9 +106,28 @@ final class LdkOnchainReaderTests: XCTestCase {
             ("mempool", 900, 0), ("mempool", nil, 0), ("unknown", 900, nil),
         ]
         for (txid, tip, expected) in cases {
-            let confirmations = await SparkManager.onchainConfirmations(txid: txid, tip: tip, reader: reader)
-            XCTAssertEqual(confirmations, expected, "\(txid) at \(tip.map(String.init) ?? "-")")
+            let confirmations = await SparkManager.onchainConfirmations(txids: [txid], tip: tip, reader: reader)
+            XCTAssertEqual(confirmations[txid], expected, "\(txid) at \(tip.map(String.init) ?? "-")")
         }
+    }
+
+    func testTheWalletsListIsReadOnceForAllDepositsAndNotWithoutOne() async {
+        var reads = 0
+        let payments = [
+            payment(.onchain(txid: "first", status: .unconfirmed)),
+            payment(.onchain(txid: "second", status: .confirmed(blockHash: "hash", height: 900, timestamp: 1))),
+        ]
+        let reader = LdkOnchainReader(lightning: Bitkit.LightningService.shared, listPayments: {
+            reads += 1
+            return payments
+        })
+
+        let three = await SparkManager.onchainConfirmations(txids: ["first", "second", "third"], tip: 901, reader: reader)
+        XCTAssertEqual(three, ["first": 0, "second": 2])
+        XCTAssertEqual(reads, 1)
+        let none = await SparkManager.onchainConfirmations(txids: [], tip: 901, reader: reader)
+        XCTAssertEqual(none, [:])
+        XCTAssertEqual(reads, 1)
     }
 
     // MARK: - Transaction details
@@ -298,8 +313,8 @@ final class FakeOnchainReader: OnchainReader, @unchecked Sendable {
         txids
     }
 
-    func confirmationHeight(txid: String) async -> UInt32? {
-        heights[txid]
+    func confirmationHeights(txids: [String]) async -> [String: UInt32]? {
+        heights.filter { txids.contains($0.key) }
     }
 
     func transactionDetails(txid _: String, walletIndex _: Int) async -> BitkitCore.TransactionDetails? {

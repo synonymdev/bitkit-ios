@@ -2,7 +2,8 @@ import BitkitCore
 import Foundation
 import LDKNode
 
-/// ldk-node's side of `OnchainReader`: every number is the one `LightningService` caches or records already.
+/// ldk-node's side of `OnchainReader`. The balance, the sync time and the heights are the ones `LightningService` keeps;
+/// the wallet's transactions, their details and the coins are read from the node at each call.
 struct LdkOnchainReader: OnchainReader, @unchecked Sendable {
     let lightning: LightningService
     /// The node's payment list; tests replace it, as they run without a node.
@@ -44,10 +45,20 @@ struct LdkOnchainReader: OnchainReader, @unchecked Sendable {
         await onchainPayments().map { Set($0.map { $0.txid.lowercased() }) }
     }
 
-    func confirmationHeight(txid: String) async -> UInt32? {
-        guard let payment = await onchainPayments()?.first(where: { $0.txid.lowercased() == txid.lowercased() }) else { return nil }
-        guard case let .confirmed(_, height, _) = payment.status else { return 0 }
-        return height
+    func confirmationHeights(txids: [String]) async -> [String: UInt32]? {
+        guard let payments = await onchainPayments() else { return nil }
+        let asked = Dictionary(grouping: txids) { $0.lowercased() }
+        var heights: [String: UInt32] = [:]
+        for payment in payments {
+            for txid in asked[payment.txid.lowercased()] ?? [] {
+                heights[txid] = if case let .confirmed(_, height, _) = payment.status {
+                    height
+                } else {
+                    0
+                }
+            }
+        }
+        return heights
     }
 
     private func onchainPayments() async -> [(txid: String, status: ConfirmationStatus)]? {

@@ -2427,10 +2427,9 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private static func deposits(unclaimed: [DepositInfo], claimed: [Payment]) async -> [SparkDeposit] {
         let tip = LightningService.shared.status?.currentBestBlock.height
-        var pending: [SparkDeposit] = []
-        for deposit in unclaimed {
-            let confirmations = await onchainConfirmations(txid: deposit.txid, tip: tip)
-            pending.append(SparkDeposit(txid: deposit.txid, amountSats: deposit.amountSats, isClaimed: false, confirmations: confirmations))
+        let confirmations = await onchainConfirmations(txids: unclaimed.map(\.txid), tip: tip)
+        let pending = unclaimed.map {
+            SparkDeposit(txid: $0.txid, amountSats: $0.amountSats, isClaimed: false, confirmations: confirmations[$0.txid])
         }
         let done: [SparkDeposit] = claimed.compactMap { payment in
             guard case let .deposit(txId, _) = payment.details else { return nil }
@@ -2445,12 +2444,17 @@ final class SparkManager: ChannelFreeLightningRail {
         return pending + done
     }
 
-    /// Confirmations of an on-chain transaction this wallet sent or received at the chain height `tip`, 0 while
-    /// unconfirmed. Nil when the wallet does not list it, or when it is confirmed and `tip` is unknown.
-    nonisolated static func onchainConfirmations(txid: String, tip: UInt32?, reader: any OnchainReader = OnchainWallets.reading) async -> UInt32? {
-        guard let height = await reader.confirmationHeight(txid: txid) else { return nil }
-        guard height > 0 else { return 0 }
-        return tip.map { $0 >= height ? $0 - height + 1 : 0 }
+    /// Confirmations at the chain height `tip` of the on-chain transactions this wallet sent or received, 0 while
+    /// unconfirmed. One the wallet does not list is left out, and so is a confirmed one while `tip` is unknown. The
+    /// Spark balance waits for this, so the wallet's list is read once, and not at all without `txids`.
+    nonisolated static func onchainConfirmations(
+        txids: [String], tip: UInt32?, reader: any OnchainReader = OnchainWallets.reading
+    ) async -> [String: UInt32] {
+        guard !txids.isEmpty, let heights = await reader.confirmationHeights(txids: txids) else { return [:] }
+        return heights.compactMapValues { height in
+            guard height > 0 else { return 0 }
+            return tip.map { $0 >= height ? $0 - height + 1 : 0 }
+        }
     }
 
     /// Writes the Activity row of a send Spark never settled once its invoice expired: Spark's own attempt of it, not one
