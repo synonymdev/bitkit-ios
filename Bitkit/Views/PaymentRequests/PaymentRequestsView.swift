@@ -416,10 +416,8 @@ struct PaymentRequestsView: View {
     var body: some View {
         Group {
             if paymentRequests.active.isEmpty, paymentRequests.history.isEmpty {
-                if paymentRequests.hasLoaded {
+                PaykitEmptyList(hasLoaded: paymentRequests.hasLoaded, lacksWallet: paymentRequests.lacksWallet) {
                     emptyState
-                } else {
-                    PaymentRequestsLoadingView()
                 }
             } else {
                 // Not lazy: with VoiceOver on, a lazy stack can lay itself out without end when a sheet opens over it.

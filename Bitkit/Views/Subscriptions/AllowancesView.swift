@@ -16,6 +16,11 @@ final class PaykitAllowancesModel {
         listRead != .unread && !walletStarts.isOpening
     }
 
+    /// Whether the list is empty because no wallet was open to read it from.
+    var lacksWallet: Bool {
+        listRead == .noWallet
+    }
+
     private var listRead = PaykitListRead.unread
     /// Whether `entries` are the wallet's, as last read. Without it nothing says that an Allowance is gone.
     private var hasEntries = false
@@ -182,10 +187,10 @@ struct AllowancesTab: View {
     var body: some View {
         if !model.entries.isEmpty {
             list
-        } else if model.hasLoaded {
-            emptyState
         } else {
-            PaymentRequestsLoadingView(identifier: "AllowancesLoading")
+            PaykitEmptyList(hasLoaded: model.hasLoaded, lacksWallet: model.lacksWallet, loadingIdentifier: "AllowancesLoading") {
+                emptyState
+            }
         }
     }
 

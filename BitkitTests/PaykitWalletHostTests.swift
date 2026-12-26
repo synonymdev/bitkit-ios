@@ -3785,6 +3785,53 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(starts.map(\.openings.events), [["wallet1"], ["wallet1"]])
     }
 
+    func testTheScreensAreToldThatTheWalletCouldntOpenUntilItIsOpenOrWontOpenByItself() async {
+        let offline = PubkyError.Transport(reason: "offline")
+        enum Next { case opens, isRefused, hasNothingToOpen, signsOut }
+        let cases: [(name: String, failure: Error, next: Next, isAsked: Bool, told: [String])] = [
+            ("opens by itself", offline, .opens, false, ["unreached true", "opened", "unreached false"]),
+            ("opens on a tap", offline, .opens, true, ["unreached true", "opened", "unreached false"]),
+            ("refused by itself", offline, .isRefused, false, ["unreached true", "unreached false"]),
+            ("refused on a tap", offline, .isRefused, true, ["unreached true", "unreached false"]),
+            ("nothing to open", offline, .hasNothingToOpen, true, ["unreached true", "unreached false"]),
+            ("signed out", offline, .signsOut, false, ["unreached true", "unreached false"]),
+            ("refused at once", WalletError.UpdateRequired, .opens, true, ["opened"]),
+            ("in use", WalletError.Storage(failure: .InUse), .opens, false, ["opened"]),
+        ]
+        for (name, failure, next, isAsked, told) in cases {
+            let (recorder, openings) = (Recorder(), Recorder())
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { attempt in
+                    let wallet = openings.opening(attempt)
+                    openings.record(wallet)
+                    guard wallet != "wallet1" else { throw failure }
+                    switch next {
+                    case .opens: return wallet
+                    case .isRefused: throw WalletError.UpdateRequired
+                    case .hasNothingToOpen, .signsOut: return nil
+                    }
+                },
+                close: { _ in },
+                feed: { _, _ in },
+                removeStore: {},
+                opened: { recorder.record("opened") },
+                unreached: { recorder.record("unreached \($0)") }
+            ))
+            let answer = await lifecycle.start()
+            XCTAssertNotNil(answer, name)
+            XCTAssertEqual(recorder.events, told.filter { $0 == "unreached true" }, "\(name): known as soon as the start is over")
+
+            if next == .signsOut {
+                await lifecycle.shutdown(identityLeaves: true)
+            } else if isAsked {
+                await lifecycle.start()
+            }
+            await waitUntil { recorder.events.count == told.count }
+            await lifecycle.shutdown()
+            XCTAssertEqual(recorder.events, told, name)
+        }
+    }
+
     // MARK: In the background
 
     private func makePausable(

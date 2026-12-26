@@ -30,6 +30,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current, before its feed runs, which lets the lists read first.
         var opened: @Sendable () -> Void = {}
+        /// Called with true once a start failed as something couldn't be reached, and with false once the wallet is open after that or
+        /// won't open by itself any more.
+        var unreached: @Sendable (Bool) -> Void = { _ in }
         /// Awaited when a start finds nothing to open: Paykit is off, nobody is signed in, or another installation signs for
         /// the identity.
         var nothingToOpen: @Sendable () async -> Void = {}
@@ -78,6 +81,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private let away = OSAllocatedUnfairLock(initialState: false)
     /// Opens the wallet again after a return or a start that failed, and tries again while that fails.
     private var reopening: Task<Void, Never>?
+    private var isUnreached = false {
+        didSet {
+            if isUnreached != oldValue {
+                operations.unreached(isUnreached)
+            }
+        }
+    }
+
     private var isOpening = false
     private var waitingForOpening: [CheckedContinuation<Void, Never>] = []
     /// The check of the wallet that `attempt` opened, while it runs.
@@ -145,6 +156,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         then body: @escaping @Sendable () async throws -> Void
     ) async throws {
         comesBack(false)
+        isUnreached = false
         attempt?.end(identityLeaves: identityLeaves, appLeaves: appLeaves)
         attempt = nil
         try await run(.close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, installed, then: body))
@@ -162,6 +174,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     func endStarts(while stands: @Sendable () -> Bool) {
         guard stands() else { return }
         comesBack(false)
+        isUnreached = false
         attempt?.end()
         attempt = nil
     }
@@ -246,7 +259,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         while !Task.isCancelled {
             if let failure {
                 guard mayOpenLater(after: failure) else {
-                    staysClosed()
+                    endReopening()
                     return
                 }
                 try? await Task.sleep(for: max(pause, PaykitWalletService.pauseAsked(by: failure)))
@@ -294,6 +307,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private func endReopening() {
         staysClosed()
         comesBack(false)
+        isUnreached = false
     }
 
     /// Returns once no start, shutdown or wipe runs or waits for one that does.
@@ -404,10 +418,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             walletAttempt = attempt
             comesBack(false)
             operations.opened()
+            isUnreached = false
             let feed = operations.feed
             feedTask = Task.detached { await feed(opened, attempt) }
         } catch {
             guard attempt.isCurrent else { return }
+            if PaykitWalletService.couldNotReach(error) {
+                isUnreached = true
+            }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
             if PaykitWalletService.isManagedElsewhere(error) {
                 await operations.nothingToOpen()

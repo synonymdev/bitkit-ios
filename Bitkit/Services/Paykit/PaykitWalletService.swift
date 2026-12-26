@@ -16,26 +16,43 @@ final class PaykitWalletStarts {
         count >= 1
     }
 
+    /// Whether the wallet is closed because something couldn't be reached. It stays so while it tries again, until it is open or
+    /// won't open by itself any more.
+    private(set) var isUnreached = false
+    /// Whether it opens because the user asked for it.
+    private(set) var isAsked = false
+
     func begin() {
         count += 1
+    }
+
+    /// Runs `open` for the user, one at a time.
+    func tryAgain(_ open: () async -> Void) async {
+        guard !isAsked else { return }
+        isAsked = true
+        defer { isAsked = false }
+        await open()
     }
 
     /// Ends a start after the main run loop has delivered what it already queued, such as the wallet-opened notification,
     /// so a screen waiting on it starts its reload before the start counts as over.
     nonisolated func end() {
-        Self.endAfterQueuedWork { self }
+        Self.afterQueuedWork { self.count -= 1 }
     }
 
     /// `end()` of the app's one counter, for callers off the main actor, through the same one run-loop hop.
     nonisolated static func end() {
-        endAfterQueuedWork { shared }
+        afterQueuedWork { shared.count -= 1 }
     }
 
-    private nonisolated static func endAfterQueuedWork(of starts: @escaping @MainActor () -> PaykitWalletStarts) {
+    /// Goes the same way as `end`, so a start that failed is over only once this tells why, and an open wallet's lists load first.
+    nonisolated static func setUnreached(_ isUnreached: Bool) {
+        afterQueuedWork { shared.isUnreached = isUnreached }
+    }
+
+    private nonisolated static func afterQueuedWork(_ change: @escaping @MainActor () -> Void) {
         RunLoop.main.perform {
-            MainActor.assumeIsolated {
-                starts().count -= 1
-            }
+            MainActor.assumeIsolated(change)
         }
     }
 }
@@ -910,6 +927,7 @@ final class PaykitWalletService: Sendable {
             // Also of one that opens again on the app's return, for which nothing calls `start`.
             Task { await shared.checkSession() }
         },
+        unreached: { PaykitWalletStarts.setUnreached($0) },
         nothingToOpen: { await forgetReminders() },
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
