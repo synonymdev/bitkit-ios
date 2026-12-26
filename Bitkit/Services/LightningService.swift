@@ -1278,14 +1278,14 @@ class LightningService: NodeLifecycleService {
             failures.first(where: { !isRejectedPaykitServerAccount($0) }) ?? failures.first
         }
 
-        private static func watchOnlyAccountConfigs(records: [WatchOnlyAccountRecord]) throws -> [OnchainWalletAccountConfig] {
+        private static func watchOnlyAccountConfigs(records: [WatchOnlyAccountRecord]) throws -> [LDKNode.OnchainWalletAccountConfig] {
             try records.filter {
                 ($0.setupState == .active || $0.setupState == .authorizing) && $0.isTrackingEnabled
             }.map { record in
                 guard let addressType = AddressType.from(string: record.addressType)?.ldk else {
                     throw WatchOnlyAccountError.invalidExtendedPublicKey
                 }
-                return OnchainWalletAccountConfig(
+                return LDKNode.OnchainWalletAccountConfig(
                     addressType: addressType,
                     accountIndex: record.accountIndex,
                     xpub: record.xpub
@@ -1581,7 +1581,7 @@ class LightningService: NodeLifecycleService {
         expectedWalletIndex: Int? = nil,
         expectedNode: AnyObject? = nil,
         beforeSubmission: @escaping () throws -> Void = {}
-    ) async throws -> OnchainSendResult {
+    ) async throws -> LDKNode.OnchainSendResult {
         guard let node else {
             throw NodeError.NotRunning(message: "Node not set up")
         }

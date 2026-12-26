@@ -1,0 +1,262 @@
+@testable import Bitkit
+import BitkitCore
+import XCTest
+
+/// `OnchainWalletService` on the real bitkit-core library, with a store in a temporary folder and no server: opening
+/// and deriving addresses need none. The seed is the public BIP84 test vector.
+final class OnchainWalletNativeTests: XCTestCase {
+    private static let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    private static let otherMnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+    private static let firstReceive = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+    private static let secondReceive = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"
+    private static let firstChange = "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el"
+    /// Nothing listens there, so a call that needs the server fails at once.
+    private static let unreachableServer = "tcp://127.0.0.1:1"
+
+    private var directory: URL!
+    private var handles: Handles!
+    private var service: OnchainWalletService!
+
+    private let nativeSegwit = OnchainAccount(addressType: .nativeSegwit)
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-native-\(UUID().uuidString)")
+        handles = Handles()
+        service = makeService(mnemonic: Self.mnemonic)
+    }
+
+    override func tearDown() async throws {
+        try? await service.stop()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private var storeUrl: URL {
+        directory.appendingPathComponent("onchain")
+    }
+
+    private var storeFile: URL {
+        storeUrl.appendingPathComponent("onchain_wallet.sqlite")
+    }
+
+    private func makeService(mnemonic: String) -> OnchainWalletService {
+        let storeUrl = storeUrl
+        let floorsUrl = directory.appendingPathComponent("floors/reveal-floors.json")
+        let live = OnchainWalletCore.live(network: .bitcoin)
+        let handles = handles!
+        let core = OnchainWalletCore(
+            open: { mnemonic, passphrase, config, electrumUrl, storagePath in
+                let wallet = try await live.open(mnemonic, passphrase, config, electrumUrl, storagePath)
+                handles.add(wallet)
+                return wallet
+            },
+            deleteStore: live.deleteStore,
+            storeExists: live.storeExists
+        )
+        let environment = OnchainWalletEnvironment(
+            isRestorePending: { false },
+            mnemonic: { _ in mnemonic },
+            passphrase: { _ in nil },
+            addressTypes: { (.nativeSegwit, [.nativeSegwit]) },
+            watchOnlyAccounts: { _ in [] },
+            electrumUrl: { Self.unreachableServer },
+            storeUrl: { _ in storeUrl },
+            prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) }
+        )
+        return OnchainWalletService(core: core, environment: environment, floorStore: OnchainRevealFloorStore(fileUrl: { _ in floorsUrl }))
+    }
+
+    func testAddressesFollowBip84AndTheNextOneSurvivesAReopen() async throws {
+        let opened = try await service.open(walletIndex: 0, requiredGap: nil)
+        XCTAssertFalse(opened.replacedCorruptStore)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: storeFile.path))
+
+        let first = try await service.newAddress(account: nil)
+        XCTAssertEqual(first, OnchainAddress(address: Self.firstReceive, index: 0, keychain: .receive))
+        let change = try await service.addressAt(account: nativeSegwit, keychain: .change, index: 0)
+        XCTAssertEqual(change.address, Self.firstChange)
+        let balance = try await service.balance()
+        XCTAssertEqual(balance, OnchainBalance(totalSats: 0, spendableSats: 0))
+        let monitored = try await service.monitoredAddressTypes()
+        XCTAssertEqual(monitored, [.nativeSegwit])
+
+        try await service.stop()
+        let stopped = try XCTUnwrap(handles.all.last)
+        do {
+            _ = try await stopped.balance()
+            XCTFail("a stopped wallet answered")
+        } catch OnchainWalletError.WalletStopped {}
+
+        let reopened = try await service.open(walletIndex: 0, requiredGap: nil)
+        XCTAssertFalse(reopened.replacedCorruptStore)
+        XCTAssertNil(reopened.owedScanStopGap)
+        let second = try await service.newAddress(account: nil)
+        XCTAssertEqual(second, OnchainAddress(address: Self.secondReceive, index: 1, keychain: .receive))
+    }
+
+    func testTheOpenStoreIsRefusedToASecondWalletUntilStop() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+
+        let live = OnchainWalletCore.live(network: .bitcoin)
+        let config = OnchainWalletService.walletConfig((.nativeSegwit, []))
+        do {
+            _ = try await live.open(Self.mnemonic, nil, config, Self.unreachableServer, storeUrl.path)
+            XCTFail("the store was opened twice")
+        } catch OnchainWalletError.StoreInUse {}
+        do {
+            try await live.deleteStore(storeUrl.path)
+            XCTFail("an open store was deleted")
+        } catch OnchainWalletError.StoreInUse {}
+
+        try await service.stop()
+        let second = try await live.open(Self.mnemonic, nil, config, Self.unreachableServer, storeUrl.path)
+        try await second.stop()
+    }
+
+    func testAStoreOfAnotherSeedIsRefusedAndKept() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.newAddress(account: nil)
+        try await service.stop()
+        let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: storeFile.path)[.size] as? UInt64)
+
+        let other = makeService(mnemonic: Self.otherMnemonic)
+        do {
+            _ = try await other.open(walletIndex: 0, requiredGap: nil)
+            XCTFail("the store of another seed was opened")
+        } catch {
+            XCTAssertEqual(error as? OnchainWalletOpenError, .storeOfAnotherWallet, "\(error)")
+        }
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: storeFile.path)[.size] as? UInt64, size)
+
+        // The store is still good for its own seed
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        let next = try await service.newAddress(account: nil)
+        XCTAssertEqual(next.address, Self.secondReceive)
+    }
+
+    func testAStoreThatIsNotADatabaseIsReplacedAndRevealedToTheFloors() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.newAddress(account: nil)
+        _ = try await service.newAddress(account: nil)
+        try await service.stop()
+        try Data(repeating: 0x5A, count: 8192).write(to: storeFile)
+
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+
+        XCTAssertTrue(result.replacedCorruptStore)
+        XCTAssertEqual(result.owedScanStopGap, 1000)
+        try await assertRevealedToIndexOneAndNoNewAddress()
+    }
+
+    func testAStoreThatGoesMissingBeforeTheFirstAddressIsALostStore() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        try await service.stop()
+        try FileManager.default.removeItem(at: storeFile)
+
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+
+        XCTAssertEqual(result.owedScanStopGap, 1000)
+        do {
+            _ = try await service.newAddress(account: nil)
+            XCTFail("an address was handed out before the scan")
+        } catch {
+            XCTAssertTrue(error is OnchainWalletScanOwed, "\(error)")
+        }
+    }
+
+    func testAStoreFileThatIsEmptyOrGoneIsALostStore() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.newAddress(account: nil)
+        _ = try await service.newAddress(account: nil)
+        try await service.stop()
+
+        // bitkit-core opens an empty file as a new store, without an error
+        try Data().write(to: storeFile)
+        let afterEmpty = try await service.open(walletIndex: 0, requiredGap: nil)
+        XCTAssertEqual(afterEmpty.owedScanStopGap, 1000)
+        XCTAssertFalse(afterEmpty.replacedCorruptStore)
+        try await assertRevealedToIndexOneAndNoNewAddress()
+        try await service.stop()
+
+        try FileManager.default.removeItem(at: storeFile)
+        let afterGone = try await service.open(walletIndex: 0, requiredGap: nil)
+        XCTAssertEqual(afterGone.owedScanStopGap, 1000)
+        try await assertRevealedToIndexOneAndNoNewAddress()
+    }
+
+    /// Index 0 and 1 were handed out before the store was lost. The new store is revealed up to them and hands out
+    /// nothing until it has been scanned.
+    private func assertRevealedToIndexOneAndNoNewAddress(file: StaticString = #filePath, line: UInt = #line) async throws {
+        do {
+            _ = try await service.newAddress(account: nil)
+            XCTFail("an address was handed out before the scan", file: file, line: line)
+        } catch {
+            XCTAssertTrue(error is OnchainWalletScanOwed, "\(error)", file: file, line: line)
+        }
+        let second = try await service.addressAt(account: nativeSegwit, keychain: .receive, index: 1)
+        XCTAssertEqual(second.address, Self.secondReceive, file: file, line: line)
+        // Asked past the service, the new store continues after the floor
+        let wallet = try XCTUnwrap(handles.all.last, file: file, line: line)
+        let next = try await wallet.newAddressInfoForAccount(addressType: .nativeSegwit, accountIndex: 0)
+        XCTAssertEqual(next.index, 2, file: file, line: line)
+    }
+
+    func testAStopGapAboveWhatTheLibraryTakesIsNotPassedOn() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: 1001)
+        let wallet = try XCTUnwrap(handles.all.last)
+        let refusedGap = await Self.error { _ = try await wallet.fullScan(stopGap: 1001) }
+        let noServer = await Self.error { _ = try await wallet.fullScan(stopGap: 1000) }
+        XCTAssertNotEqual(refusedGap, noServer, "the library takes 1000 and refuses 1001")
+
+        let owed = await Self.error { try await self.service.sync() }
+
+        XCTAssertEqual(owed, noServer, "the owed scan fails for want of a server, not for its gap")
+    }
+
+    private static func error(_ work: () async throws -> Void) async -> String? {
+        do {
+            try await work()
+            return nil
+        } catch {
+            return String(describing: error)
+        }
+    }
+
+    func testALostStoreIsRevealedToAFloorPastWhatOneCallTakes() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 25000)
+        try await service.stop()
+        try FileManager.default.removeItem(at: storeFile)
+
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+
+        XCTAssertEqual(result.owedScanStopGap, 1000)
+        let wallet = try XCTUnwrap(handles.all.last)
+        let next = try await wallet.newAddressInfoForAccount(addressType: .nativeSegwit, accountIndex: 0)
+        XCTAssertEqual(next.index, 25001)
+    }
+
+    func testWipeRemovesTheStoreAndTheNextWalletStartsAtIndexZero() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.newAddress(account: nil)
+
+        try await service.wipe(walletIndex: 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storeFile.path))
+
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        let first = try await service.newAddress(account: nil)
+        XCTAssertEqual(first.address, Self.firstReceive)
+    }
+}
+
+private final class Handles: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [any OnchainWalletHandle] = []
+
+    var all: [any OnchainWalletHandle] {
+        lock.withLock { stored }
+    }
+
+    func add(_ handle: any OnchainWalletHandle) {
+        lock.withLock { stored.append(handle) }
+    }
+}

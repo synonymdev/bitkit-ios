@@ -3,6 +3,9 @@ import BitkitCore
 import LDKNode
 import XCTest
 
+/// bitkit-core has a type of the same name.
+private typealias OnchainWalletAccount = LDKNode.OnchainWalletAccount
+
 final class AddressSearchCoordinatorTests: XCTestCase {
     private var defaults: UserDefaults!
     private var suiteName: String!

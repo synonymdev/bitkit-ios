@@ -195,13 +195,12 @@ struct HwConnectService: HwConnectServicing {
         switch device.source {
         case let .trezor(trezor):
             trezorManager.cancelPairingCode()
-            Task { [trezorManager] in
-                // A session another Trezor holds was not opened by this connect.
-                if let connected = trezorManager.connectedDevice, connected.id != trezor.id {
-                    return
-                }
-                await trezorManager.disconnectStaleSession(deviceId: trezor.id)
+            // A session another Trezor holds was not opened by this connect.
+            if let connected = trezorManager.connectedDevice, connected.id != trezor.id {
+                return
             }
+            // Counted before its task runs, so that a connect which begins first still waits for it
+            trezorManager.scheduleStaleSessionDisconnect(deviceId: trezor.id)
         case let .jade(jade):
             Task { [jadeManager] in
                 await jadeManager.cancelPendingConnection(deviceId: jade.path)

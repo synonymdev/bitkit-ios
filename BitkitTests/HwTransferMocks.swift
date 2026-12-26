@@ -266,8 +266,11 @@ final class MockHwConnecting: HwTransferConnecting {
         warmUpCalls.append(walletId)
     }
 
-    func disconnectStaleSession(walletId: String) async {
+    var staleDisconnectEnds = true
+
+    func disconnectStaleSession(walletId: String) async -> Bool {
         staleDisconnects.append(walletId)
+        return staleDisconnectEnds
     }
 
     func scheduleStaleSessionCleanup(walletId: String) {

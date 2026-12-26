@@ -27,7 +27,13 @@ protocol TrezorSessioning: AnyObject, Sendable {
         mode: TrezorWalletMode,
         passphrase: String
     ) async throws -> TrezorFeatures
-    func disconnectStaleSession(deviceId: String) async
+    /// False when the disconnect did not end in bitkit-core in time. A connect must not follow it then.
+    @discardableResult
+    func disconnectStaleSession(deviceId: String) async -> Bool
+    /// The same in its own task. The disconnect counts from this call on, not from when the task first runs, so a
+    /// connect that begins in between waits for it.
+    @discardableResult
+    func scheduleStaleSessionDisconnect(deviceId: String) -> Task<Void, Never>
     /// Closes the session, after any connection work already running, so another vendor can take
     /// over. Runs to completion even when the caller is cancelled.
     func releaseSession() async
@@ -89,7 +95,9 @@ protocol JadeSessioning: AnyObject, Sendable {
     func signPsbt(_ psbtBase64: String) async throws -> CompletedTransaction
     /// Closes the link together with the core session, so a device call waiting on the link lets go of
     /// core. A no-op while another Jade is connected.
-    func disconnectStaleSession(deviceId: String) async
+    /// False when the disconnect did not end in bitkit-core in time. A connect must not follow it then.
+    @discardableResult
+    func disconnectStaleSession(deviceId: String) async -> Bool
     /// Disconnects, or cancels a pending connect and background reconnect, so another vendor can take
     /// over the radio.
     func releaseSession() async

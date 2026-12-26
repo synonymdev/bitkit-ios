@@ -610,13 +610,24 @@ final class HwWalletManager: Sendable {
         entries(for: walletId).contains(where: \.passphraseProtected) && trezorSession?.connectedWalletId != walletId
     }
 
-    func disconnectStaleSession(walletId: String) async {
-        guard !isQrWallet(walletId: walletId), let deviceId = transportDeviceId(for: walletId) else { return }
+    /// False when the disconnect this call asked for did not end in bitkit-core in time. A connect must not
+    /// follow it then. After a cleanup that another caller scheduled the wait has ended and a connect may follow.
+    @discardableResult
+    func disconnectStaleSession(walletId: String) async -> Bool {
+        guard !isQrWallet(walletId: walletId), let deviceId = transportDeviceId(for: walletId) else { return true }
         if let cleanup = staleSessionCleanupTasks[deviceId] {
             await cleanup.value
-            return
+            return true
         }
-        await performStaleSessionCleanup(deviceId: deviceId, vendor: vendor(walletId: walletId))
+        return await performStaleSessionCleanup(deviceId: deviceId, vendor: vendor(walletId: walletId))
+    }
+
+    /// The stale session is closed before the reconnect of a retry. A reconnect beside a disconnect that hangs in
+    /// bitkit-core could be torn down by it late, so it fails instead.
+    private func resetStaleSessionForRetry(walletId: String) async throws {
+        guard await disconnectStaleSession(walletId: walletId) else {
+            throw AppError(message: "Reconnect Hardware Device", debugMessage: "The stale session of '\(walletId)' did not close in time")
+        }
     }
 
     /// Starts timeout recovery without blocking the current UI operation. Any subsequent connect
@@ -627,23 +638,32 @@ final class HwWalletManager: Sendable {
         // Captured now: a removal landing before the task runs would leave nothing to read it from.
         let vendor = vendor(walletId: walletId)
 
+        // Started here and not in the task below: a Trezor disconnect cancels every connect in flight, so it has to
+        // count before a connect can begin
+        let trezorDisconnect = vendor == .trezor ? trezorSession?.scheduleStaleSessionDisconnect(deviceId: deviceId) : nil
         staleSessionCleanupTasks[deviceId] = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await performStaleSessionCleanup(deviceId: deviceId, vendor: vendor)
-            staleSessionCleanupTasks[deviceId] = nil
+            if let trezorDisconnect {
+                await trezorDisconnect.value
+            } else {
+                await self?.performStaleSessionCleanup(deviceId: deviceId, vendor: vendor)
+            }
+            self?.staleSessionCleanupTasks[deviceId] = nil
         }
     }
 
+    /// The Trezor session ends its cleanup after a limited time also when the disconnect of bitkit-core hangs, so
+    /// this wait and the one in `disconnectStaleSession` end.
     private func waitForStaleSessionCleanup(deviceId: String) async {
         await staleSessionCleanupTasks[deviceId]?.value
     }
 
-    private func performStaleSessionCleanup(deviceId: String, vendor: HwWalletVendor) async {
+    @discardableResult
+    private func performStaleSessionCleanup(deviceId: String, vendor: HwWalletVendor) async -> Bool {
         switch vendor {
         case .trezor:
-            await trezorSession?.disconnectStaleSession(deviceId: deviceId)
+            await trezorSession?.disconnectStaleSession(deviceId: deviceId) ?? true
         case .blockstream:
-            await jadeSession?.disconnectStaleSession(deviceId: deviceId)
+            await jadeSession?.disconnectStaleSession(deviceId: deviceId) ?? true
         }
     }
 
@@ -1413,7 +1433,7 @@ final class HwWalletManager: Sendable {
             response = try await readAddressOnDevice(receiveAddress)
         } catch {
             guard error.isTrezorSessionFailure() else { throw error }
-            await disconnectStaleSession(walletId: walletId)
+            try await resetStaleSessionForRetry(walletId: walletId)
             try await ensureConnected(walletId: walletId)
             do {
                 response = try await readAddressOnDevice(receiveAddress)
@@ -1452,7 +1472,7 @@ final class HwWalletManager: Sendable {
                 try await verifyOnDevice()
             } catch {
                 guard error.isHwSessionFailure() else { throw error }
-                await disconnectStaleSession(walletId: walletId)
+                try await resetStaleSessionForRetry(walletId: walletId)
                 try await ensureConnected(walletId: walletId)
                 try Task.checkCancellation()
                 do {

@@ -600,7 +600,7 @@ final class JadeManagerTests: XCTestCase {
         let sut = try await connectedManager()
         let coreGate = service.gate(.disconnect)
 
-        let teardown = Task { await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
+        let teardown = Task { _ = await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
         let linkReleased = await waitUntil { self.log.contains("transport.disconnect.done:\(JadeFixtures.blePath)") }
 
         XCTAssertTrue(linkReleased, "the link closes while core is still busy")
@@ -611,11 +611,72 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertTrue(log.contains("service.disconnect.done"))
     }
 
+    func testATeardownEndsWhenCoreDoesNotReturn() async throws {
+        let sut = try await connectedManager()
+        sut.coreDisconnectLimit = .milliseconds(100)
+        let coreGate = service.gate(.disconnect)
+        var ended = false
+
+        Task {
+            await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId)
+            ended = true
+        }
+        let finished = await waitUntil(timeout: 5) { ended }
+
+        XCTAssertTrue(finished, "the teardown waits for bitkit-core without a limit")
+        XCTAssertFalse(log.contains("service.disconnect.done"))
+        XCTAssertTrue(log.contains("transport.disconnect.done:\(JadeFixtures.blePath)"))
+        XCTAssertNil(sut.connected)
+        coreGate.open()
+    }
+
+    func testAConnectWhoseOwnTeardownHangsInCoreFailsWithTheReconnectError() async throws {
+        let sut = try await connectedManager()
+        sut.coreDisconnectLimit = .milliseconds(100)
+        let coreGate = service.gate(.disconnect)
+        var failure: Error?
+        var ended = false
+
+        Task {
+            do {
+                try await sut.connectKnownDevice(deviceId: JadeFixtures.deviceId, forceSession: true)
+            } catch {
+                failure = error
+            }
+            ended = true
+        }
+        let finished = await waitUntil(timeout: 5) { ended }
+
+        XCTAssertTrue(finished, "the connect waits for bitkit-core without a limit")
+        XCTAssertEqual((failure as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(String(describing: failure))")
+        XCTAssertEqual(log.entries.filter { $0.hasPrefix("service.connect:") }.count, 1, "no connect began beside the disconnect")
+        XCTAssertEqual(log.entries.filter { $0 == "service.disconnect" }.count, 1, "the failed attempt asks for no second disconnect")
+        coreGate.open()
+    }
+
+    func testWhatIsQueuedBehindADisconnectNoticeGoesOnWhenCoreDoesNotTakeIt() async throws {
+        let sut = try await connectedManager()
+        sut.coreDisconnectLimit = .milliseconds(100)
+        let noticeGate = service.gate(.notifyDisconnected)
+        var ended = false
+
+        sut.handleExternalDisconnect(path: JadeFixtures.blePath)
+        Task {
+            await sut.disconnect()
+            ended = true
+        }
+        let finished = await waitUntil(timeout: 5) { ended }
+
+        XCTAssertTrue(finished, "the teardown chain waits for bitkit-core without a limit")
+        XCTAssertFalse(log.contains("service.notifyDisconnected.done"))
+        noticeGate.open()
+    }
+
     func testATeardownReachesCoreWithoutWaitingForTheLinkToClose() async throws {
         let sut = try await connectedManager()
         let linkGate = transport.gateDisconnects()
 
-        let teardown = Task { await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
+        let teardown = Task { _ = await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }
         let coreReached = await waitUntil { self.log.contains("service.disconnect.done") }
 
         XCTAssertTrue(coreReached, "core hears of the teardown while the link is still closing")
@@ -1069,7 +1130,7 @@ final class JadeManagerTests: XCTestCase {
     func testEveryTeardownClearsTheSessionBeforeReachingTheDevice() async throws {
         let teardowns: [(name: String, run: (JadeManager) async -> Void)] = [
             ("disconnect", { await $0.disconnect() }),
-            ("disconnectStaleSession", { await $0.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }),
+            ("disconnectStaleSession", { _ = await $0.disconnectStaleSession(deviceId: JadeFixtures.deviceId) }),
             ("cancelPendingConnection", { await $0.cancelPendingConnection(deviceId: JadeFixtures.deviceId) }),
             ("releaseSession", { await $0.releaseSession() }),
             ("resetForWipe", { await $0.resetForWipe() }),

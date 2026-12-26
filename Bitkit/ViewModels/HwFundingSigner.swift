@@ -223,7 +223,10 @@ struct HwFundingSigner {
         } catch {
             guard error.isHwSessionFailure() else { throw error }
 
-            await connecting.disconnectStaleSession(walletId: walletId)
+            // A reconnect beside a disconnect that hangs in bitkit-core could be torn down by it late
+            guard await connecting.disconnectStaleSession(walletId: walletId) else {
+                throw HwTransferError.reconnect(isBluetooth: connecting.isKnownBluetoothDevice(walletId: walletId))
+            }
             do {
                 onConnectingDevice(true)
                 defer { onConnectingDevice(false) }
@@ -1325,7 +1328,9 @@ protocol HwTransferConnecting: Sendable {
     func ensureConnected(walletId: String) async throws
     /// How long `ensureConnected` may take for this wallet's device before the flow gives up.
     func reconnectTimeout(walletId: String) -> Double
-    func disconnectStaleSession(walletId: String) async
+    /// False when the disconnect did not end in bitkit-core in time. A connect must not follow it then.
+    @discardableResult
+    func disconnectStaleSession(walletId: String) async -> Bool
     func scheduleStaleSessionCleanup(walletId: String)
     /// Whether the wallet is reachable over a known Bluetooth device, so a reconnect failure can show
     /// the softer BLE "check that it is unlocked and try again" toast instead of the generic error.
