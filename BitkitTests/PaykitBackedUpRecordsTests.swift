@@ -330,6 +330,38 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertEqual(orders.saved, [expected])
     }
 
+    func testARequestIsPaidAsTheOneOfTwoBackupsThatKnowsSoSaysWhicheverIsFirst() throws {
+        let receipted = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        let transfer = receipted["usdtReceived"]?.object?["transfer"]?.string
+        var paid = receipted
+        paid["receipt"] = nil
+        var open = paid
+        open["status"] = .string("proofReceived")
+        open["usdtReceived"] = .object(["transfer": .string("another"), "units": .int(1), "receivedAt": .int(1_766_361_800_000)])
+        var timed = open
+        (timed["status"], timed["paidAt"], timed["paidWith"]) = (.string("accepted"), .int(1_766_361_900_000), .string("onchain"))
+        let expected: [([String: JSONValue], PaykitSentRequest.Status, UInt64?, PaykitMethodAttempt.Rail?, String?)] = [
+            (receipted, .paid, nil, nil, transfer), (paid, .paid, nil, nil, transfer),
+            (timed, .accepted, 1_766_361_900_000, .onchain, "another"),
+        ]
+        for (copy, status, paidAt, paidWith, transfer) in expected {
+            for backup in [merged(open, copy), merged(copy, open)] {
+                try orders.save([])
+                try saved.update { $0 = backup }
+
+                try records.restore()
+
+                let request = try XCTUnwrap(restored(dollarRequest))
+                XCTAssertEqual(request.status, status)
+                XCTAssertEqual(request.shownStatus(), .paid)
+                XCTAssertEqual(request.paidAtMs, paidAt)
+                XCTAssertEqual(request.paidWith, paidWith)
+                XCTAssertEqual(request.usdtReceived?.transfer, transfer)
+                XCTAssertEqual(request.usdtPaymentFit, copy["receipt"] == nil ? nil : .verified)
+            }
+        }
+    }
+
     func testARequestWithItsReceiptTakesTheUsdtTransferFromACopyWithTheSameOneOnly() throws {
         let paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
         let backup = merged(paid, paid)
