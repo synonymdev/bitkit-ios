@@ -994,6 +994,7 @@ final class PaykitRouteTests: XCTestCase {
     /// Shows Amount with 20,000 sats. A test can't tap its Continue, so it runs `continuing` itself.
     @MainActor
     private func showAmount(_ app: AppViewModel) -> AmountScreen {
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let screen = AmountScreen()
         screen.amount.isSeeded = true
         screen.edit(20000)
