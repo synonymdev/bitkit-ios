@@ -3803,6 +3803,26 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         await lifecycle.shutdown()
     }
 
+    func testAServersWaitForAnIdentityIsKeptWhileAnotherOneHasItsOwn() async {
+        let recorder = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in
+                recorder.record(recorder.identity)
+                throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: 60000))
+            },
+            close: { _ in },
+            identity: { recorder.identity },
+            feed: { _, _ in },
+            removeStore: {}
+        ))
+        for identity in ["a", "b", "a", "b"] {
+            recorder.identity = identity
+            await lifecycle.start()
+            await lifecycle.shutdown(identityLeaves: true)
+        }
+        XCTAssertEqual(recorder.events, ["a", "b"])
+    }
+
     func testTheWaitAServerAsksForIsKeptWhenTheAppLeftTheScreenMeanwhile() async {
         let (openings, unreached) = (Recorder(), Recorder())
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
