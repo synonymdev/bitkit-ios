@@ -2303,6 +2303,51 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(calls, ["resume true", "confirm true"], "The offered one, then the one held only for a yes; not the third")
     }
 
+    /// The user declined or withdrew it, but an earlier acceptance counted. Paykit asks for a new yes and has nothing of it here to
+    /// go on from, as it was never granted. A restored one comes with that.
+    func testAnAllowanceTheUserDeclinedThatCountsAsAcceptedIsOfferedNoResume() async throws {
+        try await wallet.set(views: [view(1, proposedHere: false, confirmationNeeded: true)])
+        await wallet.set(resumes: [Data([1]): .notOffered(reason: .noExecutorState)])
+        let host = host()
+        await host.afterReceive(wallet)
+
+        let paused = try await host.pausedPayments()
+        XCTAssertEqual(paused?.pause, .unavailable)
+        XCTAssertEqual(paused?.pause.canResume, false)
+        XCTAssertEqual(paused?.offers.map(\.record), [])
+        let resumed = await wallet.resumed
+        XCTAssertEqual(resumed, [], "Only the user's yes would let it pay")
+
+        let allowances = try await host.allowances()
+        let declined = try XCTUnwrap(allowances.first)
+        XCTAssertTrue(declined.canEnd)
+        try await host.end(declined)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["end 01"])
+    }
+
+    func testResumingTheRestoredAllowancesLeavesOutOneTheUserDeclined() async throws {
+        let (declined, held) = try (view(1, proposedHere: false, confirmationNeeded: true), view(2, confirmationNeeded: true))
+        var restored = try view(3, confirmationNeeded: true)
+        restored.resumeNeeded = true
+        let token = AllowanceResumeToken(noPointer: .init())
+        await wallet.set(views: [declined, held, restored])
+        await wallet.set(resumes: [Data([1]): .notOffered(reason: .noExecutorState), Data([3]): resumeOffer(3, token: token)])
+        let host = host()
+        let shown = try await host.pausedPayments()
+        let paused = try XCTUnwrap(shown)
+        XCTAssertEqual(paused.pause, .walletRestored(mayHaveEnded: true))
+        XCTAssertEqual(paused.offers.map(\.record), [Data([2]), Data([3])])
+
+        try await host.resumeAutomaticPayments(paused)
+
+        let (tokens, holds) = await (wallet.confirmedTokens, wallet.confirmedHolds)
+        XCTAssertEqual(tokens.count, 1)
+        XCTAssertTrue(tokens.first === token)
+        XCTAssertEqual(holds.count, 1)
+        XCTAssertTrue(holds.first === held.hold)
+    }
+
     func testResumingConfirmsOnlyWhatTheUserSaw() async throws {
         let (seen, newer) = (AllowanceResumeToken(noPointer: .init()), AllowanceResumeToken(noPointer: .init()))
         let (restored, held) = try (view(1, confirmationNeeded: true), view(2, confirmationNeeded: true))

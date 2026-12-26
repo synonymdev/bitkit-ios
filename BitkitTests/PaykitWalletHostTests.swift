@@ -4589,8 +4589,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let wallet = FeedWallet()
 
         try await whileTheFeedRuns(wallet) {
-            try await waitUntil { wallet.receives == 1 }
-            try await Task.sleep(for: .milliseconds(300))
+            try await waitUntil("The feed was read and waits for something new") { wallet.feedWaits == 1 }
 
             XCTAssertEqual(wallet.receives, 1)
         }
