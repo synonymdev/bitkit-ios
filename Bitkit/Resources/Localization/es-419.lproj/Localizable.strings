@@ -863,6 +863,8 @@
 "wallet__onchain_abandon_sync" = "Bitkit no pudo sincronizarse con la red. Revisa tu conexión e inténtalo de nuevo.";
 "wallet__onchain_abandon_transfer_note" = "Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero revisa la red y luego devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.";
 "wallet__onchain_abandon_exit_note" = "Esta transferencia forzada ya no necesita este pago. Bitkit primero revisa la red y luego devuelve sus monedas a tu billetera para que nunca se confirme. Esto tiene una comisión de red.";
+"wallet__onchain_abandon_spent_note" = "Otra transacción confirmada gastó las monedas de este pago, por lo que este pago nunca podrá confirmarse. Quitarlo no envía nada y no tiene comisión.";
+"wallet__onchain_abandon_spent_done" = "Pago quitado. Otra transacción gastó sus monedas.";
 "watch_only_accounts__active_section" = "Cuentas activas";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";
 "watch_only_accounts__description" = "Cada servidor de Paykit aprobado recibe una cuenta de Bitcoin separada. Desactive el seguimiento para descargar una cuenta sin eliminar el historial de su billetera.";
@@ -1601,6 +1603,8 @@
 "wallet__boost_success_msg" = "La transacción fue impulsada con éxito.";
 "wallet__boost_error_title" = "Impulso fallido";
 "wallet__boost_error_msg" = "Bitkit no pudo impulsar la transacción.";
+"wallet__boost_pending_title" = "Impulso pendiente";
+"wallet__boost_pending_msg" = "El impulso está pendiente. Los detalles actualizados de la transacción aún no están listos.";
 "wallet__boost_fee_custom" = "Tu transacción podría confirmarse más rápido si incluyes una comisión de red adicional. Establece tu comisión personalizada abajo.";
 "wallet__boost_fee_recomended" = "Tu transacción podría confirmarse más rápido si incluyes una comisión de red adicional. Aquí tienes una recomendación:";
 "wallet__boost_fee_error" = "No pudimos cargar la comisión. Inténtelo de nuevo.";

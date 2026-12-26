@@ -46,7 +46,6 @@ class ActivityService {
     typealias ReceiptOperation = @Sendable (@escaping ReceiptOperationBody) async throws -> Void
 
     private let coreService: CoreService
-    private let bumpFeeByRbf: (String, UInt32) async throws -> String
     private static let detachedContactsKey = "activityDetachedContacts"
 
     func isContactDetached(activityId: String, walletId: String) -> Bool {
@@ -440,6 +439,23 @@ class ActivityService {
         return doesExistMap
     }
 
+    /// Marks the received activities of the transactions in `parents` as boosted by the child `childTxid`, for a child
+    /// whose link was not written when it was sent. An activity that names the child already is left as it is.
+    func linkCpfpChild(_ childTxid: String, parents: Set<String>) async {
+        for parent in parents {
+            do {
+                guard var activity = try await getOnchainActivityByTxId(txid: parent), activity.txType == .received,
+                      !activity.boostTxIds.contains(childTxid)
+                else { continue }
+                activity.isBoosted = true
+                activity.boostTxIds.append(childTxid)
+                try await update(id: activity.id, activity: .onchain(activity))
+            } catch {
+                Logger.warn("Could not link child \(childTxid) to \(parent): \(error)", context: "ActivityService")
+            }
+        }
+    }
+
     func isCpfpChildTransaction(txId: String, walletId: String = WalletScope.default) async -> Bool {
         guard await getTxIdsInBoostTxIds(walletId: walletId).contains(txId),
               let activity = try? await getOnchainActivityByTxId(txid: txId, walletId: walletId)
@@ -452,15 +468,11 @@ class ActivityService {
     init(
         coreService: CoreService,
         channelLookup: ((String, PaymentDirection, BitkitCore.TransactionDetails?) async -> String?)? = nil,
-        nodeTransactionLookup: ((String) async -> LDKNode.TransactionDetails?)? = nil,
-        bumpFeeByRbf: @escaping (String, UInt32) async throws -> String = { txid, feeRate in
-            try await LightningService.shared.bumpFeeByRbf(txid: txid, satsPerVbyte: feeRate)
-        }
+        nodeTransactionLookup: ((String) async -> LDKNode.TransactionDetails?)? = nil
     ) {
         self.coreService = coreService
         self.channelLookup = channelLookup
         self.nodeTransactionLookup = nodeTransactionLookup
-        self.bumpFeeByRbf = bumpFeeByRbf
         addressSearchCoordinator = AddressSearchCoordinator()
     }
 
@@ -2366,8 +2378,16 @@ class ActivityService {
         }
     }
 
-    func boostOnchainTransaction(activityId: String, feeRate: UInt32) async throws -> String {
-        return try await ServiceQueue.background(.core) {
+    /// Boosts the activity's transaction and records the boost on it.
+    ///
+    /// `broadcast` sends the boost: a child for a received transaction (`isCpfp`), a replacement for a sent one. It
+    /// returns the boost transaction's ID once the network took it. It returns nil when that is not known; nothing is
+    /// recorded then, and the wallet's events show the boost when it arrives.
+    func boostOnchainTransaction(
+        activityId: String, feeRate: UInt32,
+        broadcast: @escaping (_ txid: String, _ isCpfp: Bool) async throws -> String?
+    ) async throws {
+        try await ServiceQueue.background(.core) {
             // Get the existing activity
             guard let existingActivity = try getActivityById(walletId: WalletScope.default, activityId: activityId) else {
                 throw AppError(message: "Activity not found", debugMessage: "Activity with ID \(activityId) not found")
@@ -2378,17 +2398,12 @@ class ActivityService {
                 throw AppError(message: "Only onchain activities can be boosted", debugMessage: "Activity \(activityId) is not an onchain activity")
             }
 
-            let txid: String
-
             if onchainActivity.txType == .received {
                 Logger.info("Executing CPFP boost for incoming transaction", context: "CoreService.boostOnchainTransaction")
                 Logger.debug("Parent transaction ID: \(onchainActivity.txId)", context: "CoreService.boostOnchainTransaction")
 
                 // Use CPFP for incoming transactions
-                txid = try await LightningService.shared.accelerateByCpfp(
-                    txid: onchainActivity.txId,
-                    satsPerVbyte: feeRate
-                )
+                guard let txid = try await broadcast(onchainActivity.txId, true) else { return }
 
                 Logger.info("CPFP transaction created successfully: \(txid)", context: "CoreService.boostOnchainTransaction")
 
@@ -2402,7 +2417,7 @@ class ActivityService {
                 Logger.debug("Original transaction ID: \(onchainActivity.txId)", context: "CoreService.boostOnchainTransaction")
 
                 // Use RBF for outgoing transactions
-                txid = try await self.bumpFeeByRbf(onchainActivity.txId, feeRate)
+                guard let txid = try await broadcast(onchainActivity.txId, false) else { return }
 
                 Logger.info("RBF transaction created successfully: \(txid)", context: "CoreService.boostOnchainTransaction")
 
@@ -2420,8 +2435,6 @@ class ActivityService {
                     )
                 }
             }
-
-            return txid
         }
     }
 

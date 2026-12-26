@@ -742,6 +742,8 @@
 "wallet__onchain_abandon_sync" = "تعذّرت مزامنة Bitkit مع الشبكة. تحقّق من اتصالك وحاول مجددًا.";
 "wallet__onchain_abandon_transfer_note" = "لم تعد التحويلات إلى رصيد الإنفاق متاحة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات هذا التحويل إلى محفظتك حتى لا يتأكد التحويل الأصلي أبدًا. يكلّف ذلك رسوم شبكة.";
 "wallet__onchain_abandon_exit_note" = "لم يعد هذا التحويل القسري بحاجة إلى هذه الدفعة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملاتها إلى محفظتك حتى لا تتأكد أبدًا. يكلّف ذلك رسوم شبكة.";
+"wallet__onchain_abandon_spent_note" = "أنفقت معاملة مؤكدة أخرى عملات هذه الدفعة، لذلك لا يمكن تأكيد هذه الدفعة أبدًا. إزالتها لا ترسل شيئًا ولا تكلف أي رسوم.";
+"wallet__onchain_abandon_spent_done" = "تمت إزالة الدفعة. أنفقت معاملة أخرى عملاتها.";
 "watch_only_accounts__active_section" = "الحسابات النشطة";
 "watch_only_accounts__copy_xpub" = "نسخ xpub";
 "watch_only_accounts__description" = "يحصل كل خادم Paykit معتمد على حساب Bitcoin منفصل. أوقف التتبع لإلغاء تحميل حساب دون حذف سجل محفظته.";
@@ -1257,6 +1259,8 @@
 "wallet__boost_success_msg" = "تم تعزيز المعاملة بنجاح.";
 "wallet__boost_error_title" = "فشل التعزيز";
 "wallet__boost_error_msg" = "تعذر على Bitkit تعزيز المعاملة.";
+"wallet__boost_pending_title" = "التعزيز قيد الانتظار";
+"wallet__boost_pending_msg" = "التعزيز قيد الانتظار. تفاصيل المعاملة المحدثة ليست جاهزة بعد.";
 "wallet__boost_fee_recomended" = "قد تتم تسوية معاملتك بشكل أسرع إذا قمت بتضمين رسوم شبكة إضافية. إليك توصية:";
 "wallet__boost_fee_error" = "تعذر علينا تحميل الرسوم. يرجى المحاولة مرة أخرى.";
 "wallet__boost_fee_not_set" = "يرجى تعيين معدل الرسوم قبل التعزيز.";

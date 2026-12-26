@@ -90,8 +90,19 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         try await lightning.estimateSendAllFee(address: address, satsPerVByte: Self.ldkFeeRate(satsPerVByte))
     }
 
-    func cpfpFeeRate(parentTxid: String, urgent: Bool) async throws -> UInt64 {
-        try await lightning.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: urgent).toSatPerVbCeil()
+    func cpfpFeeRate(parentTxid: String) async throws -> UInt64 {
+        try await lightning.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true).toSatPerVbCeil()
+    }
+
+    /// ldk-node hands the replacement over itself and returns its txid, or throws.
+    func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome {
+        try await .accepted(txid: lightning.bumpFeeByRbf(txid: txid, satsPerVbyte: Self.ldkFeeRate(satsPerVByte)))
+    }
+
+    func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome {
+        try await .accepted(txid: lightning.accelerateByCpfp(
+            txid: txid, satsPerVbyte: Self.ldkFeeRate(satsPerVByte), destinationAddress: destination
+        ))
     }
 
     func sync() async throws {
@@ -119,51 +130,295 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
 
 // MARK: - The send journal's wallet
 
-extension LdkOnchainBackend: OnchainSending {
+extension LdkOnchainBackend {
     var currentWalletIndex: Int {
         lightning.currentWalletIndex
     }
 
-    var onchainDispatchNode: AnyObject? {
+    var sendingWallet: AnyObject? {
         lightning.onchainDispatchNode
     }
 
     func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
-        try await lightning.spendableOnchainInputs()
+        try await LightningService.waitForWalletSync()
+        return try await Set(lightning.listSpendableOutputs().map { OnchainOutpoint(ldk: $0.outpoint) })
     }
 
-    func beforeOnchainNodeStops(_ action: @escaping () async -> Void) {
-        lightning.beforeOnchainNodeStops(action)
+    func beforeWalletStops(_ action: @escaping () async -> Void) {
+        lightning.beforeNodeStop = action
     }
 
-    func prepareOnchainSend(
-        address: String, sats: UInt64, satsPerVbyte: UInt32,
-        utxosToSpend: [OnchainOutpoint]?, isMaxAmount: Bool,
-        expectedWalletIndex: Int, expectedNode: AnyObject?, paymentDeadline: PaykitPreciseInstant?
+    func prepareSend(
+        address: String, amountSats: UInt64, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?, deadline: PaykitPreciseInstant?
     ) async throws -> PreparedOnchainSend {
         try await lightning.prepareOnchainSend(
-            address: address, sats: sats, satsPerVbyte: satsPerVbyte,
-            utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount,
-            expectedWalletIndex: expectedWalletIndex, expectedNode: expectedNode, paymentDeadline: paymentDeadline
+            address: address, sats: amountSats, satsPerVbyte: Self.ldkFeeRate(satsPerVByte), utxosToSpend: utxos,
+            isMaxAmount: false, paymentDeadline: deadline
         )
+    }
+
+    /// ldk-node sends everything it can spend and keeps its channel reserve; it takes no list of coins.
+    func prepareSendAll(
+        address: String, satsPerVByte: UInt64, utxos _: [OnchainOutpoint]?, deadline: PaykitPreciseInstant?
+    ) async throws -> PreparedOnchainSend {
+        try await lightning.prepareOnchainSend(
+            address: address, sats: 0, satsPerVbyte: Self.ldkFeeRate(satsPerVByte), utxosToSpend: nil,
+            isMaxAmount: true, paymentDeadline: deadline
+        )
+    }
+
+    /// The same coins, address and amount at another rate: every version spends the original's coins, so at most one
+    /// confirms.
+    func prepareRetry(_ attempt: OnchainSendAttempt, satsPerVByte: UInt64, deadline: PaykitPreciseInstant?) async throws -> PreparedOnchainSend {
+        guard let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
+        let prepared = try await lightning.prepareOnchainSend(
+            address: attempt.address, sats: attempt.amountSats, satsPerVbyte: Self.ldkFeeRate(satsPerVByte), utxosToSpend: inputs,
+            isMaxAmount: false, paymentDeadline: deadline
+        )
+        guard Set(prepared.inputs) == Set(inputs), prepared.inputs.count == inputs.count else {
+            await prepared.release()
+            throw OnchainSendAttemptError.retryConstruction
+        }
+        return prepared
+    }
+
+    func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
+        try await lightning.prepareRelease(attempt)
+    }
+
+    func broadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
+        try await lightning.onchainBroadcastStatus(txids: txids)
+    }
+
+    func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
+        try await lightning.onchainCandidatesNeverReachedNetwork(attempt, syncTimeout: .seconds(30))
+    }
+
+    func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {
+        try await lightning.confirmedOnchainSpender(of: coins, notIn: candidates)
     }
 }
 
-extension LdkOnchainBackend: OnchainReleasing {
-    func onchainCandidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
-        try await lightning.onchainCandidatesNeverReachedNetwork(attempt)
+/// ldk-node's side of the send journal.
+extension LightningService {
+    func prepareOnchainSend(
+        address: String, sats: UInt64, satsPerVbyte: UInt32,
+        utxosToSpend: [OnchainOutpoint]?, isMaxAmount: Bool, paymentDeadline: PaykitPreciseInstant?
+    ) async throws -> PreparedOnchainSend {
+        guard let node = onchainDispatchNode as? Node else { throw NodeError.NotRunning(message: "Node not set up") }
+        let walletIndex = currentWalletIndex
+        try await Self.waitForWalletSync()
+        let (prepared, txid, inputs, recipientAmountSats, miningFeeSats) = try await ServiceQueue.background(.ldk, wrapErrors: false) {
+            guard self.currentWalletIndex == walletIndex, self.onchainDispatchNode === node else {
+                throw NodeError.NotRunning(message: "Wallet or node changed before on-chain preparation")
+            }
+            try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)
+            let prepared: LDKNode.PreparedOnchainSend = if isMaxAmount {
+                try node.onchainPayment().prepareSendAllToAddress(
+                    address: address, retainReserves: true,
+                    feeRate: .fromSatPerKwu(satKwu: max(UInt64(satsPerVbyte) * 250, 253))
+                )
+            } else {
+                try node.onchainPayment().prepareSendToAddress(
+                    address: address, amountSats: sats,
+                    feeRate: .fromSatPerKwu(satKwu: max(UInt64(satsPerVbyte) * 250, 253)), utxosToSpend: utxosToSpend?.map(\.ldkUtxo)
+                )
+            }
+            return (prepared, prepared.txid(), prepared.inputs().map(OnchainOutpoint.init(ldk:)),
+                    prepared.recipientAmountSats(), prepared.miningFeeSats())
+        }
+        let once = OnchainBroadcastOnce()
+        return PreparedOnchainSend(
+            txid: txid, inputs: inputs, recipientAmountSats: recipientAmountSats, miningFeeSats: miningFeeSats,
+            broadcast: {
+                try await once.run {
+                    try await ServiceQueue.background(.ldk, wrapErrors: false) {
+                        do {
+                            guard self.currentWalletIndex == walletIndex, self.onchainDispatchNode === node else {
+                                throw NodeError.NotRunning(message: "Wallet or node changed before on-chain dispatch")
+                            }
+                            try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)
+                        } catch {
+                            throw PreparedOnchainSendNotSubmitted(underlying: error)
+                        }
+                        return try OnchainSendOutcome(ldk: prepared.broadcast())
+                    }
+                }
+            }
+        )
     }
 
-    func walletKnowsTransaction(_ txid: String) async -> Bool {
-        await lightning.walletKnowsTransaction(txid)
-    }
+    /// The release pays a small fixed amount to a new wallet address; the rest of the coins return as change, so the
+    /// fee comes out of the whole input value however small the payment was.
+    static let releaseAmountSats: UInt64 = 1000
 
-    func originalCoinSpentElsewhere(_ attempt: OnchainSendAttempt) async throws -> Bool {
-        try await lightning.originalCoinSpentElsewhere(attempt)
-    }
-
+    /// Spends the original's coins back to the wallet at a fee above every candidate's, so the release replaces any
+    /// copy of the original a node still holds, and no candidate can confirm once it does.
     func prepareRelease(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
-        try await lightning.prepareRelease(attempt)
+        guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
+              let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty
+        else { throw OnchainSendAttemptError.retryUnavailable }
+        let original = Set(recovery.inputs)
+        let confirmedTxids = await confirmedOnchainTxids()
+        let inputSets = try await OnchainSendAttemptService.releaseInputSets(
+            spendable: listSpendableOutputs().map(OnchainUtxo.init(ldk:)), original: original, confirmedTxids: confirmedTxids
+        )
+        guard let originalCount = inputSets.first?.count else { throw OnchainSendAttemptError.retryUnavailable }
+        let address = try await newAddress()
+        var lastError: Error = OnchainSendAttemptError.retryConstruction
+        for utxos in inputSets {
+            var feeRate = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0) + 2
+            for _ in 0 ..< 4 {
+                let prepared: PreparedOnchainSend
+                do {
+                    prepared = try await prepareOnchainSend(
+                        address: address, sats: Self.releaseAmountSats, satsPerVbyte: feeRate, utxosToSpend: utxos.map(\.outpoint),
+                        isMaxAmount: false, paymentDeadline: nil
+                    )
+                } catch {
+                    // These coins cannot fund the release at this fee; try the next, larger set.
+                    lastError = error
+                    break
+                }
+                // Every spendable original coin must go, so no candidate can still confirm.
+                guard Set(utxos.prefix(originalCount).map(\.outpoint)).isSubset(of: prepared.inputs)
+                else { throw OnchainSendAttemptError.retryConstruction }
+                if OnchainSendAttemptService.releaseOutbids(prepared, attempt) {
+                    return prepared
+                }
+                feeRate *= 2
+            }
+        }
+        throw lastError
+    }
+
+    private func confirmedOnchainTxids() async -> Set<String> {
+        await Set(listPayments()?.compactMap { payment -> String? in
+            guard case let .onchain(txid, .confirmed) = payment.kind else { return nil }
+            return txid
+        } ?? [])
+    }
+
+    /// Syncs the on-chain wallet, then checks that the wallet knows none of the payment's transactions while it still
+    /// knows the transactions its coins came from. A candidate that reached the mempool or the chain spends wallet
+    /// coins, so a sync adds it to the wallet.
+    func onchainCandidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt, syncTimeout: Duration) async throws -> Bool {
+        guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
+              let node = onchainDispatchNode as? Node, let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty
+        else { return false }
+        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
+        // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
+        let previousSync = node.status().latestOnchainWalletSyncTimestamp ?? 0
+        let requestedSync = RequestedSyncResult()
+        Task {
+            if await (try? self.sync()) != nil {
+                await requestedSync.markSucceeded()
+            }
+        }
+        let deadline = ContinuousClock.now + syncTimeout
+        while true {
+            let requestedSyncSucceeded = await requestedSync.succeeded
+            if OnchainSendAttemptService.isOnchainSync(
+                node.status().latestOnchainWalletSyncTimestamp, after: previousSync, requestedSyncSucceeded: requestedSyncSucceeded
+            ) {
+                break
+            }
+            guard ContinuousClock.now < deadline else { throw OnchainSendAbandonError.syncUnavailable }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        // The timestamp moves before every wallet is synced, so the check waits for the sync to end.
+        try await Self.waitForWalletSync()
+        return try await ServiceQueue.background(.ldk, wrapErrors: false) {
+            guard self.onchainDispatchNode === node,
+                  attempt.candidateTxids.allSatisfy({ node.getTransactionDetails(txid: $0) == nil }) else { return false }
+            return inputs.allSatisfy { node.getTransactionDetails(txid: $0.txid) != nil }
+        }
+    }
+
+    /// The node knows a transaction once a sync saw it at the server or in a block. One transaction that the node
+    /// knows is the payment; of several only a confirmed one is, since a queued sighting of the original can arrive
+    /// after its retry replaced it.
+    func onchainBroadcastStatus(txids: [String]) async throws -> OnchainBroadcastStatus {
+        guard let node = onchainDispatchNode as? Node, !txids.isEmpty else { return .unlisted }
+        let confirmed = await Set(confirmedOnchainTxids().map { $0.lowercased() })
+        return try await ServiceQueue.background(.ldk, wrapErrors: false) {
+            guard self.onchainDispatchNode === node else { return .unlisted }
+            let winner = LdkOnchainBackend.winner(of: txids, confirmed: confirmed) { node.getTransactionDetails(txid: $0) != nil }
+            guard let winner, let details = node.getTransactionDetails(txid: winner) else { return .unlisted }
+            let fee = try? LdkOnchainBackend.exactFee(details: details, previous: { node.getTransactionDetails(txid: $0) })
+            return .accepted(txid: winner, feeSats: fee ?? nil)
+        }
+    }
+
+    /// Looks through the confirmed on-chain payments for one that spends a coin. Only run when a coin is no longer
+    /// spendable, which every spent coin is, so a wallet whose coins are all there reads no transaction.
+    func confirmedOnchainSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {
+        guard let node = onchainDispatchNode as? Node, !coins.isEmpty else { return nil }
+        let spendable = try await Set(listSpendableOutputs().map { OnchainOutpoint(ldk: $0.outpoint) })
+        guard coins.contains(where: { !spendable.contains($0) }) else { return nil }
+        let wanted = Set(coins)
+        let confirmed = await confirmedOnchainTxids().filter { !candidates.contains($0.lowercased()) }
+        return try await ServiceQueue.background(.ldk, wrapErrors: false) {
+            guard self.onchainDispatchNode === node else { return nil }
+            for txid in confirmed {
+                guard let details = node.getTransactionDetails(txid: txid),
+                      details.inputs.contains(where: { wanted.contains(OnchainOutpoint(txid: $0.txid, vout: $0.vout)) })
+                else { continue }
+                guard details.outputs.allSatisfy({ $0.value >= 0 }) else { return nil }
+                let fee = try? LdkOnchainBackend.exactFee(details: details, previous: { node.getTransactionDetails(txid: $0) })
+                return OnchainSpender(
+                    txid: txid, feeSats: fee ?? nil,
+                    outputs: details.outputs.map { .init(address: $0.scriptpubkeyAddress, sats: UInt64($0.value)) }
+                )
+            }
+            return nil
+        }
+    }
+}
+
+extension LdkOnchainBackend {
+    /// The transaction of `txids` that is the payment: a confirmed one, or the only one once the node knows it. An
+    /// unconfirmed one of several is not: a queued sighting of the original can arrive after its retry replaced it.
+    static func winner(of txids: [String], confirmed: Set<String>, isKnown: (String) -> Bool) -> String? {
+        txids.first { confirmed.contains($0.lowercased()) } ?? (txids.count == 1 ? txids.first(where: isKnown) : nil)
+    }
+
+    /// Inputs minus outputs, nil when the node does not know a transaction an input came from.
+    static func exactFee(details: LDKNode.TransactionDetails,
+                         previous: (String) -> LDKNode.TransactionDetails?) throws -> UInt64?
+    {
+        var inputTotal: UInt64 = 0
+        var outputTotal: UInt64 = 0
+        guard !details.inputs.isEmpty,
+              Set(details.inputs.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout) }).count == details.inputs.count
+        else { throw OnchainSendAttemptError.localFollowupNotSaved }
+        for input in details.inputs {
+            guard let parent = previous(input.txid) else { return nil }
+            let outputs = parent.outputs.filter { $0.n == input.vout }
+            guard outputs.count == 1, let value = outputs.first?.value, value >= 0,
+                  !inputTotal.addingReportingOverflow(UInt64(value)).overflow
+            else {
+                throw OnchainSendAttemptError.localFollowupNotSaved
+            }
+            inputTotal += UInt64(value)
+        }
+        for output in details.outputs {
+            guard output.value >= 0, !outputTotal.addingReportingOverflow(UInt64(output.value)).overflow else {
+                throw OnchainSendAttemptError.localFollowupNotSaved
+            }
+            outputTotal += UInt64(output.value)
+        }
+        guard inputTotal >= outputTotal else { throw OnchainSendAttemptError.localFollowupNotSaved }
+        return inputTotal - outputTotal
+    }
+}
+
+/// Records whether the sync a check requested has succeeded, so the check can stop waiting on it.
+private actor RequestedSyncResult {
+    private(set) var succeeded = false
+
+    func markSucceeded() {
+        succeeded = true
     }
 }
 

@@ -816,6 +816,8 @@
 "wallet__onchain_abandon_sync" = "Bitkit no s'ha pogut sincronitzar amb la xarxa. Comprova la connexió i torna-ho a provar.";
 "wallet__onchain_abandon_transfer_note" = "Les transferències al saldo de despesa ja no estan disponibles. Bitkit primer comprova la xarxa i després retorna les monedes d'aquesta transferència a la teva cartera perquè la transferència original no es pugui confirmar mai. Això té una comissió de xarxa.";
 "wallet__onchain_abandon_exit_note" = "Aquesta transferència forçosa ja no necessita aquest pagament. Bitkit primer comprova la xarxa i després retorna les seves monedes a la teva cartera perquè no es pugui confirmar mai. Això té una comissió de xarxa.";
+"wallet__onchain_abandon_spent_note" = "Una altra transacció confirmada ha gastat les monedes d'aquest pagament, de manera que aquest pagament no es podrà confirmar mai. Eliminar-lo no envia res i no té cap comissió.";
+"wallet__onchain_abandon_spent_done" = "Pagament eliminat. Una altra transacció n'ha gastat les monedes.";
 "watch_only_accounts__active_section" = "Comptes actius";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";
 "watch_only_accounts__description" = "Cada servidor Paykit aprovat obté un compte de Bitcoin independent. Desactiva el seguiment per descarregar un compte sense eliminar l'historial de la seva cartera.";
@@ -1491,6 +1493,8 @@
 "wallet__boost_success_msg" = "La transacció s\'ha impulsat correctament.";
 "wallet__boost_error_title" = "Impuls fallit";
 "wallet__boost_error_msg" = "Bitkit no ha pogut impulsar la transacció.";
+"wallet__boost_pending_title" = "Impuls pendent";
+"wallet__boost_pending_msg" = "L'impuls està pendent. Els detalls actualitzats de la transacció encara no estan disponibles.";
 "wallet__boost_fee_recomended" = "La teva transacció pot liquidar-se més ràpid si incloues una comissió de xarxa addicional. Aquí tens una recomanació:";
 "wallet__boost_fee_error" = "No hem pogut carregar la tarifa. Torna-ho a provar.";
 "wallet__boost_fee_not_set" = "Estableix una taxa de tarifa abans d'accelerar.";

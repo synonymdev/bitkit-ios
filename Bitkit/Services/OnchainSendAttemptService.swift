@@ -1,197 +1,6 @@
 import BitkitCore
 import Combine
 import Foundation
-import LDKNode
-
-protocol OnchainSending {
-    var currentWalletIndex: Int { get }
-    var onchainDispatchNode: AnyObject? { get }
-    /// The coins the wallet can spend now, nil when the sender cannot tell.
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>?
-    /// Runs `action` before the node stops, while its wallet is still the live one.
-    func beforeOnchainNodeStops(_ action: @escaping () async -> Void)
-    func prepareOnchainSend(address: String, sats: UInt64, satsPerVbyte: UInt32,
-                            utxosToSpend: [OnchainOutpoint]?, isMaxAmount: Bool,
-                            expectedWalletIndex: Int, expectedNode: AnyObject?, paymentDeadline: PaykitPreciseInstant?) async throws
-        -> PreparedOnchainSend
-}
-
-extension OnchainSending {
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
-        nil
-    }
-
-    func beforeOnchainNodeStops(_: @escaping () async -> Void) {}
-}
-
-/// ldk-node's side of the send journal, reached through `LdkOnchainBackend`.
-extension LightningService {
-    func spendableOnchainInputs() async throws -> Set<OnchainOutpoint>? {
-        try await Self.waitForWalletSync()
-        return try await Set(listSpendableOutputs().map { OnchainOutpoint(ldk: $0.outpoint) })
-    }
-
-    func beforeOnchainNodeStops(_ action: @escaping () async -> Void) {
-        beforeNodeStop = action
-    }
-
-    func prepareOnchainSend(
-        address: String, sats: UInt64, satsPerVbyte: UInt32,
-        utxosToSpend: [OnchainOutpoint]?, isMaxAmount: Bool,
-        expectedWalletIndex: Int, expectedNode: AnyObject?, paymentDeadline: PaykitPreciseInstant?
-    ) async throws -> PreparedOnchainSend {
-        guard let node = onchainDispatchNode as? Node else { throw NodeError.NotRunning(message: "Node not set up") }
-        try await Self.waitForWalletSync()
-        let (prepared, txid, inputs, recipientAmountSats, miningFeeSats) = try await ServiceQueue.background(.ldk, wrapErrors: false) {
-            guard self.currentWalletIndex == expectedWalletIndex, self.onchainDispatchNode === node, expectedNode === node else {
-                throw NodeError.NotRunning(message: "Wallet or node changed before on-chain preparation")
-            }
-            try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)
-            let prepared: LDKNode.PreparedOnchainSend = if isMaxAmount {
-                try node.onchainPayment().prepareSendAllToAddress(
-                    address: address, retainReserves: true,
-                    feeRate: .fromSatPerKwu(satKwu: max(UInt64(satsPerVbyte) * 250, 253))
-                )
-            } else {
-                try node.onchainPayment().prepareSendToAddress(
-                    address: address, amountSats: sats,
-                    feeRate: .fromSatPerKwu(satKwu: max(UInt64(satsPerVbyte) * 250, 253)), utxosToSpend: utxosToSpend?.map(\.ldkUtxo)
-                )
-            }
-            return (prepared, prepared.txid(), prepared.inputs().map(OnchainOutpoint.init(ldk:)),
-                    prepared.recipientAmountSats(), prepared.miningFeeSats())
-        }
-        return PreparedOnchainSend(
-            txid: txid, inputs: inputs, recipientAmountSats: recipientAmountSats, miningFeeSats: miningFeeSats,
-            broadcast: {
-                try await ServiceQueue.background(.ldk, wrapErrors: false) {
-                    do {
-                        guard self.currentWalletIndex == expectedWalletIndex, self.onchainDispatchNode === node, expectedNode === node else {
-                            throw NodeError.NotRunning(message: "Wallet or node changed before on-chain dispatch")
-                        }
-                        try PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)
-                    } catch {
-                        throw PreparedOnchainSendNotSubmitted(underlying: error)
-                    }
-                    return try OnchainSendOutcome(ldk: prepared.broadcast())
-                }
-            }
-        )
-    }
-}
-
-/// The wallet side of cancelling a payment: proving that none of its transactions reached the network, and spending
-/// its coins back to the wallet so that none of them can confirm later.
-protocol OnchainReleasing {
-    func onchainCandidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool
-    func walletKnowsTransaction(_ txid: String) async -> Bool
-    /// Whether a transaction that is not a candidate already spent one of the original's coins.
-    func originalCoinSpentElsewhere(_ attempt: OnchainSendAttempt) async throws -> Bool
-    func prepareRelease(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend
-}
-
-extension LightningService {
-    /// The release pays a small fixed amount to a new wallet address; the rest of the coins return as change, so the
-    /// fee comes out of the whole input value however small the payment was.
-    static let releaseAmountSats: UInt64 = 1000
-
-    func onchainCandidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
-        try await onchainCandidatesNeverReachedNetwork(attempt, syncTimeout: .seconds(30))
-    }
-
-    func originalCoinSpentElsewhere(_ attempt: OnchainSendAttempt) async throws -> Bool {
-        guard let original = attempt.recoveryContext?.inputs, !original.isEmpty else { return false }
-        let spendable = try await Set(listSpendableOutputs().map { OnchainOutpoint(ldk: $0.outpoint) })
-        return original.contains { !spendable.contains($0) }
-    }
-
-    func walletKnowsTransaction(_ txid: String) async -> Bool {
-        guard let node = onchainDispatchNode as? Node else { return false }
-        return await (try? ServiceQueue.background(.ldk, wrapErrors: false) { node.getTransactionDetails(txid: txid) != nil }) ?? false
-    }
-
-    /// Spends the original's coins back to the wallet at a fee above every candidate's, so the release replaces any
-    /// copy of the original a node still holds, and no candidate can confirm once it does.
-    func prepareRelease(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
-        guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
-              let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty
-        else { throw OnchainSendAttemptError.retryUnavailable }
-        let original = Set(recovery.inputs)
-        let confirmedTxids = await Set(listPayments()?.compactMap { payment -> String? in
-            guard case let .onchain(txid, .confirmed) = payment.kind else { return nil }
-            return txid
-        } ?? [])
-        let inputSets = try await OnchainSendAttemptService.releaseInputSets(
-            spendable: listSpendableOutputs().map(OnchainUtxo.init(ldk:)), original: original, confirmedTxids: confirmedTxids
-        )
-        guard let originalCount = inputSets.first?.count else { throw OnchainSendAttemptError.retryUnavailable }
-        let address = try await newAddress()
-        var lastError: Error = OnchainSendAttemptError.retryConstruction
-        for utxos in inputSets {
-            var feeRate = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0) + 2
-            for _ in 0 ..< 4 {
-                let prepared: PreparedOnchainSend
-                do {
-                    prepared = try await prepareOnchainSend(
-                        address: address, sats: Self.releaseAmountSats, satsPerVbyte: feeRate, utxosToSpend: utxos.map(\.outpoint),
-                        isMaxAmount: false, expectedWalletIndex: currentWalletIndex, expectedNode: onchainDispatchNode,
-                        paymentDeadline: nil
-                    )
-                } catch {
-                    // These coins cannot fund the release at this fee; try the next, larger set.
-                    lastError = error
-                    break
-                }
-                // Every spendable original coin must go, so no candidate can still confirm.
-                guard Set(utxos.prefix(originalCount).map(\.outpoint)).isSubset(of: prepared.inputs)
-                else { throw OnchainSendAttemptError.retryConstruction }
-                if OnchainSendAttemptService.releaseOutbids(prepared, attempt) {
-                    return prepared
-                }
-                feeRate *= 2
-            }
-        }
-        throw lastError
-    }
-}
-
-extension LightningService {
-    /// Syncs the on-chain wallet, then checks that the wallet knows none of the payment's transactions while it still
-    /// knows the transactions its coins came from. A candidate that reached the mempool or the chain spends wallet
-    /// coins, so a sync adds it to the wallet.
-    func onchainCandidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt, syncTimeout: Duration) async throws -> Bool {
-        guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex),
-              let node = onchainDispatchNode as? Node, let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty
-        else { return false }
-        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
-        // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
-        let previousSync = node.status().latestOnchainWalletSyncTimestamp ?? 0
-        let requestedSync = RequestedSyncResult()
-        Task {
-            if await (try? self.sync()) != nil {
-                await requestedSync.markSucceeded()
-            }
-        }
-        let deadline = ContinuousClock.now + syncTimeout
-        while true {
-            let requestedSyncSucceeded = await requestedSync.succeeded
-            if OnchainSendAttemptService.isOnchainSync(
-                node.status().latestOnchainWalletSyncTimestamp, after: previousSync, requestedSyncSucceeded: requestedSyncSucceeded
-            ) {
-                break
-            }
-            guard ContinuousClock.now < deadline else { throw OnchainSendAbandonError.syncUnavailable }
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        // The timestamp moves before every wallet is synced, so the check waits for the sync to end.
-        try await Self.waitForWalletSync()
-        return try await ServiceQueue.background(.ldk, wrapErrors: false) {
-            guard self.onchainDispatchNode === node,
-                  attempt.candidateTxids.allSatisfy({ node.getTransactionDetails(txid: $0) == nil }) else { return false }
-            return inputs.allSatisfy { node.getTransactionDetails(txid: $0.txid) != nil }
-        }
-    }
-}
 
 struct OnchainSendRecoveryContext: Codable, Equatable {
     let inputs: [OnchainOutpoint]
@@ -296,6 +105,9 @@ struct OnchainSendAttempt: Codable, Equatable {
     var releaseTxid: String? = nil
     /// Set on a transfer from savings to the Spark deposit address, which pays no order.
     var sparkFunding: Bool? = nil
+    /// Set when the payment was found as a confirmed transaction that pays the address less than a request asked
+    /// for: the attempt is settled with what was paid, and no proof of payment is written for the request.
+    var paidShort: Bool? = nil
 
     var isSparkFunding: Bool {
         sparkFunding == true && requestId == nil && orderId == nil
@@ -319,7 +131,19 @@ struct OnchainSendAttempt: Codable, Equatable {
     }
 
     var candidateTxids: Set<String> {
-        Set(([txid].compactMap { $0 } + (recoveryContext?.candidateTxids ?? [])).map { $0.lowercased() })
+        Set(orderedCandidates)
+    }
+
+    /// The transactions of the payment, oldest first, each once and in lower case.
+    var orderedCandidates: [String] {
+        var seen = Set<String>()
+        return ((recoveryContext?.candidateTxids ?? []) + [txid].compactMap { $0 }).map { $0.lowercased() }.filter { seen.insert($0).inserted }
+    }
+
+    /// Whether the accepted payment is proven to its request. One found paying less than the request asked is not: it
+    /// finishes as an ordinary send does.
+    var provesRequest: Bool {
+        requestId != nil && paidShort != true
     }
 
     /// A Paykit payment from the node wallet that the network never confirmed accepting. Once its request
@@ -400,65 +224,56 @@ struct OnchainSendLocalResolution {
 }
 
 protocol OnchainSendLocalFollowupHandling {
+    /// Stores what the sent activity needs under the transaction's ID before it is broadcast, so that an activity made
+    /// when the wallet first lists the transaction already has it.
+    func stage(_ attempt: OnchainSendAttempt) async throws
+    /// Removes what `stage` stored for a transaction that was not sent.
+    func unstage(txid: String) async
     func save(_ attempt: OnchainSendAttempt) async throws -> OnchainActivity
 }
 
+extension OnchainSendLocalFollowupHandling {
+    func stage(_: OnchainSendAttempt) async throws {}
+    func unstage(txid _: String) async {}
+}
+
 struct OnchainSendLocalFollowup: OnchainSendLocalFollowupHandling {
-    static func observedFee(_ attempt: OnchainSendAttempt) async throws -> UInt64? {
-        let service = LightningService.shared
-        guard attempt.walletId == OnchainSendAttemptService.walletId(index: service.currentWalletIndex),
-              let node = service.onchainDispatchNode as? Node, let txid = attempt.txid
-        else {
-            throw OnchainSendAttemptError.localFollowupNotSaved
+    /// The winner's fee as the wallet tells it, else the fee of its activity. Nil when neither is known.
+    static func walletFee(_ attempt: OnchainSendAttempt) async throws -> UInt64? {
+        guard let txid = attempt.txid else { return nil }
+        if case let .accepted(_, fee?) = try? await OnchainWallets.sending.broadcastStatus(txids: [txid]) {
+            return fee
         }
-        return try await ServiceQueue.background(.ldk, wrapErrors: false) {
-            guard attempt.walletId == OnchainSendAttemptService.walletId(index: service.currentWalletIndex),
-                  service.onchainDispatchNode === node,
-                  let details = node.getTransactionDetails(txid: txid) else { return nil }
-            guard Set(details.inputs.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout) }) == Set(attempt.recoveryContext?.inputs ?? []) else {
-                throw OnchainSendAttemptError.localFollowupNotSaved
-            }
-            return try exactFee(details: details, previous: { node.getTransactionDetails(txid: $0) })
-        }
+        let fee = try? await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid)?.fee
+        return fee.flatMap { $0 > 0 ? $0 : nil }
     }
 
-    static func exactFee(details: LDKNode.TransactionDetails,
-                         previous: (String) -> LDKNode.TransactionDetails?) throws -> UInt64?
-    {
-        var inputTotal: UInt64 = 0
-        var outputTotal: UInt64 = 0
-        guard !details.inputs.isEmpty,
-              Set(details.inputs.map { OnchainOutpoint(txid: $0.txid, vout: $0.vout) }).count == details.inputs.count
-        else { throw OnchainSendAttemptError.localFollowupNotSaved }
-        for input in details.inputs {
-            guard let parent = previous(input.txid) else { return nil }
-            let outputs = parent.outputs.filter { $0.n == input.vout }
-            guard outputs.count == 1, let value = outputs.first?.value, value >= 0,
-                  !inputTotal.addingReportingOverflow(UInt64(value)).overflow
-            else {
-                throw OnchainSendAttemptError.localFollowupNotSaved
-            }
-            inputTotal += UInt64(value)
+    private static func metadata(_ attempt: OnchainSendAttempt, txid: String, context: OnchainSendFollowupContext) -> BitkitCore.PreActivityMetadata {
+        BitkitCore.PreActivityMetadata(
+            walletId: WalletScope.default, paymentId: txid, tags: context.tags, paymentHash: nil,
+            txId: txid, address: attempt.address, isReceive: false, feeRate: UInt64(context.feeRate),
+            isTransfer: false, channelId: nil, createdAt: context.createdAt
+        )
+    }
+
+    func stage(_ attempt: OnchainSendAttempt) async throws {
+        guard let txid = attempt.txid, let context = attempt.followupContext else { return }
+        try await CoreService.shared.activity.upsertPreActivityMetadata([Self.metadata(attempt, txid: txid, context: context)])
+    }
+
+    func unstage(txid: String) async {
+        do {
+            try await CoreService.shared.activity.deletePreActivityMetadata(paymentId: txid)
+        } catch {
+            Logger.warn("Could not remove the metadata of an unsent transaction: \(error)", context: "OnchainSendAttempt")
         }
-        for output in details.outputs {
-            guard output.value >= 0, !outputTotal.addingReportingOverflow(UInt64(output.value)).overflow else {
-                throw OnchainSendAttemptError.localFollowupNotSaved
-            }
-            outputTotal += UInt64(output.value)
-        }
-        guard inputTotal >= outputTotal else { throw OnchainSendAttemptError.localFollowupNotSaved }
-        return inputTotal - outputTotal
     }
 
     func save(_ attempt: OnchainSendAttempt) async throws -> OnchainActivity {
         guard let txid = attempt.txid, attempt.status == .accepted else { throw OnchainSendAttemptError.localFollowupNotSaved }
         let activity = CoreService.shared.activity
         if let context = attempt.followupContext {
-            try await activity.upsertPreActivityMetadata([BitkitCore.PreActivityMetadata(
-                walletId: WalletScope.default, paymentId: txid, tags: context.tags, paymentHash: nil,
-                txId: txid, address: attempt.address, isReceive: false, feeRate: UInt64(context.feeRate),
-                isTransfer: false, channelId: nil, createdAt: context.createdAt
-            )])
+            try await activity.upsertPreActivityMetadata([Self.metadata(attempt, txid: txid, context: context)])
             guard await activity.createSentOnchainActivityFromSendResult(
                 txid: txid, address: attempt.address, amount: attempt.amountSats,
                 fee: context.feeSats, feeRate: context.feeRate, contact: context.contact,
@@ -532,13 +347,18 @@ actor OnchainSendAttemptService {
         guard let recovery = attempt.recoveryContext, let fee = prepared.miningFeeSats,
               !Set(recovery.inputs).isDisjoint(with: prepared.inputs)
         else { return false }
+        return fee > highestCandidateFee(attempt)
+    }
+
+    /// The most any transaction of the payment pays in fee.
+    static func highestCandidateFee(_ attempt: OnchainSendAttempt) -> UInt64 {
+        guard let recovery = attempt.recoveryContext else { return 0 }
         // A backup without per-candidate fees still bounds a retry's fee: it spends the same coins to the same output,
         // so it has the original's size at its own rate.
         let originalFee = attempt.followupContext?.feeSats ?? 0
         let originalRate = UInt64(max(recovery.satsPerVbyte, 1))
         let scaledFee = (recovery.candidateFeeRates?.values.max()).map { (originalFee * UInt64($0) + originalRate - 1) / originalRate } ?? 0
-        let candidateFee = max(recovery.candidateFeeSats?.values.max() ?? 0, originalFee, scaledFee)
-        return fee > candidateFee
+        return max(recovery.candidateFeeSats?.values.max() ?? 0, originalFee, scaledFee)
     }
 
     /// The sync requested for a check proves a fresh view once it succeeds. Otherwise only a sync that finished later
@@ -562,7 +382,7 @@ actor OnchainSendAttemptService {
     private let store: any OnchainSendAttemptStoring
     private var knownAttempt: OnchainSendAttempt?
     private var heldCandidate: HeldCandidate?
-    private weak var stoppingNode: AnyObject?
+    private weak var stoppingWallet: AnyObject?
     private var nativeDispatchInProgress: UUID?
     private var requestFollowupInProgress: UUID?
     private var ordinaryFollowupInProgress: UUID?
@@ -570,7 +390,7 @@ actor OnchainSendAttemptService {
     init(
         store: any OnchainSendAttemptStoring = OnchainSendAttemptStore(),
         localFollowup: any OnchainSendLocalFollowupHandling = OnchainSendLocalFollowup(),
-        winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64? = OnchainSendLocalFollowup.observedFee
+        winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64? = OnchainSendLocalFollowup.walletFee
     ) {
         self.localFollowup = localFollowup
         self.winningFee = winningFee
@@ -624,8 +444,8 @@ actor OnchainSendAttemptService {
     private struct HeldCandidate {
         let prepared: PreparedOnchainSend
         let payment: Payment
-        /// The node that prepared it, the only one that can send it.
-        let node: AnyObject?
+        /// The wallet that prepared it, the only one that can send it.
+        let wallet: AnyObject?
 
         struct Payment: Equatable {
             let walletIndex: Int
@@ -640,18 +460,19 @@ actor OnchainSendAttemptService {
         }
     }
 
-    /// Drops the transaction kept for a renewed approval, as when its send flow is left or its node stops. With a
-    /// `txid`, only that transaction is dropped.
-    func discardHeldCandidate(txid: String? = nil) {
-        guard txid == nil || heldCandidate?.prepared.txid == txid else { return }
+    /// Drops the transaction kept for a renewed approval and frees its coins, as when its send flow is left or its
+    /// wallet stops. With a `txid`, only that transaction is dropped.
+    func discardHeldCandidate(txid: String? = nil) async {
+        guard let held = heldCandidate, txid == nil || held.prepared.txid == txid else { return }
         heldCandidate = nil
+        await held.prepared.release()
     }
 
-    /// Dropping a kept transaction persists through the wallet that prepared it, so it is dropped before that wallet's
-    /// node stops, and a send still preparing on that node keeps nothing afterwards.
-    private func nodeStopping(_ node: AnyObject?) {
-        heldCandidate = nil
-        stoppingNode = node
+    /// Dropping a kept transaction persists through the wallet that prepared it, so it is dropped before that wallet
+    /// stops, and a send still preparing on that wallet keeps nothing afterwards.
+    private func walletStopping(_ wallet: AnyObject?) async {
+        stoppingWallet = wallet
+        await discardHeldCandidate()
     }
 
     /// - Parameters:
@@ -660,7 +481,7 @@ actor OnchainSendAttemptService {
     ///   - reapprovedCandidateTxid: The kept transaction the user approved at its actual fee. Only that transaction is
     ///     sent; when it cannot be, the send fails with `OnchainSendCandidateUnavailable`.
     func send(
-        using lightningService: any OnchainSending,
+        using wallet: any OnchainSendWallet,
         address: String,
         amountSats: UInt64,
         satsPerVbyte: UInt32,
@@ -680,16 +501,21 @@ actor OnchainSendAttemptService {
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
     ) async throws -> OnchainSendOutcome {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
-        let walletIndex = lightningService.currentWalletIndex
-        let dispatchNode = lightningService.onchainDispatchNode
+        let walletIndex = wallet.currentWalletIndex
+        let sendingWallet = wallet.sendingWallet
         // Every send either sends the kept transaction or drops it, so it never outlives a later spend of its coins.
         let held = heldCandidate
         heldCandidate = nil
+        if let held, held.prepared.txid != reapprovedCandidateTxid {
+            await held.prepared.release()
+        }
+        guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
         if let prior = try currentAdmissionAttempt(), prior.status == .accepted, let txid = prior.txid,
            prior.walletId == Self.walletId(index: walletIndex),
            prior.recoveryContext?.paymentIdentity == nil || prior.recoveryContext?.paymentIdentity == paymentIdentity,
            (requestId != nil && prior.requestId == requestId) || (orderId != nil && prior.orderId == orderId)
         {
+            await held?.prepared.release()
             return .accepted(txid: txid)
         }
         let payment = HeldCandidate.Payment(
@@ -700,49 +526,63 @@ actor OnchainSendAttemptService {
         var reapproved: PreparedOnchainSend?
         if let reapprovedCandidateTxid {
             // Checked before admission, so a transaction that cannot be sent leaves no attempt and starts no request payment.
-            guard let held, held.prepared.txid == reapprovedCandidateTxid, held.payment == payment, held.node === dispatchNode,
+            guard let held, held.prepared.txid == reapprovedCandidateTxid, held.payment == payment, held.wallet === sendingWallet,
                   (try? PaykitPaymentRequest.checkPaymentDeadline(paymentDeadline)) != nil
             else {
+                await held?.prepared.release()
                 throw OnchainSendAttemptError.preDispatch(OnchainSendCandidateUnavailable())
             }
             reapproved = held.prepared
         }
         if reviewedMiningFeeSats != nil {
-            lightningService.beforeOnchainNodeStops { [weak self, weak dispatchNode] in await self?.nodeStopping(dispatchNode) }
+            wallet.beforeWalletStops { [weak self, weak sendingWallet] in await self?.walletStopping(sendingWallet) }
         }
-        let attemptId = try beforeAdmission {
-            try admit(
-                walletId: Self.walletId(index: walletIndex),
-                requestId: requestId,
-                orderId: orderId,
-                address: address,
-                amountSats: amountSats,
-                isMaxAmount: isMaxAmount,
-                followupContext: followupContext,
-                transferContext: transferContext,
-                isSparkFunding: isSparkFunding
-            )
+        let attemptId: UUID
+        do {
+            attemptId = try beforeAdmission {
+                try admit(
+                    walletId: Self.walletId(index: walletIndex),
+                    requestId: requestId,
+                    orderId: orderId,
+                    address: address,
+                    amountSats: amountSats,
+                    isMaxAmount: isMaxAmount,
+                    followupContext: followupContext,
+                    transferContext: transferContext,
+                    isSparkFunding: isSparkFunding
+                )
+            }
+        } catch {
+            await reapproved?.release()
+            throw error
         }
         nativeDispatchInProgress = attemptId
         defer { nativeDispatchInProgress = nil }
-        let prepared: PreparedOnchainSend
+        var prepared: PreparedOnchainSend?
+        var stagedTxid: String?
         do {
             if let reapproved {
                 // The approved transaction is sent as it is, or not at all.
-                try checkWallet(lightningService, index: walletIndex, node: dispatchNode)
-                if let spendable = try await lightningService.spendableOnchainInputs(),
+                prepared = reapproved
+                try checkWallet(wallet, index: walletIndex, sendingWallet: sendingWallet)
+                if let spendable = try await wallet.spendableOnchainInputs(),
                    !Set(reapproved.inputs).isSubset(of: spendable)
                 {
                     throw OnchainSendCandidateUnavailable()
                 }
-                prepared = reapproved
+            } else if isMaxAmount {
+                prepared = try await wallet.prepareSendAll(
+                    address: address, satsPerVByte: UInt64(satsPerVbyte), utxos: utxosToSpend, deadline: paymentDeadline
+                )
             } else {
-                prepared = try await lightningService.prepareOnchainSend(
-                    address: address, sats: amountSats, satsPerVbyte: satsPerVbyte,
-                    utxosToSpend: utxosToSpend, isMaxAmount: isMaxAmount,
-                    expectedWalletIndex: walletIndex, expectedNode: dispatchNode, paymentDeadline: paymentDeadline
+                prepared = try await wallet.prepareSend(
+                    address: address, amountSats: amountSats, satsPerVByte: UInt64(satsPerVbyte), utxos: utxosToSpend,
+                    deadline: paymentDeadline
                 )
             }
+            guard let prepared else { throw OnchainSendAttemptError.unresolved }
+            // The wallet that prepared must be the one this send began with: no other can send the transaction.
+            try checkWallet(wallet, index: walletIndex, sendingWallet: sendingWallet)
             do {
                 try validateReceipt(prepared, amount: isMaxAmount && requestId == nil ? nil : amountSats,
                                     inputs: isMaxAmount ? nil : utxosToSpend)
@@ -765,11 +605,11 @@ actor OnchainSendAttemptService {
                 if let reviewedMiningFeeSats {
                     guard let miningFee = prepared.miningFeeSats else { throw OnchainSendAttemptError.unresolved }
                     if miningFee > reviewedMiningFeeSats {
-                        // A node that began stopping while this was prepared can no longer send it.
-                        guard lightningService.onchainDispatchNode === dispatchNode, stoppingNode !== dispatchNode else {
+                        // A wallet that began stopping while this was prepared can no longer send it.
+                        guard wallet.sendingWallet === sendingWallet, stoppingWallet !== sendingWallet else {
                             throw OnchainSendCandidateUnavailable()
                         }
-                        heldCandidate = HeldCandidate(prepared: prepared, payment: payment, node: dispatchNode)
+                        heldCandidate = HeldCandidate(prepared: prepared, payment: payment, wallet: sendingWallet)
                         throw OnchainSendFeeIncreased(
                             candidateTxid: prepared.txid, miningFeeSats: miningFee, recipientAmountSats: prepared.recipientAmountSats
                         )
@@ -787,10 +627,20 @@ actor OnchainSendAttemptService {
                 )
                 try store.save([attempt])
                 knownAttempt = attempt
+                stagedTxid = prepared.txid
+                try await localFollowup.stage(attempt)
             }
             try await beforeBroadcastAttempt()
-            try checkWallet(lightningService, index: walletIndex, node: dispatchNode)
+            try checkWallet(wallet, index: walletIndex, sendingWallet: sendingWallet)
         } catch {
+            // Nothing was handed to the wallet for sending: free the coins, unless the transaction is kept for a
+            // renewed approval.
+            if let prepared, heldCandidate?.prepared.txid != prepared.txid {
+                await prepared.release()
+            }
+            if let stagedTxid {
+                await localFollowup.unstage(txid: stagedTxid)
+            }
             if case OnchainSendAttemptError.preDispatchCleanupFailed = error {
                 throw OnchainSendAttemptError.unresolved
             }
@@ -799,14 +649,18 @@ actor OnchainSendAttemptService {
             catch { throw OnchainSendAttemptError.unresolved }
             throw OnchainSendAttemptError.preDispatch(preDispatchError)
         }
+        guard let prepared else { throw OnchainSendAttemptError.unresolved }
 
         if let winner = try winningResult(attemptId: attemptId) {
             return winner
         }
         let result: OnchainSendOutcome
-        // Once broadcast starts, any thrown error is ambiguous. Never release its receipt.
+        // Only `PreparedOnchainSendNotSubmitted` says that nothing was sent. After any other error the transaction may
+        // be out: never release its receipt.
         do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
+            await prepared.release()
+            await localFollowup.unstage(txid: prepared.txid)
             // Remove the exact durable proof before releasing its matching wallet guard.
             do {
                 if requestId != nil {
@@ -828,7 +682,7 @@ actor OnchainSendAttemptService {
     }
 
     func retrySamePayment(
-        using sender: any OnchainSending, context: OnchainSendPendingContext, satsPerVbyte: UInt32? = nil,
+        using sender: any OnchainSendWallet, context: OnchainSendPendingContext, satsPerVbyte: UInt32? = nil,
         paymentDeadline: PaykitPreciseInstant? = nil,
         approvePrepared: (PreparedOnchainSend) async throws -> Void = { _ in },
         authorize: (OnchainSendAttempt, UInt32) async throws -> Void
@@ -839,7 +693,7 @@ actor OnchainSendAttemptService {
               let recovery = original.recoveryContext
         else { throw OnchainSendAttemptError.unresolved }
         let index = sender.currentWalletIndex
-        let node = sender.onchainDispatchNode
+        let node = sender.sendingWallet
         guard original.walletId == Self.walletId(index: index) else { throw OnchainSendAttemptError.unresolved }
         nativeDispatchInProgress = original.id
         defer { nativeDispatchInProgress = nil }
@@ -850,35 +704,49 @@ actor OnchainSendAttemptService {
         guard !original.isMaxAmount || authorizedFeeRate == recovery.satsPerVbyte else {
             throw OnchainSendAttemptError.retryConstruction
         }
-        try checkWallet(sender, index: index, node: node)
+        try checkWallet(sender, index: index, sendingWallet: node)
         if let winner = try winningResult(attemptId: original.id) {
             return winner
         }
         let prepared: PreparedOnchainSend
         do {
-            let receipt = try await sender.prepareOnchainSend(
-                address: original.address, sats: original.amountSats, satsPerVbyte: authorizedFeeRate,
-                utxosToSpend: recovery.inputs, isMaxAmount: false,
-                expectedWalletIndex: index, expectedNode: node, paymentDeadline: paymentDeadline
-            )
-            prepared = receipt
-            do { try validateReceipt(prepared, amount: original.amountSats, inputs: recovery.inputs) }
-            catch { throw OnchainSendAttemptError.retryConstruction }
-        } catch let error as NodeError {
-            switch error {
-            case .InsufficientFunds, .OnchainTxCreationFailed, .InvalidAmount, .WalletOperationFailed:
+            prepared = try await sender.prepareRetry(original, satsPerVByte: UInt64(authorizedFeeRate), deadline: paymentDeadline)
+        } catch let error as OnchainSendAttemptError {
+            throw error
+        } catch {
+            switch OnchainError.of(error)?.kind {
+            case .insufficientFunds, .cannotBuild, .useCpfp, .coinsNotWorthFee, .amountBelowDust:
                 throw OnchainSendAttemptError.retryConstruction
-            default: throw OnchainSendAttemptError.retryUnavailable
+            case .coinsChanged:
+                // A coin of the payment is gone: one of its transactions, or another that pays it, may have confirmed.
+                if await (try? settleNow(using: sender, flight: original.id)) != nil, let winner = try winningResult(attemptId: original.id) {
+                    return winner
+                }
+                throw OnchainSendAttemptError.retryConstruction
+            default:
+                throw OnchainSendAttemptError.retryUnavailable
             }
-        } catch let error as OnchainSendAttemptError { throw error }
-        catch { throw OnchainSendAttemptError.retryUnavailable }
-        try checkWallet(sender, index: index, node: node)
-        if let winner = try winningResult(attemptId: original.id) {
-            return winner
         }
-        guard var attempt = try currentAttempt(), attempt.id == original.id,
-              attempt.recoveryContext == recovery
-        else { throw OnchainSendAttemptError.unresolved }
+        // From here to the broadcast, every exit frees the coins of the prepared transaction.
+        var attempt: OnchainSendAttempt
+        do {
+            // The payment is unchanged and conflicts with every earlier transaction of it: it spends all their coins.
+            do {
+                try validateReceipt(prepared, amount: original.amountSats, inputs: nil)
+                guard Set(recovery.inputs).isSubset(of: prepared.inputs) else { throw OnchainSendAttemptError.unresolved }
+            } catch { throw OnchainSendAttemptError.retryConstruction }
+            try checkWallet(sender, index: index, sendingWallet: node)
+            if let winner = try winningResult(attemptId: original.id) {
+                await prepared.release()
+                return winner
+            }
+            guard let current = try currentAttempt(), current.id == original.id, current.recoveryContext == recovery
+            else { throw OnchainSendAttemptError.unresolved }
+            attempt = current
+        } catch {
+            await prepared.release()
+            throw error
+        }
         let addedCandidate = !attempt.containsCandidate(prepared.txid)
         if addedCandidate {
             attempt.recoveryContext?.candidateTxids.append(prepared.txid)
@@ -886,6 +754,7 @@ actor OnchainSendAttemptService {
         if let previousRate = attempt.recoveryContext?.candidateFeeRates?[prepared.txid.lowercased()],
            previousRate != authorizedFeeRate
         {
+            await prepared.release()
             throw OnchainSendAttemptError.unresolved
         }
         if attempt.recoveryContext?.candidateFeeRates == nil {
@@ -897,6 +766,7 @@ actor OnchainSendAttemptService {
         attempt.recoveryContext?.candidateFeeRates?[prepared.txid.lowercased()] = authorizedFeeRate
         if let fee = prepared.miningFeeSats {
             if let retained = attempt.recoveryContext?.candidateFeeSats?[prepared.txid.lowercased()], retained != fee {
+                await prepared.release()
                 throw OnchainSendAttemptError.unresolved
             }
             if attempt.recoveryContext?.candidateFeeSats == nil {
@@ -906,7 +776,12 @@ actor OnchainSendAttemptService {
         }
         // Keep the original rejected/unknown state until a real new outcome arrives.
         // A crash here still recognizes both possible payments and cannot unlock the wallet.
-        try store.save([attempt])
+        do {
+            try store.save([attempt])
+        } catch {
+            await prepared.release()
+            throw error
+        }
         knownAttempt = attempt
         // One authorization, after preparation and immediately before native dispatch.
         // It validates the original payer/request/order and the chosen fee policy without
@@ -917,21 +792,29 @@ actor OnchainSendAttemptService {
             try Task.checkCancellation()
             try await authorize(attempt, authorizedFeeRate)
             try Task.checkCancellation()
-            try checkWallet(sender, index: index, node: node)
+            try checkWallet(sender, index: index, sendingWallet: node)
+            // A transaction of the payment may have confirmed while this one was prepared and approved: nothing more
+            // is sent then. A wallet that cannot be read does not hold the retry back.
+            _ = try? await settleNow(using: sender, flight: original.id)
             if let winner = try winningResult(attemptId: original.id) {
+                await prepared.release()
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
                 return winner
             }
         } catch {
             // The native dispatch closure has not been entered. Remove only the new
             // candidate from this retry; earlier submitted candidates remain guarded.
+            await prepared.release()
             do { try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate) }
             catch { throw OnchainSendAttemptError.unresolved }
             throw error
         }
         let result: OnchainSendOutcome
+        // Nothing of this retry was sent: only the transaction it added goes. One that was stored before stays, also
+        // when it has the same ID, and so does the attempt.
         do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
+            await prepared.release()
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
             } catch {
@@ -968,9 +851,9 @@ actor OnchainSendAttemptService {
         knownAttempt = current
     }
 
-    private func checkWallet(_ sender: any OnchainSending, index: Int, node: AnyObject?) throws {
-        guard sender.currentWalletIndex == index, sender.onchainDispatchNode === node else {
-            throw NodeError.NotRunning(message: "Wallet or node changed before on-chain dispatch")
+    private func checkWallet(_ sender: any OnchainSendWallet, index: Int, sendingWallet: AnyObject?) throws {
+        guard sender.currentWalletIndex == index, sender.sendingWallet === sendingWallet else {
+            throw OnchainError(.notReady)
         }
     }
 
@@ -1137,7 +1020,7 @@ actor OnchainSendAttemptService {
                                     pendingContext: OnchainSendPendingContext? = nil) async throws -> OnchainSendLocalResolution?
     {
         guard ordinaryFollowupInProgress == nil, var attempt = try currentAttempt(), attempt.walletId == walletId,
-              attempt.requestId == nil, attempt.orderId == nil, let txid = attempt.txid
+              !attempt.provesRequest, attempt.orderId == nil, let txid = attempt.txid
         else { return nil }
         if let pendingContext {
             guard attempt.id == pendingContext.attemptId, attempt.walletId == pendingContext.walletId,
@@ -1183,24 +1066,24 @@ actor OnchainSendAttemptService {
     private func winningFollowupAttempt(_ original: OnchainSendAttempt) async throws -> OnchainSendAttempt {
         guard let recovery = original.recoveryContext, var context = original.followupContext,
               let txid = original.txid else { return original }
-        guard let rate = recovery.feeRate(for: txid), rate > 0 else {
-            throw OnchainSendAttemptError.localFollowupNotSaved
-        }
         let isOriginal = recovery.candidateTxids.first?.caseInsensitiveCompare(txid) == .orderedSame
         let retainedFee = recovery.candidateFeeSats?[txid.lowercased()] ?? (isOriginal && context.feeSats > 0 ? context.feeSats : nil)
+        // A fee or a rate that nothing can tell does not hold the follow-up back: the activity keeps what it has.
         let observed: UInt64? = if let retainedFee {
             retainedFee
         } else {
-            try await winningFee(original)
+            try? await winningFee(original)
         }
-        guard let fee = observed,
-              !original.amountSats.addingReportingOverflow(fee).overflow,
-              var attempt = try currentAttempt(), attempt.id == original.id,
+        guard var attempt = try currentAttempt(), attempt.id == original.id,
               attempt.walletId == original.walletId, attempt.status == .accepted, attempt.txid == txid,
               !attempt.localFollowupComplete
         else { throw OnchainSendAttemptError.localFollowupNotSaved }
-        context.feeRate = rate
-        context.feeSats = fee
+        if let rate = recovery.feeRate(for: txid), rate > 0 {
+            context.feeRate = rate
+        }
+        if let fee = observed, !original.amountSats.addingReportingOverflow(fee).overflow {
+            context.feeSats = fee
+        }
         guard context != attempt.followupContext else { return attempt }
         attempt.followupContext = context
         try store.save([attempt])
@@ -1210,7 +1093,7 @@ actor OnchainSendAttemptService {
 
     func acceptedRequestAttempt() throws -> OnchainSendAttempt? {
         guard nativeDispatchInProgress == nil else { return nil }
-        return try currentAttempt().flatMap { $0.requestId != nil && $0.status == .accepted && !$0.localFollowupComplete ? $0 : nil }
+        return try currentAttempt().flatMap { $0.provesRequest && $0.status == .accepted && !$0.localFollowupComplete ? $0 : nil }
     }
 
     @discardableResult
@@ -1218,7 +1101,7 @@ actor OnchainSendAttemptService {
                                    onlyIfIncomplete: Bool = false) async throws -> Bool
     {
         guard nativeDispatchInProgress == nil, requestFollowupInProgress == nil,
-              let attempt = try currentAttempt(), attempt.requestId == requestId, attempt.orderId == nil,
+              let attempt = try currentAttempt(), attempt.requestId == requestId, attempt.provesRequest, attempt.orderId == nil,
               attempt.status == .accepted, attempt.txid?.caseInsensitiveCompare(txid) == .orderedSame
         else { return false }
         if attempt.localFollowupComplete {
@@ -1306,13 +1189,15 @@ actor OnchainSendAttemptService {
         return attempt
     }
 
-    /// Removes a payment whose coins were spent back to the wallet, so new sends can use them.
-    func abandonUnbroadcast(_ expected: OnchainSendAttempt) throws {
+    /// Broadcasts the saved release as the attempt's own work, so that `settle` writes nothing until its outcome is
+    /// back: a transaction of the payment that the wallet still lists while the release replaces it is not the payment.
+    func broadcastRelease(_ expected: OnchainSendAttempt, _ prepared: PreparedOnchainSend) async throws -> OnchainSendOutcome {
         guard nativeDispatchInProgress == nil, let attempt = try currentAttempt(), attempt == expected,
-              attempt.canBeAbandoned
+              attempt.releaseTxid == prepared.txid.lowercased()
         else { throw OnchainSendAttemptError.unresolved }
-        try store.save([])
-        knownAttempt = nil
+        nativeDispatchInProgress = attempt.id
+        defer { nativeDispatchInProgress = nil }
+        return try await prepared.broadcast()
     }
 
     func clearBeforeDispatch(attemptId: UUID) throws {
@@ -1326,7 +1211,7 @@ actor OnchainSendAttemptService {
 
     func acceptedRequestContext(requestId: PaykitPaymentRequest.ID, paymentIdentity: String? = nil) throws -> OnchainSendAttempt? {
         guard nativeDispatchInProgress == nil, let attempt = try currentAttempt(),
-              attempt.requestId == requestId, attempt.status == .accepted,
+              attempt.requestId == requestId, attempt.provesRequest, attempt.status == .accepted,
               attempt.recoveryContext?.paymentIdentity == nil ||
               PubkyPublicKeyFormat.matches(attempt.recoveryContext?.paymentIdentity, paymentIdentity)
         else { return nil }
@@ -1393,41 +1278,107 @@ actor OnchainSendAttemptService {
         try currentAttempt().flatMap { $0.walletId == walletId && $0.blocksNewSend ? $0 : nil }
     }
 
+    /// The transaction an event named, when it is the accepted payment whose follow-up is still owed.
+    func acceptedTransaction(observed txid: String, walletId: String) throws -> String? {
+        guard let attempt = try currentAttempt(), attempt.walletId == walletId, attempt.status == .accepted, attempt.blocksNewSend,
+              attempt.txid?.caseInsensitiveCompare(txid) == .orderedSame
+        else { return nil }
+        return attempt.txid
+    }
+
+    /// Whether `txid` is a transaction of the payment that has no outcome yet. Such a transaction is not boosted from
+    /// its activity: a boost there would add a transaction the journal does not know, and Send Pending has the retry.
+    func isCandidateOfOpenAttempt(txid: String) -> Bool {
+        guard let attempt = try? currentAttemptForPending() else { return false }
+        return attempt.status.blocksNewSend && attempt.txid != nil && attempt.containsCandidate(txid)
+    }
+
+    /// Reads from the wallet what became of the attempt's transactions and records it. Returns the ID of the
+    /// transaction that is the payment when the attempt became accepted by this call.
+    ///
+    /// It never concludes that nothing was sent and never removes an attempt: only a live `broadcast` can tell that.
+    /// While a send, retry or cancel of this process is at work on the attempt it writes nothing, since that call
+    /// records its own outcome.
     @discardableResult
-    func observeTransaction(txid: String, walletId: String, isConfirmed: Bool = false) throws -> Bool {
-        guard let attempt = try currentAttempt(), attempt.walletId == walletId else { return false }
-        // Received events can be queued for an original that a retained retry replaces.
-        // With multiple unresolved candidates, only confirmation establishes the winner.
-        if !isConfirmed, attempt.status != .accepted,
-           (attempt.recoveryContext?.candidateTxids.count ?? 0) > 1
+    func settle(using wallet: any OnchainSendWallet) async throws -> String? {
+        try await settleNow(using: wallet, flight: nil)
+    }
+
+    /// `flight` is the attempt a retry of this process is at work on, nil for a caller that is none.
+    private func settleNow(using wallet: any OnchainSendWallet, flight: UUID?) async throws -> String? {
+        guard nativeDispatchInProgress == flight, let attempt = try currentAttempt(), attempt.status != .accepted,
+              attempt.txid != nil, attempt.walletId == Self.walletId(index: wallet.currentWalletIndex)
+        else { return nil }
+        let status = try await wallet.broadcastStatus(txids: attempt.orderedCandidates)
+        var payment: (txid: String, feeSats: UInt64?, paidSats: UInt64?)?
+        if case let .accepted(txid, feeSats) = status {
+            payment = (txid, feeSats, nil)
+        } else if let inputs = attempt.recoveryContext?.inputs,
+                  let spender = try await wallet.confirmedSpender(
+                      of: inputs,
+                      notIn: attempt.candidateTxids.union(attempt.releaseTxid.map { [$0] } ?? [])
+                  ),
+                  let paidSats = spender.paidSats(to: attempt.address)
         {
-            return false
+            // A confirmed transaction the journal does not know spent a coin of the payment and pays its address:
+            // a retry whose ID was lost, or the same payment from another device. No transaction of the attempt can
+            // confirm any more, so this one is the payment, with the amount it really pays.
+            payment = (spender.txid, spender.feeSats, paidSats)
         }
-        return try observeConfirmedTransaction(txid: txid)
+        // The wallet was asked without holding the journal: act only if nothing else wrote meanwhile.
+        guard nativeDispatchInProgress == flight, var current = try currentAttempt(), current == attempt else { return nil }
+        guard let payment else {
+            if status != .unlisted, current.status == .pending {
+                // The wallet has a record of a transaction of the attempt, so it was handed over.
+                current.status = .unknown
+                try store.save([current])
+                knownAttempt = current
+            }
+            return nil
+        }
+        let txid = current.storedCandidate(payment.txid) ?? payment.txid.lowercased()
+        if !current.containsCandidate(txid) {
+            current.recoveryContext?.candidateTxids.append(txid)
+        }
+        if let feeSats = payment.feeSats, current.recoveryContext?.candidateFeeSats?[txid.lowercased()] == nil {
+            var fees = current.recoveryContext?.candidateFeeSats ?? [:]
+            fees[txid.lowercased()] = feeSats
+            current.recoveryContext?.candidateFeeSats = fees
+        }
+        if let paidSats = payment.paidSats, paidSats != current.amountSats {
+            if current.requestId != nil, paidSats < current.amountSats {
+                current.paidShort = true
+                Logger.warn(
+                    "Transaction \(txid) pays \(paidSats) of the \(current.amountSats) sats a request asked for; no proof is written",
+                    context: "OnchainSendAttempt"
+                )
+            }
+            current.amountSats = paidSats
+        }
+        current.status = .accepted
+        current.txid = txid
+        try store.save([current])
+        knownAttempt = current
+        return txid
     }
 
-    @discardableResult
-    func observeConfirmedTransaction(txid: String) throws -> Bool {
-        guard var attempt = try currentAttempt(),
-              attempt.containsCandidate(txid),
-              attempt.blocksNewSend
+    /// Whether a confirmed transaction that is none of the attempt's spent one of its coins without paying its
+    /// address. None of the attempt's transactions can confirm then, so the attempt can end without a payment. A coin
+    /// that is merely missing from the spendable coins proves nothing.
+    nonisolated static func isSpentWithoutPayment(_ attempt: OnchainSendAttempt, wallet: any OnchainSendWallet) async throws -> Bool {
+        guard attempt.status != .accepted, let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty,
+              let spender = try await wallet.confirmedSpender(of: inputs, notIn: attempt.candidateTxids)
         else { return false }
-        if attempt.status == .accepted {
-            return attempt.txid?.caseInsensitiveCompare(txid) == .orderedSame
-        }
-        attempt.status = .accepted
-        attempt.txid = attempt.storedCandidate(txid)
-        knownAttempt = attempt
-        try store.save([attempt])
-        return true
+        return spender.paidSats(to: attempt.address) == nil
     }
-}
 
-/// Records whether the sync a check requested has succeeded, so the check can stop waiting on it.
-private actor RequestedSyncResult {
-    private(set) var succeeded = false
-
-    func markSucceeded() {
-        succeeded = true
+    /// Removes an attempt none of whose transactions can confirm any more: its coins were spent back to the wallet,
+    /// or a confirmed transaction that does not pay its address spent one of them.
+    func closeUnpayable(_ expected: OnchainSendAttempt) throws {
+        guard nativeDispatchInProgress == nil, let attempt = try currentAttempt(), attempt == expected,
+              attempt.status != .accepted, attempt.txid != nil
+        else { throw OnchainSendAttemptError.unresolved }
+        try store.save([])
+        knownAttempt = nil
     }
 }

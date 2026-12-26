@@ -1601,6 +1601,8 @@
 "wallet__boost_success_msg" = "The transaction was successfully boosted.";
 "wallet__boost_error_title" = "Boost Failed";
 "wallet__boost_error_msg" = "Bitkit was unable to boost the transaction.";
+"wallet__boost_pending_title" = "Boost Pending";
+"wallet__boost_pending_msg" = "The boost is pending. Updated transaction details are not ready yet.";
 "wallet__boost_fee_custom" = "Your transaction may settle faster if you include an additional network fee. Set your custom fee below.";
 "wallet__boost_fee_recomended" = "Your transaction may settle faster if you include an additional network fee. Here is a recommendation:";
 "wallet__boost_fee_error" = "We couldn't load the fee. Please try again.";
@@ -1971,6 +1973,8 @@
 "wallet__onchain_abandon_sync" = "Bitkit could not sync with the network. Check your connection and try again.";
 "wallet__onchain_abandon_transfer_note" = "Transfers to spending are no longer available. Bitkit first checks the network, then sends this transfer's coins back to your wallet so the original transfer can never confirm. This costs a network fee.";
 "wallet__onchain_abandon_exit_note" = "This force transfer no longer needs this payment. Bitkit first checks the network, then sends its coins back to your wallet so it can never confirm. This costs a network fee.";
+"wallet__onchain_abandon_spent_note" = "Another confirmed transaction spent this payment's coins, so this payment can never confirm. Removing it sends nothing and costs no fee.";
+"wallet__onchain_abandon_spent_done" = "Payment removed. Another transaction spent its coins.";
 // USDT
 "usdt__activity" = "Activity";
 "usdt__address" = "Recipient address";

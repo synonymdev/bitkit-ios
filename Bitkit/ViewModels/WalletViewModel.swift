@@ -154,7 +154,7 @@ class WalletViewModel: ObservableObject {
 
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
-    private let onchainBackend: any OnchainBackend & OnchainSending
+    private let onchainBackend: any OnchainBackend
     private let receiveAddressReservations: PrivatePaykitAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
@@ -216,7 +216,7 @@ class WalletViewModel: ObservableObject {
 
     init(
         lightningService: LightningService = .shared,
-        onchainBackend: any OnchainBackend & OnchainSending = LdkOnchainBackend.shared,
+        onchainBackend: any OnchainBackend = OnchainWallets.sending,
         nodeLifecycle: NodeLifecycleService? = nil,
         coreService: CoreService = .shared,
         electrumConfigService: ElectrumConfigService = ElectrumConfigService(),
@@ -263,19 +263,22 @@ class WalletViewModel: ObservableObject {
                 Logger.warn("Accepted order local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
         }
-        let onchainObservation: @Sendable (String, Bool) async -> Void = { txid, isConfirmed in
+        let onchainObservation: @Sendable (String) async -> Void = { txid in
             let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
             do {
-                guard try await onchainAttemptService.observeTransaction(txid: txid, walletId: walletId, isConfirmed: isConfirmed) else { return }
-                _ = try await onchainAttemptService.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: txid)
+                // The wallet says which transaction is the payment; the event only says that something changed.
+                let settled = try await onchainAttemptService.settle(using: onchainBackend)
+                let observed = try await onchainAttemptService.acceptedTransaction(observed: txid, walletId: walletId)
+                guard let winner = settled ?? observed else { return }
+                _ = try await onchainAttemptService.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: winner)
                 _ = try await onchainAttemptService.resumeAcceptedTransfer(walletId: walletId)
                 await PaykitPaymentProofService.shared.reconcile()
             } catch {
                 Logger.warn("Observed payment local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
         }
-        lightningService.onchainTransactionReceived = { await onchainObservation($0, false) }
-        lightningService.onchainTransactionConfirmed = { await onchainObservation($0, true) }
+        lightningService.onchainTransactionReceived = { await onchainObservation($0) }
+        lightningService.onchainTransactionConfirmed = { await onchainObservation($0) }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.

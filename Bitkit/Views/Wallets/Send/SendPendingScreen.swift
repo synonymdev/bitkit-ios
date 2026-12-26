@@ -72,6 +72,8 @@ struct SendPendingScreen: View {
     @State private var retryApprovalContinuation: CheckedContinuation<Bool, Never>?
     @State private var abandonableAttempt: OnchainSendAttempt?
     @State private var isSparkExitFunding = false
+    /// A confirmed transaction that is not the payment spent one of its coins: ending it sends nothing.
+    @State private var coinsSpentElsewhere = false
     @State private var showingAbandonConfirmation = false
     @State private var abandoningOnchain = false
     @State private var isAuthenticatingRecovery = false
@@ -239,7 +241,7 @@ struct SendPendingScreen: View {
                 Task { await abandonExpiredPayment() }
             }
         } message: {
-            Text(t(Self.abandonNoteKey(abandonableAttempt)))
+            Text(t(Self.abandonNoteKey(abandonableAttempt, coinsSpentElsewhere: coinsSpentElsewhere)))
         }
         .onChange(of: isReviewingRecovery, initial: true) { _, reviewing in
             updatePaymentReview(reviewing)
@@ -389,7 +391,10 @@ struct SendPendingScreen: View {
         attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
     }
 
-    static func abandonNoteKey(_ attempt: OnchainSendAttempt?) -> String {
+    static func abandonNoteKey(_ attempt: OnchainSendAttempt?, coinsSpentElsewhere: Bool = false) -> String {
+        if coinsSpentElsewhere {
+            return "wallet__onchain_abandon_spent_note"
+        }
         if attempt?.isBlocktankFunding == true {
             return "wallet__onchain_abandon_transfer_note"
         }
@@ -440,7 +445,7 @@ struct SendPendingScreen: View {
                 nil
             }
             let result = try await attemptService.retrySamePayment(
-                using: LdkOnchainBackend.shared, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
+                using: OnchainWallets.sending, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
                 approvePrepared: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                     let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
@@ -485,7 +490,7 @@ struct SendPendingScreen: View {
             try? await refreshOriginalOutcome(context: context)
         } catch {
             try? await refreshOriginalOutcome(context: context)
-            app.toast(error is NodeError ? OnchainSendAttemptError.retryUnavailable : error)
+            app.toast(OnchainError.of(error) != nil ? OnchainSendAttemptError.retryUnavailable : error)
         }
     }
 
@@ -493,9 +498,10 @@ struct SendPendingScreen: View {
     /// Blocktank funding.
     @MainActor
     private func loadAbandonableAttempt() async -> Bool {
-        guard let attempt = try? await attemptService.blockingAttempt(), attempt.canBeAbandoned else { return true }
-        let hasEnded = await (try? proofService.onchainRequestHasEnded(attempt)) ?? false
-        abandonableAttempt = hasEnded ? attempt : nil
+        guard let attempt = try? await attemptService.blockingAttempt() else { return true }
+        let wallet = OnchainWallets.sending
+        coinsSpentElsewhere = await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: wallet)) == true
+        abandonableAttempt = await proofService.onchainCancelIsOffered(attempt, wallet: wallet) ? attempt : nil
         return !attempt.isBlocktankFunding
     }
 
@@ -506,7 +512,7 @@ struct SendPendingScreen: View {
         do {
             try await proofService.abandonUnbroadcastOnchainPayment(
                 context: OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid),
-                wallet: LdkOnchainBackend.shared,
+                wallet: OnchainWallets.sending,
                 approveRelease: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                     retryApprovalTitle = t("wallet__onchain_abandon")
@@ -525,7 +531,7 @@ struct SendPendingScreen: View {
                 }
             )
             abandonableAttempt = nil
-            app.toast(type: .success, title: t("wallet__onchain_abandon_done"))
+            app.toast(type: .success, title: t(coinsSpentElsewhere ? "wallet__onchain_abandon_spent_done" : "wallet__onchain_abandon_done"))
             sheets.hideSheet()
         } catch is CancellationError {
             return
@@ -560,9 +566,11 @@ struct SendPendingScreen: View {
     private func refreshOriginalOutcome(
         context: OnchainSendPendingContext, proofPriority: PaykitSdkOperationLock.Priority = .ordered
     ) async throws {
+        // The wallet may know what became of the payment before any of its events arrives.
+        _ = try? await attemptService.settle(using: OnchainWallets.sending)
         onchainAttempt = try await attemptService.pendingAttempt(context: context)
         guard let original = onchainAttempt, original.status == .accepted, original.txid != nil else { return }
-        if let requestId = original.requestId {
+        if original.provesRequest, let requestId = original.requestId {
             if proofPriority == .ordered {
                 await proofService.reconcile()
             }

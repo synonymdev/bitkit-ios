@@ -317,12 +317,41 @@ class ActivityListViewModel: ObservableObject {
 
     // MARK: - Boost Methods
 
-    func boost(activityId: String, feeRate: UInt32) async throws -> String {
+    static func boost(
+        activityId: String, feeRate: UInt32, wallet: any OnchainBackend, activities: ActivityService,
+        attempts: OnchainSendAttemptService = .shared
+    ) async throws -> OnchainSendOutcome {
+        let sent = OnchainBoostOutcome()
+        try await activities.boostOnchainTransaction(activityId: activityId, feeRate: feeRate) { txid, isCpfp in
+            // A transaction of the payment that has no outcome yet is raised from Send Pending only.
+            guard await !attempts.isCandidateOfOpenAttempt(txid: txid) else { throw OnchainSendAttemptError.unresolved }
+            let outcome = if isCpfp {
+                try await wallet.accelerateByCpfp(txid: txid, satsPerVByte: UInt64(feeRate), destination: nil)
+            } else {
+                try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate))
+            }
+            sent.set(outcome)
+            switch outcome {
+            case let .accepted(txid): return txid
+            case .unknown: return nil
+            case let .rejected(_, reason):
+                throw AppError(message: "wallet__boost_error_msg", debugMessage: "The boost was refused: \(reason)")
+            }
+        }
+        guard let outcome = sent.value else { throw OnchainSendAttemptError.unresolved }
+        return outcome
+    }
+
+    /// Boosts the activity's transaction. `accepted`: the boost is out and recorded. `unknown`: it may be out; the
+    /// wallet's events show it when it arrives. A boost that was not sent throws.
+    func boost(activityId: String, feeRate: UInt32) async throws -> OnchainSendOutcome {
         do {
-            let txid = try await coreService.activity.boostOnchainTransaction(activityId: activityId, feeRate: feeRate)
+            let outcome = try await Self.boost(
+                activityId: activityId, feeRate: feeRate, wallet: OnchainWallets.sending, activities: coreService.activity
+            )
             // Refresh the activities after boosting
             await syncState()
-            return txid
+            return outcome
         } catch {
             Logger.error(error, context: "Failed to boost activity \(activityId)")
             throw error
@@ -520,5 +549,19 @@ extension ActivityListViewModel {
                 }
             }
         }
+    }
+}
+
+/// The outcome of the one broadcast a boost makes, handed out of the activity service's work.
+private final class OnchainBoostOutcome: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcome: OnchainSendOutcome?
+
+    var value: OnchainSendOutcome? {
+        lock.withLock { outcome }
+    }
+
+    func set(_ outcome: OnchainSendOutcome) {
+        lock.withLock { self.outcome = outcome }
     }
 }

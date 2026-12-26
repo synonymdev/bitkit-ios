@@ -358,7 +358,7 @@ class TransferViewModel: ObservableObject {
         let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
         let attempts = OnchainSendAttemptService.shared
         let result = try await attempts.send(
-            using: LdkOnchainBackend.shared,
+            using: OnchainWallets.sending,
             address: address,
             amountSats: amountSats,
             satsPerVbyte: satsPerVbyte,

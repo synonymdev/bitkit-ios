@@ -17,6 +17,8 @@ struct ActivityItemView: View {
     @StateObject private var viewModel: ActivityItemViewModel
     @State private var boostTxDoesExist: [String: Bool] = [:] // Maps boostTxId -> doesExist
     @State private var isCpfpChild: Bool = false
+    /// A transaction of the send that has no outcome yet is raised from Send Pending, not boosted here.
+    @State private var isOpenSendCandidate = false
     /// Spark sent this transaction, so LDK holds no input of it to boost.
     @State private var isSparkWithdrawal = false
     /// The USDT delivery of a Spending payment to a USDT address.
@@ -150,7 +152,7 @@ struct ActivityItemView: View {
         case .lightning:
             return true
         case let .onchain(activity):
-            if isCpfpChild || isSparkWithdrawal {
+            if isCpfpChild || isSparkWithdrawal || isOpenSendCandidate {
                 return true
             }
             if !activity.doesExist {
@@ -297,6 +299,7 @@ struct ActivityItemView: View {
             // Check if this is a CPFP child transaction
             if case let .onchain(activity) = viewModel.activity {
                 isCpfpChild = await CoreService.shared.activity.isCpfpChildTransaction(txId: activity.txId, walletId: activity.walletId)
+                isOpenSendCandidate = await OnchainSendAttemptService.shared.isCandidateOfOpenAttempt(txid: activity.txId)
                 isSparkWithdrawal = await SparkManager.shared.isSparkWithdrawal(txid: activity.txId, isSent: activity.txType == .sent)
             }
 
