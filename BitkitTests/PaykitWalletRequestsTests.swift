@@ -7846,18 +7846,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(sendResult: .success(queued))
         _ = try await host().sendSubscription(proposal(), to: key(2).publicKey)
         let drafts = await wallet.drafts
-        try await wallet.set(activity: [[Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))]])
+        let record = try Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))
+        await wallet.set(activity: [[record]])
         var unclear = try XCTUnwrap(orders.saved.first)
         unclear.requestHash = nil
         unclear.msgId = nil
-        for status in [PaykitSentRequest.Status.sending, .failed] {
-            unclear.status = status
-            try orders.save([unclear])
+        try orders.save([unclear])
 
-            try await host().followOrders(wallet)
+        try await host().followOrders(wallet)
 
-            XCTAssertEqual(orders.saved, [unclear], "The record may be the one of this send")
-        }
+        XCTAssertEqual(orders.saved, [unclear], "The record may be the one of this send")
+
+        var failed = unclear
+        failed.status = .failed
+        try orders.save([failed])
+
+        try await host().followOrders(wallet)
+
+        XCTAssertEqual(orders.saved.first, failed)
+        XCTAssertEqual(orders.saved.dropFirst().map(\.requestHash), [record.requestHash], "It never went out")
     }
 
     func testOnlyASubscriptionBitkitAskedForAndCanShowIsListed() async throws {
