@@ -226,11 +226,17 @@ enum PaykitPaymentRefusal: String {
 final class PaykitReviewedRequest: @unchecked Sendable, Equatable {
     private let expiresAtMs: UInt64?
     private let now: @Sendable () -> UInt64
+    /// Whether the user ended the Allowance it is paid under.
+    private let isStopped: @Sendable () -> Bool
     private let isClosed = OSAllocatedUnfairLock(initialState: false)
 
-    init(expiresAtMs: UInt64?, now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }) {
+    init(
+        expiresAtMs: UInt64?, now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
+        isStopped: @escaping @Sendable () -> Bool = { false }
+    ) {
         self.expiresAtMs = expiresAtMs
         self.now = now
+        self.isStopped = isStopped
     }
 
     /// The last moment the request can be paid at, nil when it doesn't expire.
@@ -245,7 +251,7 @@ final class PaykitReviewedRequest: @unchecked Sendable, Equatable {
 
     /// Why the request can't be paid now, nil while it can.
     var refusal: PaykitPaymentRefusal? {
-        if isClosed.withLock({ $0 }) {
+        if isClosed.withLock({ $0 }) || isStopped() {
             return .requestClosed
         }
         // Its own millisecond is the last one it can be paid at.

@@ -691,6 +691,26 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
     }
 
+    func testAnAllowanceWhoseEndFailedPaysOnlyWhatIsAskedForLater() async throws {
+        let service = try await service(paying: [allowance()])
+        let older = try request(1)
+        // No wallet is open, so its end fails in front of the user.
+        let allowances = PaykitWalletAllowances(wallet: { nil }, automaticPayments: service, tell: { _ in }, storeChanged: {})
+        do {
+            try await allowances.end(XCTUnwrap(PaykitAllowance(allowance())))
+            XCTFail("There was no wallet to end it")
+        } catch {}
+
+        pass(minutes: 1)
+        await read([older], by: service)
+        await read([older], by: service)
+        pass(minutes: 1)
+        let newer = try request(2)
+        await read([older, newer], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [newer.id], "It starts anew")
+    }
+
     func testARequestThatIsTheUsersStaysTheirsWhileRecordsAreLeftOut() async throws {
         var other = try allowance(2)
         other.counterparty = try peer(4).bytes
@@ -3242,6 +3262,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await read([request], by: self.service())
 
         XCTAssertEqual(payer.payments, [], "The next read writes it down")
+    }
+
+    /// As when its decline fails: it is still open, and only the note says that it is the user's.
+    func testARequestDeclinedDuringAPassThatBeganBeforeItCameStaysTheUsersAfterARestart() async throws {
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.setWhileAdmitting { [wallet] in
+            await wallet?.set(requests: [request])
+            service.leaveToUser(request.id)
+        }
+        await read([], by: service)
+
+        await read([request], by: self.service())
+
+        XCTAssertEqual(payer.payments, [])
     }
 
     func testAHandedBackRequestMayOpenRightAway() async throws {

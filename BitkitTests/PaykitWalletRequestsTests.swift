@@ -730,6 +730,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
         openIdentity: String? = nil,
+        shown: PaykitShownRequests = PaykitShownRequests(load: { _ in [] }, save: { _, _ in }),
         awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false },
         feedWasRead: @escaping @Sendable (PaykitRequestsWallet) async throws -> Void = { _ in },
         uploadIcon: @escaping @Sendable (Data, String) async throws -> String = { _, _ in throw PaykitRequestsError.walletUnavailable },
@@ -761,6 +762,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             received: received,
             walletBackup: walletBackup,
             openIdentity: { openIdentity },
+            shown: shown,
             awaitsFirstRead: awaitsFirstRead,
             feedWasRead: feedWasRead,
             storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
@@ -9000,6 +9002,83 @@ final class PaykitWalletRequestsTests: XCTestCase {
         paying.withLock { $0 = host }
         addTeardownBlock { paying.withLock { $0 = nil } }
         return (host, automatic)
+    }
+
+    func testADeclinedRequestIsntPaidAfterARestart() async throws {
+        let payee = try key(5).bytes
+        await wallet.set(allowances: [allowance(from: payee)])
+        var request = oneTime(payee: payee)
+        request.manualOnly = false
+        await wallet.set(requests: [request])
+        let first = app(canPay: { false })
+        await first.automatic.afterReceive(wallet, isReconciled: true).value
+        var listed = try await first.host.incomingRequests()
+        XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [true])
+        // The app closes before Paykit has the answer.
+        await wallet.set(rejectError: .Closed)
+        do {
+            try await first.host.decline(request.id)
+            XCTFail("Paykit didn't take it")
+        } catch {}
+
+        let restarted = app()
+        await restarted.automatic.afterReceive(wallet, isReconciled: true).value
+
+        let payments = await wallet.allowancePayCalls.count
+        XCTAssertEqual(payments, 0)
+        listed = try await restarted.host.incomingRequests()
+        XCTAssertEqual(listed.map(\.status), [.payable], "It is open, and the user's to pay or decline")
+        XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false])
+    }
+
+    func testADeclinedRequestThatStaysOpenDoesntOpenByItself() async throws {
+        let (payee, me) = try (key(5).bytes, key(9).publicKey)
+        await wallet.set(allowances: [allowance(from: payee)])
+        var request = oneTime(payee: payee)
+        request.manualOnly = false
+        await wallet.set(requests: [request])
+        await wallet.set(rejectError: .RetryLater(failure: PaykitFakeFailure(code: "not_now")))
+        let ids = OSAllocatedUnfairLock(initialState: [String: Set<PaykitIncomingRequest.ID>]())
+        let shown = PaykitShownRequests(
+            load: { identity in ids.withLock { $0[identity] ?? [] } }, save: { new, identity in ids.withLock { $0[identity] = new } }
+        )
+        let host = host(openIdentity: me, shown: shown)
+
+        try? await host.decline(request.id)
+
+        let listed = try await host.incomingRequests()
+        XCTAssertEqual(listed.map(\.status), [.payable], "The user can still pay it from the list")
+        let opening = await PaymentRequestPresenter.unshown(listed, shown: shown.load(me)).map(\.id)
+        XCTAssertEqual(opening, [])
+    }
+
+    func testAPaymentOnItsWayOutStopsAsTheUserEndsItsAllowance() async throws {
+        let (wallet, plans) = try (XCTUnwrap(wallet), XCTUnwrap(plans))
+        let allowance = try allowance(from: key(5).bytes)
+        await wallet.set(allowances: [allowance])
+        var request = oneTime(payee: allowance.counterparty)
+        request.manualOnly = false
+        await wallet.set(requests: [request])
+        let app = app()
+        let ended = try XCTUnwrap(PaykitAllowance(allowance))
+        let refusals = OSAllocatedUnfairLock(initialState: [PaykitPaymentRefusal?]())
+        await wallet.set(beforePaying: {
+            let check = { @Sendable in
+                let refusal = plans.current?.request?.refusal
+                refusals.withLock { $0.append(refusal) }
+            }
+            check()
+            // The wallet is asked for once the user ended it.
+            let allowances = PaykitWalletAllowances(wallet: {
+                check()
+                return nil
+            }, automaticPayments: app.automatic, tell: { _ in }, storeChanged: {})
+            try? await allowances.end(ended)
+        })
+
+        await app.automatic.afterReceive(wallet, isReconciled: true).value
+
+        XCTAssertEqual(refusals.withLock { $0 }, [nil, .requestClosed])
     }
 
     /// Whatever is sent to a deleted contact lets Paykit admit them again.
