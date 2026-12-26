@@ -27,26 +27,10 @@ final class TrezorManagerSessionTests: XCTestCase {
         try await wait.value
     }
 
-    func testAConnectFailsOnceWhenAStaleDisconnectDoesNotFinish() async throws {
-        let manager = TrezorManager()
-        manager.disconnectsInFlight = 1
-
-        do {
-            try await manager.waitForDisconnects(limit: .milliseconds(100))
-            XCTFail("no error")
-        } catch {
-            XCTAssertEqual((error as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(error)")
-        }
-
-        // The disconnect that hangs is no longer counted, so the next connect goes ahead
-        XCTAssertEqual(manager.disconnectsInFlight, 0)
-        try await manager.waitForDisconnects(limit: .milliseconds(100))
-    }
-
     func testTheWaitForAStaleDisconnectEndsWhenTheCallerIsCancelled() async {
         let manager = TrezorManager()
         manager.disconnectsInFlight = 1
-        let wait = Task { try await manager.waitForDisconnects(limit: .seconds(60)) }
+        let wait = Task { try await manager.waitForDisconnects() }
 
         wait.cancel()
 
@@ -89,38 +73,55 @@ final class TrezorManagerSessionTests: XCTestCase {
         XCTAssertEqual(manager.disconnectsInFlight, 0)
     }
 
-    func testAConnectFailsWithTheReconnectErrorWhenTheDisconnectHangs() async throws {
+    func testAConnectThatWaitsForADisconnectThatHangsGoesAheadAfterWhatIsLeftOfTheLimit() async throws {
         let manager = TrezorManager()
-        let hanging = AsyncStream<Void>.makeStream()
+        let hanging = hangingDisconnect(of: manager, limit: .milliseconds(400))
+        manager.connectedDevice = makeDeviceInfo()
         var connects = 0
-        manager.serviceDisconnect = {
-            for await _ in hanging.stream {
-                break
-            }
-        }
+        var clearedWhenTheConnectBegan: Bool?
         manager.serviceConnect = { _, _ in
             connects += 1
+            clearedWhenTheConnectBegan = manager.connectedDevice == nil
             throw CancellationError()
         }
         manager.scheduleStaleSessionDisconnect(deviceId: "device")
+        try await Task.sleep(for: .milliseconds(300))
 
-        do {
-            _ = try await manager.connectService(path: "path", selection: .standard, waitLimit: .milliseconds(100))
-            XCTFail("no error")
-        } catch {
-            XCTAssertEqual((error as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(error)")
-        }
-        XCTAssertEqual(connects, 0, "the connect did not start beside the disconnect")
+        let clock = ContinuousClock()
+        let start = clock.now
+        _ = try? await manager.connectService(path: "path", selection: .standard)
 
-        // The next attempt goes ahead, and the late return of the disconnect does not unbalance the count
-        _ = try? await manager.connectService(path: "path", selection: .standard, waitLimit: .milliseconds(100))
         XCTAssertEqual(connects, 1)
-        hanging.continuation.yield()
+        XCTAssertEqual(clearedWhenTheConnectBegan, true, "the disconnect closed and cleared before the connect began")
+        XCTAssertLessThan(clock.now - start, .milliseconds(350), "the limit is not waited for again in full")
+        XCTAssertEqual(manager.disconnectsInFlight, 0)
+        // The late return of the disconnect changes nothing
+        manager.connectedDevice = makeDeviceInfo()
+        hanging.yield()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(manager.disconnectsInFlight, 0)
+        XCTAssertNotNil(manager.connectedDevice)
     }
 
-    func testADisconnectThatHangsEndsAfterTheLimitAndStaysCounted() async throws {
+    func testCloseAndClearOfADisconnectAreDoneBeforeAWaitingConnectBegins() async {
+        for _ in 0 ..< 20 {
+            let manager = TrezorManager()
+            manager.connectedDevice = makeDeviceInfo()
+            var clearedWhenTheConnectBegan: Bool?
+            manager.serviceDisconnect = { try? await Task.sleep(for: .milliseconds(Int.random(in: 5 ... 30))) }
+            manager.serviceConnect = { _, _ in
+                clearedWhenTheConnectBegan = manager.connectedDevice == nil
+                throw CancellationError()
+            }
+
+            manager.scheduleStaleSessionDisconnect(deviceId: "device")
+            _ = try? await manager.connectService(path: "path", selection: .standard)
+
+            XCTAssertEqual(clearedWhenTheConnectBegan, true)
+        }
+    }
+
+    func testADisconnectThatHangsEndsAfterTheLimitAndTheNextConnectGoesAhead() async {
         let manager = TrezorManager()
         let hanging = hangingDisconnect(of: manager)
         manager.connectedDevice = makeDeviceInfo()
@@ -130,19 +131,14 @@ final class TrezorManagerSessionTests: XCTestCase {
         XCTAssertTrue(finished, "the disconnect waits for bitkit-core without a limit")
         XCTAssertNil(manager.connectedDevice)
         XCTAssertNotNil(manager.error)
-        XCTAssertEqual(manager.disconnectsInFlight, 1, "a connect must not begin beside it")
+        XCTAssertEqual(manager.disconnectsInFlight, 0)
         var connects = 0
         manager.serviceConnect = { _, _ in
             connects += 1
             throw CancellationError()
         }
-        do {
-            _ = try await manager.connectService(path: "path", selection: .standard)
-            XCTFail("no error")
-        } catch {
-            XCTAssertEqual((error as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(error)")
-        }
-        XCTAssertEqual(connects, 0)
+        _ = try? await manager.connectService(path: "path", selection: .standard)
+        XCTAssertEqual(connects, 1)
         hanging.yield()
     }
 
@@ -197,7 +193,7 @@ final class TrezorManagerSessionTests: XCTestCase {
 
         XCTAssertTrue(finished, "forgetting waits for bitkit-core without a limit")
         XCTAssertNil(manager.connectedDevice)
-        XCTAssertEqual(manager.disconnectsInFlight, 1)
+        XCTAssertEqual(manager.disconnectsInFlight, 0)
         hanging.yield()
     }
 
@@ -211,7 +207,7 @@ final class TrezorManagerSessionTests: XCTestCase {
 
         XCTAssertTrue(finished)
         XCTAssertNil(manager.connectedDevice)
-        XCTAssertEqual(manager.disconnectsInFlight, 1)
+        XCTAssertEqual(manager.disconnectsInFlight, 0)
         hanging.yield()
     }
 
@@ -280,14 +276,14 @@ final class TrezorManagerSessionTests: XCTestCase {
     }
 
     /// A disconnect of bitkit-core that does not return until the continuation yields, and a short limit for it.
-    private func hangingDisconnect(of manager: TrezorManager) -> AsyncStream<Void>.Continuation {
+    private func hangingDisconnect(of manager: TrezorManager, limit: Duration = .milliseconds(100)) -> AsyncStream<Void>.Continuation {
         let hanging = AsyncStream<Void>.makeStream()
         manager.serviceDisconnect = {
             for await _ in hanging.stream {
                 break
             }
         }
-        manager.disconnectLimit = .milliseconds(100)
+        manager.disconnectLimit = limit
         return hanging.continuation
     }
 
