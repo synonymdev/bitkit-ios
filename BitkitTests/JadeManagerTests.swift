@@ -630,6 +630,30 @@ final class JadeManagerTests: XCTestCase {
         coreGate.open()
     }
 
+    func testAConnectWhoseOwnTeardownHangsInCoreFailsWithTheReconnectError() async throws {
+        let sut = try await connectedManager()
+        sut.coreDisconnectLimit = .milliseconds(100)
+        let coreGate = service.gate(.disconnect)
+        var failure: Error?
+        var ended = false
+
+        Task {
+            do {
+                try await sut.connectKnownDevice(deviceId: JadeFixtures.deviceId, forceSession: true)
+            } catch {
+                failure = error
+            }
+            ended = true
+        }
+        let finished = await waitUntil(timeout: 5) { ended }
+
+        XCTAssertTrue(finished, "the connect waits for bitkit-core without a limit")
+        XCTAssertEqual((failure as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(String(describing: failure))")
+        XCTAssertEqual(log.entries.filter { $0.hasPrefix("service.connect:") }.count, 1, "no connect began beside the disconnect")
+        XCTAssertEqual(log.entries.filter { $0 == "service.disconnect" }.count, 1, "the failed attempt asks for no second disconnect")
+        coreGate.open()
+    }
+
     func testATeardownReachesCoreWithoutWaitingForTheLinkToClose() async throws {
         let sut = try await connectedManager()
         let linkGate = transport.gateDisconnects()

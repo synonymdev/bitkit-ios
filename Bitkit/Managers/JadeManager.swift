@@ -227,7 +227,9 @@ final class JadeManager {
                 return current
             }
             if service.isConnected() {
-                await beginTeardown(nil, releasingAttempts: false, core: Self.disconnectCore).value
+                guard await beginTeardown(nil, releasingAttempts: false, core: Self.disconnectCore).value else {
+                    throw Self.coreDisconnectHangs
+                }
             }
             return try await connectKnownDeviceUnguarded(deviceId: entry.id, forceSession: false, unlock: false)
         } catch {
@@ -240,7 +242,7 @@ final class JadeManager {
     /// core until the link goes.
     func disconnect() async {
         let link = connected.map { LinkRelease.path($0.path) }
-        await beginTeardown(link, releasingAttempts: true, core: Self.disconnectCore).value
+        _ = await beginTeardown(link, releasingAttempts: true, core: Self.disconnectCore).value
     }
 
     /// Stops a connect in flight, including one waiting for the PIN. A Swift task cancel never reaches
@@ -248,7 +250,7 @@ final class JadeManager {
     func cancelPendingConnection(deviceId: String) async {
         let fallbackPath = deviceId.isEmpty ? nil : knownDevice(deviceId)?.path ?? deviceId
         let path = connectingPath ?? connected?.path ?? fallbackPath
-        await beginTeardown(path.map(LinkRelease.path), releasingAttempts: true) { service in
+        _ = await beginTeardown(path.map(LinkRelease.path), releasingAttempts: true) { service in
             do {
                 try await service.cancel()
             } catch {
@@ -280,12 +282,17 @@ final class JadeManager {
         let token = beginAttempt(.connecting)
         defer { endAttempt(.connecting, token: token) }
         var epoch = connectEpoch
+        var ownTeardownHung = false
         do {
             try await awaitSetup()
             if forceSession, let staleTeardown = beginStaleSessionTeardown(deviceId: deviceId, releasingAttempts: false) {
                 // This attempt's own teardown moved the epoch; anything moving it again cancels the attempt.
                 epoch = connectEpoch
-                await staleTeardown.value
+                // A connect beside a disconnect that hangs in bitkit-core could be torn down by it late
+                guard await staleTeardown.value else {
+                    ownTeardownHung = true
+                    throw Self.coreDisconnectHangs
+                }
             }
             try requireCurrent(epoch)
             guard let entry = knownDevice(deviceId) else {
@@ -301,8 +308,8 @@ final class JadeManager {
             return session
         } catch {
             Logger.error("Jade reconnect failed: \(error)", context: Self.logContext)
-            if connectEpoch == epoch {
-                await beginStaleSessionTeardown(deviceId: deviceId, releasingAttempts: false)?.value
+            if connectEpoch == epoch, !ownTeardownHung {
+                _ = await beginStaleSessionTeardown(deviceId: deviceId, releasingAttempts: false)?.value
             }
             throw error
         }
@@ -340,7 +347,7 @@ final class JadeManager {
             return session
         } catch {
             if connectEpoch == epoch {
-                await beginTeardown(.path(device.path), releasingAttempts: false, core: Self.disconnectCore).value
+                _ = await beginTeardown(.path(device.path), releasingAttempts: false, core: Self.disconnectCore).value
             }
             throw error
         }
@@ -409,7 +416,7 @@ final class JadeManager {
             return
         }
         Logger.warn("The unlocked Jade no longer holds wallet '\(walletId)'", context: Self.logContext)
-        await beginStaleSessionTeardown(deviceId: session.id, releasingAttempts: false)?.value
+        _ = await beginStaleSessionTeardown(deviceId: session.id, releasingAttempts: false)?.value
         throw HwWalletMismatchError()
     }
 
@@ -733,7 +740,7 @@ final class JadeManager {
         _ link: LinkRelease?,
         releasingAttempts: Bool,
         core: @escaping @Sendable (JadeServicing) async -> Void
-    ) -> Task<Void, Never> {
+    ) -> Task<Bool, Never> {
         connectEpoch &+= 1
         connected = nil
         connectingPath = nil
@@ -751,18 +758,20 @@ final class JadeManager {
             // bitkit-core can hang here behind a request of the device. It is waited for a limited time, so the
             // teardowns and connects queued behind this one go on.
             let coreReleased = Task { await core(service) }
-            if await coreReleased.value(within: limit) == nil {
+            let coreEnded = await coreReleased.value(within: limit) != nil
+            if !coreEnded {
                 Logger.warn("The Jade core session did not close in time", context: Self.logContext)
             }
             await linkReleased
+            return coreEnded
         }
-        sessionTeardownTask = teardown
+        sessionTeardownTask = Task { _ = await teardown.value }
         return teardown
     }
 
     /// Tears the session of `deviceId` down, or of the device being connected. Nil while another Jade
     /// holds the session, which is left alone.
-    private func beginStaleSessionTeardown(deviceId: String, releasingAttempts: Bool) -> Task<Void, Never>? {
+    private func beginStaleSessionTeardown(deviceId: String, releasingAttempts: Bool) -> Task<Bool, Never>? {
         if let current = connected, !current.matches(deviceId) {
             return nil
         }
@@ -777,6 +786,10 @@ final class JadeManager {
             awaited = pending
         }
     }
+
+    private static let coreDisconnectHangs = AppError(
+        message: "Reconnect Hardware Device", debugMessage: "The Jade core session did not close in time"
+    )
 
     private nonisolated static let disconnectCore: @Sendable (JadeServicing) async -> Void = { service in
         do {
@@ -1013,7 +1026,7 @@ extension JadeManager: JadeSessioning {
     }
 
     func disconnectStaleSession(deviceId: String) async {
-        await beginStaleSessionTeardown(deviceId: deviceId, releasingAttempts: true)?.value
+        _ = await beginStaleSessionTeardown(deviceId: deviceId, releasingAttempts: true)?.value
     }
 
     func releaseSession() async {
@@ -1137,7 +1150,7 @@ extension JadeManager: JadeSessioning {
         backgroundReleaseTask?.cancel()
         backgroundReleaseTask = nil
         endBackgroundTask(backgroundTaskId)
-        await beginTeardown(.all, releasingAttempts: true, core: Self.disconnectCore).value
+        _ = await beginTeardown(.all, releasingAttempts: true, core: Self.disconnectCore).value
         isSetup = false
         nearbyDevices = []
         knownDevices = []
