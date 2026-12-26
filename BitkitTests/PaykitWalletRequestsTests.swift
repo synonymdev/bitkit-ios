@@ -6208,6 +6208,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(saved).paymentOption, .savings)
     }
 
+    func testAPaidRequestKeepsTheUsdtTransferThatPaidItWhenAnOlderProofNamesAnotherOne() async throws {
+        let credited = transfer(units: 5_000_000)
+        // Its receipt can still be missing here, as after a restore.
+        for receipt in [PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer]), nil] {
+            var order = usdtOrder()
+            (order.status, order.usdtReceived, order.receipt) = (.paid, credited, receipt)
+            await start(order, .proofReceived)
+            await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")]])
+            let host = host()
+            await wallet.set(receiptMsgId: nil, duringConfirm: {
+                host.usdtReceived(attemptId: "a", PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs))
+                throw SendFailed()
+            })
+
+            await host.afterReceive(wallet)
+
+            let saved = try XCTUnwrap(orders.saved.first)
+            XCTAssertEqual(saved.usdtReceived, credited, "receipt: \(receipt != nil)")
+            XCTAssertEqual(saved.status, .paid, "receipt: \(receipt != nil)")
+        }
+    }
+
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {
         let order = usdtOrder()
         await start(order, .proofReceived)

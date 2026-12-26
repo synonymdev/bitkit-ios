@@ -2629,8 +2629,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 try mutateOrders { credit(receipt, transfer, for: record, in: &$0) }
             } else if let transfer {
                 try mutateOrders { orders in
-                    // One transfer shows with one order only.
+                    // One transfer shows with one order only, and a paid order keeps what paid it, whatever an older proof names.
                     guard let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }),
+                          orders[index].receipt == nil, !orders[index].isCredited,
                           !orders.contains(where: { $0.requestHash != record.requestHash && $0.usdtReceived?.transfer == transfer.transfer })
                     else { return }
                     orders[index].usdtReceived = transfer
