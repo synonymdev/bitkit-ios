@@ -230,8 +230,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             balances
         }
 
+        /// Runs as the method reads the staged plan, before it saves an attempt.
+        var whilePlanIsRead: (() -> Void)?
+
         func stagedPlan() -> PaykitPaymentPlan? {
-            plan
+            whilePlanIsRead?()
+            return plan
         }
 
         private var _begun: [String] = []
@@ -3642,6 +3646,58 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         _ = try await method().pay(payment: payment(p2wpkh, payload: address))
         let failed = try await method().payment(attemptId: "attempt-1")
         XCTAssertEqual(failed, .failed)
+    }
+
+    /// Paykit takes nil for an attempt it never handed over, and may have it paid again.
+    func testAnAttemptReadsAsPendingFromTheMomentItsPayStarts() async {
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+        let payments = [
+            payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "lightning"),
+            payment(p2wpkh, payload: address, attemptId: "savings"),
+            MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+                amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "usdt", paymentReference: nil
+            ),
+        ]
+        for payment in payments {
+            let outcome = OSAllocatedUnfairLock<MethodOutcome?>(initialState: nil)
+            let isSaved = OSAllocatedUnfairLock(initialState: true)
+            rails.whilePlanIsRead = { [store] in
+                isSaved.withLock { $0 = store?.saved.contains { $0.attemptId == payment.attemptId } == true }
+                let answered = DispatchSemaphore(value: 0)
+                Task.detached {
+                    let answer = try? await subject.payment(attemptId: payment.attemptId)
+                    outcome.withLock { $0 = answer }
+                    answered.signal()
+                }
+                XCTAssertEqual(answered.wait(timeout: .now() + 10), .success, payment.attemptId)
+            }
+
+            _ = try? await subject.pay(payment: payment)
+
+            XCTAssertFalse(isSaved.withLock { $0 }, "\(payment.attemptId): asked too late")
+            XCTAssertEqual(outcome.withLock { $0 }, .pending, payment.attemptId)
+        }
+    }
+
+    func testAnAttemptWhosePayRanSinceTheLookupBeganReadsAsPending() async throws {
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
+        rails.onchainResult = .failure(PaykitRailInDoubt())
+        let payment = payment(p2wpkh, payload: address)
+        let subjectBox = OSAllocatedUnfairLock<PaykitWalletPaymentMethod?>(initialState: nil)
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: journal, now: { 1000 },
+            afterLookupRead: {
+                guard let subject = subjectBox.withLock({ $0 }) else { return }
+                subjectBox.withLock { $0 = nil }
+                _ = try? await subject.pay(payment: payment)
+            }
+        )
+        subjectBox.withLock { $0 = subject }
+
+        let outcome = try await subject.payment(attemptId: payment.attemptId)
+
+        XCTAssertEqual(outcome, .pending)
     }
 
     /// Paykit asks only once it is told that the payment ended.
