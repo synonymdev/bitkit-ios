@@ -141,6 +141,11 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
         }
     }
 
+    /// Removes the record of `walletIndex` without reading it, so also one that cannot be read.
+    func remove(walletIndex: Int) throws {
+        try lock.withLock { try remove(walletIndex) }
+    }
+
     // MARK: - File
 
     private static let context = "OnchainRevealFloorStore"

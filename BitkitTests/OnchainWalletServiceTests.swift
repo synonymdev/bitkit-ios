@@ -1873,6 +1873,56 @@ final class OnchainWalletServiceTests: XCTestCase {
         await assertNotOpen()
     }
 
+    func testWipeFinishesWhileTheFloorsCannotBeRead() async throws {
+        core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: 1000)
+        _ = try? await service.newAddress(account: nil)
+        // Not a file any more, so it cannot be read
+        try FileManager.default.removeItem(at: floorsUrl())
+        try makeFloorsUnreadable()
+
+        try await service.wipe(walletIndex: 0)
+
+        XCTAssertEqual(core.deletes, [storePath()])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: floorsUrl().path))
+        // The next wallet at this index is a new one
+        core.willOpen()
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        XCTAssertNil(result.owedScanStopGap)
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 0)
+    }
+
+    func testAStopDuringTheSyncBeforeAnOwedScanRunsNoScan() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        let syncHold = Hold()
+        let stopHold = Hold()
+        wallet.syncHold = syncHold
+        wallet.stopHold = stopHold
+        let service = try XCTUnwrap(service)
+
+        let sync = Task { try await service.sync() }
+        await syncHold.waitUntilReached()
+        let stop = Task { try await service.stop() }
+        await stopHold.waitUntilReached()
+        // The sync returns while the stop has the wallet, and the scan would be created now
+        syncHold.release()
+        do {
+            try await sync.value
+            XCTFail("no error")
+        } catch {
+            XCTAssertTrue(error is OnchainWalletNotOpen, "\(error)")
+        }
+        stopHold.release()
+        try await stop.value
+
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
+        XCTAssertEqual(try record().scanned, [])
+    }
+
     func testWipeOfAnotherWalletLeavesTheOpenOne() async throws {
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0, requiredGap: nil)

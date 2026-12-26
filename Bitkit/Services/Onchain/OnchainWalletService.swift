@@ -88,7 +88,8 @@ actor OnchainWalletService: OnchainBackend {
         try await storeTurn.withTurn { try await stopLocked() }
     }
 
-    /// Stops the wallet of `walletIndex` if it is open, then deletes its store and its floor record.
+    /// Stops the wallet of `walletIndex` if it is open, then deletes its store and its floor record. A wipe that
+    /// failed part of the way can be called again.
     func wipe(walletIndex: Int) async throws {
         try await storeTurn.withTurn {
             if opened?.walletIndex == walletIndex {
@@ -97,7 +98,9 @@ actor OnchainWalletService: OnchainBackend {
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             await stopUnstopped()
             try await core.deleteStore(environment.storeUrl(walletIndex).path)
-            try floorStore.update(walletIndex: walletIndex) { _ in nil }
+            // Whatever the record holds, also one that cannot be read. When this fails the record is one whose
+            // store is gone: the same seed then owes the recovery scan, and the next wipe removes it.
+            try floorStore.remove(walletIndex: walletIndex)
         }
         Logger.info("Wiped on-chain wallet \(walletIndex)", context: Self.context)
     }
