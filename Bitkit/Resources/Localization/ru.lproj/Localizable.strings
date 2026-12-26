@@ -1722,6 +1722,7 @@
 "wallet__activity_invoice_comment" = "Комментарий";
 "wallet__activity_invoice" = "Инвойс";
 "wallet__activity_all" = "Все транзакции";
+"wallet__activity_error_load_failed" = "Не удалось загрузить активность";
 "wallet__activity_tabs__all" = "Все";
 "wallet__activity_tabs__sent" = "Исходящие";
 "wallet__activity_tabs__received" = "Входящие";

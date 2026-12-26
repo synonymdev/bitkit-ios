@@ -554,6 +554,7 @@ class PubkyProfileManager: ObservableObject {
         sessionRestorationDeferred = false
         hasUnrestoredSession = true
         clearAuthenticatedState(clearCachedProfile: false)
+        PaykitActionsUnderWay.shared.reset()
         isRemovedByRing = true
     }
 
@@ -791,7 +792,8 @@ class PubkyProfileManager: ObservableObject {
         if !needsApproval, await !isRequestOpen(pubky) {
             do {
                 return try await adopt(pubky)
-            } catch is RingManagesIdentity {}
+            } catch is RingManagesIdentity {
+            } catch is PaykitRingRemoval.RemovedByRing {}
         }
         try visit.check()
         try check()
@@ -799,7 +801,7 @@ class PubkyProfileManager: ObservableObject {
         case .signedIn:
             do {
                 return try await adopt(pubky)
-            } catch is RingManagesIdentity {
+            } catch where error is RingManagesIdentity || error is PaykitRingRemoval.RemovedByRing {
                 throw PaykitRingSignIn.Failed()
             }
         case .cancelled: throw CancellationError()
@@ -1076,6 +1078,8 @@ class PubkyProfileManager: ObservableObject {
             // `isAdoptedIdentityManagedElsewhere` starts the wallet, whose answer is needed. A second start beside it would set
             // the wallet up twice and could use up the time the first one's answer has.
             _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, startsPaykitWallet: false)
+        } catch let removed as PaykitRingRemoval.RemovedByRing {
+            throw removed
         } catch {
             Logger.warn("Sign-in with the Pubky Ring key failed: \(error)", context: "PubkyProfileManager")
             // Signup rewrites the homeserver record, so only a Ring key that was never published signs up.
@@ -2341,6 +2345,8 @@ class PubkyProfileManager: ObservableObject {
             restorationNeedsUpdate = false
             sessionRestorationNeedsUpdate = false
             isRemovedByRing = false
+            // Not once the wallet closed, which can be after the next sign-in.
+            PaykitActionsUnderWay.shared.reset()
         }
         if wasAuthenticated {
             clearRingIdentityProfiles()

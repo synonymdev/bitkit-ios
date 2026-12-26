@@ -17,6 +17,11 @@ final class PaymentRequestsModel {
         lists.legacy.value
     }
 
+    /// The subscriptions as last read.
+    var subscriptions: [PaykitSubscription] {
+        lists.subscriptions.value
+    }
+
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
     var checked: [PaykitPaymentCheck] {
         lists.checked.value ?? []
@@ -279,12 +284,12 @@ final class PaymentRequestsModel {
         open(request)
     }
 
-    /// Opens the first payment of a subscription accepted in the sheet `presentationID`, in that sheet's place. False when it
-    /// can't be paid any more, which leaves the sheet up.
-    func openFirstPayment(_ payment: PaykitFirstPayment, from presentationID: UUID, in sheets: SheetViewModel) async -> Bool {
+    /// Opens the first payment of a subscription in place of the sheet that accepted it, while the user is still in that one. False
+    /// when it can't be paid any more, which leaves the sheet up.
+    func openFirstPayment(_ payment: PaykitFirstPayment, in sheets: SheetViewModel, isOpen: () -> Bool) async -> Bool {
         await load()
-        // The sheet can have closed, or another taken its place, during the load.
-        guard sheets.activeSheetConfiguration?.presentationID == presentationID else { return true }
+        // The user can have left the sheet, or another taken its place, during the load.
+        guard isOpen() else { return true }
         guard let request = incoming.first(where: { $0.id == payment.request.id && $0.isPayable }) else { return false }
         open(
             request, firstPayment: payment.destinations == nil ? nil : payment, inPlaceOfSheetIn: sheets, reason: "Subscription accepted"

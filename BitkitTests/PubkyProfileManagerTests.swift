@@ -1345,6 +1345,30 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The next one can have the same contacts. With Paykit only switched off, what it kept still goes out later.
+    @MainActor
+    func testWhatIsUnderWayEndsWithTheSignInAndNotBefore() async throws {
+        try isolatePaykitStorage()
+        let (underWay, contact) = (PaykitActionsUnderWay.shared, PaykitActionsUnderWay.Subject.contact(UUID().uuidString))
+        defer { underWay.reset() }
+        try await withRingIdentity { manager, _ in
+            try await underWay.run(.propose, on: contact) {} isListed: { false }
+            await PaykitWalletService.shared.shutdown(identityLeaves: true, keepsPause: true)
+            await XCTAssertThrowsErrorAsync {
+                try await manager.signOut(performSessionCleanup: { throw KeychainError.failedToDelete })
+            }
+            XCTAssertEqual(underWay.action(on: contact), .propose, "The pubky stays signed in")
+
+            try await manager.signOut(performSessionCleanup: {})
+            XCTAssertNil(underWay.action(on: contact))
+        }
+        try await withRingIdentity { manager, _ in
+            try await underWay.run(.propose, on: contact) {} isListed: { false }
+            await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: {})
+            XCTAssertNil(underWay.action(on: contact), "Pubky Ring removed the app")
+        }
+    }
+
     @MainActor
     func testARemovalByRingDisconnectsTheProfileAndTellsOnce() async throws {
         try await withRingIdentity { manager, publicKey in
@@ -2281,7 +2305,10 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     func testRingIsAskedOnlyForAPubkyItManages() async {
         let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
-        func signIn(isManaged: Bool, isOpen: Bool = false, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
+        func signIn(
+            isManaged: Bool, isOpen: Bool = false, ending: PaykitRingSignIn.Ending = .signedIn,
+            refusal: Error = PubkyProfileManager.RingManagesIdentity(), staysRefused: Bool = false
+        ) async -> ([String], Error?) {
             let manager = PubkyProfileManager()
             var steps: [String] = []
             do {
@@ -2295,7 +2322,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     adopt: { _ in
                         steps.append("adopt")
                         // Once Ring approved Bitkit, its wallet opens with that approval.
-                        guard !isManaged || steps.contains("ask") else { throw PubkyProfileManager.RingManagesIdentity() }
+                        guard !isManaged || steps.contains("ask") && !staysRefused else { throw refusal }
                         return profile
                     }
                 )
@@ -2312,6 +2339,9 @@ final class PubkyProfileManagerTests: XCTestCase {
         let managed = await signIn(isManaged: true)
         XCTAssertEqual(managed.0, ["adopt", "ask", "adopt"])
         XCTAssertNil(managed.1)
+        let removed = await signIn(isManaged: true, refusal: PaykitRingRemoval.RemovedByRing())
+        XCTAssertEqual(removed.0, ["adopt", "ask", "adopt"], "The approval from before was taken back in Ring")
+        XCTAssertNil(removed.1)
         let open = await signIn(isManaged: true, isOpen: true)
         XCTAssertEqual(open.0, ["ask", "adopt"], "An open request goes on without another look")
         let cancelled = await signIn(isManaged: true, ending: .cancelled)
@@ -2319,6 +2349,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
         let failed = await signIn(isManaged: true, ending: .failed)
         XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+        for refusal in [PubkyProfileManager.RingManagesIdentity(), PaykitRingRemoval.RemovedByRing()] as [Error] {
+            let refused = await signIn(isManaged: true, refusal: refusal, staysRefused: true)
+            XCTAssertEqual(refused.0, ["adopt", "ask", "adopt"])
+            XCTAssertTrue(refused.1 is PaykitRingSignIn.Failed, "The user reads why nothing happened: \(refusal)")
+        }
     }
 
     @MainActor

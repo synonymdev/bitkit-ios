@@ -240,6 +240,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     /// Has the requests show what a read of the feed brought, which can end a payment being prepared.
     private let showRead: @Sendable (PaykitAllowancesWallet) async -> Void
+    /// Whether a read of the feed got to its end since the wallet opened, and if given one that began after `since`.
+    private let wasReadWhole: @Sendable (_ wallet: PaykitAllowancesWallet, _ since: ContinuousClock.Instant?) -> Bool
     private let isAway: @Sendable () -> Bool
     private let reads = PaykitWalletReads.shared
     private let lock = NSLock()
@@ -249,6 +251,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// The generation of the account in which each Allowance's executor last went on, by its record.
     private var resumedIn: [Data: UInt64] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
+    private var lastShown: (identity: Data?, allowances: [PaykitAllowance]) = (nil, [])
+    /// When a proposal last ended that may have been sent. The wallet can lack it until a read that began later got to the end.
+    private var mayHaveSentAt: ContinuousClock.Instant?
     private let pendingChanges = PaykitPendingWork()
 
     init(
@@ -268,6 +273,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard let wallet = wallet as? NativeWallet else { return }
             await PaykitWalletRequests.shared.showRead(of: wallet)
         },
+        wasReadWhole: @escaping @Sendable (_ wallet: PaykitAllowancesWallet, _ since: ContinuousClock.Instant?) -> Bool = {
+            PaykitWalletRequests.shared.wasReadWhole($0, since: $1)
+        },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway
@@ -281,6 +289,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         self.storeChanged = storeChanged
         self.callFailed = callFailed
         self.showRead = showRead
+        self.wasReadWhole = wasReadWhole
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
@@ -292,45 +301,71 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         isAway()
     }
 
+    /// The Allowances as they were read last for the identity whose wallet is open.
+    var lastRead: [PaykitAllowance] {
+        guard let identity = identity() else { return [] }
+        return lock.withLock { lastShown.identity == identity ? lastShown.allowances : [] }
+    }
+
     func allowances() async throws -> [PaykitAllowance] {
-        let wallet = try await openWallet()
-        let views = try await listedAllowances(wallet)
+        try await read(openWallet()).allowances
+    }
+
+    /// `isWhole` when the list leaves none out, so that one it lacks isn't there.
+    private func read(_ wallet: PaykitAllowancesWallet) async throws -> (allowances: [PaykitAllowance], isWhole: Bool) {
+        // Another one can have been signed in while this waited for the wallet.
+        let identity = identity()
+        let (views, isWhole) = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
         let limits = pickedLimits()
-        return views.compactMap {
+        let allowances = views.compactMap {
             PaykitAllowance(
                 $0, limits: limits[$0.record.hex], canPayHere: $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
             )
         }
+        lock.withLock { lastShown = (identity, allowances) }
+        return (allowances, isWhole)
     }
 
     /// The Allowances as the screens show them.
-    private func listedAllowances(_ wallet: PaykitAllowancesWallet) async throws -> [AllowanceView] {
+    private func listedAllowances(_ wallet: PaykitAllowancesWallet) async throws -> (views: [AllowanceView], isWhole: Bool) {
         let list = try await wallet.allowances()
-        return lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
+        let views = lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
+        return (views, list.leftOut == 0)
     }
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
     /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
-    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
-        try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
+    /// None is sent beside one for the contact that isn't among the `seen` records, those the user saw listed.
+    /// Returns its record, or nil for one that may have been sent.
+    @discardableResult
+    func propose(
+        to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data] = []
+    ) async throws -> Data? {
+        try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits, besides: seen) }
     }
 
-    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+    private func proposeNow(
+        to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data]
+    ) async throws -> Data? {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
         let identity = identity()
+        if let unseen = try await unseenAllowance(for: publicKey, besides: seen, wallet) {
+            notifyChanged()
+            return unseen
+        }
         let sent: SentAllowance
         do {
             sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
-        } catch let error as WalletError {
-            guard case .OutcomeUnknown = error else { throw error }
+        } catch where Self.mayGoOut(error) {
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
+            lock.withLock { mayHaveSentAt = .now }
             _ = try? await wallet.catchUp()
             await showRead(wallet)
             storeChanged()
             notifyChanged()
-            return
+            return nil
         }
         storeChanged()
         do {
@@ -342,6 +377,50 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         notifyChanged()
+        return sent.record
+    }
+
+    /// The record of an Allowance for the contact that this wallet pays under or proposed, if it has one that the user didn't see
+    /// listed. Throws while nothing says that there is none. Paykit can have kept one before the app started again or the user signed
+    /// in again, and then nothing here knows of it until the wallet read its feed.
+    private func unseenAllowance(for publicKey: String, besides seen: [Data], _ wallet: PaykitAllowancesWallet) async throws -> Data? {
+        var failure: Error?
+        let sentAt = lock.withLock { mayHaveSentAt }
+        if !wasReadWhole(wallet, sentAt) {
+            do {
+                var end = PaykitFeedReadEnd.more
+                for _ in 0 ..< PaykitWalletRequests.maxFeedReads where end == .more {
+                    end = try await wallet.catchUp()
+                }
+            } catch {
+                failure = error
+            }
+            await showRead(wallet)
+        }
+        // Asked before the list is read, which can lack what a read that ends later brings.
+        let wasReadWhole = wasReadWhole(wallet, sentAt)
+        let (allowances, isWhole) = try await read(wallet)
+        // Also in what came before a read that failed or stopped.
+        let unseen = allowances.first {
+            $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !seen.contains($0.record)
+        }
+        if let unseen {
+            return unseen.record
+        }
+        if let failure {
+            throw failure
+        }
+        guard isWhole, wasReadWhole else { throw PaykitAllowanceError.unavailable }
+        return nil
+    }
+
+    /// Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the proposal
+    /// there, as when iOS ends the background time during the call. A closed wallet never began the call.
+    private static func mayGoOut(_ error: Error) -> Bool {
+        if case WalletError.Storage = error {
+            return true
+        }
+        return PaykitWalletService.mayTakeEffect(error)
     }
 
     /// Returns once neither a proposal nor the user's answer to an Allowance is under way: they still write after their call.
@@ -428,7 +507,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         guard lock.withLock({ alarm == nil }) else { return PaykitPausedPayments(pause: .unavailable) }
         var pauses: [PaykitAllowancePause] = []
         var offers: [(record: Data, offer: PaykitPausedPayments.Offer)] = []
-        for allowance in try await listedAllowances(wallet) where Self.isPaused(allowance) {
+        for allowance in try await listedAllowances(wallet).views where Self.isPaused(allowance) {
             var resume: AllowanceResume?
             do {
                 resume = try await wallet.allowanceResume(record: allowance.record)
@@ -533,6 +612,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         automaticPayments.clearNotResumed()
         lock.withLock {
             alarm = nil
+            lastShown = (nil, [])
             announcedOffers.removeAll()
             resumedIn.removeAll()
         }

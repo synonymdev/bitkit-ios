@@ -161,6 +161,77 @@ final class PaykitRingRemovalTests: XCTestCase {
         XCTAssertEqual(store.state, marker())
     }
 
+    /// The keychain's marker, with a newer approval that another thread saves once this one read the marker.
+    private struct OvertakenStateStore: PaykitEnrollmentStateStore {
+        let base = KeychainPaykitEnrollmentStateStore()
+        let newer: PaykitEnrollmentState
+        let saved = DispatchSemaphore(value: 0)
+
+        func load() throws -> PaykitEnrollmentState? {
+            let state = try base.load()
+            Thread.detachNewThread {
+                try? base.save(newer)
+                saved.signal()
+            }
+            _ = saved.wait(timeout: .now() + 0.2)
+            return state
+        }
+
+        func save(_ state: PaykitEnrollmentState) throws {
+            try base.save(state)
+        }
+
+        func changing<T>(_ change: () throws -> T) throws -> T {
+            try base.changing(change)
+        }
+    }
+
+    func testAnApprovalThatIsSavedWhileTheMarkerChangesStands() throws {
+        try isolateKeychain(.paykitEnrollment)
+        let newer = marker(appId: 5)
+        let changes: [(String, (inout PaykitEnrollmentState) -> Void, (OvertakenStateStore) throws -> Void)] = [
+            ("a removal", { _ in }, { _ = try PaykitRingRemoval.keep(appId: Data([4]), adopted: Self.ring, store: $0) }),
+            ("access taken back without an app", { $0.appId = nil }, { _ = try PaykitRingRemoval.keepWithoutApp(adopted: Self.ring, store: $0) }),
+            ("no app in the place of an unreadable one", { $0.appId = nil; $0.replaced = .init(reference: Data([9]), appId: Data([4])) }, {
+                _ = try $0.waitForRing()
+            }),
+            ("who signs", { _ in }, { try $0.noteSigner(isElsewhere: true) }),
+            ("a new app at once", { _ in }, { _ = try $0.enrollAnew(insteadOf: Data([4])) }),
+            ("a sign-out", { $0.ringSession = "ring" }, { _ = try $0.endRingSession(of: Self.pubky) }),
+            ("the first read", { $0.awaitsFirstRead = true }, { try $0.feedWasRead() }),
+            ("the reconciliation", { $0.awaitsReconciliation = true }, { try $0.wasReconciled() }),
+        ]
+        for (name, prepare, change) in changes {
+            var old = marker()
+            prepare(&old)
+            let store = OvertakenStateStore(newer: newer)
+            try store.save(old)
+
+            try change(store)
+
+            // Saved right after the change at the latest.
+            for _ in 0 ..< 100 where try store.base.load() != newer {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            XCTAssertEqual(try store.base.load(), newer, name)
+        }
+    }
+
+    /// A write of a start can change the marker, whose store writes in the same start.
+    func testAStartsOwnWriteMayChangeTheMarker() throws {
+        try isolateKeychain(.paykitEnrollment)
+        try KeychainPaykitEnrollmentStateStore().save(marker())
+        let attempt = PaykitOpenAttempt()
+        let store = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
+
+        try attempt.write { try store.noteSigner(isElsewhere: true) }
+
+        XCTAssertEqual(try store.load()?.isSignedElsewhere, true)
+        attempt.end()
+        XCTAssertThrowsError(try store.noteSigner(isElsewhere: false)) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(try store.load()?.isSignedElsewhere, true)
+    }
+
     func testAMarkerSavedBeforeRemovalsWereKeptIsNotRemoved() throws {
         var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(marker())) as? [String: Any])
         saved["removedAppId"] = nil
@@ -240,6 +311,36 @@ final class PaykitRingRemovalTests: XCTestCase {
         let old = ended.appendingPathComponent("04")
         XCTAssertEqual(try journal(old).load(), [paid])
         XCTAssertTrue(fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: old).path))
+    }
+
+    /// The approval came in the place of an app whose files are gone by now, as where Bitkit was closed in the middle.
+    func testWhatANextAppHasAlreadyStaysWhereNothingComesInItsPlace() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-next-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (storage, next, ended) = (
+            root.appendingPathComponent("paykit"), root.appendingPathComponent("paykit-ring"), root.appendingPathComponent("ended")
+        )
+        let paid = PaykitMethodAttempt(
+            attemptId: "paid", endpoint: "bolt11", payload: "invoice", amountValue: "1500", rail: .lightning, createdAtMs: 1, state: .paid
+        )
+        func journal(_ directory: URL) -> PaykitMethodJournalFile {
+            PaykitMethodJournalFile(url: directory.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent))
+        }
+        try journal(storage).save([paid])
+        try PaykitRingRemoval.setStoreAside(of: marker(removed: true), for: (Self.pubky, next), storage: storage, ended: ended)
+        var enrolling = marker()
+        (enrolling.reference, enrolling.appId) = (Data([9]), nil)
+
+        try PaykitRingRemoval.setStoreAside(of: enrolling, for: (Self.pubky, next), storage: storage, ended: ended)
+
+        XCTAssertEqual(try journal(next).load(), [paid])
+
+        // One that goes on in place takes nothing over that an earlier call, for whatever pubky, was cut short with.
+        try journal(ended.appendingPathComponent("next")).save([paid])
+        try fileManager.createDirectory(at: storage, withIntermediateDirectories: true)
+        try PaykitRingRemoval.setStoreAside(of: marker(appId: 5), for: (Self.pubky, storage), storage: storage, ended: ended)
+        XCTAssertEqual(try journal(storage).load(), [])
     }
 
     /// Whatever ended the app before. Paykit tells the next one nothing of its payments and can list their requests as open.

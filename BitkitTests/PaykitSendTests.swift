@@ -483,15 +483,40 @@ final class PaykitSendTests: XCTestCase {
 
     /// No screen of Send says it.
     func testAPaymentThatMayBePaidAlreadyIsToldAlsoWhileSendIsOpen() async throws {
-        host.answer = .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: nil))
-        let plan = try send(request).plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain))
+        let unwritten = PaymentOutcome.paidOutcomeUnwritten(attemptId: "a1")
+        let cases: [(outcome: PaymentOutcome, isShown: Bool)] = [
+            (.uncertain(attemptId: "a1"), true), (.uncertain(attemptId: "a1"), false), (unwritten, false),
+        ]
+        var send = send(request)
+        send.effects.isPaidInApp = { $0 == "a2" }
+        let plan = try send.plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain))
 
-        for isShown in [true, false] {
+        for (outcome, isShown) in cases {
             notices.withLock { $0 = [] }
-            let payment = try await send(request).pay(plan, isShown: { isShown })
+            host.answer = .success(PaykitPayment(result: .outcome(outcome), attempt: nil))
+            let payment = try await send.pay(plan, isShown: { isShown })
 
             XCTAssertEqual(payment != nil, isShown)
-            XCTAssertEqual(notices.withLock { $0 }, [.needsCheck], "open: \(isShown)")
+            XCTAssertEqual(notices.withLock { $0 }, [.needsCheck], "\(outcome), open: \(isShown)")
+        }
+    }
+
+    /// Paykit can't write how a payment ended while its service is away. Send goes on to show one whose method said that it paid as sent.
+    func testAPaymentTheAppSawSettleIsntDoubted() async throws {
+        let unwritten = PaymentOutcome.paidOutcomeUnwritten(attemptId: "a1")
+        let cases: [(outcome: PaymentOutcome, isShown: Bool, isKnown: Bool)] = [
+            (unwritten, true, false), (unwritten, false, true), (.uncertain(attemptId: "a1"), true, true),
+            (.uncertain(attemptId: "a1"), false, true),
+        ]
+        for (outcome, isShown, isKnown) in cases {
+            notices.withLock { $0 = [] }
+            host.answer = .success(PaykitPayment(result: .outcome(outcome), attempt: attempt(.lightning)))
+            var send = send(request)
+            send.effects.isPaidInApp = { isKnown && $0 == "a1" }
+
+            _ = try await send.pay(send.plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain)), isShown: { isShown })
+
+            XCTAssertEqual(notices.withLock { $0 }, [], "\(outcome), open: \(isShown)")
         }
     }
 
@@ -1589,7 +1614,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     func decline(_: RequestId) async throws {}
     func endSubscription(_: RequestId) async throws {}
 
-    func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
+    func sendRequest(
+        to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
+    ) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable
     }
 

@@ -115,11 +115,21 @@ struct PaykitSend {
         }
         // Send shows how a payment ended, but not that it may have been paid already.
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt),
-           !isShown() || notice == .needsCheck
+           !isShown() || notice == .needsCheck, await !isOnlyUnwritten(outcome, isShown: isShown())
         {
             await effects.notify(notice)
         }
         return payment
+    }
+
+    /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next
+    /// screen on, so before that its method's word counts. That screen goes on to show it as sent.
+    private func isOnlyUnwritten(_ outcome: PaymentOutcome, isShown: Bool) async -> Bool {
+        guard PaykitOutcomeRank(outcome) == .needsCheck else { return false }
+        if isShown, case .paidOutcomeUnwritten = outcome {
+            return true
+        }
+        return await effects.isPaidInApp(PaykitOutcomeRank.attemptId(outcome))
     }
 
     /// Paykit can throw why it refused a payment instead of returning it. For USDT, whose review stays open on any error, both end

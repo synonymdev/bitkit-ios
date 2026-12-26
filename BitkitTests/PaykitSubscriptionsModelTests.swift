@@ -13,8 +13,9 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         private var answers: [[PaykitSubscription]]
         private var holdsFirst: Bool
         private var held: CheckedContinuation<Void, Never>?
-        private let approved: PaykitApprovedPeriod?
+        private let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod>
         private let acceptError: Error?
+        private var holdsChanges: Bool
         private let away = OSAllocatedUnfairLock(initialState: false)
         private var failure: Error?
         private(set) var reads = 0
@@ -29,15 +30,17 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             sent: [PaykitSentRequest] = [],
             subscriptions answers: [[PaykitSubscription]] = [[]],
             holdsFirst: Bool = false,
-            approved: PaykitApprovedPeriod? = nil,
-            acceptError: Error? = nil
+            acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = .sent(nil),
+            acceptError: Error? = nil,
+            holdsChanges: Bool = false
         ) {
             self.incoming = incoming
             self.sent = sent
             self.answers = answers
             self.holdsFirst = holdsFirst
-            self.approved = approved
+            self.acceptance = acceptance
             self.acceptError = acceptError
+            self.holdsChanges = holdsChanges
         }
 
         nonisolated var isWalletAway: Bool {
@@ -71,12 +74,13 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             return answer
         }
 
-        func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws -> PaykitApprovedPeriod? {
+        func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
             accepted.append(id)
+            await holdChange()
             if let acceptError {
                 throw acceptError
             }
-            return approved
+            return acceptance
         }
 
         func decline(_ id: RequestId) async throws {
@@ -85,6 +89,14 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
 
         func endSubscription(_ id: RequestId) async throws {
             ended.append(id)
+            await holdChange()
+        }
+
+        /// The first one waits until released, when they hold.
+        private func holdChange() async {
+            guard holdsChanges else { return }
+            holdsChanges = false
+            await withCheckedContinuation { held = $0 }
         }
 
         func dismissPeriod(of request: PaykitIncomingRequest) async throws {
@@ -95,7 +107,9 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             throw PaykitRequestsError.walletUnavailable
         }
 
-        func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
+        func sendRequest(
+            to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
+        ) async throws -> PaykitSentRequest {
             throw PaykitRequestsError.walletUnavailable
         }
 
@@ -108,6 +122,8 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         }
     }
 
+    /// One for the test, as the app has one.
+    private lazy var underWay = PaykitActionsUnderWay()
     private let startMs: UInt64 = 1_800_000_000_000
     private let payee = "pubkypayee"
     private let checks = PaykitPaymentChecks(
@@ -157,12 +173,16 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         PaymentRequestsModel(host: host, checks: checks, now: { [startMs] in Date(paykitMs: startMs + 90_000_000) })
     }
 
+    private func subscriptions(_ host: FakeHost, walletStarts: PaykitWalletStarts? = nil) -> SubscriptionsModel {
+        SubscriptionsModel(host: host, underWay: underWay, walletStarts: walletStarts)
+    }
+
     // MARK: Subscriptions
 
     func testALoadThatEndsAfterANewerOneKeepsItsResultToItself() async throws {
         let (older, newer) = try (subscription(1), subscription(2))
         let host = FakeHost(subscriptions: [[older], [newer]], holdsFirst: true)
-        let model = SubscriptionsModel(host: host)
+        let model = subscriptions(host)
 
         let first = Task { await model.load() }
         while await host.reads == 0 {
@@ -178,7 +198,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
     func testTheSubscriptionsStayAsReadWhileTheWalletIsClosedForTheBackground() async throws {
         let shown = try subscription(1)
         let host = FakeHost(subscriptions: [[shown]])
-        let model = SubscriptionsModel(host: host)
+        let model = subscriptions(host)
         await model.load()
 
         for failure in [PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error] {
@@ -195,7 +215,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
     func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async {
         let host = FakeHost()
         let starts = PaykitWalletStarts()
-        let model = SubscriptionsModel(host: host, walletStarts: starts)
+        let model = subscriptions(host, walletStarts: starts)
         await model.load()
         XCTAssertTrue(model.hasLoaded)
 
@@ -214,12 +234,24 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let due = payments(1)
         let host = try FakeHost(incoming: payments(2) + due, subscriptions: [[subscription(1)]])
 
-        let payment = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
+        let acceptance = try await subscriptions(host).accept(subscription(1, status: .open))
 
         let accepted = await host.accepted
         XCTAssertEqual(accepted, [recurring(1).id])
+        guard case let .sent(payment) = acceptance else { return XCTFail("It went out") }
         XCTAssertEqual(payment?.request.id, due.first?.id)
         XCTAssertNil(payment?.destinations, "Where it goes wasn't known, so it gets its own review")
+    }
+
+    func testAnAcceptanceThatWaitsForTheServerIsNoErrorAndNoSubscriptionYet() async throws {
+        let proposal = try subscription(1, status: .open)
+        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept)
+
+        guard case .kept = try await subscriptions(host).accept(proposal) else { return XCTFail("It isn't out yet") }
+
+        let (accepted, reads) = await (host.accepted, host.reads)
+        XCTAssertEqual(accepted, [recurring(1).id])
+        XCTAssertEqual(reads, 0, "The list has nothing new to tell, and can keep the sheet waiting")
     }
 
     private func destination(_ amount: Amount, endpoint: String = PaykitBitcoin.lightningBolt11) -> PaykitDestination {
@@ -240,10 +272,11 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         for (index, (period, destinations, isApproved)) in cases.enumerated() {
             let host = try FakeHost(
                 incoming: [due], subscriptions: [[subscription(1)]],
-                approved: PaykitApprovedPeriod(period: period, destinations: destinations)
+                acceptance: .sent(PaykitApprovedPeriod(period: period, destinations: destinations))
             )
 
-            let payment = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
+            guard case let .sent(payment) = try await subscriptions(host).accept(subscription(1, status: .open))
+            else { return XCTFail("Case \(index) went out") }
 
             XCTAssertEqual(payment?.request.id, due.id)
             XCTAssertEqual(payment?.destinations, isApproved ? destinations : nil, "Case \(index)")
@@ -271,16 +304,96 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         ]
         for (index, host) in hosts.enumerated() {
             do {
-                _ = try await SubscriptionsModel(host: host).accept(proposal)
+                _ = try await subscriptions(host).accept(proposal)
                 XCTFail("Host \(index) shows success")
             } catch {}
         }
     }
 
+    func testASheetOpenedAgainAnswersNothingWhileItsFirstAnswerIsUnderWay() async throws {
+        let (proposal, running) = try (subscription(1, status: .open), subscription(2))
+        let answers: [(name: String, subscription: PaykitSubscription, give: (SubscriptionsModel, PaykitSubscription) async throws -> Void)] = [
+            ("accept", proposal, { _ = try await $0.accept($1) }), ("cancel", running, { try await $0.cancel($1) }),
+        ]
+        for (name, subscription, give) in answers {
+            let host = try FakeHost(subscriptions: [[self.subscription(1)]], holdsChanges: true)
+            let sheet = subscriptions(host)
+            let first = Task { try await give(sheet, subscription) }
+            while await host.accepted.count + host.ended.count == 0 {
+                await Task.yield()
+            }
+            XCTAssertNotNil(underWay.action(on: .subscription(subscription.id)), name)
+
+            do {
+                try await give(subscriptions(host), subscription)
+                XCTFail("\(name): the first may still go through")
+            } catch is CancellationError {}
+
+            let calls = await host.accepted.count + host.ended.count
+            XCTAssertEqual(calls, 1, name)
+            await host.release()
+            try await first.value
+            XCTAssertNil(underWay.action(on: .subscription(subscription.id)), "\(name): the list shows it")
+        }
+    }
+
+    /// Paykit can drop it when the server refuses it for good, and the proposal can be accepted again.
+    func testAKeptAcceptanceIsUnderWayUntilTheFeedWasReadToItsEnd() async throws {
+        let proposal = try subscription(1, status: .open)
+        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept)
+        _ = try await subscriptions(host).accept(proposal)
+
+        do {
+            _ = try await subscriptions(host).accept(proposal)
+            XCTFail("It goes out by itself")
+        } catch is CancellationError {}
+        var accepted = await host.accepted.count
+        XCTAssertEqual(accepted, 1)
+
+        underWay.feedWasRead(since: .now)
+        _ = try await subscriptions(host).accept(proposal)
+        accepted = await host.accepted.count
+        XCTAssertEqual(accepted, 2)
+    }
+
+    func testARefusedAcceptanceCanBeMadeAgain() async throws {
+        let host = try FakeHost(
+            subscriptions: [[subscription(1)]], acceptError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))
+        )
+        for count in 1 ... 2 {
+            do {
+                _ = try await subscriptions(host).accept(subscription(1, status: .open))
+                XCTFail("The user hears why")
+            } catch is WalletError {}
+            let accepted = await host.accepted.count
+            XCTAssertEqual(accepted, count)
+        }
+    }
+
+    /// Paykit answers one call after the other, so a list waits for one that waits for the server.
+    func testAScreenShowsWhatTheAppReadLastUntilItsOwnListIsThere() async throws {
+        let (before, now) = try (subscription(1), subscription(2))
+        let app = requests(FakeHost(subscriptions: [[before]]))
+        await app.load()
+        XCTAssertEqual(app.subscriptions.map(\.id), [before.id])
+        let host = FakeHost(subscriptions: [[now]], holdsFirst: true)
+        let model = subscriptions(host)
+
+        let loading = Task { await model.load() }
+        while await host.reads == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(model.shown(before: app.subscriptions).map(\.id), [before.id])
+
+        await host.release()
+        await loading.value
+        XCTAssertEqual(model.shown(before: app.subscriptions).map(\.id), [now.id])
+    }
+
     func testCancelingASubscriptionEndsTheOneItNames() async throws {
         let created = order(2, frequency: .monthly)
         let host = FakeHost(sent: [created])
-        let model = SubscriptionsModel(host: host)
+        let model = subscriptions(host)
 
         try await model.cancel(subscription(1))
         try await model.cancel(XCTUnwrap(PaykitSubscription(created)))

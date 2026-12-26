@@ -10,7 +10,8 @@ enum OpenFileLimit {
             Logger.warn("The limit for open files not read: \(errno)", context: "OpenFileLimit")
             return
         }
-        let reachable = min(wanted, limits.rlim_max)
+        // iOS can refuse more than `OPEN_MAX`, also where it names no limit.
+        let reachable = min(wanted, limits.rlim_max, rlim_t(OPEN_MAX))
         if limits.rlim_cur < reachable {
             let before = limits.rlim_cur
             limits.rlim_cur = reachable

@@ -310,6 +310,11 @@ class ContactsManager: ObservableObject {
         isLoading || ((walletStarts.isOpening || walletReloads > 0) && !hasLoaded)
     }
 
+    /// Whether no load got through yet and none is under way, as after a start while the Dispatch was away.
+    var isLoadMissing: Bool {
+        !hasLoaded && !isAwaitingLoad
+    }
+
     /// The error Contacts shows in place of its list, with the button that opens a closed wallet again. The contacts
     /// remembered from an earlier start don't hide it.
     var listLoadError: String? {

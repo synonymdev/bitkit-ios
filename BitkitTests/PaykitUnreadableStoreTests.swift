@@ -81,6 +81,23 @@ final class PaykitUnreadableStoreTests: XCTestCase {
         }
     }
 
+    /// Pubky Ring names the pubky without the prefix.
+    func testAnAppOfAPubkyRingManagesComesInThePlaceOfOneWhoseStoreCantBeRead() async throws {
+        var approved = marker
+        approved.identity = String(Self.pubky.dropFirst(5))
+        let states = MemoryStateStore(approved)
+
+        _ = await open(states, failing: [WalletError.Storage(failure: .Corrupt), WalletError.Storage(failure: .Corrupt)])
+
+        let next = try XCTUnwrap(states.state)
+        XCTAssertEqual(
+            PaykitWalletService.storeReset(state: next, identity: Self.pubky, storeExists: true, databaseExists: true, isSetAside: false), .init(),
+            "The store that was set aside and the marker stay"
+        )
+        XCTAssertTrue(PaykitWalletService.restoresBackup(state: next, identity: Self.pubky, databaseExists: true, isSetAside: false))
+        XCTAssertTrue(next.isManagedByRing)
+    }
+
     func testAStoreThatOpensTheSecondTimeStays() async {
         let states = MemoryStateStore(marker)
 

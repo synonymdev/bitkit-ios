@@ -272,6 +272,34 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
     }
 
+    /// A read of the messages, which only the Dispatch answers, loads them then.
+    func testContactsTheDispatchCouldntGiveAreMissingUntilALoadGetsThrough() async {
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.failReads(with: TransportError())
+        let manager = makeManager(host: host, fetch: { _ in nil })
+        for _ in 0 ..< 2 {
+            await manager.reloadAfterWalletOpened(for: "owner") { true }.value
+            XCTAssertTrue(manager.isLoadMissing)
+        }
+
+        await host.failReads(with: nil)
+        await host.pauseNextRead()
+        let reload = manager.reloadAfterWalletOpened(for: "owner") { true }
+        XCTAssertFalse(manager.isLoadMissing, "Another read meanwhile starts no second one")
+        await waitUntilReadPaused(host)
+        XCTAssertFalse(manager.isLoadMissing)
+        await host.resumeRead(with: [aliceKey])
+        await reload.value
+        XCTAssertFalse(manager.isLoadMissing)
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+
+        await host.failReads(with: TransportError())
+        try? await manager.loadContacts(for: "owner")
+        XCTAssertFalse(manager.isLoadMissing, "Those loaded before stay")
+        manager.reset()
+        XCTAssertTrue(manager.isLoadMissing)
+    }
+
     func testAResetEndsTheWaitOfAReloadStartedBeforeIt() async {
         let host = FakeContactsHost(saved: [aliceKey])
         await host.pauseNextRead()
