@@ -34,6 +34,9 @@ final class PaykitActionsUnderWay {
     /// opened in between.
     let wentThrough = PassthroughSubject<(action: Action, subject: Subject), Never>()
 
+    /// Tells of the Allowance a contact had already, so that the sheet for a new one shows it instead.
+    let foundEarlier = PassthroughSubject<(contact: String, allowance: PaykitAllowance), Never>()
+
     private var underWay: [Subject: UnderWay] = [:]
     /// Has the feed read without waiting for something new.
     private let readFeed: () -> Void

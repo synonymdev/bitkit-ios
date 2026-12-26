@@ -580,6 +580,34 @@ final class UsdtWalletManagerTests: XCTestCase {
         }
     }
 
+    /// The block that confirms it can be dated any time after the phone's.
+    func testTheHistoryIsNotSyncedInTheMinuteAfterASendWhateverTheDateOfItsBlock() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let quote = UsdtQuote(bridgeProvider: nil, id: "quote", recipient: "recipient", destination: .arbitrum,
+                              amount: 1_000_000, receivedAmount: 1_000_000, maximumFee: 20, expiresAt: UInt64.max)
+        for fails in [false, true] {
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            let wallet = SyncingUsdtWallet(noPointer: .init())
+            wallet.sent = transfer("quote", incoming: false, status: .pending, timestamp: 1_800_000_000)
+            wallet.sendFails = fails
+            let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
+                                            loadCredentials: { ("", nil) })
+            do {
+                try await manager.send(quote)
+                XCTAssertFalse(fails)
+            } catch {
+                XCTAssertTrue(fails, "\(error)")
+            }
+
+            wallet.transfers = [transfer("quote", incoming: false, timestamp: 1_800_000_300)]
+            for (seconds, syncCalls) in [(20, 0), (39, 0), (1, 1)] {
+                clock.addTimeInterval(TimeInterval(seconds))
+                await manager.refresh(includeHistory: true)
+                XCTAssertEqual(wallet.syncCalls, syncCalls, "\(clock), the send fails: \(fails)")
+            }
+        }
+    }
+
     func testAReceiptStoredBeforeTheHistoryHasToWaitIsAnnouncedOnce() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -1001,6 +1029,20 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var syncResults: [Bool] = []
     var syncCalls = 0
     var proofRequests = 0
+    /// What a send stores, also when it fails after that.
+    var sent: UsdtTransfer?
+    var sendFails = false
+
+    override func sendWithDeadline(quoteId _: String, mnemonic _: String, passphrase _: String?,
+                                   submissionDeadline _: String?) async throws -> UsdtTransfer
+    {
+        let sent = try XCTUnwrap(sent)
+        transfers = [sent]
+        if sendFails {
+            throw UsdtError.NetworkUnavailable
+        }
+        return sent
+    }
 
     override func history() throws -> [UsdtTransfer] {
         transfers

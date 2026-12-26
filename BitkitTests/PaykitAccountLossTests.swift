@@ -226,8 +226,10 @@ final class PaykitAccountLossTests: XCTestCase {
 
         _ = try? await PaykitWalletService.startAccountAgain(accountLoss) { _ in throw WalletError.NotSigner }
         XCTAssertEqual(accountLoss.offered, .inRing(nil))
+        XCTAssertEqual(accountLoss.state, .none, "The wallet lost nothing and pays as before")
+        XCTAssertNil(accountLoss.begin())
 
-        accountLoss.found(.none, at: accountLoss.version)
+        accountLoss.signerFound(isStopped: false, at: accountLoss.version)
         XCTAssertEqual(accountLoss.offered, .none)
     }
 
@@ -239,6 +241,20 @@ final class PaykitAccountLossTests: XCTestCase {
             PaykitWalletPause.shared.set(isPaused)
             accountLoss.signerFound(isStopped: true, at: accountLoss.version)
             XCTAssertEqual(accountLoss.offered, isPaused ? .none : .lost(nil), "paused: \(isPaused)")
+        }
+    }
+
+    /// The wallet has the loss in its store, and reads that when it opens.
+    func testALossIsNotShownWhileAnotherPhoneGoesOn() {
+        defer { PaykitWalletPause.shared.set(false) }
+        for before in [PaykitAccountLoss.State.none, .inRing(loss)] {
+            PaykitWalletPause.shared.set(false)
+            let accountLoss = accountLoss(before)
+            for isPaused in [true, false] {
+                PaykitWalletPause.shared.set(isPaused)
+                accountLoss.found(.lost(loss), at: accountLoss.version)
+                XCTAssertEqual(accountLoss.offered, isPaused ? .none : .lost(loss), "paused: \(isPaused), before: \(before)")
+            }
         }
     }
 

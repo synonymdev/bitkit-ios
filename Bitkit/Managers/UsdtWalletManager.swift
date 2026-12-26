@@ -75,6 +75,8 @@ final class UsdtWalletManager {
     private var nextHistoryRefresh = Date.distantPast
     private var historyRefreshRequested = false
     private var nextRefresh = Date.distantPast
+    /// When a payment was last sent here, by this phone's clock. A block can be dated by another one.
+    private var lastSentAt = Date.distantPast
     private let now: () -> Date
     private var rateLimitedUntil = Date.distantPast
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
@@ -256,10 +258,11 @@ final class UsdtWalletManager {
         }
     }
 
-    /// Whether a payment was made in the last minute. A sync keeps core busy for up to 20 seconds, and until it ends the
-    /// payment can't be looked up and gets no proof, also once it is confirmed.
+    /// Whether a payment was made in the last minute, also one in `transfers` from before the app started. A sync keeps core busy
+    /// for up to 20 seconds, and until it ends the payment can't be looked up and gets no proof, also once it is confirmed.
     private func hasJustSent(_ transfers: [UsdtTransfer]) -> Bool {
-        transfers.contains { !$0.isIncoming && (0 ..< 60).contains(now().timeIntervalSince1970 - Double($0.timestamp)) }
+        let sentAt = [lastSentAt.timeIntervalSince1970] + transfers.filter { !$0.isIncoming }.map { Double($0.timestamp) }
+        return sentAt.contains { (0 ..< 60).contains(now().timeIntervalSince1970 - $0) }
     }
 
     private static func pendingSends(_ transfers: [UsdtTransfer]) -> Set<String> {
@@ -424,6 +427,7 @@ final class UsdtWalletManager {
             let credentials = try await loadCredentials()
             try await recheckBeforeSubmission()
             mayHaveSent = true
+            lastSentAt = now()
             do {
                 let transfer = try await ServiceQueue.background(.core, wrapErrors: false) {
                     try await beforeSubmission()

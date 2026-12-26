@@ -982,10 +982,15 @@ final class PaymentRequestsModelTests: XCTestCase {
                 .environmentObject(SettingsViewModel.shared)
                 .environment(model))
             window.makeKeyAndVisible()
-            // The spinner fades in over a second.
-            try await Task.sleep(for: .milliseconds(1200))
+            // The spinner fades in, which takes a runner that stands still longer.
+            var pixels = 0
+            for _ in 0 ..< 60 {
+                pixels = try brightPixels(atTheCenterOf: window)
+                guard pixels <= 50 else { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertGreaterThan(pixels, 50, "Blank: \(name)")
             XCTAssertFalse(model.hasLoaded)
-            XCTAssertGreaterThan(try brightPixels(atTheCenterOf: window), 50, "Blank: \(name)")
             window.isHidden = true
             window.rootViewController = nil
         }
