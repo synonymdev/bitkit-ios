@@ -53,8 +53,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     private var isSettled = false
     /// Whether Paykit is asked again once the feed was read, as it couldn't tell of a payment.
     private var awaitsRead = false
-    /// Those it couldn't tell of when it asked last.
-    private var uncertain: Set<String> = []
+    private var lastUncertain: Set<String> = []
     private var callsRunning = 0
     private var callsMade = 0
     /// Whether a call that made a payment ended since the payments were last looked at.
@@ -64,6 +63,11 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.sleep = sleep
+    }
+
+    /// Those Paykit couldn't tell of when it asked last.
+    var uncertain: Set<String> {
+        lock.withLock { lastUncertain }
     }
 
     /// The app came back to the front or online. Nothing is asked again when nothing can have changed since.
@@ -114,7 +118,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             wasOpened = false
             isSettled = false
             awaitsRead = false
-            uncertain = []
+            lastUncertain = []
             isPaymentNew = false
             reports = [:]
         }
@@ -182,9 +186,9 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             lock.withLock {
                 // One that stays uncertain has it ask after one read only, as that holds the wallet. A pause that ends before the
                 // feed was read changes nothing about it.
-                let isAnyNew = !resumed.uncertain.isSubset(of: uncertain)
+                let isAnyNew = !resumed.uncertain.isSubset(of: lastUncertain)
                 awaitsRead = !resumed.uncertain.isEmpty && (awaitsRead || isAnyNew || ![.read, .stillOpen].contains(reason))
-                uncertain = resumed.uncertain
+                lastUncertain = resumed.uncertain
                 if hadNode {
                     isSettled = open?.isEmpty == true && callsRunning == 0 && callsMade == callsBefore
                 } else {

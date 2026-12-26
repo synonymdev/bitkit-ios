@@ -1951,8 +1951,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Has Paykit ask the payment method how its payments ended, and acts on what it learned. Answers with the payments after that.
-    /// Throws when Paykit couldn't ask.
-    func resumePayments(_ wallet: PaykitRequestsWallet) async throws -> PaykitResumedPayments {
+    /// Throws when Paykit couldn't ask. `resumes` has it ask, by default the requests' own.
+    func resumePayments(_ wallet: PaykitRequestsWallet, for resumes: PaykitPaymentResumes? = nil) async throws -> PaykitResumedPayments {
+        let resumes = resumes ?? self.resumes
         let changes = reads.changes
         let before = try await reads.payments(of: wallet)
         let outcomes: [PaymentOutcome]
@@ -1977,16 +1978,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        // Paykit tells it only until that is acknowledged. After that the ledger has it.
+        // Paykit tells it only until that is acknowledged. After that the ledger has it, or while that can't be read the last answer.
         let told = Set(outcomes.filter(\.isUncertain).map(PaykitOutcomeRank.attemptId))
-        let ranks = (try? ledger.load()) ?? [:]
+        let toldBefore = (try? ledger.load()).map { Set($0.filter { $0.value == .needsCheck }.keys) } ?? resumes.uncertain
         var entries: [PaymentEntry]?
         do {
             entries = try await reads.payments(of: wallet)
         } catch {
             Logger.warn("Payments not read after Paykit asked how they ended: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        let uncertain = (entries ?? before).filter { $0.isOpen && (told.contains($0.attemptId) || ranks[$0.attemptId] == .needsCheck) }
+        let uncertain = (entries ?? before).filter { $0.isOpen && (told.contains($0.attemptId) || toldBefore.contains($0.attemptId)) }
         return PaykitResumedPayments(entries: entries, uncertain: Set(uncertain.map(\.attemptId)))
     }
 

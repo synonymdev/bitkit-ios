@@ -4350,6 +4350,24 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAnUncertainPaymentIsStillAskedAboutAfterTheNextReadWhenEarlierAnswersCouldNotBeRead() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet()
+        wallet.paymentEntries = [payment(.paying)]
+        wallet.afterResume = ([payment(.paying)], [.uncertain(attemptId: "a1")])
+        let (resumes, pauses) = resumesWithPauses()
+        try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
+            try await waitUntil("What it learned is handled") { pauses.withLock { $0 } == 1 }
+            try Data("{".utf8).write(to: PaykitOutcomeLedgerFile.live.url)
+            // Paykit names it only until that is acknowledged.
+            wallet.afterResume = nil
+            resumes.returned()
+            try await waitUntil("It was asked on the return") { pauses.withLock { $0 } == 2 }
+            wallet.endWait()
+            try await waitUntil("Not only after the pause") { wallet.paymentResumes == 3 }
+        }
+    }
+
     /// The pauses begun, each of which comes once what Paykit learned is handled.
     private func resumesWithPauses() -> (PaykitPaymentResumes, OSAllocatedUnfairLock<Int>) {
         let pauses = OSAllocatedUnfairLock(initialState: 0)

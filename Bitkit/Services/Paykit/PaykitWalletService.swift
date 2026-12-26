@@ -1598,7 +1598,7 @@ final class PaykitWalletService: Sendable {
             await PaykitScreenReads.shared.areDone()
             // It only queues what it has for contacts, also when it fails or has no outcome.
             defer { passes.ask() }
-            return try await requests.resumePayments(wallet)
+            return try await requests.resumePayments(wallet, for: resumes)
         })
     }
 
