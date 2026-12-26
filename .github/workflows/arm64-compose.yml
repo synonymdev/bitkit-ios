@@ -175,6 +175,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-gate/stability.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/send-tag.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/amount-warning.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/lightning.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -329,6 +330,10 @@ jobs:
             if ATTEMPT="$attempt" bash .ci/.github/ios-gate/run-attempt.sh "$filter" 2>&1 | tee "$log"; then
               node "$gate" check "$SHARD" "${logs[@]}" | tee "$RUNNER_TEMP/$SHARD.json"
               exit 0
+            fi
+            if [[ "$SHARD" == channels ]]; then
+              python3 .ci/.github/ios-pr-gate/receipt-timeline.py "artifacts/attempt-$attempt" ||
+                echo "::warning::Could not summarize LNURL receipt history"
             fi
             if ! grep -q '🧪 Start:' "$log"; then
               echo "::error::No tests started; stopping after infrastructure failure"

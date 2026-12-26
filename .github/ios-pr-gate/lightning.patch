@@ -1,0 +1,76 @@
+diff --git a/test/helpers/lnd.ts b/test/helpers/lnd.ts
+index e43555d..3703653 100644
+--- a/test/helpers/lnd.ts
++++ b/test/helpers/lnd.ts
+@@ -95,4 +95,37 @@ export async function waitForActiveChannel(
+ }
+
++export async function payDirectInvoice(
++  lnd: LnRpc,
++  peer: string,
++  paymentRequest: string,
++  sats: number,
++  amountless = false
++) {
++  const amt = String(sats);
++  let outgoingChanId: string | undefined;
++  await browser.waitUntil(async () => {
++    const { channels = [] } = await lnd.listChannels({ peer: Buffer.from(peer, 'hex'), activeOnly: true });
++    const channel = channels.find((c) => c.active && c.remotePubkey === peer &&
++      BigInt(c.localBalance) - BigInt(c.localChanReserveSat ?? 0) >= BigInt(sats));
++    if (!channel) return false;
++    try {
++      const { routes = [] } = await lnd.queryRoutes({ pubKey: peer, amt, outgoingChanId: channel.chanId });
++      if (!routes.some(({ hops }) => hops.length === 1 && hops[0].chanId === channel.chanId)) return false;
++    } catch (error) {
++      if (!/insufficient local balance|unable to find a path|no route|no path/i.test(String(error))) throw error;
++      console.info(`[lnd-readiness] waiting for a direct ${amt}-sat route`);
++      return false;
++    }
++    outgoingChanId = channel.chanId;
++    return true;
++  }, { timeout: 30_000, interval: 500, timeoutMsg: `No direct LND route for ${amt} sats` });
++  if (!outgoingChanId) throw new Error('Missing outbound LND channel');
++  const response = await lnd.sendPaymentSync({
++    paymentRequest, outgoingChanId, ...(amountless && { amt }),
++  });
++  if (response.paymentError) throw new Error(`LND payment of ${amt} sats failed: ${response.paymentError}`);
++  if (response.paymentPreimage?.length !== 32) throw new Error('Missing LND settlement preimage');
++}
++
+ export async function getLDKNodeID(): Promise<string> {
+   await openSettings('advanced');
+diff --git a/test/specs/lightning.e2e.ts b/test/specs/lightning.e2e.ts
+index bbcdec3..6d34d6a 100644
+--- a/test/specs/lightning.e2e.ts
++++ b/test/specs/lightning.e2e.ts
+@@ -5,4 +5,5 @@ import initElectrum from '../helpers/electrum';
+ import {
+   completeOnboarding,
++  closeReceiveBeforePayment,
+   receiveOnchainFunds,
+   multiTap,
+@@ -34,4 +35,5 @@ import {
+   waitForActiveChannel,
+   openLNDAndSync,
++  payDirectInvoice,
+   checkChannelStatus,
+ } from '../helpers/lnd';
+@@ -101,7 +103,6 @@ describe('@lightning @ios_gate - Lightning', () => {
+     console.info('receive 10k sats from LND (non-edited invoice)');
+     const receive = await getReceiveAddress('lightning');
+-    await swipeFullScreen('down');
+-    const response = await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
+-    console.info({ response });
++    await closeReceiveBeforePayment();
++    await payDirectInvoice(lnd, ldkNodeId, receive, 10_000, true);
+     await acknowledgeReceivedPayment();
+
+@@ -130,5 +131,5 @@ describe('@lightning @ios_gate - Lightning', () => {
+
+     const invoice2 = await getAddressFromQRCode('lightning');
+-    await swipeFullScreen('down');
+-    await lnd.sendPaymentSync({ paymentRequest: invoice2 });
++    await closeReceiveBeforePayment();
++    await payDirectInvoice(lnd, ldkNodeId, invoice2, 111);
+     await acknowledgeReceivedPayment();
