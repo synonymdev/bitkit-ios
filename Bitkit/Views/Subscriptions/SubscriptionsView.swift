@@ -19,6 +19,8 @@ struct SubscriptionSheetItem: SheetItem {
     }
 
     let route: Route
+    /// The records of the Allowances listed behind the sheet as it opens, for a new one.
+    var seenAllowances: [Data] = []
     let id: SheetID = .subscription
     let size: SheetSize = .large
     var presentationID = UUID()
@@ -302,8 +304,10 @@ struct SubscriptionsView: View {
                 }
                 .accessibilityIdentifier("SubscriptionCreate")
             } else if selectedTab == .allowances {
+                // Taken with the list as it is drawn, as it can load again before the tap is handled.
+                let seen = allowances.entries.map(\.record)
                 CustomButton(title: t("subscriptions__allowance_add")) {
-                    sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceContact))
+                    sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceContact, seenAllowances: seen))
                 }
                 .accessibilityIdentifier("AllowanceAdd")
             } else {
@@ -805,6 +809,7 @@ struct SubscriptionSheet: View {
                 SetAllowanceView(
                     model: allowances,
                     contact: contact,
+                    seen: config.seenAllowances,
                     onBack: { route = .allowanceContact }
                 )
             case let .allowanceReview(entry):

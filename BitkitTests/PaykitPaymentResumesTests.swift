@@ -13,6 +13,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             var reads = 0
             var error: Error?
             var readError: Error?
+            var uncertain: Set<String> = []
             var onResume: (() -> Void)?
             var hold: AsyncStream<Void>?
             var holdEnd: AsyncStream<Void>.Continuation?
@@ -39,6 +40,12 @@ final class PaykitPaymentResumesTests: XCTestCase {
         var readError: Error? {
             get { state.withLockUnchecked { $0.readError } }
             set { state.withLockUnchecked { $0.readError = newValue } }
+        }
+
+        /// Those Paykit can't tell of.
+        var uncertain: Set<String> {
+            get { state.withLockUnchecked { $0.uncertain } }
+            set { state.withLockUnchecked { $0.uncertain = newValue } }
         }
 
         /// Runs during the next resume.
@@ -76,7 +83,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             return entries
         }
 
-        func resume() async throws -> [PaymentEntry] {
+        func resume() async throws -> PaykitResumedPayments {
             let (hold, onResume) = state.withLockUnchecked { state in
                 state.resumes += 1
                 defer { state.onResume = nil }
@@ -89,7 +96,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             if let error {
                 throw error
             }
-            return entries
+            return PaykitResumedPayments(entries: entries, uncertain: uncertain)
         }
     }
 
@@ -406,6 +413,103 @@ final class PaykitPaymentResumesTests: XCTestCase {
             try await expect(3)
         }
         XCTAssertEqual(clock.pauses.count, 2)
+    }
+
+    // MARK: After a read of the feed
+
+    /// Such as one whose payee sent something that Paykit hasn't judged yet.
+    func testAPaymentPaykitCantTellOfIsAskedAboutAgainOnceTheFeedWasRead() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            payments.onResume = { [payments, finished = payment(.finished, paidByMethod: true)] in
+                payments.entries = [finished]
+                payments.uncertain = []
+            }
+            resumes.feedWasRead()
+            try await expect(2, "Not only after the pause")
+            resumes.feedWasRead()
+            try await expect(2, "It is finished")
+        }
+        XCTAssertEqual(clock.pauses, [.seconds(60)])
+    }
+
+    /// Paykit holds the wallet for seconds while it asks, so one that it never can tell of doesn't have it ask after every read.
+    func testAPaymentThatStaysUncertainHasPaykitAskAfterOneReadOnly() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            for _ in 1 ... 3 {
+                resumes.feedWasRead()
+                try await expect(2)
+            }
+            clock.endLast()
+            try await expect(3, "The pause stays")
+            resumes.feedWasRead()
+            try await expect(3)
+        }
+    }
+
+    /// Such as one that was on its way when Paykit asked first.
+    func testAPaymentThatTurnsUncertainAfterAPauseIsAskedAboutOnceTheFeedWasRead() async throws {
+        payments.entries = [payment(.paying), payment(.paying, "a2")]
+        payments.uncertain = ["a2"]
+        try await whileOpen {
+            resumes.feedWasRead()
+            try await expect(2)
+            payments.uncertain = ["a1", "a2"]
+            clock.endLast()
+            try await expect(3)
+            resumes.feedWasRead()
+            try await expect(4, "Not only after the next pause")
+            resumes.feedWasRead()
+            try await expect(4)
+        }
+    }
+
+    /// As while the reads fail for some minutes.
+    func testAPauseThatEndsBeforeTheFeedIsReadLeavesTheReadToAskAgain() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            clock.endLast()
+            try await expect(2)
+            clock.endLast()
+            try await expect(3)
+            payments.error = URLError(.notConnectedToInternet)
+            clock.endLast()
+            try await expect(4)
+            payments.error = nil
+
+            resumes.feedWasRead()
+            try await expect(5)
+            resumes.feedWasRead()
+            try await expect(5)
+        }
+    }
+
+    func testAnAskAfterAReadThatFailsIsMadeUpForAfterTheNextRead() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            payments.error = URLError(.notConnectedToInternet)
+            resumes.feedWasRead()
+            try await expect(2)
+            payments.error = nil
+            resumes.feedWasRead()
+            try await expect(3)
+            resumes.feedWasRead()
+            try await expect(3)
+        }
+    }
+
+    func testAReadOfTheFeedAsksNothingWhereNoneIsUncertain() async throws {
+        payments.entries = [payment(.paying)]
+        try await whileOpen {
+            resumes.feedWasRead()
+            try await expect(1)
+        }
+        XCTAssertEqual(clock.pauses, [.seconds(60)], "The pause goes on")
     }
 
     // MARK: Without the node

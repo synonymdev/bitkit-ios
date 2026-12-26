@@ -1595,11 +1595,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    private func report(more: Bool = false, events: [WalletEvent] = []) -> WalletReceiveReport {
+    private func report(
+        more: Bool = false, events: [WalletEvent] = [], unlisted: String? = nil, scopeKeysAwaited: Bool = false
+    ) -> WalletReceiveReport {
         WalletReceiveReport(
             generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, sendersAwaited: 0, events: events, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            certificateRefused: nil, recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited, keyEpochsAwaited: [], accountGone: false,
             divergent: [], appRecordOwed: nil
         )
     }
@@ -1622,6 +1624,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let started = try XCTUnwrap(ends.withLock { $0.first })
         XCTAssertTrue(before <= started && started <= during)
+    }
+
+    func testAWalletWasReadWholeOnceAReadSinceItOpenedGotToTheEndOfTheFeed() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        XCTAssertFalse(host.wasReadWhole(wallet))
+        let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        _ = await host.reading(wallet) { report(more: true) }
+        _ = await host.reading(wallet) { report(events: [waiting]) }
+        _ = await host.reading(wallet) { report(unlisted: "busy") }
+        XCTAssertFalse(host.wasReadWhole(wallet))
+
+        _ = await host.reading(wallet) { report() }
+        XCTAssertTrue(host.wasReadWhole(wallet))
+        _ = await host.reading(wallet) { report(more: true) }
+        XCTAssertTrue(host.wasReadWhole(wallet), "That the next one stops takes nothing back")
+
+        let sent = ContinuousClock.now
+        XCTAssertFalse(host.wasReadWhole(wallet, since: sent))
+        _ = await host.reading(wallet) { report(more: true) }
+        XCTAssertFalse(host.wasReadWhole(wallet, since: sent))
+        _ = await host.reading(wallet) { report() }
+        XCTAssertTrue(host.wasReadWhole(wallet, since: sent))
+
+        let later = FakeWallet(plans: plans, orders: orders)
+        XCTAssertFalse(host.wasReadWhole(later))
+        _ = await host.reading(later) { report(scopeKeysAwaited: true) }
+        XCTAssertTrue(host.wasReadWhole(later), "Keys can be awaited for days, and what this wallet did needs none of them")
     }
 
     /// A batch that Paykit drops may have gone out all the same. What it kept goes out before the feed is read.
@@ -1676,6 +1706,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertShown([.declined], [.canceled, .rejected], "offline")
         _ = await app.host.reading(wallet) { report(more: true) }
         try await assertShown([.declined], [.canceled, .rejected], "more to read")
+        // Paykit goes on listing it as open, and says that only the user can still pay it.
+        request.manualOnly = true
+        await wallet.set(requests: [request])
         await app.automatic.afterReceive(wallet, isReconciled: true).value
         try await assertShown([.declined], [.canceled, .rejected], "after a pass of the automatic payments")
 
@@ -6529,10 +6562,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(onResume: ([paymentEntry("a1")], [outcome]))
         let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
 
-        let entries = try await host.resumePayments(wallet)
+        let resumed = try await host.resumePayments(wallet)
 
         await fulfillment(of: [told], timeout: 5)
-        XCTAssertEqual(entries.map(\.stage), [.finished])
+        XCTAssertEqual(resumed.entries.map(\.stage), [.finished])
+        XCTAssertEqual(resumed.uncertain, [])
         let applied = await effects.applied
         XCTAssertEqual(applied.map(\.outcome), [outcome])
         let acknowledged = await wallet.acknowledged
@@ -6561,9 +6595,51 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
         await wallet.set(changedDuringResume: [paymentEntry("a1"), paymentEntry("a2", stage: .paying)])
 
-        let entries = try await host().resumePayments(wallet)
+        let resumed = try await host().resumePayments(wallet)
 
-        XCTAssertEqual(entries.map(\.stage), [.finished, .paying])
+        XCTAssertEqual(resumed.entries.map(\.stage), [.finished, .paying])
+    }
+
+    /// It is no error, and Paykit is asked again after the next read. Its request says meanwhile that it may be paid.
+    func testAPaymentPaykitCantTellOfByItselfGetsNoMessage() async throws {
+        let outcomes: [PaymentOutcome] = [.uncertain(attemptId: "a1"), .failed(attemptId: "a2", reason: "expired")]
+        let entries = [paymentEntry("a1", stage: .paying), paymentEntry("a2", stage: .paying)]
+        for isResumed in [true, false] {
+            (ledger, effects) = (PaykitMemoryLedger(), FakeEffects())
+            await wallet.set(payments: entries, outcomes: isResumed ? [] : outcomes)
+            let host = host()
+            if isResumed {
+                await wallet.set(onResume: (entries, outcomes))
+                let resumed = try await host.resumePayments(wallet)
+                XCTAssertEqual(resumed.uncertain, ["a1"])
+            } else {
+                await host.afterReceive(wallet)
+            }
+
+            let applied = await effects.applied
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: applied.map { ($0.paymentAttemptId, $0.isShown) }), ["a1": true, "a2": false])
+            XCTAssertEqual(ledger.saved, ["a1": .needsCheck, "a2": .failed])
+        }
+        let acknowledged = await wallet.acknowledged
+        XCTAssertEqual(acknowledged.count, 4)
+    }
+
+    /// Paykit tells it only until it is acknowledged, to whichever call asks first, also before the app started again.
+    func testAPaymentPaykitCantTellOfStaysUncertainUntilItIsOver() async throws {
+        let uncertain = PaymentOutcome.uncertain(attemptId: "a1")
+        let other = paymentEntry("a2", stage: .paying)
+        let open = [paymentEntry("a1", stage: .paying), other]
+        await wallet.set(payments: open, outcomes: [])
+        try await host().handleOutcomes([uncertain], wallet: wallet)
+
+        for _ in 1 ... 2 {
+            let resumed = try await host().resumePayments(wallet)
+            XCTAssertEqual(resumed.uncertain, ["a1"])
+        }
+
+        await wallet.set(payments: [paymentEntry("a1"), other], outcomes: [])
+        let resumed = try await host().resumePayments(wallet)
+        XCTAssertEqual(resumed.uncertain, [])
     }
 
     func testAResumeThatFailsIsToldAndHasTheListsReadAnew() async throws {
@@ -6614,7 +6690,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let asking = Task {
                 await resumes.run(isNodeRunning: { true }, payments: { [] }, resume: {
                     asked.withLock { $0 += 1 }
-                    return []
+                    return PaykitResumedPayments(entries: [], uncertain: [])
                 })
             }
             defer { asking.cancel() }

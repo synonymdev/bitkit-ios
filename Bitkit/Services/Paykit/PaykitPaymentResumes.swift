@@ -1,10 +1,18 @@
 import Foundation
 import Paykit
 
+/// What Paykit learned when it asked how the payments ended.
+struct PaykitResumedPayments {
+    /// The wallet's payments after that.
+    let entries: [PaymentEntry]
+    /// The open ones it couldn't tell of, as while something from their payee isn't judged yet.
+    let uncertain: Set<String>
+}
+
 /// Decides when Paykit asks the payment method how the payments ended. Paykit asks only when told to, and for that it goes through
 /// every payment it keeps while the wallet does nothing else, which takes seconds. So that happens once the wallet opened, when the
 /// app comes back to the front or online, when a payment may have ended without Paykit, and else only while one is open, after pauses
-/// that grow.
+/// that grow. Where Paykit can't tell of one, it is asked once more after the next read of the feed.
 final class PaykitPaymentResumes: @unchecked Sendable {
     static let shared = PaykitPaymentResumes()
 
@@ -21,6 +29,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         case ended
         /// Paykit was told to pay and can't tell how the payment did.
         case undecided
+        /// The feed was read, which can bring what Paykit lacked to tell of a payment.
+        case read
         /// A payment was open when Paykit asked last.
         case stillOpen
     }
@@ -41,6 +51,10 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// Whether nothing was open when Paykit asked last, and it wasn't told to pay since. Kept only in memory, so an app that was
     /// closed asks again.
     private var isSettled = false
+    /// Whether Paykit is asked again once the feed was read, as it couldn't tell of a payment.
+    private var awaitsRead = false
+    /// Those it couldn't tell of when it asked last.
+    private var uncertain: Set<String> = []
     private var callsRunning = 0
     private var callsMade = 0
     /// Whether a call that made a payment ended since the payments were last looked at.
@@ -84,12 +98,23 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         news { $0.reports[attempt.attemptId] = attempt.state }
     }
 
+    /// The wallet's feed was read to its end.
+    func feedWasRead() {
+        news {
+            guard $0.awaitsRead else { return }
+            $0.awaitsRead = false
+            $0.reason = $0.reason ?? .read
+        }
+    }
+
     /// The next wallet can be another one, or have paid on another phone.
     func forget() {
         lock.withLock {
             reason = nil
             wasOpened = false
             isSettled = false
+            awaitsRead = false
+            uncertain = []
             isPaymentNew = false
             reports = [:]
         }
@@ -105,7 +130,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// Has Paykit ask by `resume`, one call at a time, until the task is cancelled. Begins once the wallet read its feed. Both
     /// answer with the wallet's payments, `resume` with those after it.
     func run(
-        isNodeRunning: () -> Bool, payments: () async throws -> [PaymentEntry], resume: () async throws -> [PaymentEntry]
+        isNodeRunning: () -> Bool, payments: () async throws -> [PaymentEntry], resume: () async throws -> PaykitResumedPayments
     ) async {
         // What comes during a call needs only one more.
         let (wakes, waking) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -147,13 +172,19 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         }
     }
 
-    private func ask(_ reason: Reason, _ isNodeRunning: () -> Bool, _ resume: () async throws -> [PaymentEntry]) async -> Set<String>? {
+    private func ask(_ reason: Reason, _ isNodeRunning: () -> Bool, _ resume: () async throws -> PaykitResumedPayments) async -> Set<String>? {
         let callsBefore = lock.withLock { callsMade }
         Logger.info("Paykit asks how the payments ended: \(reason.rawValue)", context: "PaykitPaymentResumes")
         do {
-            let open = try await Set(resume().filter(\.isOpen).map(\.attemptId))
+            let resumed = try await resume()
+            let open = Set(resumed.entries.filter(\.isOpen).map(\.attemptId))
             let hadNode = isNodeRunning()
             lock.withLock {
+                // One that stays uncertain has it ask after one read only, as that holds the wallet. A pause that ends before the
+                // feed was read changes nothing about it.
+                let isAnyNew = !resumed.uncertain.isSubset(of: uncertain)
+                awaitsRead = !resumed.uncertain.isEmpty && (awaitsRead || isAnyNew || ![.read, .stillOpen].contains(reason))
+                uncertain = resumed.uncertain
                 if hadNode {
                     isSettled = open.isEmpty && callsRunning == 0 && callsMade == callsBefore
                 } else {
@@ -164,6 +195,9 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             return open
         } catch {
             Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
+            if reason == .read {
+                lock.withLock { awaitsRead = true }
+            }
             return nil
         }
     }
@@ -177,7 +211,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             return (reason, isPaymentNew, reports)
         }
         switch news.reason {
-        case .opened, .undecided, .ended:
+        case .opened, .undecided, .ended, .read:
             return news.reason
         case .returned:
             if !lock.withLock({ isSettled }) {

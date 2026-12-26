@@ -90,6 +90,12 @@ extension WalletReceiveReport {
         }
     }
 
+    /// Whether it got to the end of the feed with every record listed and all that Paykit kept sent, so what this wallet did before
+    /// shows. That needs none of the keys it may await, which can take days.
+    var showsWhatWasDone: Bool {
+        !more && !stopped && !accountGone && recordsUnlisted == nil && certificateRefused == nil && !keepsBatches
+    }
+
     /// Whether the server refused for good something that Paykit had kept. What it only dropped may have gone through.
     var hasRefusedKept: Bool {
         events.contains {
@@ -124,6 +130,17 @@ extension PaykitFeedReadEnd {
             .incomplete
         } else {
             isDeferred ? .deferred : .complete
+        }
+    }
+}
+
+private extension PaymentOutcome {
+    /// Whether Paykit can't tell how the payment did.
+    var isUncertain: Bool {
+        if case .uncertain = self {
+            true
+        } else {
+            false
         }
     }
 }
@@ -240,8 +257,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// How old the last read of the feed may be when a payment starts.
     static let freshRead: TimeInterval = 5
-    /// How many reads in a row look for a request, so a feed that keeps growing doesn't hold its screen.
-    private static let maxFeedReads = 20
+    /// How many reads in a row go for the end of the feed, so one that keeps growing doesn't hold a screen.
+    static let maxFeedReads = 20
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
@@ -322,6 +339,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reconciliations = 0
     /// The last read of the feed, by the feed itself or right before a payment.
     private var lastRead: FeedRead?
+    /// The wallet whose feed was read to its end since it opened, and when the last such read began.
+    private weak var readWallet: AnyObject?
+    private var readStart = ContinuousClock.now
     /// How many reads of a wallet's feed are under way.
     private var readsUnderWay: [ObjectIdentifier: Int] = [:]
 
@@ -1428,7 +1448,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let end = try await ending { try await answer(wallet) }
             if end == .kept {
                 lock.withLock { _ = keptEnds.insert(id) }
-                automaticPayments().leaveToUser(id)
             }
             return end
         }
@@ -1844,6 +1863,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if end == .complete {
             lock.withLock { keptCancels.subtract(cancelled) }
         }
+        if report.showsWhatWasDone {
+            lock.withLock { (readWallet, readStart) = (wallet as AnyObject, start) }
+        }
         await stopEndedPayments(wallet)
         // Also in a read that leaves more of the feed, as what was kept goes out before it.
         if report.hasRefusedKept {
@@ -1862,6 +1884,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard let lastRead, lastRead.wallet === wallet as AnyObject else { return false }
             return [.more, .stopped, .accountGone].contains(lastRead.end)
         }
+    }
+
+    /// Whether a read of the feed got to its end since `wallet` opened, and if given one that began after `since`.
+    func wasReadWhole(_ wallet: Any, since: ContinuousClock.Instant? = nil) -> Bool {
+        lock.withLock { readWallet === wallet as AnyObject && since.map { $0 <= readStart } ?? true }
     }
 
     /// Whether the last read got to the end of the feed. The caller holds `lock`.
@@ -1925,7 +1952,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Has Paykit ask the payment method how its payments ended, and acts on what it learned. Answers with the payments after that.
     /// Throws when Paykit couldn't ask.
-    func resumePayments(_ wallet: PaykitRequestsWallet) async throws -> [PaymentEntry] {
+    func resumePayments(_ wallet: PaykitRequestsWallet) async throws -> PaykitResumedPayments {
         let changes = reads.changes
         let before = try await reads.payments(of: wallet)
         let outcomes: [PaymentOutcome]
@@ -1941,7 +1968,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // With none open, nothing to tell and no other change meanwhile the payments are still as they were read.
         guard !outcomes.isEmpty || before.contains(where: \.isOpen) || reads.changes != changes else {
             reads.expireAllButPayments()
-            return before
+            return PaykitResumedPayments(entries: before, uncertain: [])
         }
         reads.expire()
         defer { notifyChanged() }
@@ -1950,7 +1977,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        return try await reads.payments(of: wallet)
+        // Paykit tells it only once, to whichever call asks first. After that the ledger has it.
+        let told = Set(outcomes.filter(\.isUncertain).map(PaykitOutcomeRank.attemptId))
+        let ranks = (try? ledger.load()) ?? [:]
+        let entries = try await reads.payments(of: wallet)
+        let uncertain = entries.filter { $0.isOpen && (told.contains($0.attemptId) || ranks[$0.attemptId] == .needsCheck) }
+        return PaykitResumedPayments(entries: entries, uncertain: Set(uncertain.map(\.attemptId)))
     }
 
     /// Has Paykit compare this wallet with what the identity's other apps did, and acts on what that settled.
@@ -2084,7 +2116,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// so all of it waits for the next read.
     func handleOutcomes(fromFeed outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
         guard lock.withLock({ paymentsOnScreen == 0 }) else { return }
-        try await handleOutcomes(outcomes, wallet: wallet)
+        try await handleOutcomes(outcomes.filter { !$0.isUncertain }, wallet: wallet)
+        // No error to tell of: the request says that it may be paid, and Paykit is asked again.
+        try await handleOutcomes(outcomes.filter(\.isUncertain), wallet: wallet, isShown: true)
     }
 
     /// `isShown` for the outcome of a payment whose own screen shows how it ended.
