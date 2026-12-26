@@ -1018,12 +1018,16 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Looks up the attempts still open whenever `lookups` tells to, so the journal learns how each ended also when Paykit doesn't ask.
     func followOpenAttempts(_ lookups: PaykitAttemptLookups = .shared) async {
-        await lookups.run(
-            open: { ((try? journal.attempts()) ?? []).filter { $0.state == .submitting }.map(\.attemptId) },
+        // One that can't be looked up now stays open.
+        async let recentEnd: Void = lookups.runRecent(
             recent: { ((try? journal.recentUsdt(at: now())) ?? []).filter { $0.state == .submitting }.map(\.attemptId) },
-            // One that can't be looked up now stays open.
             lookUp: { _ = try? await payment(attemptId: $0) }
         )
+        await lookups.run(
+            open: { ((try? journal.attempts()) ?? []).filter { $0.state == .submitting }.map(\.attemptId) },
+            lookUp: { _ = try? await payment(attemptId: $0) }
+        )
+        await recentEnd
     }
 
     /// The attempt's outcome, or nil when the journal has none. Every lookup marks the attempt's `pay` calls first, then

@@ -52,8 +52,8 @@ final class PaykitAttemptLookupsTests: XCTestCase {
     }
 
     /// Nothing tells that the network confirmed a USDT payment, and its servers take only so many requests.
-    func testRecentAttemptsAreLookedUpInTurnBetweenTheLookupsOfAll() async throws {
-        let recent = OSAllocatedUnfairLock(initialState: ["u1", "u2"])
+    func testRecentAttemptsAreLookedUpInTurnEveryTwoSeconds() async throws {
+        let recent = OSAllocatedUnfairLock(initialState: [String]())
         let ends = OSAllocatedUnfairLock(initialState: AsyncStream<Void>.Continuation?.none)
         let lookups = PaykitAttemptLookups { [pauses] pause in
             let (stream, end) = AsyncStream<Void>.makeStream()
@@ -63,29 +63,27 @@ final class PaykitAttemptLookupsTests: XCTestCase {
             try Task.checkCancellation()
         }
         let task = Task { [lookedUp] in
-            await lookups.run(
-                open: { ["u1", "a1", "u2"] }, recent: { recent.withLock { $0 } },
-                lookUp: { attempt in lookedUp.withLock { $0.append(attempt) } }
-            )
+            await lookups.runRecent(recent: { recent.withLock { $0 } }, lookUp: { attempt in lookedUp.withLock { $0.append(attempt) } })
         }
-        let all = ["u1", "a1", "u2"]
-        let expected: [(pause: Int, lookedUp: [String])] = [
-            (2, all), (2, ["u1"]), (1, ["u2"]), (2, all), (2, ["u1"]), (2, ["u2"]), (2, ["u1"]), (2, ["u2"]), (2, all),
-        ]
-        for (index, step) in expected.enumerated() {
-            try await waitUntil("step \(index)") { pauses.withLock { $0.count } == index + 1 }
-            XCTAssertEqual(pauses.withLock { $0.last }, .seconds(step.pause), "step \(index)")
-            XCTAssertEqual(lookedUp.withLock { $0 }, step.lookedUp, "step \(index)")
-            lookedUp.withLock { $0 = [] }
-            if index == expected.count - 1 {
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(pauses.withLock { $0 }, [], "None is recent")
+
+        recent.withLock { $0 = ["u1", "u2"] }
+        lookups.attemptMayHaveChanged()
+        let turns = ["u1", "u2", "u1", "u2"]
+        for index in turns.indices {
+            try await waitUntil("look-up \(index)") { pauses.withLock { $0.count } == index + 1 }
+            XCTAssertEqual(pauses.withLock { $0.last }, .seconds(2))
+            XCTAssertEqual(lookedUp.withLock { $0 }, Array(turns[..<index]))
+            if index == turns.count - 1 {
                 recent.withLock { $0 = [] }
             }
             ends.withLock { $0 }?.finish()
         }
 
-        try await waitUntil { pauses.withLock { $0.count } == expected.count + 1 }
-        XCTAssertEqual(pauses.withLock { $0.last }, .seconds(18), "None is recent anymore, so the rest of the 20 seconds is left")
-        XCTAssertEqual(lookedUp.withLock { $0 }, [])
+        try await waitUntil { lookedUp.withLock { $0.count } == turns.count }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(pauses.withLock { $0.count }, turns.count, "None is recent anymore")
         task.cancel()
         await task.value
     }

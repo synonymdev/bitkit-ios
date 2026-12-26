@@ -535,8 +535,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             lock.withLock { _sent.append(quote.id) }
         }
 
+        private var _lookupGate: (@Sendable () async -> Void)?
+
+        /// Runs inside `transfer(id:)` before it answers `storedTransfer`, as while the servers don't answer.
+        var lookupGate: (@Sendable () async -> Void)? {
+            get { lock.withLock { _lookupGate } }
+            set { lock.withLock { _lookupGate = newValue } }
+        }
+
         func transfer(id _: String) async throws -> UsdtTransfer? {
             if let storedTransfer {
+                await lookupGate?()
                 return storedTransfer
             }
             guard let gate = transferGate else { throw Unanswered() }
@@ -3660,6 +3669,56 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         await following.value
 
         XCTAssertEqual(told.withLock { $0 }, [.paid])
+    }
+
+    func testAUsdtLookupWithoutAnAnswerHoldsUpNoOtherPayment() async {
+        let told = OSAllocatedUnfairLock(initialState: [String]())
+        store = PaykitMemoryJournalStore([
+            PaykitMethodAttempt(
+                attemptId: "bitcoin", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+                rail: .lightning, createdAtMs: 1, paymentHash: preimageHash
+            ),
+            PaykitMethodAttempt(
+                attemptId: "usdt", endpoint: PaykitUsdt.identifier, payload: usdtAddress, amountValue: "1", rail: .usdt, createdAtMs: 2,
+                usdtQuoteId: "quote"
+            ),
+        ])
+        journal = PaykitMethodJournal(store: store) { attempt in told.withLock { $0.append("\(attempt.attemptId) \(attempt.state)") } }
+        rails = FakeRails(journal: journal)
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .pending, preimage: nil, timestampMs: nil)
+        let usdt = FakeUsdt()
+        usdt.storedTransfer = .some(UsdtTransfer(
+            sender: nil, id: "quote", txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: usdtAddress,
+            destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: nil, isIncoming: false, status: .pending, timestamp: 1
+        ))
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        usdt.lookupGate = {
+            let isFirst = asked.withLock {
+                $0 += 1
+                return $0 == 1
+            }
+            if !isFirst {
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let isTwoSecondsLater = OSAllocatedUnfairLock(initialState: false)
+        let lookups = PaykitAttemptLookups { pause in
+            while pause != .seconds(2) || !isTwoSecondsLater.withLock({ $0 }) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let following = Task { await subject.followOpenAttempts(lookups) }
+        await eventually("all were looked up") { asked.withLock { $0 } == 1 }
+        isTwoSecondsLater.withLock { $0 = true }
+        await eventually("the payment just made is looked up again") { asked.withLock { $0 } == 2 }
+
+        rails.lightningPaymentStatus = lightningPaid()
+        lookups.attemptMayHaveChanged()
+        await eventually("the other payment is looked up at once") { told.withLock { $0 } == ["bitcoin paid"] }
+
+        following.cancel()
+        await following.value
     }
 
     func testAPaidAttemptIsReadBackAfterARestart() async throws {
