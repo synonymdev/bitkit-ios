@@ -8112,7 +8112,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testABackupsCopyAddsWhatOnlyItKnowsOfARequest() async throws {
         await wallet.set(sendResult: .success(queued))
         let host = host()
-        let sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        var sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        (sent.status, sent.msgId) = (.requested, nil)
         try await wallet.set(activity: [[recordOfLastSent()]])
         let usdt = PaykitUsdtReceived(transfer: "0xab:1", units: 1, receivedAtMs: startMs)
         var (failed, paid, credited) = (sent, sent, sent)
@@ -8120,8 +8121,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         (paid.paidAtMs, paid.paidWith) = (startMs, .lightning)
         (credited.status, credited.usdtReceived) = (.paid, usdt)
         credited.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [usdt.transfer])
-        var holder = Self.unclear(sent)
-        (holder.status, holder.usdtReceived) = (.failed, usdt)
+        var holder = try XCTUnwrap(PaykitBackedUpRequest(failed)?.order(id: UUID()))
+        (holder.requestHash, holder.usdtReceived) = (nil, usdt)
         for id in [sent.id, UUID()] {
             func restore(_ known: PaykitSentRequest) throws -> PaykitSentRequest {
                 try host.restore([XCTUnwrap(PaykitBackedUpRequest(known)?.order(id: id))])
@@ -8189,6 +8190,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var withoutRate = own
         withoutRate.conversion = nil
         var withDamagedRate = own
+        withDamagedRate.destination = .endpoints(endpoints: Self.ownEndpoints)
         withDamagedRate.conversion = .fixed(rates: [ConversionRate(asset: PaykitBitcoin.asset, value: "-")])
         var withoutEndpoints = own
         withoutEndpoints.destination = .endpoints(endpoints: [])
