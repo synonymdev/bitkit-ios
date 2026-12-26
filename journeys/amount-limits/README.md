@@ -2,7 +2,7 @@
 
 These journeys exercise the "block number pad input exceeding the max/available amount" behaviour.
 The same `AmountInputViewModel` cap + `maxExceededCount` effect path backs the amount-entry screens
-for Send, Transfer→Spending and the External node (Manual Setup) channel.
+for Send and Transfer→Spending.
 
 The hardware Transfer To Spending amount shares that path. It needs a paired device, so its journey
 lives in [`../hardware-wallet/transfer-to-spending-over-max.xml`](../hardware-wallet/transfer-to-spending-over-max.xml).
@@ -43,8 +43,6 @@ preparation. Do not submit a payment.
    balance less the fast-rate fee for sending all of it to the Spark deposit address, so it loads
    behind a spinner — wait for it before typing. `transfer-spending-over-max.xml` has not been walked
    on the Spark flow yet.
-3. **The external-node flow needs a reachable Lightning peer.** The staging LSP node works
-   (`../bitkit-android/lsp GET /info` for its id/host/port).
 
 ## Gotchas
 - **The cap can be lower than the visible "Available".** Fee and channel reserves mean the stated
@@ -53,7 +51,7 @@ preparation. Do not submit a payment.
   an over-max state, so the capped value is valid and Continue stays **enabled**.
 - Toasts are short-lived (`Toast.visibilityTimeShort`) and will have faded before a snapshot
   round-trip completes. Assert one with `xcodebuildmcp ui-automation wait-for-ui` on its identifier
-  (`SendAmountExceededToast`, `SpendingAmountExceededToast`, `ExternalAmountExceededToast`) immediately
+  (`SendAmountExceededToast`, `SpendingAmountExceededToast`) immediately
   after the over-max keypress.
 - Prefer `snapshot-ui` and tap elements by identifier (`N9`, `NRemove`) over screen coordinates.
 
@@ -78,7 +76,3 @@ snapshot round-trip returns — race a `wait-for-ui` on the toast identifier aga
 - Transfer→Spending: screen `SpendingAmount`, field `SpendingAmountNumberField`,
   available `SpendingAmountAvailable` (or `SpendingAmountRetry` when the fee could not be priced),
   25% `SpendingAmountQuarter`, max `SpendingAmountMax`, continue `SpendingAmountContinue`.
-- External: funding `FundManual`; connection `NodeIdInput`/`HostInput`/`PortInput`/`ExternalContinue`;
-  amount screen `ExternalAmount`, field `ExternalAmountNumberField`,
-  available `ExternalAmountAvailable`, 25% `ExternalAmountQuarter`, max `ExternalAmountMax`,
-  continue `ExternalAmountContinue`.
