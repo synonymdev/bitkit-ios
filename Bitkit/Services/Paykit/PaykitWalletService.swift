@@ -411,9 +411,15 @@ final class PaykitWalletService: Sendable {
     static func couldNotReach(_ failure: Error) -> Bool {
         switch failure {
         case WalletError.RetryLater: true
-        case let WalletError.OutcomeUnknown(failure): failure.code() == "transport_no_answer"
+        case WalletError.OutcomeUnknown: hadNoAnswer(failure)
         default: BackupService.isTemporaryBackupFailure(failure)
         }
+    }
+
+    /// Whether the call ended because its server gave no answer in time, so it may have done what it was to do.
+    static func hadNoAnswer(_ error: Error) -> Bool {
+        guard case let WalletError.OutcomeUnknown(failure) = error else { return false }
+        return failure.code() == "transport_no_answer"
     }
 
     /// How long a server that limits the rate asks to wait before the next try, an hour at most.
