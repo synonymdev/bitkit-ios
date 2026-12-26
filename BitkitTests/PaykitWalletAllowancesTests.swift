@@ -1179,6 +1179,45 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// The answer to the first tap can be lost, and its sheet is closed by then. The row still asks until a read of the feed.
+    @MainActor
+    func testASecondTapOnAnAllowanceThatWasAcceptedIsNoErrorAndTheNextReadShowsIt() async throws {
+        for role in [AllowanceRole.allower, .allowee] {
+            wallet = FakeWallet()
+            try await wallet.set(views: [view(1, role: role, status: .proposed, proposedHere: false)])
+            let (host, underWay) = (host(), PaykitActionsUnderWay())
+            let list = PaykitAllowancesModel(host: host, underWay: underWay)
+            await list.load()
+            let shown = try XCTUnwrap(list.entry(id: Data([1])))
+            let lost = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+            await wallet.failChanges(with: lost)
+            await wallet.failAccepts(with: lost)
+            do {
+                try await list.accept(shown)
+                XCTFail("Nothing says that it went through")
+            } catch is WalletError {}
+            await list.load()
+            XCTAssertEqual(list.entries, [shown], "\(role)")
+
+            let accepted = WalletError.NotSent(failure: PaykitFakeFailure(code: "already_accepted"))
+            await wallet.failChanges(with: accepted)
+            await wallet.failAccepts(with: accepted)
+            try await list.accept(shown)
+            XCTAssertEqual(underWay.action(on: .allowance(shown.record)), .accept, "\(role): until the list shows it")
+
+            try await wallet.set(views: [view(1, role: role, proposedHere: false)])
+            let told = expectation(forNotification: PaykitWalletAllowances.changedNotification, object: nil)
+            told.assertForOverFulfill = false
+            try await host.afterReceive(XCTUnwrap(wallet))
+            await fulfillment(of: [told], timeout: 5)
+            await list.load()
+            underWay.feedWasRead(since: .now)
+
+            XCTAssertEqual(list.entry(id: Data([1]))?.status(at: Self.now), .active, "\(role)")
+            XCTAssertNil(underWay.action(on: .allowance(shown.record)), "\(role)")
+        }
+    }
+
     @MainActor
     func testAScreenStartsWithTheAllowancesReadLastUntilASignOut() async throws {
         try await wallet.set(views: [view(1)])
