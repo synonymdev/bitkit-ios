@@ -172,9 +172,10 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     }
 
     /// Nil once the Paykit wallet closes, as it waits for the lookups: the app's own are cancelled then, but Paykit's are not. The
-    /// request itself runs out, and `UsdtWalletManager` counts it until then.
+    /// request itself runs out, and `UsdtWalletManager` counts it until then. One that begins later isn't made.
     private static func untilClosing<T>(_ request: @escaping () async -> T) async -> T? {
-        await withDeadline(until: {
+        guard !PaykitPaymentWaits.isClosing else { return nil }
+        return await withDeadline(until: {
             let end = ContinuousClock.now + longestRequest
             while !PaykitPaymentWaits.isClosing, ContinuousClock.now < end {
                 try await Task.sleep(for: closingPoll)

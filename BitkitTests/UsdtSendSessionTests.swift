@@ -88,6 +88,26 @@ final class UsdtSendSessionTests: XCTestCase {
         }
     }
 
+    /// Paykit still works off the look-ups it has begun with. Without a proof the payment stays open.
+    func testALookupThatBeginsAsThePaykitWalletClosesAsksNoServer() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        defer { PaykitPaymentWaits.setClosing(false) }
+        let wallet = SendingUsdtWallet(noPointer: .init())
+        let manager = manager(for: wallet)
+        let rail = PaykitUsdtLiveRail(manager: { manager })
+        try await manager.send(quote("quote"), sendID: UsdtSendSession().id)
+        PaykitPaymentWaits.setClosing(true)
+
+        let stored = try await rail.transfer(id: "quote")
+        let proof = try await rail.proof(transferId: "quote", binding: PaykitUsdt.binding(payer: "payer", payee: "payee"))
+
+        XCTAssertEqual(stored?.id, "quote")
+        XCTAssertNil(proof)
+        // A request can also begin after the look-up ended.
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(wallet.requests, 0)
+    }
+
     func testAUsdtBalanceSendCanBeTriedAgainOnlyAfterItSurelyFailed() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let wallet = SendingUsdtWallet(noPointer: .init())
