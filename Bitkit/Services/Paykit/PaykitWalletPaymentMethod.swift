@@ -406,10 +406,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     private let usdt: PaykitUsdtRail
     private let journal: PaykitMethodJournal
     private let now: @Sendable () -> UInt64
-    /// Told of each USDT transfer to this wallet that `verify` finds signed by the payer, also one of another amount than
+    /// Told of each USDT transfer to this wallet that `verify` finds signed by the proof's payer, also one of another amount than
     /// the payment's or at a time Paykit doesn't accept. It is told again each time Paykit asks again. A payment without a
     /// request comes without its attempt, as no request waits for it.
-    private let onUsdtReceived: @Sendable (_ attemptId: String?, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void
+    private let onUsdtReceived: @Sendable (_ attemptId: String?, _ proof: MethodProof, _ payment: PaykitUsdtReceived) -> Void
     /// Told what the payment `verify` confirms for the attempt of a request is known by: its Lightning payment hash, on-chain
     /// transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
     private let onVerified: @Sendable (_ attemptId: String, _ payments: [String]) -> Void
@@ -436,7 +436,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
         journal: PaykitMethodJournal = .live,
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
-        onUsdtReceived: @escaping @Sendable (_ attemptId: String?, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void = { _, _, _ in },
+        onUsdtReceived: @escaping @Sendable (_ attemptId: String?, _ proof: MethodProof, _ payment: PaykitUsdtReceived) -> Void = { _, _, _ in },
         onVerified: @escaping @Sendable (_ attemptId: String, _ payments: [String]) -> Void = { _, _ in },
         isWalletOpen: @escaping @Sendable () -> Bool = { true },
         afterLookupRead: (@Sendable () async -> Void)? = nil
@@ -1214,7 +1214,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let receivedAtMs = verified.timestamp * 1000
         let transfer = verified.transferId.lowercased()
         let attemptId = proof.paidFor == .unrequested ? nil : proof.attemptId
-        onUsdtReceived(attemptId, proof.payer, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
+        onUsdtReceived(attemptId, proof, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
         // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as the
         // amount paid, so the transfer must be exactly that. No transfer shows that 0 was paid.
         guard units > 0, proof.paidFor == .unrequested ? verified.amount == units : verified.amount >= units else { return nil }

@@ -560,6 +560,29 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(wallet.syncCalls, 2)
     }
 
+    func testTheHistoryIsNotSyncedRightAfterASendThatBeganDuringTheRefresh() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.refreshedTransfers = [transfer("sent", incoming: false, status: .pending, timestamp: 1_800_000_000)]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1",
+                                        now: { Date(timeIntervalSince1970: 1_800_000_001) }, core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        await manager.refresh(includeHistory: true)
+        XCTAssertEqual(manager.transfers, wallet.refreshedTransfers)
+        XCTAssertEqual(wallet.syncCalls, 0)
+    }
+
+    func testTheHistoryIsSyncedBesideAPendingSendDatedAfterNowAsOnceTheClockWasSetBack() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending, timestamp: 1_800_000_001)]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1",
+                                        now: { Date(timeIntervalSince1970: 1_800_000_000) }, core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        await manager.refresh(includeHistory: true)
+        XCTAssertEqual(wallet.syncCalls, 1)
+    }
+
     func testAServerThatLimitsTheRequestsForAProofIsAskedAgainOnlyAfterAMinute() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)

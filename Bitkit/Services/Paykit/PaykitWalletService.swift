@@ -1243,15 +1243,20 @@ final class PaykitWalletService: Sendable {
     }
 
     /// The app's own payment method, which pays while the wallet is open.
-    static func paymentMethod(isWalletOpen: @escaping @Sendable () -> Bool) -> PaykitWalletPaymentMethod {
+    static func paymentMethod(
+        usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
+        usdtContacts: PaykitUsdtContacts = .live,
+        isWalletOpen: @escaping @Sendable () -> Bool
+    ) -> PaykitWalletPaymentMethod {
         PaykitWalletPaymentMethod(
             rails: PaykitLivePaymentRails.shared,
-            onUsdtReceived: { attemptId, payer, payment in
+            usdt: usdt,
+            onUsdtReceived: { attemptId, proof, payment in
                 if let attemptId {
                     PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
                 }
                 do {
-                    try PaykitUsdtContacts.live.set(PaykitWalletContacts.publicKey(payer), forTransfer: payment.transfer)
+                    try usdtContacts.set(PaykitWalletContacts.publicKey(proof.payer), forTransfer: payment.transfer, of: proof.payee)
                 } catch {
                     Logger.warn("The contact of a received USDT payment not saved: \(describe(error))", context: context)
                 }
