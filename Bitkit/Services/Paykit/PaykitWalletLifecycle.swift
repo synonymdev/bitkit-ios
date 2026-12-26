@@ -21,6 +21,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var leaving: @Sendable () -> Void = {}
         /// Whether the open wallet is another identity's than the one signed in now. The next start closes that one first.
         var isOfAnother: @Sendable () -> Bool = { false }
+        /// The identity signed in now, whose wallet a start opens.
+        var identity: @Sendable () -> String? = { nil }
         /// Makes the last calls on that one before it closes.
         var otherLeaves: @Sendable (Wallet) async -> Void = { _ in }
         /// Awaited once that one closed, before the start opens the next.
@@ -83,11 +85,19 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private var reopening: Task<Void, Never>?
     private var isUnreached = false {
         didSet {
+            if !isUnreached {
+                tapWait?.cancel()
+            }
             if isUnreached != oldValue {
                 operations.unreached(isUnreached)
             }
         }
     }
+
+    /// What a server that asked an identity to wait refused its last start with, and until when it asked.
+    private var asked: (identity: String?, failure: Error, until: ContinuousClock.Instant)?
+    /// The wait of a tap for that time.
+    private var tapWait: Task<Void, Never>?
 
     private var isOpening = false
     private var waitingForOpening: [CheckedContinuation<Void, Never>] = []
@@ -123,6 +133,24 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             guard let next = attempt.next else { return nil }
             attempt = next
         }
+    }
+
+    /// `start` on the user's tap, which doesn't wait for the next own try, but for as long as a server asked for by then.
+    func startOnTap() async {
+        let attempt = currentAttempt()
+        if let until = serverWait?.until {
+            let wait = Task { _ = try? await Task.sleep(until: until, clock: .continuous) }
+            tapWait = wait
+            await wait.value
+        }
+        guard attempt.isCurrent else { return }
+        await start()
+    }
+
+    /// What a start now would be refused with, and until when. None reaches the server before.
+    private var serverWait: (failure: Error, until: ContinuousClock.Instant)? {
+        guard let asked, asked.until > .now, asked.identity == operations.identity() else { return nil }
+        return (asked.failure, asked.until)
     }
 
     /// The open wallet with the attempt it opened in, so a caller can tell when a shutdown or wipe ended it.
@@ -262,10 +290,13 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                     endReopening()
                     return
                 }
-                try? await Task.sleep(for: max(pause, PaykitWalletService.pauseAsked(by: failure)))
+                try? await Task.sleep(for: pause)
                 pause = min(pause * 2, Self.longestRetryPause)
-                guard !Task.isCancelled else { return }
             }
+            while !Task.isCancelled, let until = serverWait?.until {
+                try? await Task.sleep(until: until, clock: .continuous)
+            }
+            guard !Task.isCancelled else { return }
             do {
                 try await run(.open(currentAttempt()))
                 if wallet != nil {
@@ -392,6 +423,10 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             }
             return
         }
+        if let serverWait {
+            throw serverWait.failure
+        }
+        let identity = operations.identity()
         isOpening = true
         defer {
             isOpening = false
@@ -422,6 +457,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             let feed = operations.feed
             feedTask = Task.detached { await feed(opened, attempt) }
         } catch {
+            // Also of a start that ended meanwhile, as when the app left the screen.
+            let pause = PaykitWalletService.pauseAsked(by: error)
+            if pause > .zero {
+                asked = (identity, error, .now.advanced(by: pause))
+            }
             guard attempt.isCurrent else { return }
             if PaykitWalletService.couldNotReach(error) {
                 isUnreached = true

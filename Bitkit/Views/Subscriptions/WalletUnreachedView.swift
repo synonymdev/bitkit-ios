@@ -53,8 +53,8 @@ private struct WalletUnreachedView: View {
 }
 
 extension PubkyProfileManager {
-    /// Opens the wallet now. One that waits for the sign-in opens with it.
-    func openUnreachedWallet(start: () async -> Void = { await PaykitWalletService.shared.start() }) async {
+    /// Opens the wallet as soon as that is allowed. One that waits for the sign-in opens with it.
+    func openUnreachedWallet(start: () async -> Void = { await PaykitWalletService.shared.startOnTap() }) async {
         if isProfileSignInDeferred {
             await restoreSessionIfNeeded()
         } else {

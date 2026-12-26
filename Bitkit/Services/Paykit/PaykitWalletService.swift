@@ -238,6 +238,12 @@ final class PaykitWalletService: Sendable {
         return await checkSession()
     }
 
+    /// Opens a wallet that couldn't open, as `PaykitWalletLifecycle.startOnTap` does. The screens go on saying why it is closed until it
+    /// is open, so this doesn't count as a start of theirs.
+    func startOnTap() async {
+        await lifecycle.startOnTap()
+    }
+
     /// Opens the wallet without waiting for its session.
     @discardableResult
     private func open() async -> Error? {
@@ -900,6 +906,7 @@ final class PaykitWalletService: Sendable {
             NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         },
         isOfAnother: { isOfAnother() },
+        identity: { heldIdentity() },
         otherLeaves: { _ in await backUpLastChanges(in: RemoteCleanup()) },
         otherClosed: { await forgetIdentityState() },
         feed: { wallet, attempt in
