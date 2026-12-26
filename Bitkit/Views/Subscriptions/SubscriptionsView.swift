@@ -884,11 +884,6 @@ struct SubscriptionSheet: View {
                 allowances.shows(allowance.record, for: contact)
             }
         }
-        .onChange(of: app.isLocked) {
-            // One that was found under the PIN screen.
-            guard isSeen, case let .allowanceDetail(allowance) = route else { return }
-            allowances.shows(allowance.record, for: allowance.counterparty)
-        }
         .task(id: awaited) {
             guard awaited != nil else { return }
             try? await Task.sleep(for: answerLimit)
