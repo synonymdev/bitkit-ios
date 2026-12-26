@@ -653,7 +653,7 @@
 "other__connection_back_msg" = "Bitkit pomyślnie połączył się ponownie z Internetem.";
 "other__contact_restart__nav_title" = "Uruchom ponownie płatności do kontaktów";
 "other__contact_restart__title" = "Płatności do kontaktów\n<accent>zatrzymane</accent>";
-"other__contact_restart__text" = "Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Uruchom ponownie, aby znów płacić kontaktom i otrzymywać żądania. Płatności automatyczne pozostaną wyłączone, dopóki ich nie wznowisz. Niektóre sklepy może być trzeba połączyć ponownie.";
+"other__contact_restart__text" = "Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Uruchom ponownie, aby znów płacić kontaktom i otrzymywać żądania. Płatności automatyczne pozostaną wyłączone, dopóki ich nie wznowisz. Być może trzeba będzie ponownie połączyć niektóre sklepy.";
 "other__contact_restart__text_ring" = "Serwer Twoich żądań płatności utracił dane. Twoje pieniądze, kontakty i historia są bezpieczne. Pubky Ring zarządza Twoim pubky: otwórz go tam i dotknij „Set up again”.";
 "other__contact_restart__continue" = "Uruchom ponownie";
 "other__contact_restart__open_ring" = "Otwórz Pubky Ring";
