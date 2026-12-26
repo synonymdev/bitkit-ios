@@ -456,15 +456,15 @@ final class TrezorManager: Sendable {
                     _ = self.transport.closeDevice(path: path)
                 }
                 self.clearDisconnectedDeviceState(errorMessage: self.errorMessage(from: Self.disconnectHangs))
-                trezorLog("Disconnect did not finish", level: "error")
+                self.trezorLog("Disconnect did not finish", level: "error")
             case let .failure(error):
                 // Even if disconnect fails, clear local state
                 self.clearDisconnectedDeviceState(errorMessage: self.errorMessage(from: error))
-                trezorLog("Disconnect failed: \(error)", level: "error")
+                self.trezorLog("Disconnect failed: \(error)", level: "error")
             case .success:
                 // Clear connection state but preserve device list for quick reconnection
                 self.clearDisconnectedDeviceState()
-                trezorLog("Disconnected from Trezor")
+                self.trezorLog("Disconnected from Trezor")
             }
         }.value
     }
@@ -1164,15 +1164,15 @@ final class TrezorManager: Sendable {
         return startCoreDisconnect { result in
             switch result {
             case nil:
-                trezorLog("The disconnect of the stale session for '\(deviceId)' did not finish", level: "warn")
+                self.trezorLog("The disconnect of the stale session for '\(deviceId)' did not finish", level: "warn")
             case let .failure(error):
-                trezorLog("Failed to disconnect stale session for '\(deviceId)': \(error)", level: "warn")
+                self.trezorLog("Failed to disconnect stale session for '\(deviceId)': \(error)", level: "warn")
             case .success:
                 break
             }
             let closeResult = self.transport.closeDevice(path: path)
             if !closeResult.success {
-                trezorLog("Failed to close stale transport for '\(deviceId)': \(closeResult.error)", level: "warn")
+                self.trezorLog("Failed to close stale transport for '\(deviceId)': \(closeResult.error)", level: "warn")
             }
             self.clearDisconnectedDeviceState(preserveWalletMode: preserveWalletMode)
         }
