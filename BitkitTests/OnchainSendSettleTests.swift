@@ -957,6 +957,7 @@ final class OnchainSendSettleTests: XCTestCase {
     /// - `cancelOffered`: `onchainCancelIsOffered`, which is `canBeAbandoned` and `ended`;
     /// - `retryRefused`: what `authorizeOnchainRecovery` and the retry refuse.
     /// `PaykitPaymentProofServiceTests` covers them against the service.
+    @MainActor
     private func waysOut(_ attempt: OnchainSendAttempt, _ answers: Answers) async throws -> Set<String> {
         var ways: Set<String> = []
         let mock = PreparedAttemptNodeMock()
@@ -1004,6 +1005,7 @@ final class OnchainSendSettleTests: XCTestCase {
         static let maxNotRebuilt = "send max the wallet does not build again: ends when a transaction confirms"
     }
 
+    @MainActor
     func testEveryOpenAttemptHasAWayOutOrIsANamedKnownCase() async throws {
         var checked = 0
         var known: Set<String> = []
