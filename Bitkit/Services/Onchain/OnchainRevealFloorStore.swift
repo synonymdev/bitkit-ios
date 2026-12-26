@@ -141,7 +141,8 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
         }
     }
 
-    /// Removes the record of `walletIndex` without reading it, so also one that cannot be read.
+    /// Removes the record of `walletIndex` without reading it, so also one that cannot be read, and the temporary
+    /// copy that a write that died left behind.
     func remove(walletIndex: Int) throws {
         try lock.withLock { try remove(walletIndex) }
     }
@@ -167,12 +168,19 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
     }
 
     private func remove(_ walletIndex: Int) throws {
-        do {
-            try FileManager.default.removeItem(at: fileUrl(walletIndex))
-        } catch CocoaError.fileNoSuchFile {
-            return
+        let url = fileUrl(walletIndex)
+        var removed = false
+        for file in [url, url.appendingPathExtension("tmp")] {
+            do {
+                try FileManager.default.removeItem(at: file)
+                removed = true
+            } catch CocoaError.fileNoSuchFile {
+                continue
+            }
         }
-        try Self.flushDirectory(fileUrl(walletIndex).deletingLastPathComponent())
+        if removed {
+            try Self.flushDirectory(url.deletingLastPathComponent())
+        }
     }
 
     /// The new content is on disk under another name before it takes the place of the old one, so a crash or a power

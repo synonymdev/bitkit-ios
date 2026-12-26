@@ -429,7 +429,7 @@ actor OnchainWalletService: OnchainBackend {
             // bitkit-core opened the store although the caller was cancelled; the wallet is stopped below
             try Task.checkCancellation()
             let owedScanStopGap = accounts.contains(where: floors.isScanOwed) ? floors.requiredGap : nil
-            opened = OpenedWallet(wallet: store.wallet, walletIndex: walletIndex, floors: floors.floors)
+            opened = OpenedWallet(wallet: store.wallet, walletIndex: walletIndex, walletTag: floors.walletTag, floors: floors.floors)
             Logger.info("Opened on-chain wallet \(walletIndex), owed stop gap \(owedScanStopGap.map(String.init) ?? "none")", context: Self.context)
             return OnchainWalletOpenResult(
                 replacedCorruptStore: store.replacedCorruptStore,
@@ -607,12 +607,17 @@ actor OnchainWalletService: OnchainBackend {
     /// The record gets the tag of the wallet that opened. A record with another tag is of another seed or network: a
     /// wipe removed that wallet's store and not its record. Its floors, its scans and its gap say nothing about this
     /// wallet. The requested gap is taken over whatever the tag: it was asked for at this open, or at one that died,
-    /// and a scan too many is safe.
+    /// and a scan too many is safe. A record with floors and no tag is not one this service wrote: its floors are
+    /// dropped like those of another wallet, and its gap stays.
     private func adoptFloors(_ wallet: any OnchainWalletHandle, walletIndex: Int) async throws -> OnchainWalletFloors {
         let tag = try await Self.walletTag(wallet)
         let adopted = try floorStore.update(walletIndex: walletIndex) { floors in
-            let own = floors.flatMap { $0.walletTag == nil || $0.walletTag == tag ? $0 : nil }
-            if floors != nil, own == nil {
+            var own = floors.flatMap { $0.walletTag == nil || $0.walletTag == tag ? $0 : nil }
+            if let untagged = own, untagged.walletTag == nil, !untagged.floors.isEmpty {
+                own?.floors = [:]
+                own?.scanned = []
+            }
+            if floors != nil, own?.floors != floors?.floors {
                 Logger.warn("Dropped floors of another wallet at index \(walletIndex)", context: Self.context)
             }
             var kept = (own ?? OnchainWalletFloors()).withoutFloorsAbove(Self.maxIndex)
@@ -634,9 +639,11 @@ actor OnchainWalletService: OnchainBackend {
         // Not for a wallet that was stopped or wiped meanwhile: this would bring back the record a wipe removed
         guard opened?.wallet === open.wallet else { throw OnchainWalletNotOpen() }
         let updated = try floorStore.update(walletIndex: open.walletIndex) {
-            // A record that was lost while the wallet is open gets back the floors this session knows
+            // A record that was lost while the wallet is open gets back the floors and the tag this session knows.
+            // Without the tag another seed would take the floors for its own.
             var floors = $0 ?? .lost
             floors.floors.merge(opened?.floors ?? [:]) { max($0, $1) }
+            floors.walletTag = open.walletTag
             return transform(floors)
         } ?? .lost
         opened?.floors = updated.floors
@@ -802,6 +809,8 @@ struct OnchainSendAllQuote: Equatable, Sendable {
 private struct OpenedWallet {
     let wallet: any OnchainWalletHandle
     let walletIndex: Int
+    /// The tag the record got at the open.
+    let walletTag: String?
     /// The floors as this session last read or wrote them.
     var floors: [String: UInt32]
     /// How often the caller revealed addresses of an account. Changed during the service's store turn.

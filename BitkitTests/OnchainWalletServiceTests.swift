@@ -1020,7 +1020,9 @@ final class OnchainWalletServiceTests: XCTestCase {
         try Data("garbage".utf8).write(to: floorsUrl())
 
         await assertScanOwed()
-        XCTAssertEqual(try record(), OnchainWalletFloors.lost.raise(nativeSegwit, to: 5), "with the floors this session knows")
+        var expected = OnchainWalletFloors.lost.raise(nativeSegwit, to: 5)
+        expected.walletTag = FakeOnchainWallet.tag
+        XCTAssertEqual(try record(), expected, "with the floors and the tag this session knows")
     }
 
     func testARecordDeletedWhileTheWalletIsOpenIsNotStartedAgainAsIfNothingWasHandedOut() async throws {
@@ -1893,6 +1895,68 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(address.index, 0)
     }
 
+    func testWipeRemovesTheTemporaryCopyOfAWriteThatDied() async throws {
+        core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.newAddress(account: nil)
+        let temporaryUrl = floorsUrl().appendingPathExtension("tmp")
+        try Data(contentsOf: floorsUrl()).write(to: temporaryUrl)
+
+        try await service.wipe(walletIndex: 0)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryUrl.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: floorsUrl().path))
+    }
+
+    func testWipeRemovesATemporaryCopyWithoutARecord() async throws {
+        let temporaryUrl = floorsUrl().appendingPathExtension("tmp")
+        try FileManager.default.createDirectory(at: floorsUrl().deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: temporaryUrl)
+
+        try await service.wipe(walletIndex: 0)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryUrl.path))
+    }
+
+    func testARecordLostWhileTheWalletIsOpenGetsItsTagBack() async throws {
+        core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        for _ in 0 ..< 4 {
+            _ = try await service.newAddress(account: nil)
+        }
+        try floorStore.remove(walletIndex: 0)
+
+        await assertScanOwed()
+
+        XCTAssertEqual(try record().walletTag, FakeOnchainWallet.tag)
+        XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 3])
+    }
+
+    func testFloorsWithoutATagAreNotAdoptedAndTheirGapStays() async throws {
+        try floorStore.seed(tag: nil, floors: [nativeSegwit: 3], requiredGap: 1000, scanned: [nativeSegwit])
+        core.storeExists = true
+        let wallet = core.willOpen()
+
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+
+        XCTAssertEqual(result.owedScanStopGap, 1000)
+        XCTAssertEqual(try record().floors, [:])
+        XCTAssertEqual(try record().scanned, [])
+        XCTAssertEqual(try record().walletTag, FakeOnchainWallet.tag)
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("reveal") })
+    }
+
+    func testARecordWithoutATagOrFloorsKeepsItsScans() async throws {
+        try floorStore.seed(tag: nil, requiredGap: 50, scanned: [nativeSegwit])
+        core.storeExists = true
+        core.willOpen()
+
+        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+
+        XCTAssertNil(result.owedScanStopGap)
+        XCTAssertEqual(try record().requiredGap, 50)
+    }
+
     func testAStopDuringTheSyncBeforeAnOwedScanRunsNoScan() async throws {
         try floorStore.seed(requiredGap: 50)
         core.storeExists = true
@@ -2713,7 +2777,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 extension OnchainRevealFloorStore {
     /// The record of a wallet that was opened before, as an earlier run of the app left it.
     func seed(
-        walletIndex: Int = 0, tag: String = FakeOnchainWallet.tag, floors: [OnchainAccount: UInt32] = [:], requiredGap: UInt32? = nil,
+        walletIndex: Int = 0, tag: String? = FakeOnchainWallet.tag, floors: [OnchainAccount: UInt32] = [:], requiredGap: UInt32? = nil,
         scanned: [OnchainAccount] = []
     ) throws {
         try update(walletIndex: walletIndex) { _ in
