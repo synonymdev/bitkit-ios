@@ -481,6 +481,25 @@ class VssBackupClient {
         }
     }
 
+    /// Reads the last address indexes ldk-node revealed for the accounts named by `storageSuffixes`, from the wallet
+    /// data ldk-node keeps in its store. It writes nothing and needs no node. `mnemonic` and `passphrase` must be the
+    /// ones of the wallet the LDK client was set up for; the call fails for any other. The answer has one record for each
+    /// suffix, with its state: read, absent or unreadable. A failure of the whole read throws. The indexes are not
+    /// logged.
+    func ldkOnchainRevealIndexes(storageSuffixes: [String], mnemonic: String, passphrase: String?) async throws -> [LdkOnchainRevealIndex] {
+        try await coordinator.withClient(domain: .ldk, setup: { [self] in try await setupLdk() }) {
+            Logger.debug("VSS 'ldkOnchainRevealIndexes' call for \(storageSuffixes.count) account(s)", context: "VssBackupClient")
+            do {
+                let indexes = try await vssLdkOnchainRevealIndexes(storageSuffixes: storageSuffixes, mnemonic: mnemonic, passphrase: passphrase)
+                Logger.debug("VSS 'ldkOnchainRevealIndexes' success: \(indexes.count) account(s)", context: "VssBackupClient")
+                return indexes
+            } catch {
+                Logger.debug("VSS 'ldkOnchainRevealIndexes' error: \(error)", context: "VssBackupClient")
+                throw error
+            }
+        }
+    }
+
     /// Deletes `keys` of ldk-node's default namespace in order, and nothing else. A caller that gave up cancels this, so
     /// each delete is preceded by a cancellation check.
     static func deleteLdkDefaultKeys(_ keys: [String], delete: (String, LdkNamespace) async throws -> Bool) async throws {

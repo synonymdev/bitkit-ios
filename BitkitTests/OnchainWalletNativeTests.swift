@@ -15,6 +15,8 @@ final class OnchainWalletNativeTests: XCTestCase {
 
     private var directory: URL!
     private var handles: Handles!
+    /// What the read of ldk-node's indexes answers.
+    private let ldkIndexes = LdkIndexes()
     private var service: OnchainWalletService!
 
     private let nativeSegwit = OnchainAccount(addressType: .nativeSegwit)
@@ -43,6 +45,7 @@ final class OnchainWalletNativeTests: XCTestCase {
         let floorsUrl = directory.appendingPathComponent("floors/reveal-floors.json")
         let live = OnchainWalletCore.live(network: .bitcoin)
         let handles = handles!
+        let ldkIndexes = ldkIndexes
         let core = OnchainWalletCore(
             open: { mnemonic, passphrase, config, electrumUrl, storagePath in
                 let wallet = try await live.open(mnemonic, passphrase, config, electrumUrl, storagePath)
@@ -60,7 +63,13 @@ final class OnchainWalletNativeTests: XCTestCase {
             watchOnlyAccounts: { _ in [] },
             electrumUrl: { Self.unreachableServer },
             storeUrl: { _ in storeUrl },
-            prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) }
+            prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },
+            ldkNodeRan: { _ in false },
+            readLdkIndexes: { _, suffixes, _, _ in
+                let indexes = ldkIndexes.value
+                let named = Set(indexes.map(\.storageSuffix))
+                return indexes + suffixes.filter { !named.contains($0) }.map { OnchainLdkRevealIndex(storageSuffix: $0, state: .absent) }
+            }
         )
         return OnchainWalletService(core: core, environment: environment, floorStore: OnchainRevealFloorStore(fileUrl: { _ in floorsUrl }))
     }
@@ -235,6 +244,45 @@ final class OnchainWalletNativeTests: XCTestCase {
         XCTAssertEqual(next.index, 25001)
     }
 
+    func testTheImportRevealsUpToAndIncludingTheIndexLdkNodeStored() async throws {
+        // ldk-node's stored index is its last revealed one. Its own test data has, for this seed on mainnet, this
+        // address at a stored index of 19 (vss-rust-client-ffi `src/ldk_onchain/vectors.json`, and bitkit-core's
+        // pinned vectors).
+        ldkIndexes.value = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 19, unidentifiedIndex: nil)]
+        let opened = try await service.open(walletIndex: 0, requiredGap: 20)
+        XCTAssertTrue(opened.importPending)
+        await assertNoNewAddress { $0 is OnchainWalletImportPending }
+
+        try await service.importLdkIndexes()
+
+        let pending = try await service.isImportPending()
+        XCTAssertFalse(pending)
+        // The scan it owes needs a server; the import does not
+        await assertNoNewAddress { $0 is OnchainWalletScanOwed }
+        let last = try await service.addressAt(account: nativeSegwit, keychain: .receive, index: 19)
+        XCTAssertEqual(last.address, "bc1q27yd7vz8m5kz230wuyncfe3pyazez6ah58yzy0")
+        // Asked past the service: the store's next address is the one after ldk-node's last
+        let wallet = try XCTUnwrap(handles.all.last)
+        let next = try await wallet.newAddressInfoForAccount(addressType: .nativeSegwit, accountIndex: 0)
+        XCTAssertEqual(next.index, 20)
+
+        // After a stop the record and the store agree, and nothing is read again
+        try await service.stop()
+        ldkIndexes.value = []
+        let reopened = try await service.open(walletIndex: 0, requiredGap: 20)
+        XCTAssertFalse(reopened.importPending)
+        XCTAssertEqual(reopened.owedScanStopGap, 20)
+    }
+
+    private func assertNoNewAddress(file: StaticString = #filePath, line: UInt = #line, _ isExpected: (Error) -> Bool) async {
+        do {
+            let address = try await service.newAddress(account: nil)
+            XCTFail("index \(address.index) was handed out", file: file, line: line)
+        } catch {
+            XCTAssertTrue(isExpected(error), "\(error)", file: file, line: line)
+        }
+    }
+
     func testWipeRemovesTheStoreAndTheNextWalletStartsAtIndexZero() async throws {
         _ = try await service.open(walletIndex: 0, requiredGap: nil)
         _ = try await service.newAddress(account: nil)
@@ -245,6 +293,16 @@ final class OnchainWalletNativeTests: XCTestCase {
         _ = try await service.open(walletIndex: 0, requiredGap: nil)
         let first = try await service.newAddress(account: nil)
         XCTAssertEqual(first.address, Self.firstReceive)
+    }
+}
+
+private final class LdkIndexes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [OnchainLdkRevealIndex] = []
+
+    var value: [OnchainLdkRevealIndex] {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }
 
