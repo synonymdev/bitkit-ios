@@ -176,6 +176,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/send-tag.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/amount-warning.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/lightning.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/recipient.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
