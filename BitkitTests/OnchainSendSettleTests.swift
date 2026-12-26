@@ -666,7 +666,7 @@ final class OnchainSendSettleTests: XCTestCase {
                                        followupContext: .init(feeSats: 500, feeRate: 2, tags: [], contact: nil, createdAt: 1))
             XCTFail("sent")
         } catch let OnchainSendAttemptError.preDispatch(error) {
-            XCTAssertEqual(OnchainError.of(error)?.kind, .connection)
+            XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, .connection)
         }
         XCTAssertEqual(wallet.releases, [wallet.txid])
         XCTAssertTrue(store.snapshot().isEmpty)

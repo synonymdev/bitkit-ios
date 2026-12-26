@@ -115,7 +115,7 @@ final class OnchainCoreSendTests: XCTestCase {
         built.result = .rejected(txid: built.id, reason: .feeTooLow)
         let send = try await prepared(built)
         await assertNotSent(send.broadcast) { error in
-            guard case .refused = OnchainError.of(error)?.kind else { return XCTFail("\(error)") }
+            guard case .refused = Bitkit.OnchainError.of(error)?.kind else { return XCTFail("\(error)") }
         }
     }
 
@@ -124,7 +124,7 @@ final class OnchainCoreSendTests: XCTestCase {
         built.broadcastError = OnchainWalletError.Connection(reason: "refused")
         wallet.listedTransactions = []
         let send = try await prepared(built)
-        await assertNotSent(send.broadcast) { XCTAssertEqual(OnchainError.of($0)?.kind, .connection) }
+        await assertNotSent(send.broadcast) { XCTAssertEqual(Bitkit.OnchainError.of($0)?.kind, .connection) }
     }
 
     func testAnErrorWithARecordIsNotKnown() async throws {
@@ -433,7 +433,7 @@ final class OnchainCoreSendTests: XCTestCase {
             _ = try await send.prepareCancel(attempt(candidates: [original, second], rates: [2, 5], fees: [500, 700]))
             XCTFail("built a cancel")
         } catch {
-            XCTAssertEqual(OnchainError.of(error)?.kind, .coinsNotWorthFee)
+            XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, .coinsNotWorthFee)
         }
         XCTAssertEqual(wallet.prepares.count, 2)
     }
@@ -501,7 +501,7 @@ final class OnchainCoreSendTests: XCTestCase {
             _ = try await send.prepareCancel(attempt())
             XCTFail("built a cancel")
         } catch {
-            XCTAssertEqual(OnchainError.of(error)?.kind, .coinsNotWorthFee, "\(error)")
+            XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, .coinsNotWorthFee, "\(error)")
         }
         XCTAssertEqual(wallet.prepares.map(Self.rate), [1000, 3000])
     }
@@ -518,7 +518,7 @@ final class OnchainCoreSendTests: XCTestCase {
             _ = try await send.prepareCancel(attempt())
             XCTFail("built a cancel")
         } catch {
-            XCTAssertEqual(OnchainError.of(error)?.kind, .coinsNotWorthFee, "\(error)")
+            XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, .coinsNotWorthFee, "\(error)")
         }
         XCTAssertEqual(wallet.prepares.map(Self.rate), [1000, 750], "Two builds, then the error of the coins")
     }
@@ -540,13 +540,13 @@ final class OnchainCoreSendTests: XCTestCase {
             _ = try await send.prepareCancel(attempt())
             XCTFail("built a cancel")
         } catch {
-            XCTAssertEqual(OnchainError.of(error)?.kind, .replacementFeeTooLow(minSatsPerVByte: 4, minSatPerKwu: 1000))
+            XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, .replacementFeeTooLow(minSatsPerVByte: 4, minSatPerKwu: 1000))
         }
         XCTAssertEqual(wallet.prepares.count, 1)
     }
 
     func testTheNamedRateIsCarriedInBothUnits() {
-        let reason = OnchainError.of(OnchainWalletError.ReplacementFeeTooLow(minSatPerKwu: 3001))
+        let reason = Bitkit.OnchainError.of(OnchainWalletError.ReplacementFeeTooLow(minSatPerKwu: 3001))
         XCTAssertEqual(reason?.kind, .replacementFeeTooLow(minSatsPerVByte: 13, minSatPerKwu: 3001))
     }
 
@@ -791,7 +791,7 @@ final class OnchainCoreSendTests: XCTestCase {
     // MARK: - Errors
 
     func testEveryWalletErrorHasAReason() {
-        let cases: [(OnchainWalletError, OnchainError.Kind)] = [
+        let cases: [(OnchainWalletError, Bitkit.OnchainError.Kind)] = [
             (.InsufficientFunds, .insufficientFunds),
             (.UneconomicalOutputs, .coinsNotWorthFee),
             (.InputsAlreadySpent, .coinsChanged),
@@ -804,12 +804,12 @@ final class OnchainCoreSendTests: XCTestCase {
             (.PreparedSendAlreadyBroadcast, .other),
         ]
         for (error, kind) in cases {
-            XCTAssertEqual(OnchainError.of(error)?.kind, kind, "\(error)")
+            XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, kind, "\(error)")
         }
-        XCTAssertEqual(OnchainError.of(OnchainWalletScanOwed())?.kind, .notReady)
-        XCTAssertEqual(OnchainError.of(OnchainWalletImportPending())?.kind, .notReady)
-        XCTAssertEqual(OnchainError.of(OnchainWalletNotOpen())?.kind, .notReady)
-        XCTAssertNil(OnchainError.of(CancellationError()))
+        XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletScanOwed())?.kind, .notReady)
+        XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletImportPending())?.kind, .notReady)
+        XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletNotOpen())?.kind, .notReady)
+        XCTAssertNil(Bitkit.OnchainError.of(CancellationError()))
     }
 }
 
@@ -889,7 +889,7 @@ final class OnchainWalletServiceSendTests: XCTestCase {
                 try await call()
                 XCTFail("\(name) was built while a scan is owed")
             } catch {
-                XCTAssertEqual(OnchainError.of(error)?.kind, .notReady, "\(name): \(error)")
+                XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, .notReady, "\(name): \(error)")
             }
         }
         XCTAssertTrue(wallet.prepares.isEmpty)
