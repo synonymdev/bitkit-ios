@@ -363,7 +363,7 @@ struct PaymentRequestsFooterButton: View {
     static func asksForContact(
         _ pubkyProfile: PubkyProfileManager, _ contactsManager: ContactsManager, _ paymentRequests: PaymentRequestsModel
     ) -> Bool {
-        guard pubkyProfile.isAuthenticated else { return !(pubkyProfile.isProfileSignInDeferred && paymentRequests.lacksWallet) }
+        guard pubkyProfile.isAuthenticated else { return !(pubkyProfile.isProfileSignInDeferred && paymentRequests.isIncomplete) }
         return contactsManager.hasLoaded && contactsManager.contacts.isEmpty
     }
 }
@@ -425,7 +425,7 @@ struct PaymentRequestsView: View {
     var body: some View {
         Group {
             if paymentRequests.active.isEmpty, paymentRequests.history.isEmpty {
-                PaykitEmptyList(hasLoaded: paymentRequests.hasLoaded, lacksWallet: paymentRequests.lacksWallet) {
+                PaykitEmptyList(hasLoaded: paymentRequests.hasLoaded, isIncomplete: paymentRequests.isIncomplete) {
                     emptyState
                 }
             } else {

@@ -16,9 +16,9 @@ final class PaykitAllowancesModel {
         listRead != .unread && !walletStarts.isOpening
     }
 
-    /// Whether the list is empty because no wallet was open to read it from.
-    var lacksWallet: Bool {
-        listRead == .noWallet
+    /// Whether something may be missing from the list: no wallet was open to read it from, or the open one can't list it yet.
+    var isIncomplete: Bool {
+        listRead != .read
     }
 
     private var listRead = PaykitListRead.unread
@@ -190,7 +190,7 @@ struct AllowancesTab: View {
         if !model.entries.isEmpty {
             list
         } else {
-            PaykitEmptyList(hasLoaded: model.hasLoaded, lacksWallet: model.lacksWallet, loadingIdentifier: "AllowancesLoading") {
+            PaykitEmptyList(hasLoaded: model.hasLoaded, isIncomplete: model.isIncomplete, loadingIdentifier: "AllowancesLoading") {
                 emptyState
             }
         }

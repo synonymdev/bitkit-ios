@@ -5012,6 +5012,63 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(wallet.count(of: "allow list"), 3, "No read asks once it is noted")
     }
 
+    @MainActor
+    func testTheScreensLearnThatANewAppsFirstReadLacksAConnection() async throws {
+        let starts = PaykitWalletStarts.shared
+        let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        for isFeedReached in [false, true] {
+            try KeychainPaykitEnrollmentStateStore().save(markerThatAwaitsReconciliation())
+            let wallet = FeedWallet()
+            if isFeedReached {
+                wallet.allowListError = offline
+            } else {
+                wallet.receiveError = offline
+            }
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil("They ask for one: \(isFeedReached)") { starts.isUnreached }
+                (wallet.allowListError, wallet.receiveError) = (nil, nil)
+                await PaykitWalletService.readAgain()
+                try await waitUntil("Try Again reads at once: \(isFeedReached)") { !awaitsFirstRead() && !starts.isUnreached }
+            }
+        }
+
+        let wallet = FeedWallet()
+        wallet.receiveError = offline
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives > 0 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertFalse(starts.isUnreached, "Nothing is hidden for lack of one any more")
+        }
+
+        try KeychainPaykitEnrollmentStateStore().save(markerThatAwaitsReconciliation())
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { starts.isUnreached }
+        }
+        try await waitUntil("What kept a closed wallet from its first read says nothing about the next one") { !starts.isUnreached }
+    }
+
+    /// The feed reads again by itself.
+    @MainActor
+    func testTryAgainAsksNoServerEarlierThanItAskedFor() async throws {
+        let starts = PaykitWalletStarts.shared
+        for isFeedReached in [false, true] {
+            try KeychainPaykitEnrollmentStateStore().save(markerThatAwaitsReconciliation())
+            let wallet = FeedWallet()
+            let busy = WalletError.RetryLater(failure: PaykitFakeFailure(code: "rate_limited", retryAfterMs: 600_000))
+            (wallet.allowListError, wallet.receiveError) = isFeedReached ? (busy, nil) : (nil, busy)
+            var again: Task<Void, Never>?
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil { starts.isUnreached }
+                let receives = wallet.receives
+                again = Task { await PaykitWalletService.readAgain() }
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(wallet.receives, receives, "feed reached: \(isFeedReached)")
+            }
+            // The button waits for no read that never comes.
+            await again?.value
+        }
+    }
+
     func testNothingElseWaitsWhileANewAppAsksWhomTheUserBlocked() async throws {
         try KeychainPaykitEnrollmentStateStore().save(markerThatAwaitsReconciliation())
         let wallet = FeedWallet()

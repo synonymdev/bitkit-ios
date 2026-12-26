@@ -24,6 +24,11 @@ final class PaymentRequestsModelTests: XCTestCase {
         var beforePeriods: (@MainActor () async -> Void)?
 
         var isWalletAway = false
+        var hidesOld = false
+
+        func hidesWhatWasDone() async -> Bool {
+            hidesOld
+        }
 
         var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
             beingPaid
@@ -1017,6 +1022,26 @@ final class PaymentRequestsModelTests: XCTestCase {
         try await waits { PaykitWalletStarts.shared.isUnreached }
         try await assert(window, shows: "coffee", hides: unreached)
         XCTAssertEqual(model.history.count, 1, "The payment made on Bitkit 3.2")
+    }
+
+    /// The wallet is open, but the connection went before it knew whom the user blocked.
+    func testAConnectionIsAskedForWhileThePaymentsMadeBeforeStayHiddenForLackOfOne() async throws {
+        let (unreached, nothing) = ("check your connection and try again", "payments to providers")
+        PaykitWalletStarts.setUnreached(true)
+        defer { PaykitWalletStarts.setUnreached(false) }
+        let window = show(AnyView(PaymentRequestsScreen()))
+        defer { close(window) }
+        for hidesOld in [true, false] {
+            host.hidesOld = hidesOld
+            // It can't list anything before it has read its feed once.
+            host.failure = hidesOld ? nil : WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_not_listed"))
+            await model.load()
+            try await assert(window, shows: unreached, hides: nothing)
+
+            (host.hidesOld, host.failure) = (false, nil)
+            await model.load()
+            try await assert(window, shows: nothing, hides: unreached)
+        }
     }
 
     private func assert(_ window: UIWindow, shows shown: String, hides hidden: String, line: UInt = #line) async throws {

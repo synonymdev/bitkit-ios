@@ -419,6 +419,8 @@ enum PaykitListRead {
     /// that and has the screens load again.
     case unread
     case read
+    /// Read without what `hidesWhatWasDone` hides.
+    case readInPart
     /// There was no wallet, which says nothing about one that opened since.
     case noWallet
 
@@ -441,6 +443,8 @@ enum PaykitListRead {
 protocol PaykitRequestsHost: Sendable {
     /// Whether the wallet is closed only while the app is in the background, so the lists stay as last read.
     var isWalletAway: Bool { get }
+    /// Whether what was done before this app was set up stays hidden, as its wallet doesn't know yet whom the user blocked.
+    func hidesWhatWasDone() async -> Bool
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
     /// The same, and hands over the one-time ones as soon as they are read, which the rest can keep waiting for a while.
@@ -506,6 +510,10 @@ protocol PaykitRequestsHost: Sendable {
 
 extension PaykitRequestsHost {
     var isWalletAway: Bool {
+        false
+    }
+
+    func hidesWhatWasDone() async -> Bool {
         false
     }
 

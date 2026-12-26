@@ -80,9 +80,9 @@ final class PaymentRequestsModel {
         listRead != .unread && !walletStarts.isOpening
     }
 
-    /// Whether the list is empty because no wallet was open to read it from.
-    var lacksWallet: Bool {
-        listRead == .noWallet
+    /// Whether something may be missing from the list: no wallet was open to read it from, or the open one can't list it yet or hides it.
+    var isIncomplete: Bool {
+        listRead != .read
     }
 
     private var listRead = PaykitListRead.unread
@@ -357,6 +357,7 @@ final class PaymentRequestsModel {
         defer { screenReads.readEnded(change) }
         var isRead = false
         do {
+            let isInPart = await host.hidesWhatWasDone()
             // Asked for with the requests, so that one read of the wallet answers both.
             async let subscriptions = try? host.subscriptions()
             let incoming = try await host.incomingRequests { await self.take($0, isWhole: false, of: load) }
@@ -369,7 +370,7 @@ final class PaymentRequestsModel {
             }
             update()
             if lists.readAt.take(started, of: load) {
-                listRead = .read
+                listRead = isInPart ? .readInPart : .read
             }
             isRead = true
         } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {

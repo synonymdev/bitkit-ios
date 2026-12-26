@@ -1,20 +1,20 @@
 import SwiftUI
 
 /// What a list of the Paykit wallet shows while nothing is on it: a spinner until it was read, `empty` once that found nothing, and in
-/// the place of both that the wallet couldn't open, as something couldn't be reached.
+/// the place of both that something couldn't be reached, as long as that keeps something from the list.
 struct PaykitEmptyList<Empty: View>: View {
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     let hasLoaded: Bool
-    /// Whether no wallet was open to read it from.
-    let lacksWallet: Bool
+    /// Whether something may be missing from it, see the models.
+    let isIncomplete: Bool
     var loadingIdentifier = "PaymentRequestsLoading"
     @ViewBuilder let empty: Empty
 
     /// While the profile can't be signed in, nothing opens a wallet that isn't set up on this phone yet. One that is opens without it.
     private var isUnreached: Bool {
         let starts = PaykitWalletStarts.shared
-        return lacksWallet && (starts.isUnreached || (pubkyProfile.isProfileSignInDeferred && !starts.isOpening))
+        return isIncomplete && (starts.isUnreached || (pubkyProfile.isProfileSignInDeferred && !starts.isOpening))
     }
 
     var body: some View {
