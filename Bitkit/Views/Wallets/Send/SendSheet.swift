@@ -1068,6 +1068,7 @@ struct SendSheet: View {
         }
         .task(id: config.preparation?.resolvedRoute) {
             if let preparation = config.preparation {
+                preparation.appeared()
                 guard let route = preparation.resolvedRoute,
                       preparation.ownsResolvedContext(identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
                 else { return }

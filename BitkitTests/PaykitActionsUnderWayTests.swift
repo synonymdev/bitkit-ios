@@ -219,7 +219,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         ]
         for (route, action, subject, others) in shown {
             let (sheets, window) = try showSheet(route)
-            defer { hide(window) }
+            defer { Self.hide(window) }
 
             try await PaykitActionsUnderWay.shared.run(action, on: .contact("another")) {}
             for other in others {
@@ -249,7 +249,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         ]
         for (index, (route, action, subject)) in shown.enumerated() {
             let (sheets, window) = try showSheet(route, answerLimit: .milliseconds(200))
-            defer { hide(window) }
+            defer { Self.hide(window) }
             try await Task.sleep(for: .milliseconds(400))
             XCTAssertTrue(sheets.isAnySheetOpen, "\(action): nothing is under way yet")
 
@@ -260,7 +260,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             XCTAssertEqual(underWay.action(on: subject), action, "It can't be made a second time")
             // One opened again shows that it is under way, and goes too.
             let (again, secondWindow) = try showSheet(route, answerLimit: .milliseconds(200))
-            defer { hide(secondWindow) }
+            defer { Self.hide(secondWindow) }
             try await Task.sleep(for: .milliseconds(50))
             XCTAssertTrue(again.isAnySheetOpen, "\(action)")
             try await waitUntil { !again.isAnySheetOpen }
@@ -285,7 +285,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
         let (underWay, call) = (PaykitActionsUnderWay.shared, call)
         let (sheets, window) = try showSheet(.allowanceSet(contact), answerLimit: .milliseconds(50))
-        defer { hide(window) }
+        defer { Self.hide(window) }
 
         let saving = Task { try await underWay.run(.propose, on: .contact(contact.publicKey)) { try await call.make() } }
         await call.waitForCall()
@@ -297,10 +297,27 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         try await waitUntil { !sheets.isAnySheetOpen }
     }
 
+    func testTheSheetOfANewAllowanceShowsTheOneItsContactHadAlready() async throws {
+        let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
+        let (underWay, earlier) = try (PaykitActionsUnderWay.shared, allowance())
+        let (sheets, window) = try showSheet(.allowanceSet(contact))
+        defer { Self.hide(window) }
+
+        for found in ["another", contact.publicKey] {
+            underWay.foundEarlier.send((found, earlier))
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(sheets.isAnySheetOpen, "It doesn't only close")
+            // Ending an Allowance closes the sheet that shows it, and no other.
+            try await underWay.run(.end, on: .allowance(earlier.record)) {}
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(sheets.isAnySheetOpen, found == "another", found)
+        }
+    }
+
     func testASheetStaysWhenTheAnswerComesInTimeAndTheUserCanTryAgain() async throws {
         let allowance = try allowance()
         let (sheets, window) = try showSheet(.allowanceReview(allowance), answerLimit: .milliseconds(300))
-        defer { hide(window) }
+        defer { Self.hide(window) }
 
         for _ in 0 ..< 2 {
             try? await PaykitActionsUnderWay.shared.run(.accept, on: .allowance(allowance.record)) {
@@ -318,7 +335,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         for isOpen in [true, false] {
             var asked = 0
             let (sheets, window) = try showSheet(.allowanceReview(allowance)) { asked += 1 }
-            defer { hide(window) }
+            defer { Self.hide(window) }
             try await Task.sleep(for: .milliseconds(100))
             if !isOpen {
                 // It still slides out.
@@ -338,23 +355,9 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         let allowance = try allowance()
         for isSwipedDown in [false, true] {
             var asked = 0
-            let (sheets, sheet) = try sheet(.allowanceReview(allowance)) { asked += 1 }
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
-            let previousKeyWindow = scene.keyWindow
-            let window = UIWindow(windowScene: scene)
-            let root = UIViewController()
-            window.rootViewController = root
-            window.makeKeyAndVisible()
-            defer {
-                hide(window)
-                previousKeyWindow?.makeKey()
-            }
-            sheet.modalPresentationStyle = .pageSheet
-            let shown = expectation(description: "The sheet is shown")
-            root.present(sheet, animated: false) { shown.fulfill() }
-            await fulfillment(of: [shown], timeout: 3)
-            sheet.view.layoutIfNeeded()
+            let (sheets, sheet) = try Self.sheet(.allowanceReview(allowance)) { asked += 1 }
+            let hide = try await Self.present(sheet)
+            defer { hide() }
             if isSwipedDown {
                 sheet.dismiss(animated: true)
                 XCTAssertTrue(sheet.isBeingDismissed)
@@ -396,7 +399,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         _ route: SubscriptionSheetItem.Route, answerLimit: Duration = PaykitRequestSend.answerLimit,
         askAboutNotifications: @escaping () -> Void = {}
     ) throws -> (SheetViewModel, UIWindow) {
-        let (sheets, sheet) = try sheet(route, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications)
+        let (sheets, sheet) = try Self.sheet(route, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = sheet
         window.makeKeyAndVisible()
@@ -404,24 +407,47 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         return (sheets, window)
     }
 
-    private func sheet(
-        _ route: SubscriptionSheetItem.Route, answerLimit: Duration = PaykitRequestSend.answerLimit,
-        askAboutNotifications: @escaping () -> Void
+    /// Shows `sheet` as the app does, over another screen, so that it can be swiped down. Returns what takes both away.
+    static func present(_ sheet: UIViewController) async throws -> () -> Void {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        sheet.modalPresentationStyle = .pageSheet
+        await withCheckedContinuation { shown in
+            root.present(sheet, animated: false) { shown.resume() }
+        }
+        sheet.view.layoutIfNeeded()
+        return {
+            hide(window)
+            previousKeyWindow?.makeKey()
+        }
+    }
+
+    static func sheet(
+        _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
+        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {}
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
         let config = try XCTUnwrap(sheets.subscriptionSheetItem)
-        let sheet = SubscriptionSheet(config: config, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications)
-            .environmentObject(AppViewModel())
-            .environmentObject(sheets)
-            .environmentObject(ContactsManager())
-            .environmentObject(SettingsViewModel.shared)
-            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
-            .environment(PaymentRequestsModel())
+        let sheet = SubscriptionSheet(
+            config: config, allowances: allowances, answerLimit: answerLimit,
+            askAboutNotifications: askAboutNotifications
+        )
+        .environmentObject(AppViewModel())
+        .environmentObject(sheets)
+        .environmentObject(ContactsManager())
+        .environmentObject(SettingsViewModel.shared)
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environment(PaymentRequestsModel())
         return (sheets, UIHostingController(rootView: sheet))
     }
 
-    private func hide(_ window: UIWindow) {
+    private static func hide(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
     }

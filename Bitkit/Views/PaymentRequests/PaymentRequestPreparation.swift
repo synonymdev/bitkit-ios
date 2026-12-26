@@ -26,6 +26,14 @@ final class PaymentRequestPreparation {
         self.firstPayment = firstPayment
     }
 
+    /// Send shows it. One the user opened doesn't open by itself any more then, also when they close it before its ways to pay
+    /// are known. One that opened by itself counts as shown with its review: until then it can turn out that it can't be paid yet.
+    /// So does the first payment of a subscription, which the subscription's own review covers until then.
+    func appeared(in shown: PaykitShownRequests = .keychain) {
+        guard openingId != nil, firstPayment == nil, let request, let identity else { return }
+        shown.markShown(request.id, identity: identity)
+    }
+
     func visibleRequest(
         identity: String?,
         paymentContext: ContactPaymentContext?,
