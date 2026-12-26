@@ -37,8 +37,11 @@ final class UsdtSendSessionTests: XCTestCase {
         await manager.waitForTransfer("quote", upTo: .zero)
         XCTAssertEqual(wallet.checks, 1)
 
-        await manager.waitForTransfer("quote", upTo: .milliseconds(1500))
-        XCTAssertGreaterThan(wallet.checks, 2, "It asks again while there is time")
+        await manager.waitForTransfer("quote", upTo: .milliseconds(500))
+        XCTAssertEqual(wallet.checks, 2, "The time is up after the pause")
+
+        await manager.waitForTransfer("quote", upTo: .seconds(3))
+        XCTAssertGreaterThan(wallet.checks, 3, "It asks again while there is time")
     }
 
     func testAUsdtBalanceSendCanBeTriedAgainOnlyAfterItSurelyFailed() async throws {

@@ -483,7 +483,7 @@ final class UsdtWalletManager {
             let wallet = try await wallet()
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: limit)
-            while true {
+            repeat {
                 try Task.checkCancellation()
                 let transfer = try await Task
                     .detached { try await BackgroundTime.during("usdt checkRecentExecution") { try await wallet.checkRecentExecution(id: id) } }.value
@@ -494,7 +494,7 @@ final class UsdtWalletManager {
                 errorMessage = nil
                 guard transfer.status == .pending, clock.now < deadline else { return }
                 try await Task.sleep(for: .seconds(1))
-            }
+            } while clock.now < deadline
         } catch is CancellationError {
         } catch {
             if let error = error as? UsdtError, case .RateLimited = error {
