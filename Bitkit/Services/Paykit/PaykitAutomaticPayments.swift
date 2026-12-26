@@ -816,11 +816,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     && !(paying.allowances + paying.leftOut).contains { Self.covers($0, request, in: last) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
-            // Also those that couldn't be written down before.
-            state.manualRequests.formUnion(leftForGood)
             if requests.leftOut == 0 {
                 state.manualRequests.formIntersection(requests.entries.map(\.id.key))
             }
+            // Also those that couldn't be written down before, and those that came after `requests` were read.
+            state.manualRequests.formUnion(leftForGood)
             state.stoppedAllowances = last.stoppedAllowances.filter { isHeld($0) && !running.contains($0) }.union(paying.stopped)
             state.startedAtMs = last.startedAtMs.filter { isHeld($0.key) && !paying.stopped.contains($0.key) }
             for allowance in paying.allowances {

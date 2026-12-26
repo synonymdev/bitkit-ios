@@ -3264,6 +3264,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [], "The next read writes it down")
     }
 
+    /// As when its decline fails: it is still open, and only the note says that it is the user's.
+    func testARequestDeclinedDuringAPassThatBeganBeforeItCameStaysTheUsersAfterARestart() async throws {
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.setWhileAdmitting { [wallet] in
+            await wallet?.set(requests: [request])
+            service.leaveToUser(request.id)
+        }
+        await read([], by: service)
+
+        await read([request], by: self.service())
+
+        XCTAssertEqual(payer.payments, [])
+    }
+
     func testAHandedBackRequestMayOpenRightAway() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])

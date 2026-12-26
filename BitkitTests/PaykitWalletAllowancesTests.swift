@@ -1843,7 +1843,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await wallet.failChanges(with: nil)
 
             let paid = OSAllocatedUnfairLock(initialState: 0)
-            let restarted = try await app([view(1)], file: file) { _, _, _, _ in
+            let restarted = try await app([view(1, consented: true)], file: file) { _, _, _, _ in
                 paid.withLock { $0 += 1 }
                 return .refused(code: "payment_refused")
             }
