@@ -227,8 +227,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         guard let entries = try? await payments() else { return news.reason ?? .ended }
         // Paykit can also have begun a payment without asking the payment method about it.
         let hasEnded = entries.contains {
-            $0.isOpen ? news.reports[$0.attemptId] != nil || open?.contains($0.attemptId) != true
-                : news.reports[$0.attemptId] == .paid && !$0.paidByMethod
+            news.reports[$0.attemptId].map($0.isBehind) == true || $0.isOpen && open?.contains($0.attemptId) != true
         }
         if hasEnded {
             return .ended
@@ -241,5 +240,10 @@ extension PaymentEntry {
     /// Whether Paykit still has to learn how the payment ended, or to finish what follows from it.
     var isOpen: Bool {
         stage != .finished && stage != .abandoned
+    }
+
+    /// Whether Paykit lacks the `result` that the payment method knows, also of one paid after all that failed for Paykit.
+    func isBehind(_ result: PaykitMethodAttempt.State) -> Bool {
+        isOpen || result == .paid && !paidByMethod
     }
 }

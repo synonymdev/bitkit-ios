@@ -6601,6 +6601,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(resumes, 1, "The wait asks Paykit for nothing itself")
     }
 
+    func testARecentUsdtPaymentIsAwaitedWhilePaykitLacksHowItEnded() async throws {
+        await wallet.set(payments: [], outcomes: [])
+        try journalStore.save([usdtAttempt("a1", at: 0)])
+        let host = host(now: { Date(timeIntervalSince1970: 10) })
+        let hasEnded = OSAllocatedUnfairLock(initialState: false)
+        let waiting = Task { [wallet] in
+            let answer = try await host.recentUsdtEnded(in: XCTUnwrap(wallet), pause: .milliseconds(10)) { true }
+            hasEnded.withLock { $0 = true }
+            return answer
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        try journalStore.save([usdtAttempt("a1", at: 0, .paid)])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(hasEnded.withLock { $0 }, "The call that pays still runs, so the payments last read lack it")
+
+        await wallet.set(payments: [paymentEntry("a1", paidByMethod: false)], outcomes: [])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(hasEnded.withLock { $0 }, "For Paykit it failed")
+
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
+        let answer = try await waiting.value
+        XCTAssertTrue(answer)
+    }
+
     func testNoPaymentIsAwaitedWithoutARecentUsdtOneOrOnceTheWalletEnds() async throws {
         await wallet.set(payments: [paymentEntry("a1", stage: .paying)], outcomes: [])
         let seconds = OSAllocatedUnfairLock(initialState: TimeInterval(60))

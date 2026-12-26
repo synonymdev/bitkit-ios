@@ -1958,9 +1958,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         while await goesOn() {
             let recent = try journal.recentUsdt(at: now().paykitMs)
             guard !recent.isEmpty else { return false }
-            let open = try await Set(payments(of: wallet).filter(\.isOpen).map(\.attemptId))
-            // While it is being made, the payments last read can lack it.
-            guard recent.contains(where: { $0.state == .submitting || open.contains($0.attemptId) }) else { return true }
+            let entries = try await payments(of: wallet)
+            // While the call that makes one runs, the payments last read lack it.
+            let isAnyUnknown = recent.contains { attempt in
+                attempt.state == .submitting || entries.first { $0.attemptId == attempt.attemptId }?.isBehind(attempt.state) != false
+            }
+            guard isAnyUnknown else { return true }
             try await Task.sleep(for: pause)
         }
         return false
