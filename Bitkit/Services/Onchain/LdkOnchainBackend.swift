@@ -371,9 +371,9 @@ extension LightningService {
         let wanted = Set(coins)
         let heights = await confirmedOnchainHeights()
         let lowest = OnchainSpenderMemory.lowestSpenderHeight(of: wanted) { heights[$0.lowercased()] }
-        let unrelated = memory.unrelated(to: wanted)
-        let confirmed = heights.filter { !candidates.contains($0.key) && !unrelated.contains($0.key) && $0.value >= lowest }
-            .sorted { $0.value > $1.value }.map(\.key)
+        let confirmed = LdkOnchainBackend.possibleSpenders(
+            in: heights, notIn: candidates, unrelated: memory.unrelated(to: wanted), from: lowest
+        )
         return try await ServiceQueue.background(.ldk, wrapErrors: false) {
             guard self.onchainDispatchNode === node else { return nil }
             var read: [String] = []
@@ -409,8 +409,19 @@ extension LightningService {
 extension LdkOnchainBackend {
     /// The transaction of `txids` that is the payment: a confirmed one, or the only one once the node knows it. An
     /// unconfirmed one of several is not: a queued sighting of the original can arrive after its retry replaced it.
+    /// The node is asked in lower case, as it names its transactions, and the answer is in lower case.
     static func winner(of txids: [String], confirmed: Set<String>, isKnown: (String) -> Bool) -> String? {
-        txids.first { confirmed.contains($0.lowercased()) } ?? (txids.count == 1 ? txids.first(where: isKnown) : nil)
+        let asked = txids.map { $0.lowercased() }
+        return asked.first(where: confirmed.contains) ?? (asked.count == 1 ? asked.first(where: isKnown) : nil)
+    }
+
+    /// The confirmed transactions, by height with the IDs in lower case, that can be a spender: none of `candidates`,
+    /// none already read and found unrelated, and none in a block below `lowest`. Newest first.
+    static func possibleSpenders(
+        in heights: [String: UInt32], notIn candidates: Set<String>, unrelated: Set<String>, from lowest: UInt32
+    ) -> [String] {
+        let excluded = unrelated.union(candidates.map { $0.lowercased() })
+        return heights.filter { !excluded.contains($0.key) && $0.value >= lowest }.sorted { $0.value > $1.value }.map(\.key)
     }
 
     /// Inputs minus outputs, nil when the node does not know a transaction an input came from.

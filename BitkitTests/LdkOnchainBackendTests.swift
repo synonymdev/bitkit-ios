@@ -111,6 +111,19 @@ final class LdkOnchainBackendTests: XCTestCase {
         XCTAssertEqual(OnchainSendOutcome(ldk: .unknown(txid: txid)), .unknown(txid: txid))
     }
 
+    /// ldk-node names its transactions in lower case; a stored ID need not be.
+    func testATransactionStoredInUpperCaseIsFoundInTheNode() {
+        let stored = txid.uppercased()
+        XCTAssertEqual(LdkOnchainBackend.winner(of: [stored], confirmed: [], isKnown: { $0 == self.txid }), txid)
+        XCTAssertEqual(LdkOnchainBackend.winner(of: [stored, "cd"], confirmed: [txid], isKnown: { _ in false }), txid)
+
+        let heights: [String: UInt32] = [txid: 100, "cd": 101, "ef": 102, "01": 99, "23": 103]
+        XCTAssertEqual(
+            LdkOnchainBackend.possibleSpenders(in: heights, notIn: [stored], unrelated: ["23"], from: 100), ["ef", "cd"],
+            "A payment's own transaction is not taken for another one that spent its coins"
+        )
+    }
+
     // MARK: - Fee rates
 
     func testFeeRateFitsLdkOrIsRefused() throws {
