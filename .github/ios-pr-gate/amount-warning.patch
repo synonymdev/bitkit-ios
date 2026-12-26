@@ -1,0 +1,17 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 4b146e7..8a6d79d 100644
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -74,4 +74,12 @@ function pollInterval(outcome: Outcome) {
+ async function visible(target: VisibleTarget, transient = false) {
+   if (!driver.isIOS || (!transient && !isScreen(target))) return element(target).isDisplayed();
++  if (transient && 'id' in target && target.id === 'SendAmountExceededToast') {
++    // Return the stable window so XCTest never has to serialize an expiring toast handle.
++    const windows = await driver.findElements(
++      '-ios class chain',
++      '**/XCUIElementTypeWindow[$name == "SendAmountExceededToast" AND visible == 1$]'
++    );
++    return windows.length > 0;
++  }
+   // A separate displayed request can outlive a toast already found by XCTest.
+   const value = JSON.stringify('id' in target ? target.id : target.text);
