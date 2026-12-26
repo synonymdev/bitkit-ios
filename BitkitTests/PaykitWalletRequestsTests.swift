@@ -3643,6 +3643,85 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual([periodCalls, previews], [0, 0])
     }
 
+    func testAReviewClosedDuringItsReadEndsAtOnceAndMakesNoOtherRead() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let start = Date().paykitMs - dayMs / 2
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: start)])
+        await wallet.set(catchUpError: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        for endsRead in [true, false] {
+            let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+            let host = host(answerWait: .seconds(4), destinations: destinations)
+            let requests = try await host.incomingRequests()
+            let due = try XCTUnwrap(requests.first)
+            let isAnswered = await holdReads()
+            defer { isAnswered.withLock { $0 = true } }
+            let before = await wallet.calls.count
+
+            let review = Task { try await host.destinations(of: due) }
+            await eventually("the read began") { await wallet.calls.count > before }
+            let closed = ContinuousClock.now
+            review.cancel()
+            isAnswered.withLock { $0 = endsRead }
+
+            do {
+                _ = try await review.value
+                XCTFail("Expected no review")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+            XCTAssertLessThan(ContinuousClock.now - closed, .seconds(2))
+            let reads = await wallet.calls.count - before
+            XCTAssertEqual(reads, 1, "The read ended: \(endsRead)")
+        }
+    }
+
+    func testAClosedReviewLeavesThePaymentWhoseReadItWaitedFor() async throws {
+        let (wallet, id) = try (XCTUnwrap(wallet), requestId)
+        let isAnswered = await holdReads()
+        defer { isAnswered.withLock { $0 = true } }
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let walletsAsked = OSAllocatedUnfairLock(initialState: 0)
+        let host = host(destinations: destinations, openWallet: {
+            walletsAsked.withLock { $0 += 1 }
+            return wallet
+        })
+
+        let payment = Task { try await host.pay(id, plan: self.lightningPlan).result }
+        await eventually("the read began") { await wallet.calls == ["receive"] }
+        let before = walletsAsked.withLock { $0 }
+        let review = Task { try await host.destinations(of: id, held: nil, hasRates: false) }
+        await eventually("the review waits for that read") { walletsAsked.withLock { $0 } > before }
+        review.cancel()
+
+        do {
+            _ = try await review.value
+            XCTFail("Expected no review")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertFalse(isAnswered.withLock { $0 })
+        isAnswered.withLock { $0 = true }
+        let paid = try await payment.value
+        XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")))
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["receive", "pay"])
+    }
+
+    func testAPaymentCancelledDuringItsReadStillEndsAsOneWithoutAnAnswer() async throws {
+        let (wallet, id) = try (XCTUnwrap(wallet), requestId)
+        let isAnswered = await holdReads()
+        defer { isAnswered.withLock { $0 = true } }
+        let host = host(answerWait: .milliseconds(200))
+
+        let payment = Task { try await host.pay(id, plan: self.lightningPlan).result }
+        await eventually("the read began") { await wallet.calls == ["receive"] }
+        payment.cancel()
+
+        let result = try await payment.value
+        XCTAssertEqual(result, unanswered)
+        XCTAssertEqual(host.paymentsNeverMade, [PaykitIncomingRequest.ID(request: id)])
+    }
+
     func testAReadThatEndsWithoutAnAnswerIsMadeOnceMoreBeforeAPaymentByHand() async throws {
         let wallet = try XCTUnwrap(wallet)
         let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))

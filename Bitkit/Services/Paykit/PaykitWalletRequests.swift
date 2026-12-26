@@ -893,7 +893,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func destinations(of id: RequestId, held: PaymentRefusal?, hasRates: Bool) async throws -> [PaykitDestination] {
         // The wallet does nothing else during a read, so without an answer this ends as a payment does.
         if lock.withLock({ readToPay != nil }) {
-            try await readFeedByHand(openWallet())
+            try await readFeedForReview(openWallet())
         }
         return try await destinations(of: id, held: held, hasRates: hasRates, isReviewed: true)
     }
@@ -920,7 +920,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         of period: BillingPeriod, request id: RequestId, held: PaymentRefusal?, hasRates: Bool, isReviewed: Bool
     ) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
-        try await readFeedByHand(openWallet())
+        let wallet = try await openWallet()
+        if isReviewed {
+            try await readFeedForReview(wallet)
+        } else {
+            try await readFeedByHand(wallet)
+        }
         let paysFor = PaykitIncomingRequest.ID(request: id, periodStart: period.startsAt).journalKey
         return try await destinations(PaykitPreview(hasRates: hasRates, paysFor: paysFor), held: held, isReviewed: isReviewed) {
             try await payer.periodDestinationPreview(id: id, period: period, options: $0)
@@ -1231,14 +1236,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return plan
     }
 
-    /// Reads the feed before a payment by hand or its review. Throws once Paykit's server gives no answer: Paykit needs it for the
-    /// payment too, and would only wait for it anew, so it isn't told to pay. A read that fails otherwise doesn't stop a payment
-    /// the user makes.
+    /// Reads the feed before a payment by hand, as for its review. It goes on when its caller is cancelled, so that without an
+    /// answer the request is payable again.
     private func readFeedByHand(_ wallet: PaykitRequestsWallet) async throws {
-        var isAnswered = await isReadToPayAnswered(wallet)
+        try await Task { try await readFeedForReview(wallet) }.value
+    }
+
+    /// Reads the feed before the review of a payment by hand, until its caller is cancelled. Throws once Paykit's server gives no
+    /// answer: Paykit needs it for the payment too, and would only wait for it anew, so it isn't told to pay. A read that fails
+    /// otherwise doesn't stop a payment the user makes.
+    private func readFeedForReview(_ wallet: PaykitRequestsWallet) async throws {
+        try Task.checkCancellation()
+        var isAnswered = try await isReadToPayAnswered(wallet)
         if isAnswered == false {
             // One that only lost its connection gets its answer over the next one.
-            isAnswered = await isReadToPayAnswered(wallet)
+            isAnswered = try await isReadToPayAnswered(wallet)
         }
         guard isAnswered == true else {
             Logger.warn("No answer from Paykit's server before a payment", context: Self.context)
@@ -1247,7 +1259,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Nil once the read went on for too long without any sign of an answer.
-    private func isReadToPayAnswered(_ wallet: PaykitRequestsWallet) async -> Bool? {
+    private func isReadToPayAnswered(_ wallet: PaykitRequestsWallet) async throws -> Bool? {
         let (answers, answer) = AsyncStream.makeStream(of: Bool?.self)
         let read = Task { await answer.yield(joinReadToPay(wallet).value) }
         let silence = Task {
@@ -1269,8 +1281,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             read.cancel()
             silence.cancel()
         }
-        // In a task of its own, as a payment goes on too when its caller is cancelled.
-        return await Task { await answers.first { _ in true } ?? nil }.value
+        let isAnswered = await answers.first { _ in true } ?? nil
+        try Task.checkCancellation()
+        return isAnswered
     }
 
     /// The read goes on when nobody waits for it any more, and the next payment joins it: the wallet makes only one at a time.
