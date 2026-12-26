@@ -102,7 +102,8 @@ struct SavingsConfirmView: View {
         }
     }
 
-    /// Spark's withdrawal fee, or why it could not be priced, below the headline.
+    /// Spark's withdrawal fee, or why it could not be priced, below the headline, and that Spark's balance
+    /// stays when only the channels move.
     @ViewBuilder
     private var sparkSection: some View {
         if selection.withdrawsSpark, transfer.sparkWithdrawFeeSats != nil || transfer.isPricingSparkWithdrawal {
@@ -118,6 +119,13 @@ struct SavingsConfirmView: View {
         {
             sparkFeeError
                 .padding(.top, 16)
+        }
+
+        if selection.leavesSpark(sparkSats: sparkSats) {
+            BodyMText(t("lightning__savings_spark_failed__text"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 16)
+                .accessibilityIdentifier("SavingsSparkStays")
         }
     }
 

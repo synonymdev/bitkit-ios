@@ -496,6 +496,11 @@ struct SavingsSelection: Equatable {
         channelIds.isEmpty && !withdrawsSpark
     }
 
+    /// The channels move without the balance Spark holds.
+    func leavesSpark(sparkSats: UInt64) -> Bool {
+        sparkSats > 0 && !withdrawsSpark && !channelIds.isEmpty
+    }
+
     /// Every ready channel moves. Spark moves when it holds a balance its withdrawal fee leaves something of, so one too
     /// small to move, or whose fee can't be priced, never holds the channels back. Its balance is 0 during an emergency
     /// exit.
