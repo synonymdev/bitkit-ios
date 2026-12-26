@@ -7,7 +7,7 @@ import Paykit
 /// apps share. A wallet restored from it is the same Paykit app as before, so its Allowances go on. It holds that wallet's
 /// keys: it is never logged, and never saved on this device.
 struct PaykitStoreBackup: Codable, Equatable {
-    static let currentVersion = 1
+    static let currentVersion = 2
     /// The backup server takes 20 MB in one request.
     static let maxSize = 15_000_000
 
@@ -26,13 +26,38 @@ struct PaykitStoreBackup: Codable, Equatable {
         let appId: String
         let generation: UInt64
         let sequence: UInt64
+        /// The bytes Paykit gave, which its `restore` needs exactly. They are UTF-8, so the stored copy has them as a text, which takes
+        /// less room than Base64.
         let data: Data
+
+        private enum CodingKeys: String, CodingKey {
+            case appId, generation, sequence, data
+        }
 
         init(appId: Data, cursor: Cursor, data: Data) {
             self.appId = appId.hex
             generation = cursor.generation
             sequence = cursor.sequence
             self.data = data
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            appId = try container.decode(String.self, forKey: .appId)
+            generation = try container.decode(UInt64.self, forKey: .generation)
+            sequence = try container.decode(UInt64.self, forKey: .sequence)
+            data = try Data(container.decode(String.self, forKey: .data).utf8)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            let text = String(decoding: data, as: UTF8.self)
+            // Other bytes would have been replaced.
+            guard Data(text.utf8) == data else { throw Refusal.notText }
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(appId, forKey: .appId)
+            try container.encode(generation, forKey: .generation)
+            try container.encode(sequence, forKey: .sequence)
+            try container.encode(text, forKey: .data)
         }
 
         var cursor: Cursor {
@@ -46,6 +71,8 @@ struct PaykitStoreBackup: Codable, Equatable {
         /// The stored copy is of the same Paykit app, further on.
         case olderStore
         case tooLarge
+        /// Paykit's bytes aren't UTF-8.
+        case notText
     }
 
     private(set) var version = Self.currentVersion
@@ -71,22 +98,29 @@ struct PaykitStoreBackup: Codable, Equatable {
         stores = try container.decode([String: Entry].self, forKey: .stores).compactMapValues(\.store)
     }
 
-    /// A stored copy that can't be read counts as an empty one. Throws for one a later version of the app wrote.
+    /// A stored copy that can't be read counts as an empty one. Throws for one a later version of the app wrote. One of version 1, which
+    /// only test builds wrote, had Base64 for `Store.data`. That stays as it is, so Paykit refuses it like the store of an older Paykit.
     init(stored: Data) throws {
         struct Version: Decodable { let version: Int }
         let decoder = JSONDecoder()
         if let version = try? decoder.decode(Version.self, from: stored).version, version > Self.currentVersion {
             throw Refusal.newerVersion
         }
-        self = (try? decoder.decode(Self.self, from: stored)) ?? Self()
+        self.init()
+        if let backup = try? decoder.decode(Self.self, from: stored), backup.version > 0 {
+            self = backup
+        }
     }
 
     func store(of identity: Data) -> Store? {
         stores[identity.hex]
     }
 
-    /// Puts `store` in the place of the one `identity` has, and leaves those of other identities.
+    /// Puts `store` in the place of the one `identity` has, and leaves those of other identities. A copy of version 1 goes as a whole.
     mutating func set(_ store: Store, of identity: Data, at now: Date = Date()) throws {
+        if version < Self.currentVersion {
+            self = Self()
+        }
         if let stored = self.store(of: identity), stored.appId == store.appId, stored.cursor > store.cursor {
             throw Refusal.olderStore
         }
@@ -104,7 +138,9 @@ struct PaykitStoreBackup: Codable, Equatable {
     }
 
     func encoded() throws -> Data {
-        let data = try JSONEncoder().encode(self)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(self)
         guard data.count <= Self.maxSize else { throw Refusal.tooLarge }
         return data
     }
@@ -320,19 +356,21 @@ final class PaykitStoreBackups: @unchecked Sendable {
     /// `taken` is about to go to the wallet backup, which then has this copy or the one before when no answer comes.
     func willStore(_ taken: Taken) {
         lock.withLock {
-            let copy = Self.digest(of: taken.store)
+            let copy = Self.digest(of: taken.store.data)
             last = last.filter { $0 != copy } + [copy]
         }
     }
 
     func stored(_ taken: Taken) {
-        lock.withLock { last = [Self.digest(of: taken.store)] }
+        lock.withLock { last = [Self.digest(of: taken.store.data)] }
     }
 
     /// Whether this phone stored `store`, and no other phone replaced it since. A cursor doesn't tell: that of another phone which
     /// goes on with the app is the same until its feed brings something.
     func isLast(_ store: PaykitStoreBackup.Store) -> Bool {
-        lock.withLock { last.contains(Self.digest(of: store)) }
+        // The second is for a copy of version 1.
+        let digests = [store.data, Data(base64Encoded: store.data)].compactMap { $0.map(Self.digest) }
+        return lock.withLock { digests.contains(where: last.contains) }
     }
 
     /// Another phone goes on with the wallet, so the stored copy is its from now on.
@@ -340,8 +378,8 @@ final class PaykitStoreBackups: @unchecked Sendable {
         lock.withLock { last = [] }
     }
 
-    private static func digest(of store: PaykitStoreBackup.Store) -> String {
-        Data(SHA256.hash(data: store.data)).hex
+    private static func digest(of data: Data) -> String {
+        Data(SHA256.hash(data: data)).hex
     }
 
     /// `taken` needs no further backup, unless something changed since.

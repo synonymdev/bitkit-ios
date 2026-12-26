@@ -4,6 +4,19 @@ import Paykit
 import VssRustClientFfi
 import XCTest
 
+/// `Fixtures/paykit-store-backup.json` is the same file in bitkit-android: a stored copy, and the bytes each of its stores has to give.
+private enum SharedSample {
+    static func stored() throws -> Data {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/paykit-store-backup.json")
+        return try Data(contentsOf: url)
+    }
+
+    static func bytes() throws -> [String: Data] {
+        struct Expected: Decodable { let expectedDataBase64: [String: Data] }
+        return try JSONDecoder().decode(Expected.self, from: stored()).expectedDataBase64
+    }
+}
+
 final class PaykitStoreBackupTests: XCTestCase {
     private let identity = Data(repeating: 0xAB, count: 32)
     private let app = Data(repeating: 0xC1, count: 16)
@@ -14,28 +27,70 @@ final class PaykitStoreBackupTests: XCTestCase {
 
     func testTheStoredCopyHasTheFormatBothAppsShare() throws {
         var backup = PaykitStoreBackup()
-        try backup.set(store(2, 57, data: Data([0xFF, 0xFE, 0xFD, 0xFC])), of: identity, at: Date(timeIntervalSince1970: 1_798_000_000))
+        try backup.set(store(2, 57, data: Data(#"{"a/b":"ü"}"#.utf8)), of: identity, at: Date(timeIntervalSince1970: 1_798_000_000))
 
-        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup.encoded()) as? NSDictionary)
+        let encoded = try backup.encoded()
 
-        XCTAssertEqual(json, [
-            "version": 1,
+        try XCTAssertEqual(XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? NSDictionary), [
+            "version": 2,
             "createdAt": 1_798_000_000_000,
             "stores": [
                 String(repeating: "ab", count: 32): [
-                    "appId": String(repeating: "c1", count: 16), "generation": 2, "sequence": 57, "data": "//79/A==",
+                    "appId": String(repeating: "c1", count: 16), "generation": 2, "sequence": 57, "data": #"{"a/b":"ü"}"#,
                 ],
             ],
         ] as NSDictionary)
-        XCTAssertEqual(try PaykitStoreBackup(stored: backup.encoded()), backup)
+        XCTAssertNotNil(encoded.range(of: Data(#""data":"{\"a/b\":\"ü\"}""#.utf8)), "Nothing is escaped that needn't be")
+        XCTAssertEqual(try PaykitStoreBackup(stored: encoded), backup)
+    }
+
+    func testEachAppGetsTheBytesTheOtherOneStored() throws {
+        let backup = try PaykitStoreBackup(stored: SharedSample.stored())
+        let written = try PaykitStoreBackup(stored: backup.encoded())
+        let expected = try SharedSample.bytes()
+
+        XCTAssertEqual(expected.count, 2)
+        for (identity, bytes) in expected {
+            XCTAssertEqual(backup.store(of: identity.hexaData)?.data, bytes, identity)
+            XCTAssertEqual(written.store(of: identity.hexaData)?.data, bytes, "Written here: \(identity)")
+        }
+        XCTAssertEqual(written, backup)
+    }
+
+    func testAStoredTextThatIsBrokenIsNotRead() throws {
+        var stored = try SharedSample.stored()
+        let broken = try XCTUnwrap(stored.range(of: Data("ü".utf8)))
+        stored.replaceSubrange(broken, with: [0xFF, 0x20])
+
+        XCTAssertNil(try PaykitStoreBackup(stored: stored).store(of: Data(repeating: 0xAB, count: 32)))
     }
 
     func testACopyThatCannotBeReadCountsAsEmptyAndANewerOneIsRefused() throws {
-        for unreadable in ["", "no json", "{}", #"{"version":1}"#, #"{"version":1,"createdAt":1,"stores":{"ab":{"appId":"c1"}}}"#] {
-            XCTAssertNil(try PaykitStoreBackup(stored: Data(unreadable.utf8)).store(of: identity), unreadable)
+        let stores = #""createdAt":1,"stores":{"\#(identity.hex)":{"appId":"c1","generation":1,"sequence":1,"data":"a"}}"#
+        XCTAssertNotNil(try PaykitStoreBackup(stored: Data("{\"version\":2,\(stores)}".utf8)).store(of: identity))
+        for unreadable in [
+            "", "no json", "{}", #"{"version":2}"#, #"{"version":2,"createdAt":1,"stores":{"ab":{"appId":"c1"}}}"#,
+            "{\(stores)}", "{\"version\":0,\(stores)}", "{\"version\":\"2\",\(stores)}",
+        ] {
+            let backup = try PaykitStoreBackup(stored: Data(unreadable.utf8))
+            XCTAssertNil(backup.store(of: identity), unreadable)
+            XCTAssertEqual(backup.version, 2, unreadable)
         }
-        XCTAssertThrowsError(try PaykitStoreBackup(stored: Data(#"{"version":2,"apps":[]}"#.utf8))) {
-            guard case PaykitStoreBackup.Refusal.newerVersion = $0 else { return XCTFail("\($0)") }
+        for newer in [#"{"version":3,"apps":[]}"#, "{\"version\":3,\(stores)}"] {
+            XCTAssertThrowsError(try PaykitStoreBackup(stored: Data(newer.utf8))) {
+                guard case PaykitStoreBackup.Refusal.newerVersion = $0 else { return XCTFail("\($0)") }
+            }
+        }
+    }
+
+    func testBytesThatAreNoTextAreRefused() throws {
+        for bytes in [[0xFF, 0xFE], [0x61, 0xC3], [0xED, 0xA0, 0x80], [0xC0, 0x80]] as [[UInt8]] {
+            var backup = PaykitStoreBackup()
+            try backup.set(store(1, 1, data: Data(bytes)), of: identity)
+
+            XCTAssertThrowsError(try backup.encoded(), "\(bytes)") {
+                guard case PaykitStoreBackup.Refusal.notText = $0 else { return XCTFail("\($0)") }
+            }
         }
     }
 
@@ -98,7 +153,7 @@ final class PaykitStoreBackupTests: XCTestCase {
 
     func testACopyTheServerWouldRefuseIsNotEncoded() throws {
         var backup = PaykitStoreBackup()
-        try backup.set(store(1, 1, data: Data(count: PaykitStoreBackup.maxSize * 3 / 4)), of: identity)
+        try backup.set(store(1, 1, data: Data(repeating: 0x61, count: PaykitStoreBackup.maxSize)), of: identity)
 
         XCTAssertThrowsError(try backup.encoded()) {
             guard case PaykitStoreBackup.Refusal.tooLarge = $0 else { return XCTFail("\($0)") }
@@ -113,13 +168,18 @@ private actor FakeBackupWallet: PaykitBackupWallet {
     private(set) var acknowledged: [Data] = []
     private var failures: [Error]
     private var events: [WalletEvent]
+    private let data: Data?
     private var duringBackup: (@Sendable () -> Void)?
 
-    init(app: Data = Data([0xC1]), owner: Data = Data([0xAB]), failures: [Error] = [], events: [WalletEvent] = []) {
+    /// - Parameter data: What its backup is, else how many it gave.
+    init(
+        app: Data = Data([0xC1]), owner: Data = Data([0xAB]), failures: [Error] = [], events: [WalletEvent] = [], data: Data? = nil
+    ) {
         self.app = app
         self.owner = owner
         self.failures = failures
         self.events = events
+        self.data = data
     }
 
     func set(duringBackup: @escaping @Sendable () -> Void) {
@@ -140,7 +200,7 @@ private actor FakeBackupWallet: PaykitBackupWallet {
         if !failures.isEmpty {
             throw failures.removeFirst()
         }
-        return Data([UInt8(backups)])
+        return data ?? Data([UInt8(backups)])
     }
 
     func unacknowledgedEvents() async throws -> [WalletEvent] {
@@ -544,6 +604,17 @@ final class PaykitStoreUploadTests: XCTestCase {
         return try backup.encoded()
     }
 
+    /// `copy` as version 1 had it, with Base64 for each text.
+    private func firstVersion(of copy: Data) throws -> Data {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: copy) as? [String: Any])
+        json["version"] = 1
+        json["stores"] = try XCTUnwrap(json["stores"] as? [String: [String: Any]]).mapValues { store in
+            let text = try XCTUnwrap(store["data"] as? String)
+            return store.merging(["data": Data(text.utf8).base64EncodedString()]) { $1 }
+        }
+        return try JSONSerialization.data(withJSONObject: json)
+    }
+
     func testTheUploadReplacesThisIdentitysStoreAndKeepsTheOthers() async throws {
         server.stored = try entry(sequence: 900, of: other)
         let stores = try await open()
@@ -562,6 +633,25 @@ final class PaykitStoreUploadTests: XCTestCase {
         XCTAssertEqual(stored.store(of: identity)?.appId, "c1")
         XCTAssertEqual(stored.store(of: other)?.data, Data([9]))
         XCTAssertEqual(server.writes, 2)
+    }
+
+    func testTheOtherIdentitiesStoresKeepEveryByte() async throws {
+        server.stored = try SharedSample.stored()
+        let expected = try SharedSample.bytes()
+        let service = try await service(open())
+
+        _ = await service.triggerBackup(category: .paykitStore)
+        let withOwn = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+        await service.removePaykitStore(appId: Data([0xC1]), of: identity, readTo: .init(generation: 1, sequence: 5))
+        let without = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+
+        XCTAssertEqual(server.writes, 2)
+        XCTAssertNotNil(withOwn.store(of: identity))
+        XCTAssertNil(without.store(of: identity))
+        for (identity, bytes) in expected {
+            XCTAssertEqual(withOwn.store(of: identity.hexaData)?.data, bytes, identity)
+            XCTAssertEqual(without.store(of: identity.hexaData)?.data, bytes, identity)
+        }
     }
 
     func testAFailedWriteLosesNoOtherIdentitysStoreAtTheNextUpload() async throws {
@@ -597,11 +687,58 @@ final class PaykitStoreUploadTests: XCTestCase {
     }
 
     func testAnUnreadableStoredCopyIsReplaced() async throws {
-        server.stored = Data("no json".utf8)
-        let outcome = try await service(open()).triggerBackup(category: .paykitStore)
+        for broken in ["no json", #"{"createdAt":1,"stores":{}}"#, #"{"version":0,"createdAt":1,"stores":{}}"#, #"{"version":2}"#] {
+            server = Server()
+            server.stored = Data(broken.utf8)
+            let stores = PaykitStoreBackups(directory: directory)
+            try await stores.received(FakeBackupWallet(owner: identity), cursor: .init(generation: 1, sequence: 5))
+            stores.changed()
 
-        XCTAssertEqual(outcome, .completed)
-        XCTAssertNotNil(try PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+            let outcome = await service(stores).triggerBackup(category: .paykitStore)
+
+            XCTAssertEqual(outcome, .completed, broken)
+            XCTAssertEqual(try PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity)?.sequence, 5, broken)
+            defaults.removePersistentDomain(forName: suite)
+        }
+    }
+
+    func testAStoredCopyOfTheFirstVersionIsReplacedAsAWhole() async throws {
+        for owner in [identity, other] {
+            server = Server()
+            server.stored = try firstVersion(of: entry(sequence: 900, of: owner))
+
+            let outcome = try await service(open()).triggerBackup(category: .paykitStore)
+
+            XCTAssertEqual(outcome, .completed)
+            let stored = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+            XCTAssertEqual(stored.version, 2)
+            XCTAssertEqual(stored.store(of: identity)?.sequence, 5)
+            XCTAssertNil(stored.store(of: other))
+            defaults.removePersistentDomain(forName: suite)
+            try FileManager.default.removeItem(at: directory)
+            directory = try storeDirectory()
+        }
+    }
+
+    /// As from the store of an older Paykit: there is a backup, which this phone knows for its own, and Paykit refuses it.
+    func testARestoreFindsACopyOfTheFirstVersionThatPaykitRefuses() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        _ = await service.triggerBackup(category: .paykitStore)
+        server.stored = try firstVersion(of: XCTUnwrap(server.stored))
+
+        let stored = try await service.storedPaykitStore(of: identity)
+
+        let backup = try XCTUnwrap(stored)
+        XCTAssertTrue(stores.isLast(backup))
+        let host = try PaykitWalletService.walletHost(
+            store: PaykitWalletStore(directory: directory), homeserver: PaykitHomeserver(sessionSecret: { _ in nil }),
+            method: PaykitWalletService.paymentMethod(isWalletOpen: { false })
+        )
+        do {
+            _ = try await host.restore(appId: Data(repeating: 0xC1, count: 16), bytes: backup.data)
+            XCTFail("expected the refusal")
+        } catch WalletError.InvalidInput(field: "backup") {}
     }
 
     func testAStoredCopyThatDoesNotDecryptIsReplaced() async throws {
@@ -614,7 +751,7 @@ final class PaykitStoreUploadTests: XCTestCase {
     }
 
     func testAStoredCopyThatIsNewerStays() async throws {
-        for newer in try [entry(sequence: 6, of: identity), Data(#"{"version":2,"stores":{}}"#.utf8)] {
+        for newer in try [entry(sequence: 6, of: identity), Data(#"{"version":3,"stores":{}}"#.utf8)] {
             server = Server()
             server.stored = newer
             let stores = try await open(sequence: 5)
@@ -631,15 +768,30 @@ final class PaykitStoreUploadTests: XCTestCase {
     }
 
     func testACopyThatIsTooLargeCountsAsFailed() async throws {
-        // In base64, the other identity's store just fits.
-        let room = try PaykitStoreBackup.maxSize - entry(sequence: 5, of: other).count
-        server.stored = try entry(sequence: 5, of: other, data: Data(count: room / 4 * 3))
+        // The other identity's store just fits.
+        let room = try PaykitStoreBackup.maxSize - entry(sequence: 5, of: other, data: Data()).count
+        server.stored = try entry(sequence: 5, of: other, data: Data(repeating: 0x61, count: room))
         let service = try await service(open())
 
         let outcome = await service.triggerBackup(category: .paykitStore)
 
         XCTAssertEqual(outcome, .failed)
         XCTAssertEqual(server.writes, 0)
+        XCTAssertTrue(service.getBackupStatus(category: .paykitStore).isRequired)
+    }
+
+    func testAStoreThatIsNoTextLeavesTheStoredCopyAndCountsAsFailed() async throws {
+        let stored = try entry(sequence: 900, of: other)
+        server.stored = stored
+        let stores = PaykitStoreBackups(directory: directory)
+        let wallet = FakeBackupWallet(owner: identity, data: Data([0xFF]))
+        try await stores.received(wallet, cursor: .init(generation: 1, sequence: 5))
+        let service = service(stores)
+
+        let outcome = await service.triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(server.stored, stored)
         XCTAssertTrue(service.getBackupStatus(category: .paykitStore).isRequired)
     }
 
@@ -674,7 +826,7 @@ final class PaykitStoreUploadTests: XCTestCase {
         let service = service(PaykitStoreBackups(directory: directory))
         let none = try await service.storedPaykitStore(of: identity)
         XCTAssertNil(none)
-        for unusable in try [Data("no json".utf8), Data(#"{"version":2}"#.utf8), entry(sequence: 1, of: other)] {
+        for unusable in try [Data("no json".utf8), Data(#"{"version":3}"#.utf8), entry(sequence: 1, of: other)] {
             server.stored = unusable
             let store = try await service.storedPaykitStore(of: identity)
             XCTAssertNil(store)
