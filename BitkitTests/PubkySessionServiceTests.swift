@@ -2256,13 +2256,14 @@ final class PubkySessionServiceTests: XCTestCase {
             try Keychain.delete(key: .paykitWalletBackup)
             try enroll(identity, appId: 4)
             // The app of one that came back from the wallet backup isn't known.
-            let requests = [PaykitSentRequest.Status.requested, .sending].flatMap { status in
-                [Data([4]), nil].map { appId in
-                    PaykitSentRequest(
-                        id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
-                        requestHash: Data([1]), status: status, msgId: "m1", appId: appId
-                    )
-                }
+            let kinds: [(status: PaykitSentRequest.Status, appId: Data?)] = [
+                (.requested, Data([4])), (.requested, nil), (.sending, Data([4])), (.sending, nil),
+            ]
+            let requests = kinds.enumerated().map { index, kind in
+                PaykitSentRequest(
+                    id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+                    requestHash: Data([UInt8(index)]), status: kind.status, msgId: "m\(index)", appId: kind.appId
+                )
             }
             try PaykitSentRequestFile.live.save(requests)
             if let answer {

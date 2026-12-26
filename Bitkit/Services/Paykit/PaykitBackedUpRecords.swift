@@ -45,7 +45,7 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         usdtUnits = order.usdtUnits
         note = order.note
         createdAt = Self.milliseconds(order.createdAt)
-        expiresAt = order.expiresAt.map(Self.milliseconds)
+        expiresAt = order.expiresAt.flatMap { UInt64(exactly: ($0.timeIntervalSince1970 * 1000).rounded()) }
         invoice = order.invoice
         address = order.address
         requestHash = order.requestHash?.hex
