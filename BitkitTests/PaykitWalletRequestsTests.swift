@@ -8178,6 +8178,46 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Its record reads requested on every phone, though nobody can pay it any more.
+    func testARequestThatEndedWithItsAppIsCanceledAfterARestoreWhicheverComesFirst() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let host = host()
+        var sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        (sent.status, sent.msgId) = (.requested, nil)
+        try orders.save([sent])
+        try await wallet.set(activity: [[recordOfLastSent()]])
+        host.appWasRemoved(Data([7]))
+        let copy = try XCTUnwrap(PaykitBackedUpRequest(XCTUnwrap(orders.saved.last))?.order(id: UUID()))
+        func readFeed() async {
+            host.noteRead(wallet, end: .complete)
+            await host.afterReceive(wallet)
+        }
+        for isReadFirst in [true, false] {
+            try orders.save([])
+            if isReadFirst {
+                await readFeed()
+            }
+            XCTAssertEqual(orders.saved.map(\.status), isReadFirst ? [.requested] : [])
+
+            try host.restore([copy])
+            XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "Read first: \(isReadFirst)")
+            await readFeed()
+            XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "Read first: \(isReadFirst)")
+        }
+
+        // What the payer did counts more, whether this phone knows of it before or after.
+        for status in [PaykitSentRequest.Status.accepted, .proofReceived, .paid] {
+            sent.status = status
+            try orders.save([sent])
+            try host.restore([copy])
+            XCTAssertEqual(orders.saved.map(\.status), [status])
+        }
+        try orders.save([copy])
+        try await wallet.set(activity: [[recordOfLastSent(status: .accepted)]])
+        await readFeed()
+        XCTAssertEqual(orders.saved.map(\.status), [.accepted])
+    }
+
     /// Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
     func testARequestThatNeverWentOutHidesNoLaterOneOfTheSameTerms() async throws {
         await wallet.set(sendResult: .success(queued))

@@ -362,6 +362,27 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         }
     }
 
+    func testARequestEndedAsTheOneOfTwoBackupsThatKnowsSoSaysUnlessItWasPaid() throws {
+        var paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        paid["receipt"] = nil
+        var open = paid
+        (open["usdtReceived"], open["status"]) = (nil, .string("requested"))
+        for status in [PaykitSentRequest.Status.failed, .cancelled] {
+            var ended = open
+            ended["status"] = .string(status.rawValue)
+            for (other, expected) in [(open, status), (paid, .paid)] {
+                for backup in [merged(other, ended), merged(ended, other)] {
+                    try orders.save([])
+                    try saved.update { $0 = backup }
+
+                    try records.restore()
+
+                    XCTAssertEqual(orders.saved.map(\.status), [expected], status.rawValue)
+                }
+            }
+        }
+    }
+
     func testARequestWithItsReceiptTakesTheUsdtTransferFromACopyWithTheSameOneOnly() throws {
         let paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
         let backup = merged(paid, paid)

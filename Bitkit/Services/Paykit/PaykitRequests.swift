@@ -159,9 +159,9 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             requestHash = copy.requestHash
             status = copy.status
         }
-        // Paykit's record doesn't tell that the payer never got it.
-        if status == .requested, copy.status == .failed {
-            status = .failed
+        // Paykit's record doesn't tell that the payer never got it, or can't pay it since its app was removed.
+        if status == .requested, [.failed, .cancelled].contains(copy.status) {
+            status = copy.status
         }
         if paidAtMs == nil, status != .paid {
             paidAtMs = copy.paidAtMs

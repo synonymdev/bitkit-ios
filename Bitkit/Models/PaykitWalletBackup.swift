@@ -315,15 +315,22 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.locksReaders] = (parts[Part.locksReaders] ?? .null).addingMissing(from: added)
     }
 
-    /// The sent `requests`, each paid as `other` has it where only that knows of its payment.
-    private static func paying(_ requests: JSONValue, as other: JSONValue) -> JSONValue {
+    /// The sent `requests`, each paid or ended as `other` has it where only that knows so.
+    private static func ending(_ requests: JSONValue, as other: JSONValue) -> JSONValue {
         guard let all = requests.object, let others = other.object else { return requests }
         return .object(all.merging(others) { here, theirs in
             guard let own = here.object, let added = theirs.object else { return here }
             return .object(own.merging(added) { own, theirs in
-                guard let fields = own.object, let paid = theirs.object, !isPaid(fields), isPaid(paid) else { return own }
-                let payment = paid.filter { ["status", "paidAt", "paidWith", "usdtReceived"].contains($0.key) }
-                return .object(fields.merging(payment) { $1 })
+                guard let fields = own.object, let ended = theirs.object, !isPaid(fields) else { return own }
+                let isRequested = fields["status"]?.string == "requested"
+                let known: [String] = if isPaid(ended) {
+                    ["status", "paidAt", "paidWith", "usdtReceived"]
+                } else if isRequested, ["failed", "cancelled"].contains(ended["status"]?.string) {
+                    ["status"]
+                } else {
+                    []
+                }
+                return .object(fields.merging(ended.filter { known.contains($0.key) }) { $1 })
             })
         })
     }
@@ -344,9 +351,9 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
     /// one saved later stays. USDT contacts, sent requests, what the user chose for Allowances and subscriptions, Locks readers
-    /// and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a request is paid as the one
-    /// that knows so says, a payment ends as the one that knows more of it says and a name replaces a missing one, and a part
-    /// this version doesn't know as a whole.
+    /// and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a request is paid or ended as
+    /// the one that knows so says, a payment ends as the one that knows more of it says and a name replaces a missing one, and a
+    /// part this version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -356,7 +363,7 @@ struct PaykitWalletBackup: Codable, Equatable {
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
             case (Part.sentRequests, _, _):
-                Self.paying(own, as: theirs).addingMissing(from: theirs)
+                Self.ending(own, as: theirs).addingMissing(from: theirs)
             case (Part.usdtContacts, _, _), (Part.allowances, _, _), (Part.subscriptions, _, _), (Part.locksReaders, _, _):
                 own.addingMissing(from: theirs)
             case (Part.legacyImport, _, _):
