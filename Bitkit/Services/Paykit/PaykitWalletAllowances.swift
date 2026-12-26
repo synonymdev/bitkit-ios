@@ -451,8 +451,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     @discardableResult
     private func keep(_ limits: PaykitAllowanceLimits, for record: Data, _ identity: Data) -> Bool {
         do {
-            if try walletBackup.current().allowanceLimits(of: identity)[record.hex] == nil {
-                try walletBackup.update { $0.setAllowanceLimits(limits, record: record.hex, of: identity) }
+            try walletBackup.update {
+                guard $0.allowanceLimits(of: identity)[record.hex] == nil else { return }
+                $0.setAllowanceLimits(limits, record: record.hex, of: identity)
             }
             return true
         } catch {
