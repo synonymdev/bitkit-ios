@@ -5688,6 +5688,59 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Nothing else tells two requests with one note apart that take USDT alone, as its address is always the same.
+    func testOfTwoUnclearSendsForUsdtAloneTheOneThatExpiresWithTheRecordWasSent() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        let expiries: [Date?] = [paidAt.addingTimeInterval(60), paidAt.addingTimeInterval(3600), nil]
+        for (missing, recorded) in [(0, 1), (1, 0), (2, 0), (0, 2)] {
+            let unclear = [missing, recorded].map {
+                PaykitSentRequest(
+                    id: UUID(), payer: payer.publicKey, sats: 1500, note: "Lunch", createdAt: paidAt, expiresAt: expiries[$0], invoice: nil,
+                    address: nil, usdtUnits: 1_500_000
+                )
+            }
+            orders = PaykitMemorySentRequests(unclear)
+            wallet = FakeWallet(plans: plans, orders: orders)
+            var record = PayeeRequest(
+                record: hash, payer: payer.bytes, requestHash: hash, paymentReference: "Lunch",
+                destination: .endpoints(endpoints: [ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")]),
+                amount: PaykitBitcoin.amount(sats: 1500), label: nil, attemptId: nil, status: .requested, divergent: false, recurring: false,
+                periods: []
+            )
+            record.proposalExpiresAtMs = unclear[1].proposalExpiresAtMs
+            await wallet.set(activity: [[record]])
+
+            await host(now: { [paidAt] in paidAt }).afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.map(\.status), [.failed, .requested], "\(missing) \(recorded)")
+            XCTAssertEqual(orders.saved.map(\.requestHash), [nil, hash], "\(missing) \(recorded)")
+        }
+    }
+
+    func testARequestsRecordExpiresWithItAlsoWhereTheWalletBackupKeptIt() throws {
+        let payer = try key(2)
+        var order = PaykitSentRequest(
+            id: UUID(), payer: payer.publicKey, sats: 1500, note: "Coffee", createdAt: paidAt,
+            expiresAt: Date(timeIntervalSince1970: 4_000_000_000.0007), invoice: nil, address: "bcrt1qown"
+        )
+        order.status = .failed
+        let restored = try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
+        for (expiresAtMs, isIts) in [(4_000_000_000_000, true), (4_000_000_060_000, false), (nil, false)] as [(UInt64?, Bool)] {
+            var record = PayeeRequest(
+                record: Data([5]), payer: payer.bytes, requestHash: Data([5]), paymentReference: "Coffee",
+                destination: .endpoints(endpoints: [ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: "bcrt1qown")]),
+                amount: PaykitBitcoin.amount(sats: 1500), label: nil, attemptId: nil, status: .requested, divergent: false, recurring: false,
+                periods: []
+            )
+            record.proposalExpiresAtMs = expiresAtMs
+            for order in [order, restored] {
+                let found = PaykitWalletRequests.record(of: order, in: [record], orders: [order])
+                XCTAssertEqual(found != nil, isIts, "\(String(describing: expiresAtMs))")
+            }
+        }
+    }
+
     func testAnUnclearSendForUsdtAloneNeverTakesTheRecordOfOneThatTakesBitcoinToo() async throws {
         let payer = try key(2)
         let hash = Data(repeating: 5, count: 32)

@@ -1733,7 +1733,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             amount: amount,
             destination: endpoints.map { .endpoints(endpoints: $0) } ?? .any,
             paymentReference: PaykitPaymentReference.make(note: order.note, orderId: order.id),
-            proposalExpiresAtMs: order.expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) },
+            proposalExpiresAtMs: order.proposalExpiresAtMs,
             paymentDeadlineMs: order.paymentDeadlineMs,
             acceptedEndpointIdentifiers: acceptedEndpointIdentifiers,
             conversion: conversion,
