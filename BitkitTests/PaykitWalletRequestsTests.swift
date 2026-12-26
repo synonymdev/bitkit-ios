@@ -238,8 +238,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         /// As `changesUntold(requests:)`, for a subscription.
-        func changesUntold(recurring: [RecurringRequest]) {
+        func changesUntold(recurring: [RecurringRequest], leftOut: UInt64? = nil) {
             self.recurring = recurring
+            requestsLeftOut = leftOut ?? requestsLeftOut
         }
 
         private var heldRecurring: [CheckedContinuation<Void, Never>]?
@@ -1790,6 +1791,46 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(requests: [])
         await wallet.set(recurring: [])
         try await assertShown(.payable, .proposed, "as last read")
+    }
+
+    func testAListReadBeforeADeclineWentOutDoesntTellHowTheRequestStandsSince() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let proposal = try recurring(status: .open, payee: key(4).bytes)
+        await wallet.set(recurring: [proposal])
+        await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        let host = host()
+        // The list comes from before, or was asked for before and comes only once the decline went out.
+        for isUnderWay in [false, true] {
+            _ = try await host.subscriptions()
+            try await host.decline(proposal.id)
+            let reads = await wallet.recurringReads
+            if isUnderWay {
+                await wallet.holdRecurring()
+            }
+            let listing = Task { try await host.subscriptions().map(\.lifecycleState) }
+            if isUnderWay {
+                while await wallet.recurringReads == reads {
+                    await Task.yield()
+                }
+            } else {
+                _ = try await listing.value
+            }
+
+            _ = await host.reading(wallet) { report() }
+            await wallet.releaseRecurring()
+            var shown = try await listing.value
+            XCTAssertEqual(shown, [.rejected], "under way: \(isUnderWay)")
+
+            // Its record can't be read now.
+            await wallet.changesUntold(recurring: [], leftOut: 1)
+            shown = try await host.subscriptions().map(\.lifecycleState)
+            XCTAssertEqual(shown, [.rejected], "under way: \(isUnderWay)")
+
+            await wallet.set(requestsLeftOut: 0)
+            await wallet.set(recurring: [proposal])
+            shown = try await host.subscriptions().map(\.lifecycleState)
+            XCTAssertEqual(shown, [.proposed], "under way: \(isUnderWay)")
+        }
     }
 
     func testAReadThatOverlapsTheOneThatOpenedTheRecordDoesntBringItsDeclineBack() async throws {
