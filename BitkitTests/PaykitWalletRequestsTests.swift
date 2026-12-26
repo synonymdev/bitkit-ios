@@ -124,11 +124,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         private(set) var requestReads = 0
 
+        private var duringRequests: (@Sendable () async -> Void)?
+
+        func set(duringRequests: @escaping @Sendable () async -> Void) {
+            self.duringRequests = duringRequests
+        }
+
         func requests() async throws -> OneTimeRequestList {
             requestReads += 1
             if isPaying {
                 await waitForPay()
             }
+            await duringRequests?()
             return OneTimeRequestList(entries: oneTimeRequests, leftOut: requestsLeftOut)
         }
 
@@ -3642,6 +3649,48 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await other.value
         let calls = await wallet.calls
         XCTAssertFalse(calls.contains("pay"))
+    }
+
+    @MainActor
+    func testARequestWhosePaymentGotNoAnswerIsPayableAtOnceAndItsReviewEndsAsSoonAsThePayment() async throws {
+        let request = try request(from: key(1).bytes)
+        await wallet.set(requests: [request])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let host = host(answerWait: .milliseconds(200), destinations: destinations)
+        let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let model = PaymentRequestsModel(host: host, checks: checks, isWalletPaused: { false })
+        await model.load()
+        let id = PaykitIncomingRequest.ID(request: request.id)
+        XCTAssertNil(model.obstacle(toPaying: id))
+        let isAnswered = await holdReads()
+        defer { isAnswered.withLock { $0 = true } }
+        // The wallet lists nothing while it reads.
+        await wallet.set(duringRequests: {
+            while !isAnswered.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        })
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+
+        async let payment = host.pay(request.id, plan: lightningPlan)
+        while model.incoming.first?.status != .beingPaid {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let result = try await payment.result
+        XCTAssertEqual(result, unanswered)
+        XCTAssertNil(model.obstacle(toPaying: id))
+        do {
+            _ = try await host.destinations(of: request.id, held: nil, hasRates: false)
+            XCTFail("Expected no review")
+        } catch {
+            XCTAssertEqual(PaymentRequestObstacle(opening: error), .refused)
+        }
+
+        isAnswered.withLock { $0 = true }
+        let paid = try await host.pay(request.id, plan: lightningPlan).result
+        XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")))
+        XCTAssertEqual(model.obstacle(toPaying: id), .beingPaid, "Paykit was told to pay this time")
     }
 
     /// What the read brings is then written before another identity takes over.

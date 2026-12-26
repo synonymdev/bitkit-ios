@@ -444,6 +444,8 @@ protocol PaykitRequestsHost: Sendable {
     /// The requests and Billing Periods a payment is under way for, from the user's tap until Paykit's own record shows how
     /// it ended.
     var requestsBeingPaid: Set<PaykitIncomingRequest.ID> { get }
+    /// Those whose last payment ended before Paykit was told to make it, so it changed nothing.
+    var paymentsNeverMade: Set<PaykitIncomingRequest.ID> { get }
     /// The ways the request can be paid now, the wallet's first choice first. `held` is the request's own, which the review
     /// tells the user about, and `hasRates` whether it agreed rates.
     func destinations(of id: RequestId, held: PaymentRefusal?, hasRates: Bool) async throws -> [PaykitDestination]
@@ -512,6 +514,10 @@ extension PaykitRequestsHost {
     }
 
     var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
+        []
+    }
+
+    var paymentsNeverMade: Set<PaykitIncomingRequest.ID> {
         []
     }
 

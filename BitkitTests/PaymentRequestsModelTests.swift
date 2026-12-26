@@ -29,6 +29,8 @@ final class PaymentRequestsModelTests: XCTestCase {
             beingPaid
         }
 
+        var paymentsNeverMade: Set<PaykitIncomingRequest.ID> = []
+
         func incomingRequests() async throws -> [PaykitIncomingRequest] {
             reads += 1
             if let failure {
@@ -525,6 +527,27 @@ final class PaymentRequestsModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
 
         XCTAssertEqual(host.reads, reads)
+    }
+
+    func testARequestIsTriedAgainWithoutALoadOnlyWhenItsLastPaymentWasNeverMade() async {
+        let id = received(1).id
+        host.incoming = [received(1)]
+        host.beingPaid = [id]
+        await model.load()
+        let reads = host.reads
+
+        host.beingPaid = []
+        await model.loadForRetry(of: id)
+        XCTAssertEqual(host.reads, reads + 1)
+
+        host.beingPaid = [id]
+        await model.load()
+        XCTAssertEqual(model.incoming.map(\.status), [.beingPaid])
+        host.beingPaid = []
+        host.paymentsNeverMade = [id]
+        await model.loadForRetry(of: id)
+        XCTAssertEqual(host.reads, reads + 2, "Only by the load above")
+        XCTAssertEqual(model.incoming.map(\.status), [.payable])
     }
 
     func testALoadThatANewerOneReplacesEndsWithIt() async throws {

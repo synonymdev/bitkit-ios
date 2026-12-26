@@ -54,6 +54,8 @@ struct PaykitIncomingRequest: Identifiable {
     /// When it can't be paid any more, by its expiry or its payment deadline.
     let expiresAt: Date?
     private(set) var status: Status
+    /// What it was until its payment began, which it is again when Paykit was never told to pay it.
+    private var statusBeforePayment: Status?
     /// Whether a shop sent it, which Bitkit's own requests say by carrying no label.
     let isMerchantRequest: Bool
     /// The endpoint it was paid to, nil unless it is paid and this wallet's payments say.
@@ -112,13 +114,18 @@ struct PaykitIncomingRequest: Identifiable {
 
     /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
     /// call the request open right after one, so what it holds never offers a second payment. One read earlier has expired
-    /// once its expiry passed.
-    func shown(beingPaid ids: Set<ID>, at date: Date = Date()) -> PaykitIncomingRequest {
-        guard isDeclinable else { return self }
+    /// once its expiry passed. Nothing changed for one in `neverMade`, whose payment Paykit was never told of.
+    func shown(beingPaid ids: Set<ID>, neverMade: Set<ID> = [], at date: Date = Date()) -> PaykitIncomingRequest {
         var request = self
+        if let statusBeforePayment, neverMade.contains(id), !ids.contains(id) {
+            request.status = statusBeforePayment
+            request.statusBeforePayment = nil
+        }
+        guard request.isDeclinable else { return request }
         if ids.contains(id) {
+            request.statusBeforePayment = request.status
             request.status = .beingPaid
-        } else if isPayable, isExpired(at: date) {
+        } else if request.isPayable, isExpired(at: date) {
             request.status = .expired
         }
         return request

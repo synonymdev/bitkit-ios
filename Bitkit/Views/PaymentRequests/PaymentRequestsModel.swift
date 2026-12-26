@@ -200,9 +200,7 @@ final class PaymentRequestsModel {
     /// told a second time. `opensByItself` when the user didn't ask for it.
     func obstacle(toPaying id: PaykitIncomingRequest.ID, opensByItself: Bool = false) -> PaymentRequestObstacle? {
         guard !isWalletPaused() else { return .walletPaused }
-        guard let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
-            return .unavailable
-        }
+        guard let request = shown(incoming.filter { $0.id == id }).first else { return .unavailable }
         if needsCheck(request) || opensByItself && !isCheckedRead {
             return .mayBePaid
         }
@@ -334,6 +332,16 @@ final class PaymentRequestsModel {
         return isRead
     }
 
+    /// Loads the requests before `id` is paid again. After a payment that was never made nothing changed, and the wallet can
+    /// still be waiting for Paykit's server, so that doesn't wait for it.
+    func loadForRetry(of id: PaykitIncomingRequest.ID) async {
+        if host.paymentsNeverMade.contains(id) {
+            update()
+        } else {
+            await load()
+        }
+    }
+
     private func read(_ load: Int) async -> Bool {
         // A payment that falls due during the load isn't in it yet, so the next one is counted from here.
         let started = now()
@@ -385,9 +393,7 @@ final class PaymentRequestsModel {
         update()
         lists.checked.take(checked, of: load)
         // One can have expired, or started being paid, since the host read it.
-        let beingPaid = host.requestsBeingPaid
-        let date = now()
-        let shown = requests.map { $0.shown(beingPaid: beingPaid, at: date) }
+        let shown = shown(requests)
         lists.oneTime.take(shown.filter { $0.period == nil }, of: load)
         if isWhole {
             lists.periods.take(shown.filter { $0.period != nil }, of: load)
@@ -402,13 +408,17 @@ final class PaymentRequestsModel {
         await load()
     }
 
+    /// `requests` as they are now, whatever their payments did since they were read.
+    private func shown(_ requests: [PaykitIncomingRequest]) -> [PaykitIncomingRequest] {
+        let (beingPaid, neverMade, date) = (host.requestsBeingPaid, host.paymentsNeverMade, now())
+        return requests.map { $0.shown(beingPaid: beingPaid, neverMade: neverMade, at: date) }
+    }
+
     /// Shows a request being paid, or one that expired since the last load, as such.
     private func update() {
-        let beingPaid = host.requestsBeingPaid
-        let date = now()
         let payable = Set(pending.compactMap(\.actionable?.id))
-        lists.oneTime.value = lists.oneTime.value.map { $0.shown(beingPaid: beingPaid, at: date) }
-        lists.periods.value = lists.periods.value.map { $0.shown(beingPaid: beingPaid, at: date) }
+        lists.oneTime.value = shown(lists.oneTime.value)
+        lists.periods.value = shown(lists.periods.value)
         let newlyExpired = incoming
             .filter { $0.status == .expired && payable.contains($0.id) && !reportedExpirations.contains($0.id) }
             .map(\.id)

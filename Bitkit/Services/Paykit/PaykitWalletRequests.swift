@@ -327,6 +327,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Running payments of each request or Billing Period, and those a payment went out for that has not failed since.
     private var paymentsInFlight: [PaykitIncomingRequest.ID: Int] = [:]
     private var paidRequests: Set<PaykitIncomingRequest.ID> = []
+    private var neverMade: Set<PaykitIncomingRequest.ID> = []
     /// How many payments are under way whose own screen shows how they end.
     private var paymentsOnScreen = 0
     /// The latest payment's view of each request or Billing Period, gone once no payment of it is prepared any more.
@@ -875,8 +876,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paidRequests.union(paymentsInFlight.keys) }
     }
 
+    var paymentsNeverMade: Set<PaykitIncomingRequest.ID> {
+        lock.withLock { neverMade }
+    }
+
     func destinations(of id: RequestId, held: PaymentRefusal?, hasRates: Bool) async throws -> [PaykitDestination] {
-        try await destinations(of: id, held: held, hasRates: hasRates, isReviewed: true)
+        // The wallet does nothing else during a read, so without an answer this ends as a payment does.
+        if lock.withLock({ readToPay != nil }) {
+            try await readFeedByHand(openWallet())
+        }
+        return try await destinations(of: id, held: held, hasRates: hasRates, isReviewed: true)
     }
 
     private func destinations(
@@ -961,6 +970,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Shows the request or Billing Period `id`, counted in `paymentsInFlight` already, as being paid while `pay` runs, and
     /// after it unless no money left.
     private func following(_ id: PaykitIncomingRequest.ID, _ pay: () async throws -> PaykitPayment) async throws -> PaykitPayment {
+        lock.withLock { _ = neverMade.remove(id) }
         notifyChanged()
         defer {
             lock.withLock {
@@ -974,6 +984,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             do {
                 payment = try await pay()
             } catch let error as NothingSent {
+                lock.withLock { _ = neverMade.insert(id) }
                 payment = PaykitPayment(result: .refused(code: error.code), attempt: nil)
             }
             // An unclear result doesn't name its attempt itself. Its method can know that nothing was sent, as when the wallet
@@ -2302,6 +2313,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func storeRemoved() {
         lock.withLock {
             paidRequests = []
+            neverMade = []
             failedAttempts = []
             keptEnds = []
             sentEnds = []
