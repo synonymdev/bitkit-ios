@@ -108,10 +108,12 @@ final class LegacyPaykitImportTests: XCTestCase {
     private var copy: Result<LegacyPaykitBackup, Error> = .failure(LegacyPaykitBackupError.InvalidBackup)
     private var state: Result<LegacyPaykitBackup?, Error> = .success(nil)
     private var received: Result<[String], Error> = .success([])
+    private var activityReads = 0
     private var savedGeneration: UInt64?
     private var fetches: [UInt64] = []
     private var fetchedFor = owner
     private var duringFetch: (() -> Void)?
+    private var duringActivityRead: (() -> Void)?
     private var deletionsError: Error?
     private var openIdentity: String? = "pubky\(owner)"
     private var now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -213,7 +215,11 @@ final class LegacyPaykitImportTests: XCTestCase {
             return try self.state.get()
         }
         source.keyGeneration = { _ in self.savedGeneration }
-        source.receivedPayments = { try self.received.get() }
+        source.receivedPayments = {
+            self.activityReads += 1
+            self.duringActivityRead?()
+            return try self.received.get()
+        }
         return LegacyPaykitImport(
             host: host ?? contacts, deleted: DeletedContacts(defaults: defaults),
             readDeletions: {
@@ -402,14 +408,14 @@ final class LegacyPaykitImportTests: XCTestCase {
             ])])]),
         ])
         received = .failure(Dropped())
-        await assertRunFails(start())
-        XCTAssertFalse(try isDone, "It is tried again while the activity can't be read")
+        try await run(start())
+        XCTAssertTrue(try isDone, "Nothing else waits for the activity")
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), ["0xreceived:1"])
 
         received = .success([lightning.uppercased(), onchain, unsent, String(repeating: "d4", count: 32)])
         try await run(start())
 
         XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), ["0xreceived:1", lightning, onchain])
-        XCTAssertTrue(try isDone)
     }
 
     /// As when Pubky Ring holds the key the homeserver's state is read with.
@@ -423,6 +429,124 @@ final class LegacyPaykitImportTests: XCTestCase {
         try await run(start())
 
         XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [String(repeating: "a1", count: 32)])
+    }
+
+    func testAReceiptSentOn32WaitsForItsPaymentAfterTheImportIsDoneWithoutTheHomeserver() async throws {
+        receiveOn32()
+
+        // Right after a restore the activity can still be empty, or hold a part.
+        received = .success([])
+        let firstStart = start()
+        try await run(firstStart)
+        XCTAssertTrue(try isDone)
+        await assertLists(saved: [Self.alex], blocked: [])
+        received = .success([Self.lightning])
+        now += 61
+        try await run(firstStart)
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [], "Only another start looks again")
+
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        walletBackup = .failure(Dropped())
+        try await wallet.removeKeptPeer(peer: PaykitWalletContacts.peer(Self.alex))
+        try await run(start())
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [Self.lightning])
+
+        received = .success([Self.lightning, Self.onchain])
+        try await run(start())
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [Self.lightning, Self.onchain])
+
+        let reads = activityReads
+        try await run(start())
+        XCTAssertEqual(activityReads, reads, "Nothing is left to look for")
+        XCTAssertEqual(fetches.count, 1)
+        await assertLists(saved: [], blocked: [], "Whom the user deleted since doesn't come back")
+    }
+
+    func testAReceiptSentOn32HasItsWholeDayFromTheFirstLookAlsoAfterAnImportCutShort() async throws {
+        receiveOn32()
+        await wallet.fail([Self.alex])
+        await assertRunFails(start())
+
+        now += 24 * 3600
+        await wallet.fail([])
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        received = .success([])
+        try await run(start())
+        received = .success([Self.lightning, Self.onchain])
+        try await run(start())
+
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [Self.lightning, Self.onchain])
+    }
+
+    func testReceiptsOf32ThatAnotherPhonesBackupBringsMeanwhileAreKept() async throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        var left: Set<String> {
+            get throws { try Set(store.current().legacyReceipts(of: identity).keys) }
+        }
+        receiveOn32()
+        received = .success([Self.lightning])
+        duringFetch = { self.bring("during the read") }
+        duringActivityRead = { self.bring("during the look") }
+
+        try await run(start())
+        XCTAssertEqual(try left, ["during the read", "during the look", "f7d75f37-f355-477f-aac2-79438646e4bc"])
+
+        now += 24 * 3600
+        duringActivityRead = { self.bring("during the last look") }
+        try await run(start())
+        XCTAssertEqual(try left, ["during the last look"])
+    }
+
+    func testAReceiptSentOn32WaitsADayForItsPaymentFromTheFirstLookForIt() async throws {
+        receiveOn32()
+        let readable = state
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        await assertRunFails(start())
+
+        // The import alone took a day.
+        now += 24 * 3600
+        state = readable
+        try await run(start())
+
+        now += 23 * 3600
+        received = .success([Self.lightning])
+        try await run(start())
+
+        // Also when the activity can't be read then.
+        now += 3600
+        received = .failure(Dropped())
+        try await run(start())
+
+        received = .success([Self.lightning, Self.onchain])
+        try await run(start())
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), [Self.lightning])
+        XCTAssertTrue(try isDone)
+    }
+
+    private static let lightning = String(repeating: "a1", count: 32)
+    private static let onchain = String(repeating: "b2", count: 32)
+
+    /// Adds another phone's backup, which waits for the payment of the receipt with this ID.
+    private func bring(_ id: String) {
+        let receipts = #"{"since":\#(Int(now.timeIntervalSince1970 * 1000)),"occasions":{"\#(id)":"payer|request|"}}"#
+        do {
+            let identity = try PaykitWalletContacts.peer(Self.owner).hex
+            let backup = Data(#"{"legacyImport":{"\#(identity)":{"receipts":\#(receipts)}}}"#.utf8)
+            let other = try JSONDecoder().decode(PaykitWalletBackup.self, from: backup)
+            try store.update { $0.add(other) }
+        } catch {
+            XCTFail("\(error)")
+        }
+    }
+
+    /// Two payments of Alex, `lightning` and `onchain`, for which 3.2.1 sent a receipt with these IDs.
+    private func receiveOn32() {
+        let ids = ["6f54dde8-aa4d-4f14-8f52-4bf3f0f19b67", "f7d75f37-f355-477f-aac2-79438646e4bc"]
+        state = .success(LegacyPaykitBackup(contacts: [contact(Self.alex, "Alex")], blockedPublicKeys: [], paymentAttempts: [], receipts: [
+            receipt(ids[0], for: "4f1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", madeHere: true),
+            receipt(ids[1], for: "5a1c2a3b-1d2e-4f5a-8b6c-7d8e9f0a1b2c", madeHere: true, period: .june),
+        ]))
+        walletBackup = backupWithCopy(["sentReceipts": .object(["pubky\(Self.owner)": .array(ids.map(JSONValue.string))])])
     }
 
     func testAPaymentPendingInTheBackupsCopyGoesOnceTheHomeserverSaysItFailed() async throws {

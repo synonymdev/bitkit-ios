@@ -310,6 +310,24 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertNil(waiting.legacyImportWaitingSince(of: other))
     }
 
+    func testReceiptsOf32AreAddedToThoseThereAndTheFirstLookForThemIsWhatCountsUntilNoneIsLeft() {
+        var backup = PaykitWalletBackup()
+        backup.addLegacyReceipts([:], of: identity)
+        XCTAssertEqual(backup, PaykitWalletBackup())
+        backup.addLegacyReceipts(["a": "payer|r1|", "b": "payer|r2|"], of: identity)
+        XCTAssertNil(backup.legacyReceiptsSince(of: identity))
+
+        backup.endLookForLegacyReceipts(without: ["a"], at: Date(timeIntervalSince1970: 5), of: identity)
+        backup.addLegacyReceipts(["c": "payer|r3|"], of: identity)
+        backup.endLookForLegacyReceipts(without: [], at: Date(timeIntervalSince1970: 7), of: identity)
+        XCTAssertEqual(backup.legacyReceipts(of: identity), ["b": "payer|r2|", "c": "payer|r3|"])
+        XCTAssertEqual(backup.legacyReceiptsSince(of: identity), Date(timeIntervalSince1970: 5))
+        XCTAssertEqual(backup.legacyReceipts(of: other), [:])
+
+        backup.endLookForLegacyReceipts(without: ["b", "c"], at: Date(timeIntervalSince1970: 9), of: identity)
+        XCTAssertEqual(backup, PaykitWalletBackup())
+    }
+
     func testAPaymentOf32AnotherVersionWroteIsCarriedOnAndNotShown() throws {
         func payment(_ id: String, _ kind: LegacyPaykitPayment.Kind) -> LegacyPaykitPayment {
             LegacyPaykitPayment(id: id, contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)

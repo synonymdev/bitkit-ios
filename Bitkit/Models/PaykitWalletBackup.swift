@@ -213,6 +213,35 @@ struct PaykitWalletBackup: Codable, Equatable {
         try setLegacyImport("state", to: .string(String(decoding: encoder.encode(state), as: UTF8.self)), of: identity)
     }
 
+    /// The receipts sent on Bitkit 3.2 whose payment wasn't found yet, each with its `LegacyPaykitPayment.occasionKey` by its
+    /// ID.
+    func legacyReceipts(of identity: Data) -> [String: String] {
+        (legacyImport(of: identity)["receipts"]?.object?["occasions"]?.object ?? [:]).compactMapValues(\.string)
+    }
+
+    /// When their payments were first looked for. Nil before that, and when none is left.
+    func legacyReceiptsSince(of identity: Data) -> Date? {
+        guard case let .int(time) = legacyImport(of: identity)["receipts"]?.object?["since"] else { return nil }
+        return Date(timeIntervalSince1970: Double(time) / 1000)
+    }
+
+    /// Adds `receipts` to those to look for.
+    mutating func addLegacyReceipts(_ receipts: [String: String], of identity: Data) {
+        setLegacyReceipts(legacyReceipts(of: identity).merging(receipts) { $1 }, since: legacyReceiptsSince(of: identity), of: identity)
+    }
+
+    /// Ends a look for the receipts at `now` that is through with `ids`. The time of the first look is what counts.
+    mutating func endLookForLegacyReceipts(without ids: Set<String>, at now: Date, of identity: Data) {
+        let left = legacyReceipts(of: identity).filter { !ids.contains($0.key) }
+        setLegacyReceipts(left, since: legacyReceiptsSince(of: identity) ?? now, of: identity)
+    }
+
+    private mutating func setLegacyReceipts(_ receipts: [String: String], since: Date?, of identity: Data) {
+        var fields: [String: JSONValue] = ["occasions": .object(receipts.mapValues { .string($0) })]
+        fields["since"] = since.map { .int(Int64(($0.timeIntervalSince1970 * 1000).rounded())) }
+        setLegacyImport("receipts", to: receipts.isEmpty ? nil : .object(fields), of: identity)
+    }
+
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
     func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
         (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
