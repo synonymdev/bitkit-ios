@@ -7573,6 +7573,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(others, [])
     }
 
+    func testASubscriptionAcceptedWhileTheOthersAreReadKeepsItsContact() async throws {
+        let contact = try key(3)
+        var order = sentOrder(to: contact.publicKey)
+        (order.status, order.frequency) = (.requested, .monthly)
+        try orders.save([order])
+        await wallet.holdRecurring()
+        let host = host()
+
+        let read = Task { try await host.activeSubscriptionEnds(with: contact.publicKey) }
+        while await wallet.recurringReads == 0 {
+            await Task.yield()
+        }
+        order.status = .accepted
+        try orders.save([order])
+        await wallet.releaseRecurring()
+
+        let ends = try await read.value
+        XCTAssertEqual(ends, [nil])
+    }
+
     func testASubscriptionTheUserCantSeeKeepsNoContact() async throws {
         let contact = try key(3)
         var paid = recurring(status: .subscribed)

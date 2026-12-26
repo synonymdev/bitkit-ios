@@ -696,9 +696,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// once a new app's first read is noted.
     func activeSubscriptionEnds(with publicKey: String? = nil) async throws -> [Date?] {
         let peer = try publicKey.map(Self.peer)
+        let paid = try await paidSubscriptions()
         let blocked = try await reads.blockedCounterparties(of: openWallet())
+        // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
         let sent = try sentRequests { blocked.contains($0) }.compactMap(PaykitSubscription.init)
-        let running = try await (paidSubscriptions() + sent).filter {
+        let running = (paid + sent).filter {
             $0.lifecycleState == .activeRecurring && (peer == nil || (try? Self.peer($0.counterparty)) == peer)
         }
         let date = now()
