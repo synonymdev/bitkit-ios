@@ -300,11 +300,12 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     func testTheSheetOfANewAllowanceShowsTheOneItsContactHadAlready() async throws {
         let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
         let (underWay, earlier) = try (PaykitActionsUnderWay.shared, allowance())
-        let (sheets, window) = try showSheet(.allowanceSet(contact))
+        let allowances = PaykitAllowancesModel(underWay: PaykitActionsUnderWay())
+        let (sheets, window) = try showSheet(.allowanceSet(contact), allowances: allowances)
         defer { Self.hide(window) }
 
         for found in ["another", contact.publicKey] {
-            underWay.foundEarlier.send((found, earlier))
+            allowances.underWay.foundEarlier.send((found, earlier))
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(sheets.isAnySheetOpen, "It doesn't only close")
             // Ending an Allowance closes the sheet that shows it, and no other.
@@ -396,10 +397,12 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     }
 
     private func showSheet(
-        _ route: SubscriptionSheetItem.Route, answerLimit: Duration = PaykitRequestSend.answerLimit,
-        askAboutNotifications: @escaping () -> Void = {}
+        _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
+        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {}
     ) throws -> (SheetViewModel, UIWindow) {
-        let (sheets, sheet) = try Self.sheet(route, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications)
+        let (sheets, sheet) = try Self.sheet(
+            route, allowances: allowances, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications
+        )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = sheet
         window.makeKeyAndVisible()

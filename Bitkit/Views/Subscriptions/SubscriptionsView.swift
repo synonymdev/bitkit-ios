@@ -859,7 +859,7 @@ struct SubscriptionSheet: View {
             }
             close(reason: "What it asks for went through")
         }
-        .onReceive(model.underWay.foundEarlier) { contact, allowance in
+        .onReceive(allowances.underWay.foundEarlier) { contact, allowance in
             guard case let .allowanceSet(chosen) = route, chosen.publicKey == contact, isPresented else { return }
             route = .allowanceDetail(allowance)
             // In a sheet that slides out the user doesn't get to see it, so the next try shows it.

@@ -102,13 +102,13 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.sendAmountSats, 5000)
 
         app.selectedWalletToPayFrom = .onchain
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         XCTAssertTrue(path.isEmpty)
         XCTAssertEqual(wallet.sendAmountSats, 547)
         XCTAssertEqual(app.paykitPaymentTerms, app.paykitDestination)
         XCTAssertEqual(app.paykitReviewedAmount, app.paykitPaymentTerms?.price)
         wallet.resume()
-        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await waitFor(wallet.finished)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(path.isEmpty)
 
@@ -173,7 +173,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             } else {
                 XCTAssertTrue(wallet.routingAmounts.isEmpty, failure)
             }
-            navigation.path.removeLast()
+            _ = try XCTUnwrap(navigation.path.popLast(), failure)
             try await Task.sleep(for: .milliseconds(500))
             XCTAssertTrue(navigation.path.isEmpty, "Back must not reopen Amount: " + failure)
             XCTAssertNil(sheets.activeSheetConfiguration, "Back must close the fallback review: " + failure)
@@ -228,9 +228,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     wallet.selectedFeeRateSatsPerVByte = 2
                 })
             }
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
-            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await waitFor(wallet.finished)
             try await Task.sleep(for: .milliseconds(100))
 
             XCTAssertEqual(wallet.sendAmountSats, 2500)
@@ -351,9 +351,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 close(window)
                 ToastWindowManager.shared.hideToast()
             }
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
-            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await waitFor(wallet.finished)
             try await navigation.waitForAppearance(.amount)
             XCTAssertEqual(navigation.path, [.amount])
             XCTAssertNotNil(sheets.activeSheetConfiguration)
@@ -406,9 +406,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 close(window)
                 ToastWindowManager.shared.hideToast()
             }
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
-            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await waitFor(wallet.finished)
             try await navigation.waitForAppearance(.amount)
 
             XCTAssertEqual(wallet.successfulCoinPreparations, 1)
@@ -457,9 +457,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, confirmationIsRoot: true
         )
         defer { close(window); wallet.resume(); ToastWindowManager.shared.hideToast() }
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         wallet.resume()
-        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await waitFor(wallet.finished)
         try await navigation.waitForAppearance(.utxoSelection)
         // The picker permits coins covering the amount before the fee is calculated.
         wallet.selectedUtxos = try [SpendableUtxo(
@@ -513,9 +513,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             close(window)
             ToastWindowManager.shared.hideToast()
         }
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         wallet.resume()
-        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await waitFor(wallet.finished)
         try await navigation.waitForAppearance(.amount)
         XCTAssertNil(app.paykitPaymentTerms)
         XCTAssertNil(app.paykitReviewedAmount)
@@ -576,9 +576,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             close(window)
             ToastWindowManager.shared.hideToast()
         }
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         wallet.resume()
-        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await waitFor(wallet.finished)
         try await navigation.waitForAppearance(.utxoSelection)
         try await Task.sleep(for: .milliseconds(300))
         let loadsBeforeBack = wallet.preparationCount
@@ -662,7 +662,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 }
                 try await Task.sleep(for: .milliseconds(100))
                 app.selectedWalletToPayFrom = .onchain
-                await fulfillment(of: [wallet.started], timeout: 3)
+                try await waitFor(wallet.started)
 
                 app.resetSendState()
                 wallet.resetSendState(speed: .normal)
@@ -672,7 +672,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     wallet.sendAmountSats = 6007
                 }
                 wallet.resume()
-                await fulfillment(of: [wallet.finished], timeout: 3)
+                try await waitFor(wallet.finished)
                 try await Task.sleep(for: .milliseconds(150))
 
                 XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
@@ -698,11 +698,11 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         defer { close(window) }
         try await Task.sleep(for: .milliseconds(100))
         app.selectedWalletToPayFrom = .onchain
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         window.rootViewController = UIHostingController(rootView: Color.black)
         try await Task.sleep(for: .milliseconds(100))
         wallet.resume()
-        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await waitFor(wallet.finished)
         try await Task.sleep(for: .milliseconds(100))
 
         XCTAssertTrue(wallet.wasCancelled)
@@ -737,9 +737,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(100))
                 app.selectedWalletToPayFrom = .onchain
                 path = []
-                await fulfillment(of: [wallet.started], timeout: 3)
+                try await waitFor(wallet.started)
                 wallet.resume()
-                await fulfillment(of: [wallet.finished], timeout: 3)
+                try await waitFor(wallet.finished)
                 try await Task.sleep(for: .milliseconds(100))
 
                 XCTAssertEqual(app.selectedWalletToPayFrom, fails ? .lightning : .onchain)
@@ -819,10 +819,10 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             XCTAssertEqual(navigation.path, [.confirm, .feeRate])
 
             navigation.path.removeLast()
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             guard wallet.preparationCount > 0 else { continue }
             wallet.resume()
-            await fulfillment(of: [wallet.finished, wallet.coinPrepared], timeout: 3)
+            try await waitFor(wallet.finished, wallet.coinPrepared)
             try await navigation.waitForAppearance(operation == .manualUtxos ? .utxoSelection : .confirm)
 
             XCTAssertEqual(wallet.successfulCoinPreparations, 1)
@@ -902,12 +902,12 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             try await navigation.waitForAppearance(.confirm)
             try await Task.sleep(for: .milliseconds(100))
             app.selectedWalletToPayFrom = .onchain
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
 
             navigation.path.append(.tag)
             try await navigation.waitForAppearance(.tag)
             wallet.resume()
-            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await waitFor(wallet.finished)
             XCTAssertTrue(wallet.wasCancelled)
             XCTAssertNil(wallet.selectedUtxos)
             XCTAssertEqual(wallet.preparationCount, 1)
@@ -916,10 +916,10 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             // The resumed preparation waits until the pop back from tags has settled, so its push never overlaps that transition.
             navigation.path.removeLast()
             try await navigation.waitForAppearance(.confirm)
-            await fulfillment(of: [wallet.resumedStarted], timeout: 3)
+            try await waitFor(wallet.resumedStarted)
             XCTAssertEqual(wallet.preparationCount, 2)
             wallet.resume()
-            await fulfillment(of: [wallet.coinPrepared], timeout: 3)
+            try await waitFor(wallet.coinPrepared)
             try await navigation.waitForAppearance(operation == .manualUtxos ? .utxoSelection : .confirm)
             XCTAssertEqual(wallet.successfulCoinPreparations, 1)
             XCTAssertEqual(wallet.preparationCount, 2)
@@ -951,9 +951,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         try await navigation.waitForAppearance(.confirm)
         try await Task.sleep(for: .milliseconds(100))
         app.selectedWalletToPayFrom = .onchain
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         wallet.resume()
-        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await waitFor(wallet.finished)
         try await navigation.waitForAppearance(.utxoSelection)
 
         for _ in 0 ..< 2 {
@@ -1066,10 +1066,10 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             XCTAssertTrue(setup.pinChecks.isEmpty)
 
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             XCTAssertTrue(setup.pinChecks.isEmpty, "Its coins and fee come first")
             wallet.resume()
-            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await waitFor(wallet.finished)
             await waitUntil { !setup.pinChecks.isEmpty || payment?.isAutomatic != true }
             try await Task.sleep(for: .milliseconds(200))
 
@@ -1096,7 +1096,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
 
         wallet.spendableOnchainBalanceSats = 1_000_000
         wallet.hasSyncedOnchainSinceStart = true
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(payment.isAutomatic)
         XCTAssertTrue(setup.pinChecks.isEmpty, "Its coins and fee come first")
@@ -1483,7 +1483,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             )
             defer { close(window) }
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
             await waitUntil { !payment.isAutomatic && !sheets.isReplacingSheet }
             try await Task.sleep(for: .milliseconds(300))
@@ -1542,7 +1542,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             defer { close(window) }
 
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
             await waitUntil { !payment.isAutomatic }
             try await Task.sleep(for: .milliseconds(300))
@@ -1573,7 +1573,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             )
             defer { close(window) }
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
             await waitUntil { !payment.isAutomatic }
             try await Task.sleep(for: .milliseconds(500))
@@ -1598,7 +1598,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             )
             defer { close(window) }
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
             await waitUntil { shownAlert(window) != nil }
             XCTAssertEqual(shownAlert(window)?.message, t("wallet__send_dialog2"))
@@ -1656,7 +1656,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             // Without a destination of the contact, the swipe has none to compare with the invoice's.
             app.contactPaymentContext?.destinations = []
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
             await waitUntil { !path.isEmpty || !payment.isAutomatic }
             try await Task.sleep(for: .milliseconds(300))
@@ -1696,7 +1696,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             )
             defer { close(window) }
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
             await waitUntil { !path.isEmpty || !payment.isAutomatic }
             try await Task.sleep(for: .milliseconds(300))
@@ -1728,7 +1728,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         defer { close(window) }
 
         setup.isPending = false
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         wallet.resume()
         await waitUntil { !payment.isAutomatic }
 
@@ -1755,7 +1755,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             defer { close(window) }
 
             setup.isPending = false
-            await fulfillment(of: [wallet.started], timeout: 3)
+            try await waitFor(wallet.started)
             wallet.resume()
             await waitUntil { !payment.isAutomatic || !path.isEmpty }
 
@@ -1797,7 +1797,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         defer { close(window) }
 
         setup.isPending = false
-        await fulfillment(of: [wallet.started], timeout: 3)
+        try await waitFor(wallet.started)
         wallet.resume()
         await waitUntil { !payment.isAutomatic }
 
@@ -1972,9 +1972,14 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     }
 
     private func waitUntil(_ isDone: () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !isDone(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+        _ = await becomesTrue(isDone)
+    }
+
+    /// Stops the test at the first of `steps` that doesn't come, as the rest of it builds on them.
+    private func waitFor(_ steps: SendTestStep..., file: StaticString = #filePath, line: UInt = #line) async throws {
+        for step in steps where await !becomesTrue({ step.isReached }) {
+            XCTFail("Didn't come: \(step.name)", file: file, line: line)
+            throw SendTestStopped()
         }
     }
 
@@ -2177,6 +2182,32 @@ private struct SetupObservingConfirmation: View {
     }
 }
 
+/// What a test waits for `ControlledSendWallet` to do.
+@MainActor
+private final class SendTestStep {
+    let name: String
+    var isReached = false
+
+    init(_ name: String) {
+        self.name = name
+    }
+}
+
+private struct SendTestStopped: Error {}
+
+/// Waits until `condition` is true. The limit counts looks and not time: a runner can stand still for seconds, and the app gets
+/// nothing done meanwhile.
+@MainActor
+private func becomesTrue(_ condition: () -> Bool) async -> Bool {
+    for _ in 0 ..< 300 {
+        if condition() {
+            return true
+        }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
 @Observable
 @MainActor
 private final class SendConfirmationTestNavigation {
@@ -2193,14 +2224,11 @@ private final class SendConfirmationTestNavigation {
     var visibleRoutes: Set<SendRoute> = []
     var confirmationDisappearances = 0
 
+    /// Stops the test where `route` doesn't show, as the rest of it builds on that.
     func waitForAppearance(_ route: SendRoute, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while visibleRoutes != [route], ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        guard await !becomesTrue({ visibleRoutes == [route] }) else { return }
         let observedRoutes = visibleRoutes
         XCTAssertEqual(observedRoutes, [route], file: file, line: line)
-        guard observedRoutes != [route] else { return }
 
         XCTContext.runActivity(named: "Navigation appearance deadline") { activity in
             let state = XCTAttachment(string: "expected=\(route) visible=\(observedRoutes) path=\(path)")
@@ -2234,6 +2262,7 @@ private final class SendConfirmationTestNavigation {
                 activity.add(screenshot)
             }
         }
+        throw SendTestStopped()
     }
 }
 
@@ -2254,10 +2283,10 @@ private struct AnsweringRetainedSends: HwRetainedSendStoring {
 private final class ControlledSendWallet: WalletViewModel {
     enum Operation { case fee, manualUtxos, selection }
 
-    let started = XCTestExpectation(description: "Send preparation suspended")
-    let finished = XCTestExpectation(description: "Send preparation resumed")
-    let resumedStarted = XCTestExpectation(description: "Resumed send preparation suspended")
-    let coinPrepared = XCTestExpectation(description: "Current send coin preparation applied")
+    let started = SendTestStep("Send preparation suspended")
+    let finished = SendTestStep("Send preparation resumed")
+    let resumedStarted = SendTestStep("Resumed send preparation suspended")
+    let coinPrepared = SendTestStep("Current send coin preparation applied")
     private let operation: Operation
     private let fails: Bool
     var failsFeeCalculation: Bool
@@ -2307,7 +2336,7 @@ private final class ControlledSendWallet: WalletViewModel {
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         successfulCoinPreparations += 1
         availableUtxos = []
-        coinPrepared.fulfill()
+        coinPrepared.isReached = true
     }
 
     override func setUtxoSelection(
@@ -2323,7 +2352,7 @@ private final class ControlledSendWallet: WalletViewModel {
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         successfulCoinPreparations += 1
         selectedUtxos = coins
-        coinPrepared.fulfill()
+        coinPrepared.isReached = true
     }
 
     override func calculateMaxSendableAmount(address: String, satsPerVByte: UInt32, isCurrentSend: () -> Bool = { true }) async throws -> UInt64 {
@@ -2363,17 +2392,17 @@ private final class ControlledSendWallet: WalletViewModel {
         if preparationCount == 2, suspendsResumedPreparation {
             await withCheckedContinuation { continuation in
                 self.continuation = continuation
-                resumedStarted.fulfill()
+                resumedStarted.isReached = true
             }
             return
         }
         if preparationCount == 1 {
             await withCheckedContinuation { continuation in
                 self.continuation = continuation
-                started.fulfill()
+                started.isReached = true
             }
             wasCancelled = Task.isCancelled
-            finished.fulfill()
+            finished.isReached = true
         }
         if fails {
             throw AppError(message: "UTXO selection unavailable", debugMessage: nil)
