@@ -28,7 +28,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
 
     func testBoostBeforeReplacementArrivesPersistsRateThroughSyncAndConfirmation() async throws {
         let service = makeService()
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
 
         let pending = try await service.getPreActivityMetadata(searchKey: replacementTxid)
         XCTAssertEqual(pending?.feeRate, 25, "The fee rate must be keyed by the replacement txid, not just stored on the original")
@@ -60,7 +60,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
             return self.replacementTxid
         }
 
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
         try await assertReplacement(service, rate: 25)
         let stored = try await service.getOnchainActivityByTxId(txid: replacementTxid)
         let replacement = try XCTUnwrap(stored)
@@ -79,7 +79,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
             return self.replacementTxid
         }
 
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
         try await assertReplacement(service, rate: 25)
         let original = try await service.getOnchainActivityByTxId(txid: originalTxid)
         XCTAssertEqual(original?.doesExist, false)
@@ -94,7 +94,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
             isTransfer: false, channelId: nil, createdAt: timestamp
         )
         try await service.addPreActivityMetadata(metadata)
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
         try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
 
         try await assertReplacement(service, rate: 25)
@@ -107,12 +107,12 @@ final class RbfActivityFeeRateTests: XCTestCase {
     func testRepeatedBoostRecordsEachReplacementRateSeparately() async throws {
         let nextTxid = String(repeating: "3", count: 64)
         let service = makeService { txid, _ in txid == self.originalTxid ? self.replacementTxid : nextTxid }
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
         try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
         let stored = try await service.getOnchainActivityByTxId(txid: replacementTxid)
         let replacement = try XCTUnwrap(stored)
 
-        _ = try await service.boostOnchainTransaction(activityId: replacement.id, feeRate: 40)
+        _ = try await boost(service, activityId: replacement.id, feeRate: 40)
         try await service.syncLdkNodePayments([payment(txid: nextTxid, fee: 4000)])
         let next = try await service.getOnchainActivityByTxId(txid: nextTxid)
         XCTAssertEqual(next?.feeRate, 40)
@@ -127,7 +127,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
             return self.replacementTxid
         }
 
-        let txid = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        let txid = try await boost(service, activityId: originalTxid, feeRate: 25)
         XCTAssertEqual(txid, replacementTxid)
         let metadata = try await service.getPreActivityMetadata(searchKey: replacementTxid)
         XCTAssertNil(metadata, "Core rejects the record when the original is gone, so nothing is stored")
@@ -135,7 +135,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
 
     func testReplacedAndReorgEventsAfterBoostKeepBoostedRate() async throws {
         let service = makeService()
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
         try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
 
         try await service.handleOnchainTransactionReplaced(txid: originalTxid, conflicts: [replacementTxid])
@@ -155,7 +155,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
     func testFailedBoostDoesNotRecordReplacementMetadata() async throws {
         let service = makeService { _, _ in throw TestError.bumpFailed }
         do {
-            _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+            _ = try await boost(service, activityId: originalTxid, feeRate: 25)
             XCTFail("Expected a failed boost")
         } catch {
             let wrapped = try XCTUnwrap(error as? Bitkit.AppError)
@@ -172,7 +172,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
         let service = makeService()
         let stale = onchain(txid: replacementTxid, fee: 2500)
         try await service.insert(.onchain(stale))
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
 
         try await service.upsertOnchainActivityPreservingFeeRate(stale)
         try await assertReplacement(service, rate: 25)
@@ -184,7 +184,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
         hardware.walletId = "trezor:test"
         hardware.feeRate = 7
         try await service.insert(.onchain(hardware))
-        _ = try await service.boostOnchainTransaction(activityId: originalTxid, feeRate: 25)
+        _ = try await boost(service, activityId: originalTxid, feeRate: 25)
         try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
         try await assertReplacement(service, rate: 25)
 
@@ -192,15 +192,30 @@ final class RbfActivityFeeRateTests: XCTestCase {
         XCTAssertEqual(stored?.feeRate, 7)
     }
 
+    private var bump: (String, UInt32) async throws -> String = { _, _ in "" }
+
     private func makeService(
         bump: ((String, UInt32) async throws -> String)? = nil
     ) -> Bitkit.ActivityService {
-        Bitkit.ActivityService(
+        self.bump = bump ?? { _, _ in self.replacementTxid }
+        return Bitkit.ActivityService(
             coreService: .shared,
             channelLookup: { _, _, _ in nil },
-            nodeTransactionLookup: { _ in nil },
-            bumpFeeByRbf: bump ?? { _, _ in self.replacementTxid }
+            nodeTransactionLookup: { _ in nil }
         )
+    }
+
+    /// Boosts with the replacement the test's wallet hands out, and returns its ID.
+    @discardableResult
+    private func boost(_ service: Bitkit.ActivityService, activityId: String, feeRate: UInt32) async throws -> String {
+        let bump = bump
+        let sent = SentBoost()
+        try await service.boostOnchainTransaction(activityId: activityId, feeRate: feeRate) { txid, _ in
+            let replacement = try await bump(txid, feeRate)
+            sent.txid = replacement
+            return replacement
+        }
+        return try XCTUnwrap(sent.txid)
     }
 
     private func assertReplacement(_ service: Bitkit.ActivityService, rate: UInt64) async throws {
@@ -238,4 +253,8 @@ final class RbfActivityFeeRateTests: XCTestCase {
     private enum TestError: Error {
         case bumpFailed
     }
+}
+
+private final class SentBoost: @unchecked Sendable {
+    var txid: String?
 }

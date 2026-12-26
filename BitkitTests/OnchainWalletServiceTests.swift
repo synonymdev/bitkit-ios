@@ -2167,7 +2167,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         let total = try await service.totalFee(address: "bcrt1qto", amountSats: 900, satsPerVByte: 3, utxos: nil)
         let sendAll = try await service.sendAllFee(address: "bcrt1qto", satsPerVByte: 4)
         let quote = try await service.quoteSendAll(address: "bcrt1qto", satsPerVByte: 5, utxos: [coin])
-        let cpfp = try await service.cpfpFeeRate(parentTxid: coin.txid, urgent: true)
+        let cpfp = try await service.cpfpFeeRate(parentTxid: coin.txid)
 
         XCTAssertEqual(coins, [OnchainUtxo(outpoint: coin, valueSats: 1000)])
         XCTAssertEqual(selected, [OnchainUtxo(outpoint: coin, valueSats: 1000)])
@@ -2622,6 +2622,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
                 throw listTransactionsError
             }
             storedEventCalls.append("transactions")
+            if let listedTransactions {
+                return listedTransactions
+            }
             return listedTxids.map {
                 OnchainWalletTransaction(
                     txid: $0, amountSats: 0, feeSats: nil, isConfirmed: false, confirmationHeight: nil, confirmationBlockHash: nil,
@@ -2902,7 +2905,73 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func listSpendableOutputs() async throws -> [OnchainWalletUtxo] {
-        try call("spendable") { _ in [Self.coin(String(repeating: "ab", count: 32))] }
+        try call("spendable") { _ in spendableCoins ?? [Self.coin(String(repeating: "ab", count: 32))] }
+    }
+
+    // Sending. The prepare calls are kept out of `calls`, as the events are.
+
+    /// The transactions the wallet lists, in place of `listedTxids`.
+    var listedTransactions: [OnchainWalletTransaction]?
+    var spendableCoins: [OnchainWalletUtxo]?
+    var broadcastRecords: [OnchainPendingBroadcast] = []
+    var listBroadcastsError: Error?
+    /// What a prepare call returns or throws, by its label.
+    var onPrepare: (String) throws -> FakePreparedSend = { _ in FakePreparedSend() }
+    private var storedPrepares: [String] = []
+
+    /// `send <address> <sats> @<rate> <coins>`, `sendAll <address> @<rate> <coins>`, `bump <txid> @<rate>` and
+    /// `child <txid> @<rate> <destination>`, in the order they were called.
+    var prepares: [String] {
+        lock.withLock { storedPrepares }
+    }
+
+    static func transaction(_ txid: String, confirmed: Bool = false, feeSats: UInt64? = nil, height: UInt32? = nil) -> OnchainWalletTransaction {
+        OnchainWalletTransaction(
+            txid: txid, amountSats: 0, feeSats: feeSats, isConfirmed: confirmed, confirmationHeight: confirmed ? height ?? 100 : nil,
+            confirmationBlockHash: nil, confirmationTime: nil, firstSeen: nil, lastSeen: nil
+        )
+    }
+
+    static func spendableCoin(_ outpoint: OnchainOutpoint) -> OnchainWalletUtxo {
+        var coin = coin(outpoint.txid)
+        coin.vout = outpoint.vout
+        return coin
+    }
+
+    private func prepare(_ label: String) throws -> any PreparedOnchainSendProtocol {
+        try lock.withLock {
+            guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
+            storedPrepares.append(label)
+        }
+        return try onPrepare(label)
+    }
+
+    func listPendingBroadcasts() async throws -> [OnchainPendingBroadcast] {
+        try lock.withLock {
+            guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
+            if let listBroadcastsError {
+                throw listBroadcastsError
+            }
+            return broadcastRecords
+        }
+    }
+
+    func preparedSend(
+        address: String, amountSats: UInt64, feeRate: OnchainFeeRate, utxos: [OnchainOutPoint]?
+    ) async throws -> any PreparedOnchainSendProtocol {
+        try prepare("send \(address) \(amountSats) @\(feeRate.satPerKwu) \(Self.label(utxos))")
+    }
+
+    func preparedSendAll(address: String, feeRate: OnchainFeeRate, utxos: [OnchainOutPoint]?) async throws -> any PreparedOnchainSendProtocol {
+        try prepare("sendAll \(address) @\(feeRate.satPerKwu) \(Self.label(utxos))")
+    }
+
+    func preparedBump(txid: String, feeRate: OnchainFeeRate) async throws -> any PreparedOnchainSendProtocol {
+        try prepare("bump \(txid) @\(feeRate.satPerKwu)")
+    }
+
+    func preparedChild(txid: String, feeRate: OnchainFeeRate, destinationAddress: String?) async throws -> any PreparedOnchainSendProtocol {
+        try prepare("child \(txid) @\(feeRate.satPerKwu) \(destinationAddress ?? "nil")")
     }
 
     func selectUtxosWithAlgorithm(
@@ -2929,6 +2998,75 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func calculateCpfpFeeRate(parentTxid: String, urgent: Bool, destinationAddress _: String?) async throws -> OnchainFeeRate {
         try call("cpfpRate \(parentTxid) \(urgent ? "urgent" : "normal")") { _ in OnchainFeeRate(satPerKwu: 501) }
+    }
+}
+
+/// A send bitkit-core built and holds the coins of.
+final class FakePreparedSend: PreparedOnchainSendProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var broadcastCount = 0
+    private var cancelCount = 0
+    var id = String(repeating: "ab", count: 32)
+    var coins = [OnchainOutPoint(txid: String(repeating: "ef", count: 32), vout: 0)]
+    var amount: UInt64 = 1234
+    var fee: UInt64 = 500
+    /// What `broadcast` returns, nil for `Accepted`.
+    var result: OnchainSendResult?
+    var broadcastError: Error?
+    /// Runs inside `broadcast`, as bitkit-core's own work does.
+    var onBroadcast: (() async -> Void)?
+
+    var broadcasts: Int {
+        lock.withLock { broadcastCount }
+    }
+
+    var cancels: Int {
+        lock.withLock { cancelCount }
+    }
+
+    func broadcast() async throws -> OnchainSendResult {
+        lock.withLock { broadcastCount += 1 }
+        await onBroadcast?()
+        if let broadcastError {
+            throw broadcastError
+        }
+        return result ?? .accepted(txid: id, feeSats: fee)
+    }
+
+    func cancel() async throws {
+        lock.withLock { cancelCount += 1 }
+    }
+
+    func feeRate() -> OnchainFeeRate {
+        OnchainFeeRate(satPerKwu: 250)
+    }
+
+    func inputs() -> [OnchainOutPoint] {
+        coins
+    }
+
+    func leftOutInputs() -> UInt32 {
+        0
+    }
+
+    func leftOutSats() -> UInt64 {
+        0
+    }
+
+    func miningFeeSats() -> UInt64 {
+        fee
+    }
+
+    func recipientAmountSats() -> UInt64 {
+        amount
+    }
+
+    func txid() -> String {
+        id
+    }
+
+    func weightUnits() -> UInt64 {
+        564
     }
 }
 
