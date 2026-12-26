@@ -80,7 +80,10 @@ struct SavingsConfirmView: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
-        .onAppear { swipe.appear() }
+        .onAppear { swipe.thaw(isTransferRunning: transfer.isSavingsTransferRunning) }
+        .onChange(of: transfer.isSavingsTransferRunning) { _, isRunning in
+            swipe.thaw(isTransferRunning: isRunning)
+        }
         .task {
             // Pull the latest node balances so a just-received payment is reflected.
             await wallet.syncStateAsync()

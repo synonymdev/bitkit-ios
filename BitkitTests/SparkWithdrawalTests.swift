@@ -195,6 +195,69 @@ final class SparkWithdrawalTests: XCTestCase {
     }
 
     @MainActor
+    func testASecondCommitIsRefusedWhileATransferRunsWhateverTheScreenDoes() async throws {
+        let transfer = await pricedTransfer()
+        transfer.sparkReadsSavingsChain = { true }
+        transfer.sparkBalanceSats = { 99901 }
+        let gate = PriceGate()
+        var sent = 0
+        transfer.withdrawSpark = { _, _ in
+            sent += 1
+            await gate.wait()
+        }
+        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+        XCTAssertTrue(transfer.isSavingsTransferRunning, "The transfer runs from its commit, before progress starts it")
+
+        let progress = Task { try await transfer.closeSelectedChannels() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        progress.cancel()
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertTrue(transfer.isSavingsTransferRunning, "Leaving progress ended the transfer")
+        XCTAssertFalse(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
+        do {
+            try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+            XCTFail("A second transfer was committed while one runs")
+        } catch {
+            XCTAssertTrue(error is SavingsCommitRefused, "Unexpected error: \(error)")
+        }
+        let shown = transfer.savingsConfirmState(readyChannelIds: ["channel"], channelsSats: 40000, sparkSats: 99901)
+        XCTAssertFalse(shown.canSwipe)
+        XCTAssertTrue(shown.isSwipeLoading)
+
+        let returned = Task { try await transfer.closeSelectedChannels() }
+        await gate.open()
+        _ = try await returned.value
+        XCTAssertEqual(sent, 1, "Returning to progress sent Spark's balance again")
+        XCTAssertFalse(transfer.isSavingsTransferRunning)
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false), "No transfer is possible after one ended")
+    }
+
+    @MainActor
+    func testAFailedTransferEndsSoAnotherCanBeCommitted() async throws {
+        let transfer = await pricedTransfer()
+        transfer.sparkReadsSavingsChain = { true }
+        transfer.sparkBalanceSats = { 99901 }
+        transfer.withdrawSpark = { _, _ in throw URLError(.notConnectedToInternet) }
+        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+
+        _ = try await transfer.closeSelectedChannels()
+
+        XCTAssertNotNil(transfer.sparkWithdrawError)
+        XCTAssertFalse(transfer.isSavingsTransferRunning)
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+    }
+
+    @MainActor
+    func testARefusedCommitStartsNoTransfer() {
+        let transfer = TransferViewModel()
+
+        XCTAssertFalse(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true))
+
+        XCTAssertFalse(transfer.isSavingsTransferRunning)
+    }
+
+    @MainActor
     func testSparkAloneCannotBeSwipedUntilItIsPriced() async {
         let transfer = TransferViewModel()
         let gate = PriceGate()

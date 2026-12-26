@@ -57,17 +57,18 @@ final class SavingsSelectionTests: XCTestCase {
             sparkFeeSats: sparkFeeSats,
             isPricingSpark: sparkFeeSats == nil,
             hasSparkQuoteFailed: false,
-            isSparkTooSmall: false
+            isSparkTooSmall: false,
+            isTransferRunning: false
         )
     }
 
     @MainActor
-    func testAnAcceptedSwipeKeepsWhatItShowedUntilTheScreenAppearsAgain() async throws {
+    func testAnAcceptedSwipeKeepsWhatItShowedUntilTheTransferEnded() async throws {
         let swipe = SavingsConfirmSwipe()
         let approved = confirmState(channelsSats: 40000, sparkFeeSats: nil)
         let later = confirmState(channelsSats: 41000, sparkFeeSats: 1250)
         XCTAssertEqual(swipe.shown(later), later)
-        swipe.appear()
+        swipe.thaw(isTransferRunning: false)
         let firstVisit = swipe.visit
 
         var shownAsProgressOpens: SavingsConfirmState?
@@ -76,9 +77,13 @@ final class SavingsSelectionTests: XCTestCase {
         XCTAssertEqual(shownAsProgressOpens, approved, "The accepted screen changed before progress opened")
         XCTAssertEqual(swipe.shown(later).headlineSats, 40000)
 
-        swipe.appear()
-        XCTAssertEqual(swipe.shown(later), later, "The screen stayed frozen on return")
-        XCTAssertNotEqual(swipe.visit, firstVisit, "The used swipe button stayed on return")
+        swipe.thaw(isTransferRunning: true)
+        XCTAssertEqual(swipe.shown(later), approved, "The screen went live while its transfer runs")
+        XCTAssertEqual(swipe.visit, firstVisit, "A fresh swipe button came while the transfer runs")
+
+        swipe.thaw(isTransferRunning: false)
+        XCTAssertEqual(swipe.shown(later), later, "The screen stayed frozen after its transfer ended")
+        XCTAssertNotEqual(swipe.visit, firstVisit, "The used swipe button stayed after its transfer ended")
     }
 
     @MainActor
@@ -99,16 +104,19 @@ final class SavingsSelectionTests: XCTestCase {
     }
 
     @MainActor
-    func testASwipeCancelledBeforeProgressOpensLeavesTheScreenLive() async {
+    func testACommittedSwipeOpensProgressEvenWhenTheScreenLeaves() async {
         let swipe = SavingsConfirmSwipe()
-        let approved = confirmState(channelsSats: 40000, sparkFeeSats: 1250)
+        let progressOpened = expectation(description: "A committed transfer runs, as progress starts it")
 
         let accepting = Task {
-            try await swipe.accept(approved, commit: {}, openProgress: { XCTFail("Progress opened") })
+            try await swipe.accept(
+                confirmState(channelsSats: 40000, sparkFeeSats: 1250),
+                commit: {},
+                openProgress: { progressOpened.fulfill() }
+            )
         }
         accepting.cancel()
-        _ = await accepting.result
 
-        XCTAssertNil(swipe.acceptedState)
+        await fulfillment(of: [progressOpened], timeout: 2)
     }
 }

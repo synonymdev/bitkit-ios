@@ -13,6 +13,8 @@ struct SavingsProgressContentView: View {
     @EnvironmentObject var navigation: NavigationViewModel
 
     let progressState: SavingsProgressState
+    /// Without the menu there is no way off the screen, as while the transfer runs.
+    var showsMenu = true
 
     @State private var outerRotation: Double = 0
     @State private var innerRotation: Double = 0
@@ -56,7 +58,7 @@ struct SavingsProgressContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NavigationBar(title: navTitle, showBackButton: false)
+            NavigationBar(title: navTitle, showBackButton: false, showMenuButton: showsMenu)
                 .padding(.bottom, 16)
 
             DisplayText(title, accentColor: .brandAccent)
@@ -139,7 +141,7 @@ struct SavingsProgressView: View {
     @State private var progressState: SavingsProgressState = .inProgress
 
     var body: some View {
-        SavingsProgressContentView(progressState: progressState)
+        SavingsProgressContentView(progressState: progressState, showsMenu: !transfer.isSavingsTransferRunning)
             .task {
                 // Disable screen timeout while this view is active
                 UIApplication.shared.isIdleTimerDisabled = true
@@ -167,10 +169,6 @@ struct SavingsProgressView: View {
     /// Cooperatively close the selected channel(s), retrying on failure.
     private func runChannelClose() async {
         do {
-            if transfer.hasChannelsToClose {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-
             let hadChannels = transfer.hasChannelsToClose
             let channelsFailedToCoopClose = try await transfer.closeSelectedChannels()
             let outcome = SavingsTransferOutcome.resolve(
