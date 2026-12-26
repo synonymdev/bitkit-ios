@@ -63,6 +63,21 @@ final class AppViewModelToastTests: XCTestCase {
         }
     }
 
+    func testASwipeHidesOnlyTheToastThatWasSwiped() {
+        let toasts = ToastWindowManager.shared
+        addTeardownBlock { @MainActor in toasts.hideToast() }
+        let (swiped, next) = (Bitkit.Toast(type: .success, title: "Copied"), Bitkit.Toast(type: .info, title: "Ended"))
+        toasts.showToast(swiped)
+        toasts.showToast(next)
+
+        // The swipe's animation ends only now.
+        toasts.hideToast(swiped)
+        XCTAssertEqual(toasts.currentToast, next)
+
+        toasts.hideToast(next)
+        XCTAssertNil(toasts.currentToast)
+    }
+
     func testDeleteProfileOnAPausedPhoneSaysWhyInsteadOfAsking() {
         let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), askForPause: {})
         addTeardownBlock { @MainActor in

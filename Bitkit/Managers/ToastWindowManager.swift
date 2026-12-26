@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -39,6 +40,15 @@ class ToastWindowManager: ObservableObject {
             size: globalFrame.size
         )
         window.toastFrame = convertedFrame
+    }
+
+    /// Sends when a toast is gone and no other follows.
+    let becameFree = PassthroughSubject<Void, Never>()
+
+    /// Whether a toast would be on screen at once. One that has to wait is lost when the app closes or a newer one comes.
+    var canShowNow: Bool {
+        ensureWindowExists()
+        return toastWindow != nil && currentToast?.interruptible != false
     }
 
     @Published var currentToast: Toast?
@@ -103,6 +113,19 @@ class ToastWindowManager: ObservableObject {
         }
     }
 
+    /// Hides `toast`, but not another one that took its place meanwhile.
+    func hideToast(_ toast: Toast) {
+        guard currentToast?.id == toast.id else { return }
+        hideToast()
+    }
+
+    /// Hides the toast with `accessibilityIdentifier`, and drops the one that waits behind it.
+    func removeToast(_ accessibilityIdentifier: String) {
+        guard currentToast?.accessibilityIdentifier == accessibilityIdentifier else { return }
+        queuedToast = nil
+        hideToast()
+    }
+
     func pauseAutoHide() {
         guard autoHideStartTime != nil else { return } // No active auto-hide to pause
         cancelAutoHide()
@@ -124,7 +147,8 @@ class ToastWindowManager: ObservableObject {
     }
 
     private func showQueuedToast() {
-        guard currentToast == nil, let toast = queuedToast else { return }
+        guard currentToast == nil else { return }
+        guard let toast = queuedToast else { return becameFree.send() }
         queuedToast = nil
         showToast(toast)
     }
@@ -258,7 +282,7 @@ struct ToastWindowView: View {
                 VStack {
                     ToastView(
                         toast: toast,
-                        onDismiss: toastManager.hideToast,
+                        onDismiss: { toastManager.hideToast(toast) },
                         onDragStart: toastManager.pauseAutoHide,
                         onDragEnd: toastManager.resumeAutoHide
                     )
