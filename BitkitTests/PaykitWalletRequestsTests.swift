@@ -8030,6 +8030,37 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid])
     }
 
+    /// Paykit can answer once and for all that a payment isn't credited, so what it found then is told only then.
+    func testARequestIsListedBeforeItsPaymentIsLookedAtAndItsPayerNamed() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let named = OSAllocatedUnfairLock(initialState: [String?]())
+        let sent = try await host().sendRequest(
+            to: key(2).publicKey, offer: offer(.init(asset: .btc, atomic: 1500), sats: 1500, takesUsdt: true), note: "Coffee", expiresAt: nil
+        )
+        let found = PaykitUsdtReceived(transfer: "0xab:1", units: 1, receivedAtMs: startMs)
+        try await wallet.set(activity: [[recordOfLastSent(status: .proofReceived, attemptId: "a1")]])
+        try orders.save([])
+        let host = host(namePayers: { [orders] in
+            let saved = orders?.saved ?? []
+            named.withLock { $0.append(PaykitSentRequest.payer(forAddresses: ["bcrt1qown"], in: saved)) }
+            return true
+        })
+        await wallet.set(receiptMsgIdOfRecord: { _ in
+            host.usdtReceived(attemptId: "a1", found)
+            throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "maybe_credited"))
+        })
+
+        host.noteRead(wallet, end: .complete)
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.map(\.requestHash), [sent.requestHash])
+        XCTAssertEqual(orders.saved.map(\.status), [.proofReceived])
+        XCTAssertEqual(orders.saved.map(\.usdtReceived), [found])
+        try await waitUntil { named.withLock { !$0.isEmpty } }
+        await host.ordersSettled()
+        XCTAssertEqual(named.withLock { $0 }, [sent.payer])
+    }
+
     func testOnlyARequestBitkitSentAndCanShowIsListedFromItsRecord() async throws {
         await wallet.set(sendResult: .success(queued))
         let host = host()

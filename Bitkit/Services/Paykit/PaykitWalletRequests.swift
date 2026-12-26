@@ -2246,13 +2246,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func ownActivity(_ wallet: PaykitRequestsWallet) async throws -> Activity {
         let activity = try await wallet.payeeActivity()
         keepServiceRecords(activity.entries.filter { $0.label != nil }, wallet)
+        nameOwedPayers(wallet)
         return Activity(records: activity.entries.filter { $0.label == nil }, isWhole: activity.leftOut == 0)
     }
 
     /// A read that stopped before the end of the feed can show them as they were a while ago, so it changes nothing.
     private func keepServiceRecords(_ records: [PayeeRequest], _ wallet: PaykitRequestsWallet) {
-        let isNamingOwed = lock.withLock {
-            guard isWholeRead(of: wallet) else { return false }
+        lock.withLock {
+            guard isWholeRead(of: wallet) else { return }
             serviceWallet = wallet as AnyObject
             if records != serviceRecords {
                 let known = Set(serviceRequests.map(\.requestHash))
@@ -2260,11 +2261,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 serviceRequests = records.compactMap(PaykitSentRequest.init(service:))
                 arePayersOwed = arePayersOwed || serviceRequests.contains { !known.contains($0.requestHash) }
             }
-            return arePayersOwed
         }
-        guard isNamingOwed else { return }
-        // A payment can be in the activity list before its request is read here, as after the app's launch. The wallet's close
-        // waits for it, or it would write a wiped wallet's payments into the next one.
+    }
+
+    /// A payment can be in the activity list before its request is read here, as after the app's launch.
+    private func nameOwedPayers(_ wallet: PaykitRequestsWallet) {
+        guard lock.withLock({ arePayersOwed && isWholeRead(of: wallet) }) else { return }
+        // The wallet's close waits for it, or it would write a wiped wallet's payments into the next one.
         Task {
             try? await whileOpen(wallet) {
                 let isStillOwed = lock.withLock {
@@ -2387,6 +2390,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let (reconciliation, isReadWhole) = lock.withLock { (reconciliations, isWholeRead(of: wallet)) }
         let activity = try await ownActivity(wallet)
         let records = activity.records
+        // Before their payments are credited and named, so those find them. Until the feed is read whole a record can still be of an
+        // order whose send ended unclear.
+        try list(isReadWhole ? records : records.filter(\.recurring), wallet)
         var changed = false
         var isTold = false
         // The screens hear of a credited payment also when a step below fails.
@@ -2425,11 +2431,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let deliveries = try await keptDeliveries(wallet)
         let verified = lock.withLock { verifiedPayments }
         let (appId, date) = try await (wallet.appId(), now())
-        var listed: [PaykitSentRequest] = []
         try mutateOrders { orders in
-            // Until the feed is read whole a record can still be of an order whose send ended unclear.
-            listed = Self.unlisted(in: isReadWhole ? current : current.filter(\.recurring), orders: orders)
-            orders += listed
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 let wasSending = orders[index].status == .sending
                 let record = orders[index].requestHash.flatMap { hash in current.first { $0.requestHash == hash } }
@@ -2466,13 +2468,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
         }
-        if listed.contains(where: { $0.frequency == nil }) {
-            // Their payments can have arrived long ago.
-            lock.withLock {
-                isReceivedCheckOwed = true
-                arePayersOwed = true
-            }
-        }
         if changed {
             notifyChanged()
             isTold = true
@@ -2504,17 +2499,34 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { unconfirmedCredits[key] = asked }
     }
 
-    /// What this wallet asked for that `orders` don't have, as after a restore. A record that may be of an order without its
-    /// request hash is left to that one.
+    /// Adds what `records` say this wallet asked for that no order is of, as after a restore.
+    private func list(_ records: [PayeeRequest], _ wallet: PaykitRequestsWallet) throws {
+        var listed: [PaykitSentRequest] = []
+        try mutateOrders { orders in
+            listed = Self.unlisted(in: records, orders: orders)
+            orders += listed
+        }
+        guard listed.contains(where: { $0.frequency == nil }) else { return }
+        // Their payments can have arrived long ago.
+        lock.withLock {
+            isReceivedCheckOwed = true
+            arePayersOwed = true
+        }
+        nameOwedPayers(wallet)
+    }
+
+    /// What this wallet asked for that `orders` don't have. A record that may be of an order without its request hash is left to
+    /// that one.
     private static func unlisted(in records: [PayeeRequest], orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
         var listed = Set(orders.compactMap(\.requestHash))
         let unlinked = orders.filter { $0.requestHash == nil }
         return records.compactMap { record in
             guard let hash = record.requestHash, !listed.contains(hash),
-                  let request = record.recurring ? PaykitSentRequest(subscription: record) : PaykitSentRequest(oneTime: record),
+                  var request = record.recurring ? PaykitSentRequest(subscription: record) : PaykitSentRequest(oneTime: record),
                   !unlinked.contains(where: { mayBe(record, of: $0) })
             else { return nil }
             listed.insert(hash)
+            request.status = status(record, current: request.status)
             return request
         }
     }
