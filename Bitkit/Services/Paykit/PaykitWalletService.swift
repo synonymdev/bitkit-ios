@@ -1533,6 +1533,7 @@ final class PaykitWalletService: Sendable {
                 let reads = lastReads.start()
                 let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
+                let wholeReads = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let notable = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
@@ -1545,6 +1546,11 @@ final class PaykitWalletService: Sendable {
                     await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
+                beside.addTask {
+                    for await _ in wholeReads.stream {
+                        await updateHistory(of: wallet)
+                    }
+                }
                 await followFeed(wallet, attempt: attempt, passes: passes, resumes: resumes) { read in
                     if let read {
                         lastReads.ended(read)
@@ -1554,6 +1560,7 @@ final class PaykitWalletService: Sendable {
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
                         if read.isWhole {
                             firstRead.continuation.finish()
+                            wholeReads.continuation.yield()
                         }
                         if let number = read.wholeRead {
                             resumes.feedWasRead(number)
@@ -1614,6 +1621,33 @@ final class PaykitWalletService: Sendable {
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
             guard !Task.isCancelled else { return }
+        }
+    }
+
+    /// Has Paykit read what the homeserver holds of payments that ended long ago, so that it knows what was paid already. Nobody waits
+    /// for that, and each call does only a small part: the rest goes on once no payment screen is open, after a later read of the feed.
+    private static func updateHistory(of wallet: NativeWallet) async {
+        var isUpdated = false
+        while true {
+            await PaykitScreenReads.shared.areDone()
+            guard !Task.isCancelled, !PaykitWalletPause.shared.stands, !PaykitStoreBackups.shared.isPayScreenOpen else { break }
+            // The close of the wallet doesn't wait for a homeserver that doesn't answer.
+            let goesOn = await withDeadline(.seconds(60)) {
+                do {
+                    return try await wallet.updateHistory()
+                } catch {
+                    if !Task.isCancelled {
+                        Logger.warn("The history of the payments not updated: \(describe(error))", context: context)
+                    }
+                    return false
+                }
+            }
+            guard goesOn == true else { break }
+            isUpdated = true
+        }
+        if isUpdated {
+            PaykitWalletReads.shared.expire()
+            PaykitWalletRequests.shared.notifyChanged()
         }
     }
 

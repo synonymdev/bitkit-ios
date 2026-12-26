@@ -5229,6 +5229,58 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    // MARK: History
+
+    func testTheHistoryIsUpdatedToItsEndAfterEachWholeReadOfTheFeed() async throws {
+        let wallet = FeedWallet(hasMore: true)
+        wallet.historyAnswers = [.success(true), .success(true), .success(false), .success(true), .failure(URLError(.timedOut))]
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives > 2 }
+            XCTAssertEqual(wallet.count(of: "history"), 0, "More waits to be read")
+
+            wallet.hasMore = false
+            try await waitUntil { wallet.count(of: "history") == 3 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.count(of: "history"), 3)
+
+            wallet.endWait()
+            try await waitUntil { wallet.count(of: "history") == 5 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.count(of: "history"), 5, "The next read asks again")
+
+            wallet.endWait()
+            try await waitUntil { wallet.count(of: "history") == 6 }
+        }
+    }
+
+    func testTheHistoryWaitsWhileAPaymentScreenIsOpen() async throws {
+        PaykitStoreBackups.shared.isPayScreenOpen = true
+        defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
+        let wallet = FeedWallet()
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.flushCount == 1 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.count(of: "history"), 0)
+
+            PaykitStoreBackups.shared.isPayScreenOpen = false
+            wallet.endWait()
+            try await waitUntil { wallet.count(of: "history") == 1 }
+        }
+    }
+
+    /// A homeserver that doesn't answer holds up neither the feed nor the close of the wallet.
+    func testNothingWaitsForTheHistory() async throws {
+        let wallet = FeedWallet()
+        wallet.historyAnswers = [nil]
+        defer { wallet.releaseHistory() }
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.count(of: "history") == 1 }
+            wallet.endWait()
+            try await waitUntil { wallet.receives == 2 && wallet.count(of: "payment outcomes") > 1 }
+            XCTAssertEqual(wallet.count(of: "history"), 1)
+        }
+    }
+
     // MARK: Lost account
 
     private static let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
@@ -6948,6 +7000,24 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             throw reconciliationError
         }
         return reconciliations.isEmpty ? .done(report: nil) : reconciliations.removeFirst()
+    }
+
+    /// What the next updates of the history answer, nil for one that lasts until `releaseHistory`; false once there are none left.
+    var historyAnswers: [Result<Bool, Error>?] = []
+    private let historyEnds = AsyncStream<Void>.makeStream()
+
+    func releaseHistory() {
+        historyEnds.continuation.finish()
+    }
+
+    override func updateHistory() async throws -> Bool {
+        calls.withLock { $0.append("history") }
+        guard !historyAnswers.isEmpty else { return false }
+        if let answer = historyAnswers.removeFirst() {
+            return try answer.get()
+        }
+        await Task { [historyEnds] in for await _ in historyEnds.stream {} }.value
+        return false
     }
 
     override func appId() async throws -> Data {
