@@ -88,6 +88,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.duringSend = duringSend
         }
 
+        /// What Paykit's answer to a send waits for.
+        private var beforeAnswer: (@Sendable () async -> Void)?
+
+        func set(beforeAnswer: @escaping @Sendable () async -> Void) {
+            self.beforeAnswer = beforeAnswer
+        }
+
         func set(sendResult: Result<SentRequest, Error>) {
             self.sendResult = sendResult
         }
@@ -365,6 +372,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 try await Task.sleep(for: sendDelay)
             }
             duringSend?()
+            await beforeAnswer?()
             return try sendResult.get()
         }
 
@@ -4904,6 +4912,39 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let references = await wallet.drafts.map(\.draft.paymentReference)
         XCTAssertEqual(references.count, 4, "The first of each never got to Paykit")
         XCTAssertNotEqual(references[0], references[1], "Each request has its own reference")
+    }
+
+    /// What the screen of a sent request, or of a proposal, says of `order`.
+    private func content(of order: PaykitSentRequest) -> PaymentRequestSentView.Content {
+        PaykitSubscription(order).map { SubscriptionProposalSentView.content(for: $0.deliveryStatus) } ?? PaymentRequestSentView.content(for: order)
+    }
+
+    /// Its screen goes on without Paykit's answer, and follows the list.
+    func testAScreenThatWentOnSaysQueuedOnlyOncePaykitAnswered() async throws {
+        let orders = try XCTUnwrap(orders)
+        let service = host(uploadIcon: { _, _ in "pubky://creator/icon" })
+        await wallet.set(sendResult: .success(queued))
+        for (proposals, send) in try sends(to: key(2).publicKey).enumerated() {
+            let sending = PaykitRequestSend(answerLimit: .seconds(60))
+            let (untilAnswer, answer) = AsyncStream<Void>.makeStream()
+            await wallet.set(duringSend: { XCTAssertFalse(sending.leave()) })
+            await wallet.set(beforeAnswer: { for await _ in untilAnswer {} })
+
+            let shown = try await run(sending) { try await send(service, sending) }
+
+            let saved = try await service.sentRequests().first { $0.id == shown.id }
+            XCTAssertEqual(saved, shown)
+            XCTAssertEqual(content(of: shown).headline, "wallet__payment_request_sending", "proposal: \(proposals == 1)")
+            XCTAssertNil(content(of: shown).description)
+            let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil) { _ in
+                orders.saved.contains { $0.id == shown.id && $0.msgId != nil }
+            }
+            answer.finish()
+            await fulfillment(of: [told], timeout: 10)
+            let answered = try await service.sentRequests().first { $0.id == shown.id }
+            XCTAssertEqual(answered?.status, .sending)
+            XCTAssertEqual(try content(of: XCTUnwrap(answered)).title, "subscriptions__proposal_queued_title")
+        }
     }
 
     /// The user read that it goes out by itself, or left, so it never just vanishes.

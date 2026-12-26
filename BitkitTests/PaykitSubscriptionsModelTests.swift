@@ -494,7 +494,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.title) }, "Subscription")
         XCTAssertEqual(failed.image, "cross")
         XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.headline) }, "Failed To Send")
-        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.description) }, "Unavailable")
+        XCTAssertEqual(failed.description, "wallet__payment_request_status_unavailable")
     }
 
     func testASubscriptionListsItsOwnPaidPeriodsNewestFirst() async throws {

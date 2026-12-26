@@ -1233,7 +1233,8 @@ extension PaykitSubscription {
                 return switch deliveryStatus {
                 case .sent: t("subscriptions__proposal_sent_status")
                 case .failed: t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.failed))
-                case .queued, nil: t("subscriptions__proposal_queued_status")
+                case .queued: t("subscriptions__proposal_queued_status")
+                case .sending, nil: t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.sending))
                 }
             }
             if isActive(at: now) {

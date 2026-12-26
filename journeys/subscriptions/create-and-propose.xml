@@ -30,7 +30,7 @@
     <action>Tap the payer's row and verify it shows the selected checkmark</action>
     <action>Tap Propose Subscription (id "SubscriptionPropose")</action>
     <action>Verify the sent confirmation (id "SubscriptionProposalSent") shows headline "Sent Proposal", the recipient contact, and the subscription name with 5,000 sats</action>
-    <action>If the headline reads "Queued Proposal", keep the sheet open and verify it turns to "Sent Proposal" within a minute with both instances online</action>
+    <action>If the headline reads "Sending request" or "Queued Proposal", keep the sheet open and verify it turns to "Sent Proposal" within a minute with both instances online</action>
     <action>Tap OK</action>
     <action>Verify a row for "Journey Sub" appears in the CREATED section with subtitle "Proposal sent", not "Proposal queued"</action>
     <action>Tap the "Journey Sub" row and verify its detail (id "SubscriptionDetail") shows STATUS "Pending", SUBSCRIBERS "0", PAYMENTS "0" and a Delete button (id "SubscriptionCancel")</action>
