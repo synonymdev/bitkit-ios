@@ -5640,7 +5640,9 @@ final class PaykitWalletServiceTests: XCTestCase {
 
             let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
             await fulfillment(of: [told, wallet.noticesRead], timeout: 5)
-            // A pass runs beside the feed, so give one the time to start.
+            // The reads after the feed's and a pass run beside it.
+            try await waitUntil("stopped: \(isStopped)") { wallet.allowanceReads >= reads }
+            // Time for a pass that shouldn't start.
             try await Task.sleep(for: .milliseconds(300))
 
             XCTAssertEqual(wallet.allowanceReads, reads, "stopped: \(isStopped)")
