@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 from pathlib import Path
@@ -28,7 +29,32 @@ def timeline(directory):
     return sorted(rows)
 
 
-for case in Path(sys.argv[1]).glob("*lnurl*/failure"):
-    print("LNURL failure: application receipt timeline")
-    for time, event in timeline(case):
-        print(time, event)
+def missing_receipt(case, rows):
+    try:
+        message = json.loads((case / "failure.json").read_text())["error"]["message"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(message, str) or not re.search(
+        r'element \("~ReceivedTransaction"\) still not displayed after \d+ms', message
+    ):
+        return False
+    received = False
+    for _, event in reversed(rows):
+        if event.startswith("Showing sheet lnurlWithdraw"):
+            return received
+        if event.startswith("Received "):
+            received = True
+        if event in ("Hiding sheet receivedTx", "Showing sheet send", "Showing sheet send after delay"):
+            return False
+    return False
+
+
+if __name__ == "__main__":
+    for case in Path(sys.argv[1]).glob("*lnurl*/failure"):
+        print("LNURL failure: application receipt timeline")
+        rows = timeline(case)
+        for time, event in rows:
+            print(time, event)
+        if missing_receipt(case, rows):
+            print("::warning title=LNURL receipt timeout (#1914)::Payment received but receipt not observed. "
+                  "See https://github.com/synonymdev/bitkit-ios/issues/1914")
