@@ -3628,6 +3628,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await other.value
     }
 
+    /// What the read brings is then written before another identity takes over.
+    func testAClosingWalletWaitsForTheReadThatAPaymentLeftBehind() async throws {
+        let (isAnswered, isReadOver) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
+        await wallet.set(duringCatchUp: {
+            while !isAnswered.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            isReadOver.withLock { $0 = true }
+        })
+        let host = host(answerWait: .milliseconds(50))
+        let result = try await host.pay(requestId, plan: lightningPlan).result
+        XCTAssertEqual(result, unanswered)
+
+        let closing = Task {
+            await host.walletClosed()
+            return isReadOver.withLock { $0 }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        isAnswered.withLock { $0 = true }
+
+        let isClosedAfterRead = await closing.value
+        XCTAssertTrue(isClosedAfterRead)
+    }
+
     /// The review of 1500 sats to a contact, who listed `address` for this wallet when Send opened.
     @MainActor
     private struct ContactReview {

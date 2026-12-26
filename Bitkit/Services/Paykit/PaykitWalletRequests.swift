@@ -2326,6 +2326,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The wallet closed. Returns once no work with it writes any more, and what was learned for it counts no longer.
     func walletClosed() async {
         await ordersSettled()
+        // A payment can have left it behind, and what it brings is written until it is over.
+        while let read = lock.withLock({ readToPay?.isAnswered }) {
+            _ = await read.value
+        }
         // After the payments among them, whose outcomes can still be handled when they end.
         await outcomesHandled()
         // A payment can arrive before the next one opens.
