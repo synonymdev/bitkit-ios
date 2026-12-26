@@ -162,9 +162,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 )
                 app.contactPaymentContext = changed
                 app.selectedWalletToPayFrom = failure == "onchainMinimum" ? .onchain : .lightning
-                try await Task.sleep(for: .milliseconds(100))
             }
 
+            await waitUntil { navigation.path == [.amount] }
             XCTAssertEqual(navigation.path, [.amount], failure)
             XCTAssertNil(app.paykitPaymentTerms, failure)
             XCTAssertNil(app.paykitReviewedAmount, failure)
