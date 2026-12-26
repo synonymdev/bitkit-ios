@@ -738,7 +738,9 @@ struct PaymentRequestDetailsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        // The ways to be paid as this screen shows them: Send may leave one out, never add one.
+        let shown = selectedEnabledEndpoints
+        return VStack(spacing: 0) {
             SheetHeader(title: t("wallet__payment_request"), showBackButton: true, topPadding: 28, bottomPadding: 22, dragIndicatorTopPadding: 8) {
                 if $requestSend.leave() {
                     dismiss()
@@ -760,11 +762,11 @@ struct PaymentRequestDetailsView: View {
             CustomButton(
                 title: t("wallet__payment_request_send_request"),
                 icon: Image("paper-plane-tilt").resizable().frame(width: 16, height: 16),
-                isDisabled: selectedEnabledEndpoints.isEmpty,
+                isDisabled: shown.isEmpty,
                 isLoading: requestSend != nil,
                 titleKerning: 0, titleLineHeight: 20
             ) {
-                await sendRequest()
+                await sendRequest(shown: shown)
             }
             .buttonBottomPadding(isFocused: isNoteFocused)
             .accessibilityIdentifier("PaymentRequestSend")
@@ -917,7 +919,7 @@ struct PaymentRequestDetailsView: View {
         )
     }
 
-    private func sendRequest() async {
+    private func sendRequest(shown: [String]) async {
         guard requestSend == nil else { return }
         let send = PaykitRequestSend()
         requestSend = send
@@ -930,9 +932,9 @@ struct PaymentRequestDetailsView: View {
             app.toast(error)
         }
         let draft = currentDraft
-        let selected = selectedEnabledEndpoints
+        let selected = selectedEnabledEndpoints.filter { shown.contains($0) }
         do {
-            let rails = offeredOptions
+            let rails = PaymentRequestEndpoints.offered(enabledOptions, accepted: selected)
             // One rate and one time for the invoice and the terms, so that both ask for the same sats.
             let market = currency.paykitRate
             let quotedAt = Date()
