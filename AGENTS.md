@@ -9,7 +9,7 @@ This file is symlinked for cross-agents compatibility to the following paths:
 
 Durable shared agent command specs live in `.agents/commands/`. For PR creation, follow `.agents/commands/pr.md`; `.claude/commands` is a compatibility symlink and Cursor command entries under `.cursor/commands/` resolve to the same files.
 
-Agent skills live in `.agents/skills/`, with `.claude/skills` as a compatibility symlink. For running a dev build on Spark's regtest, follow `.agents/skills/spark-regtest/SKILL.md`; for a regtest Lightning channel to bitkit-docker's LND, `.agents/skills/manual-channel/SKILL.md`; for reading a Spark emergency exit's state, `.agents/skills/spark-exit/SKILL.md`.
+Agent skills live in `.agents/skills/`, with `.claude/skills` as a compatibility symlink. For running a dev build on Spark's regtest, follow `.agents/skills/spark-regtest/SKILL.md`; for reading a Spark emergency exit's state, `.agents/skills/spark-exit/SKILL.md`.
 
 ## Agent workflow
 

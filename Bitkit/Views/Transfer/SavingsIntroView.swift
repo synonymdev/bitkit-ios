@@ -32,7 +32,6 @@ struct SavingsIntroView: View {
         SavingsIntroView()
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
-            .environmentObject(TransferViewModel())
             .environmentObject(WalletViewModel())
             .preferredColorScheme(.dark)
     }

@@ -224,17 +224,6 @@ final class AddressTypeIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testGetChannelFundableBalance() async throws {
-        try await setupWalletAndNode()
-
-        Logger.test("Getting channel fundable balance", context: "AddressTypeIntegrationTests")
-        let (selectedType, monitoredTypes) = Bitkit.LightningService.addressTypeStateFromUserDefaults()
-        let fundable = try await settings.lightningService.getChannelFundableBalance(selectedType: selectedType, monitoredTypes: monitoredTypes)
-        XCTAssertGreaterThanOrEqual(fundable, 0)
-        Logger.test("Channel fundable: \(fundable) sats", context: "AddressTypeIntegrationTests")
-    }
-
-    @MainActor
     func testUpdateAddressType() async throws {
         try await setupWalletAndNode()
 
@@ -347,36 +336,6 @@ final class AddressTypeIntegrationTests: XCTestCase {
         // Same type returns true (guard: addressType == selectedAddressType)
         let sameTypeResult = await settings.updateAddressType(.taproot, wallet: nil)
         XCTAssertTrue(sameTypeResult, "Same type should return true immediately")
-    }
-
-    // MARK: - Channel Fundable Balance Excludes Legacy
-
-    @MainActor
-    func testGetChannelFundableBalanceExcludesLegacy() async throws {
-        try await setupWalletAndNode()
-
-        // Enable legacy monitoring and switch to legacy
-        settings.addressTypesToMonitor = [.nativeSegwit, .legacy]
-        UserDefaults.standard.synchronize()
-        await selectAddressType(.legacy)
-
-        let legacyAddress = try await settings.lightningService.newAddressForType(.legacy)
-        Logger.test("Funding legacy address: \(legacyAddress)", context: "AddressTypeIntegrationTests")
-        let txId = try await LocalRegtest.deposit(address: legacyAddress, amountSat: 50000)
-        XCTAssertFalse(txId.isEmpty)
-
-        try await LocalRegtest.mineBlocks(6)
-
-        // Verify legacy has balance
-        try await waitForBalance(.legacy, atLeast: 1)
-
-        // Channel fundable should NOT include legacy
-        let fundable = try await settings.lightningService.getChannelFundableBalance(
-            selectedType: .legacy,
-            monitoredTypes: [.nativeSegwit, .legacy]
-        )
-        XCTAssertEqual(fundable, 0, "Channel fundable should exclude legacy even when it has balance")
-        Logger.test("Channel fundable correctly excludes legacy: \(fundable)", context: "AddressTypeIntegrationTests")
     }
 
     // MARK: - Disable Monitoring With Balance Fails

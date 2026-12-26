@@ -20,7 +20,7 @@ Under `Bitkit/Services/SparkExit/` unless noted:
   funding is let go, the leftover sweep, and earlier funding addresses to keep watching.
 - `SparkExitBackgroundRun`: the background run.
 - Screens: `Bitkit/Views/Settings/Advanced/SparkExitViews.swift` (intro, quote, funding, pay, confirm, progress and fee
-  bump), opened from the Spark connection detail.
+  bump), opened from the Spark row in Settings › Advanced › Spending Balance.
 
 ## Starting and funding
 

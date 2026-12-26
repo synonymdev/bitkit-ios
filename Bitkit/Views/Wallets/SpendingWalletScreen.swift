@@ -150,6 +150,5 @@ struct SpendingWalletScreen: View {
     .environmentObject(AppViewModel())
     .environmentObject(CurrencyViewModel())
     .environmentObject(ActivityListViewModel())
-    .environmentObject(TransferViewModel())
     .preferredColorScheme(.dark)
 }

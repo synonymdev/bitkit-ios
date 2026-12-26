@@ -61,12 +61,6 @@ struct FundingOptions: View {
         }
     }
 
-    private var manualSetupButton: some View {
-        RectangleButton(icon: "pencil", title: t("lightning__funding__button3"), testID: "FundManual") {
-            navigation.navigate(.fundManual(nodeUri: nil))
-        }
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             NavigationBar(title: t("lightning__funding__nav_title"))
@@ -83,17 +77,9 @@ struct FundingOptions: View {
                 .padding(.bottom, 32)
 
             VStack(spacing: 8) {
-                if canFundWithSpark {
-                    transferFromSavingsButton
-                    transferFromHardwareButton
-                    useOtherWalletButton
-                    manualSetupButton
-                } else {
-                    manualSetupButton
-                    transferFromSavingsButton
-                    transferFromHardwareButton
-                    useOtherWalletButton
-                }
+                transferFromSavingsButton
+                transferFromHardwareButton
+                useOtherWalletButton
             }
 
             Spacer()

@@ -82,7 +82,7 @@ final class SparkManager: ChannelFreeLightningRail {
     private(set) var pendingDepositSats: UInt64 = 0
     /// Funds an emergency exit can still recover, as Spark reports them.
     private(set) var recoverableFundsSats: UInt64 = 0
-    /// On-chain deposits into Spark, pending ones first, for the Lightning Connections screens.
+    /// On-chain deposits into Spark, pending ones first, for the Spark connection screen.
     private(set) var deposits: [SparkDeposit] = []
     private(set) var withdrawals: [SparkWithdrawal] = []
     /// Called after the Spark balance or readiness was read again, so balances and the receive invoice can follow.

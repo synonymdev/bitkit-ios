@@ -50,15 +50,9 @@ enum Route: Hashable {
     case spendingConfirm
     case transferLearnMore
     case settingUp
-    case fundManual(nodeUri: String?)
-    case fundManualAmount(lnPeer: LnPeer)
-    case fundManualConfirm(lnPeer: LnPeer, amountSats: UInt64)
-    case fundManualSuccess
-    case lnurlChannel(channelData: LnurlChannelData)
     case savingsIntro
     case savingsAvailability
     case savingsConfirm
-    case savingsAdvanced
     case savingsProgress
     case scanner
     case support
@@ -101,8 +95,7 @@ enum Route: Hashable {
     // Advanced/Payments
     case coinSelection
     case addressTypePreference
-    case connections
-    case connectionDetail(channelId: String)
+    case spendingSettings
     case sparkConnectionDetail
     case sparkExitIntro
     case sparkExitQuote
@@ -111,18 +104,13 @@ enum Route: Hashable {
     case sparkExitConfirm
     case sparkExitProgress
     case sparkExitFeeBump
-    case closeConnection(channel: ChannelDetails)
-    case node
     case electrumSettings
-    case rgsSettings
     case addressViewer
     case watchOnlyAccounts
     case devSettings
 
     // Dev settings
-    case ldkDebug
     case vssDebug
-    case probingTool
     case legacyRnRecovery
     case logs
     case trezor
@@ -229,6 +217,12 @@ class NavigationViewModel: ObservableObject {
         path.last
     }
 
+    /// Whether the user sees the savings transfer's progress. Leaving changes `path` before the screen slides out, so a
+    /// leaving screen is not visible, and neither is one under the side menu.
+    func isSavingsProgressVisible(isMenuOpen: Bool) -> Bool {
+        currentRoute == .savingsProgress && !isMenuOpen
+    }
+
     var canGoBack: Bool {
         return !path.isEmpty
     }
@@ -256,19 +250,6 @@ class NavigationViewModel: ObservableObject {
     func navigateBack() {
         guard !path.isEmpty else { return }
         path.removeLast()
-    }
-
-    func returnToConnectionsAfterClosing(channelId: String, from expectedPath: [Route]) {
-        guard path == expectedPath, path.count >= 2,
-              case let .connectionDetail(detailChannelId) = path[path.count - 2], detailChannelId == channelId,
-              case let .closeConnection(channel) = path[path.count - 1], channel.channelIdString == channelId
-        else { return }
-
-        var remainingPath = Array(path.dropLast(2))
-        if remainingPath.last != .connections {
-            remainingPath.append(.connections)
-        }
-        path = remainingPath
     }
 
     /// Lands on the Contacts overview, wherever the removed contact's screens were opened from. Routes opened on top of
@@ -315,12 +296,16 @@ class NavigationViewModel: ObservableObject {
 
     /// Opens Transfer to Savings, past Network Fee & Availability when only Spark's balance moves: it lands at once.
     func navigateToTransferSavings(isSparkOnly: Bool, transfer: TransferViewModel) {
-        guard isSparkOnly else {
+        guard isSparkOnly || transfer.savingsProgress != nil else {
             navigate(.savingsAvailability)
             return
         }
-        transfer.beginSavingsTransfer()
-        navigate(.savingsConfirm)
+        navigateToSavingsConfirm(transfer: transfer)
+    }
+
+    /// Opens a new savings transfer's confirm screen, or the progress of one that runs or whose result was not shown.
+    func navigateToSavingsConfirm(transfer: TransferViewModel) {
+        navigate(transfer.savingsProgress == nil ? .savingsConfirm : .savingsProgress)
     }
 
     /// Spark holds the whole spending balance: the node runs, its channels are loaded, and none is open.

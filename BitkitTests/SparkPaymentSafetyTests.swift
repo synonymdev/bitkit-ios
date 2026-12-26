@@ -182,7 +182,9 @@ final class SparkPaymentSafetyTests: XCTestCase {
         }
         transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: true)
 
-        _ = try await transfer.closeSelectedChannels()
+        for _ in 0 ..< 100 where transfer.isSavingsTransferRunning {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         XCTAssertEqual(sent?.0, "bcrt1q-savings")
         XCTAssertEqual(sent?.1, 2190)

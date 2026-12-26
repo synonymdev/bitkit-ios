@@ -4,8 +4,16 @@ enum SavingsProgressState: Equatable {
     case inProgress
     case success
     case failed
-    /// Spark's balance didn't move; `channelsMoved` when the selected channels still did.
+    /// Spark's balance didn't move; `channelsMoved` when the channels still did.
     case sparkFailed(channelsMoved: Bool)
+
+    init(_ outcome: SavingsTransferOutcome) {
+        switch outcome {
+        case .success: self = .success
+        case .channelsInterrupted: self = .failed
+        case let .sparkFailed(channelsMoved): self = .sparkFailed(channelsMoved: channelsMoved)
+        }
+    }
 }
 
 struct SavingsProgressContentView: View {
@@ -132,77 +140,63 @@ struct SavingsProgressContentView: View {
     }
 }
 
+/// What one progress screen shows. Two of them can be in the stack, so each knows whether it is the one in front: only
+/// that one takes the transfer's result.
+struct SavingsProgressScreenModel {
+    private(set) var state: SavingsProgressState = .inProgress
+    private var isInFront = false
+
+    /// Returns false when nothing is left to show, as another progress screen showed the result meanwhile.
+    @MainActor
+    mutating func appear(for transfer: TransferViewModel) -> Bool {
+        isInFront = true
+        let hasSomethingToShow = transfer.savingsProgress != nil || state != .inProgress
+        showResult(of: transfer)
+        return hasSomethingToShow
+    }
+
+    mutating func disappear() {
+        isInFront = false
+    }
+
+    /// Shows the transfer's result once it ended, also when it ended while no progress screen was visible.
+    @MainActor
+    mutating func showResult(of transfer: TransferViewModel) {
+        guard isInFront, let outcome = transfer.takeSavingsResult() else { return }
+        state = SavingsProgressState(outcome)
+    }
+}
+
 struct SavingsProgressView: View {
+    /// The menu and the navigation decide `canShowSavingsResult`, so the view must update with both.
     @EnvironmentObject var app: AppViewModel
-    @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var navigation: NavigationViewModel
-    @State private var progressState: SavingsProgressState = .inProgress
+    @EnvironmentObject var transfer: TransferViewModel
+    @State private var screen = SavingsProgressScreenModel()
 
     var body: some View {
-        SavingsProgressContentView(progressState: progressState)
-            .task {
-                // Disable screen timeout while this view is active
-                UIApplication.shared.isIdleTimerDisabled = true
-
-                await runChannelClose()
+        SavingsProgressContentView(progressState: screen.state)
+            .onAppear {
+                // Disable screen timeout while the transfer runs
+                UIApplication.shared.isIdleTimerDisabled = transfer.isSavingsTransferRunning
+                let hasSomethingToShow = withAnimation { screen.appear(for: transfer) }
+                if !hasSomethingToShow {
+                    navigation.reset()
+                }
+            }
+            .onChange(of: transfer.canShowSavingsResult) {
+                withAnimation { screen.showResult(of: transfer) }
+            }
+            .onChange(of: transfer.isSavingsTransferRunning) { _, isRunning in
+                if !isRunning {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                }
             }
             .onDisappear {
+                screen.disappear()
                 // Ensure we re-enable screen timeout when view disappears
                 UIApplication.shared.isIdleTimerDisabled = false
             }
-    }
-
-    /// The Spark failure state, with its error as a toast, when the transfer's Spark withdrawal failed.
-    private func sparkFailedState(channelsMoved: Bool) -> SavingsProgressState? {
-        guard transfer.sparkWithdrawError != nil else { return nil }
-        toastSparkError()
-        return .sparkFailed(channelsMoved: channelsMoved)
-    }
-
-    private func toastSparkError() {
-        guard let message = transfer.sparkWithdrawError else { return }
-        app.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: message)
-    }
-
-    /// Cooperatively close the selected channel(s), retrying on failure.
-    private func runChannelClose() async {
-        do {
-            if transfer.hasChannelsToClose {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-
-            let hadChannels = transfer.hasChannelsToClose
-            let channelsFailedToCoopClose = try await transfer.closeSelectedChannels()
-            let outcome = SavingsTransferOutcome.resolve(
-                sparkFailed: transfer.sparkWithdrawError != nil,
-                movedChannels: hadChannels,
-                channelsFailedToClose: !channelsFailedToCoopClose.isEmpty
-            )
-
-            switch outcome {
-            case .success:
-                // Re-enable screen timeout when we're done
-                UIApplication.shared.isIdleTimerDisabled = false
-
-                withAnimation {
-                    progressState = .success
-                }
-            case let .sparkFailed(channelsMoved):
-                UIApplication.shared.isIdleTimerDisabled = false
-                withAnimation {
-                    progressState = sparkFailedState(channelsMoved: channelsMoved) ?? .success
-                }
-            case .channelsInterrupted:
-                toastSparkError()
-                withAnimation {
-                    progressState = .failed
-                }
-
-                transfer.startCoopCloseRetries(channels: channelsFailedToCoopClose)
-            }
-        } catch {
-            app.toast(error)
-        }
     }
 }
 

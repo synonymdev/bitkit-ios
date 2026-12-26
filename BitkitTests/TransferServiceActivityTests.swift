@@ -8,8 +8,8 @@ import XCTest
 
 /// Regression coverage for the hardware-wallet pending transfer activity. `OnchainActivity.channelId`
 /// must hold the LDK `channelId.description` (BOLT id) — it is matched that way by
-/// `ChannelDetailsViewModel.findChannel` — never the Blocktank order's short channel id. Storing the
-/// SCID there breaks the Connection/channel lookup; the correct BOLT id is set later by
+/// `ActivityItemViewModel.loadLinkedOrder` — never the Blocktank order's short channel id. Storing the
+/// SCID there breaks the channel lookup; the correct BOLT id is set later by
 /// `markOnchainActivityAsTransfer` during `syncTransferStates`.
 ///
 /// App types are `Bitkit.`-qualified because some services are also compiled into the test target,

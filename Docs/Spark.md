@@ -94,7 +94,7 @@ Spark invoices are BOLT11 for whole sats only. Receive's behaviour is in [receiv
 
 Transfer to Spending sends coins from Savings, or a hardware wallet, to Spark's static deposit address, then claims the
 deposit into the Spark balance. It needs `SparkManager.canFundFromChain`; otherwise the Transfer Unavailable sheet
-shows, which leads to Manual Setup. The on-chain send is marked as a Spark funding.
+shows. The on-chain send is marked as a Spark funding.
 
 The user picks the claim speed on the confirm screen (`SparkTransferFlow`):
 
@@ -109,9 +109,8 @@ rose since the quote. A sent deposit is kept for 14 days so its claim resumes af
 
 ## Transfer to Savings
 
-Transfer to Savings closes channels and withdraws the Spark balance in one flow. A wallet with only Spark skips the
-availability screen. On the advanced screen the user picks which channels and whether the Spark balance go
-(`SavingsSparkToggle`); all are selected by default.
+Transfer to Savings closes every open channel and withdraws the Spark balance in one flow. A wallet with only Spark
+skips the availability screen.
 
 - The Spark withdrawal sends the whole balance to a Savings address with the fee taken from it, at the medium rate. A
   balance too small for the fee is refused, and a fee rise since the confirm screen needs another swipe. It runs before

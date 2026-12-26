@@ -32,8 +32,7 @@ struct SavingsAvailabilityView: View {
                 }
 
                 CustomButton(title: t("common__continue")) {
-                    transfer.beginSavingsTransfer()
-                    navigation.navigate(.savingsConfirm)
+                    navigation.navigateToSavingsConfirm(transfer: transfer)
                 }
                 .accessibilityIdentifier("AvailabilityContinue")
             }

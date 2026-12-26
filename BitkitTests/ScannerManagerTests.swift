@@ -1695,10 +1695,10 @@ extension ScannerManagerTests {
         XCTAssertTrue(wasTaken)
     }
 
-    func testNodeSetupScannerDoesNotReadNearbyRequests() {
-        XCTAssertTrue(ScannerScreen.readsNearby(context: .main, path: [.scanner]))
-        XCTAssertFalse(ScannerScreen.readsNearby(context: .main, path: [.fundManual(nodeUri: nil), .scanner]))
-        XCTAssertFalse(ScannerScreen.readsNearby(context: .electrum, path: [.electrumSettings, .scanner]))
+    func testOnlyThePaymentScannerReadsNearbyRequests() {
+        XCTAssertTrue(ScannerScreen.readsNearby(context: .main))
+        XCTAssertFalse(ScannerScreen.readsNearby(context: .electrum))
+        XCTAssertFalse(ScannerScreen.readsNearby(context: .addContact))
     }
 
     func testMainScannerQrTakesOverFromADecodingNearbyRequest() async throws {

@@ -14,7 +14,6 @@ struct ActivityItemView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var wallet: WalletViewModel
-    @EnvironmentObject var channelDetails: ChannelDetailsViewModel
     @StateObject private var viewModel: ActivityItemViewModel
     @State private var boostTxDoesExist: [String: Bool] = [:] // Maps boostTxId -> doesExist
     @State private var isCpfpChild: Bool = false
@@ -307,9 +306,9 @@ struct ActivityItemView: View {
             {
                 await loadBoostTxDoesExist()
             }
-            // Load channel if this is a transfer
+            // Load the channel's order, for the fee, if this is a transfer
             if isTransfer, let channelId = transferChannelId {
-                await channelDetails.findChannel(channelId: channelId, wallet: wallet)
+                await viewModel.loadLinkedOrder(channelId: channelId, openChannels: wallet.channels ?? [])
             }
         }
     }
@@ -446,7 +445,7 @@ struct ActivityItemView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let feeAmount = viewModel.calculateFeeAmount(linkedOrder: channelDetails.linkedOrder) {
+                if let feeAmount = viewModel.feeAmount {
                     let feeLabel = isTransferFromSpending ? t("wallet__activity_fee_prepaid") : t("wallet__activity_fee")
 
                     VStack(alignment: .leading, spacing: 0) {
@@ -618,18 +617,6 @@ struct ActivityItemView: View {
                 exploreButton
             }
             .frame(maxWidth: .infinity)
-
-            if isTransfer, let channelId = transferChannelId {
-                CustomButton(
-                    title: t("lightning__connection"), size: .small,
-                    icon: Image("bolt-hollow")
-                        .foregroundColor(accentColor),
-                    shouldExpand: true
-                ) {
-                    navigation.navigate(.connectionDetail(channelId: channelId))
-                }
-                .accessibilityIdentifier("ChannelButton")
-            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -699,8 +686,7 @@ struct ActivityItemView_Previews: PreviewProvider {
                         status: .succeeded,
                         value: 50000,
                         fee: 1,
-                        invoice:
-                        "lnbcrt30u1p5ppdlupp5rs2w7htserff3zcwaz3ds205y8zzj4ax82qx6f4zj0f0lxzs7nasdqqcqzzsxqy9gcqsp59h735hvajjauzewf5dsemldwgra9mrfff3eha0mwqx2n7tp4wlmq9p4gqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqysgqymzf4jnknunl6kxx2977xdy3g53m4wz9y8cds40v6ex89tct8tv8gzw40ddem70gfyr9nlfgadtzr6rk5cxuxknjx2j4ef998q8ga3sqhqlcux",
+                        invoice: "lnbcrt30u1p5ppdlupp5rs2w7htserff3zcwaz3ds205y8zzj4ax82qx6f4zj0f0lxzs7nasdqqcqzzsxqy9gcqsp59h735hvajjauzewf5dsemldwgra9mrfff3eha0mwqx2n7tp4wlmq9p4gqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqysgqymzf4jnknunl6kxx2977xdy3g53m4wz9y8cds40v6ex89tct8tv8gzw40ddem70gfyr9nlfgadtzr6rk5cxuxknjx2j4ef998q8ga3sqhqlcux",
                         message: "Splitting the lunch bill. Thanks for suggesting that amazing restaurant!",
                         timestamp: UInt64(Date().timeIntervalSince1970),
                         preimage: nil,

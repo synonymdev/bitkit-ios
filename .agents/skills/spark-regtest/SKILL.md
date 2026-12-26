@@ -30,7 +30,7 @@ headers for details. The steps below are what is not obvious from them.
 1. A Debug regtest build connects with no key.
 2. iOS has no `ESPLORA_URL` setting like Android's, so Savings stays on Blocktank's staging chain and Transfer to
    Spending shows the Transfer Unavailable sheet. Fund Spark's deposit address directly. It is on Settings › Advanced ›
-   Lightning Connections › Spark.
+   Spending Balance › Spark.
 3. Fund:
    - Web faucet: https://app.lightspark.com/regtest-faucet, up to 50,000 sats per deposit. The user submits it in a
      browser.

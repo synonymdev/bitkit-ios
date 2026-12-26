@@ -2,80 +2,120 @@
 import XCTest
 
 final class SavingsSelectionTests: XCTestCase {
-    private let channels = ["a", "b"]
-
-    func testDefaultMovesEveryChannelAndSpark() {
-        let selection = resolve(selected: nil, spark: true, sparkSats: 5000)
+    func testMovesEveryReadyChannelAndSpark() {
+        let selection = SavingsSelection.resolve(readyChannelIds: ["a", "b"], sparkSats: 5000, isSparkPriced: true)
 
         XCTAssertEqual(selection, SavingsSelection(channelIds: ["a", "b"], withdrawsSpark: true))
     }
 
     func testSparkOnlyWithoutChannels() {
-        let selection = SavingsSelection.resolve(readyChannelIds: [], selectedChannelIds: nil, isSparkSelected: true, sparkSats: 5000)
+        let selection = SavingsSelection.resolve(readyChannelIds: [], sparkSats: 5000, isSparkPriced: true)
 
         XCTAssertEqual(selection, SavingsSelection(channelIds: [], withdrawsSpark: true))
         XCTAssertFalse(selection.isEmpty)
     }
 
     func testChannelsOnlyWithoutSparkBalance() {
-        let selection = resolve(selected: nil, spark: true, sparkSats: 0)
+        let selection = SavingsSelection.resolve(readyChannelIds: ["a", "b"], sparkSats: 0, isSparkPriced: false)
 
         XCTAssertEqual(selection, SavingsSelection(channelIds: ["a", "b"], withdrawsSpark: false))
     }
 
-    func testDeselectedSparkIsNotWithdrawn() {
-        let selection = resolve(selected: ["a", "b"], spark: false, sparkSats: 5000)
+    func testAnUnpricedSparkLeavesTheChannelsToMoveAlone() {
+        let selection = SavingsSelection.resolve(readyChannelIds: ["a"], sparkSats: 5000, isSparkPriced: false)
 
-        XCTAssertEqual(selection, SavingsSelection(channelIds: ["a", "b"], withdrawsSpark: false))
+        XCTAssertEqual(selection, SavingsSelection(channelIds: ["a"], withdrawsSpark: false))
     }
 
-    func testSparkAloneClosesNoChannel() {
-        let selection = resolve(selected: [], spark: true, sparkSats: 5000)
+    func testAnUnpricedSparkWithoutChannelsStillWaitsForSpark() {
+        let selection = SavingsSelection.resolve(readyChannelIds: [], sparkSats: 5000, isSparkPriced: false)
 
         XCTAssertEqual(selection, SavingsSelection(channelIds: [], withdrawsSpark: true))
     }
 
-    func testPartialChannelSelection() {
-        let selection = resolve(selected: ["b"], spark: true, sparkSats: 5000)
-
-        XCTAssertEqual(selection, SavingsSelection(channelIds: ["b"], withdrawsSpark: true))
+    func testSaysThatSparkStaysOnlyWhenTheChannelsMoveWithoutItsBalance() {
+        XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: ["a"], sparkSats: 5000, isSparkPriced: false).leavesSpark(sparkSats: 5000))
+        XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: ["a"], sparkSats: 500, isSparkTooSmall: true, isSparkPriced: false)
+            .leavesSpark(sparkSats: 500))
+        XCTAssertFalse(SavingsSelection.resolve(readyChannelIds: ["a"], sparkSats: 5000, isSparkPriced: true).leavesSpark(sparkSats: 5000))
+        XCTAssertFalse(SavingsSelection.resolve(readyChannelIds: ["a"], sparkSats: 0, isSparkPriced: false).leavesSpark(sparkSats: 0))
+        XCTAssertFalse(SavingsSelection.resolve(readyChannelIds: [], sparkSats: 5000, isSparkPriced: false).leavesSpark(sparkSats: 5000))
     }
 
-    func testSelectedChannelThatIsNoLongerReadyIsDropped() {
-        let selection = resolve(selected: ["b", "gone"], spark: false, sparkSats: 5000)
-
-        XCTAssertEqual(selection.channelIds, ["b"])
+    func testNothingToMoveIsEmpty() {
+        XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: [], sparkSats: 0, isSparkPriced: false).isEmpty)
+        XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: [], sparkSats: 5000, isSparkTooSmall: true, isSparkPriced: false).isEmpty)
     }
 
-    func testNothingSelectedIsEmpty() {
-        XCTAssertTrue(resolve(selected: [], spark: false, sparkSats: 5000).isEmpty)
+    // MARK: - An accepted swipe
+
+    private func confirmState(channelsSats: UInt64, sparkFeeSats: UInt64?) -> SavingsConfirmState {
+        SavingsConfirmState(
+            selection: SavingsSelection(channelIds: ["a"], withdrawsSpark: sparkFeeSats != nil),
+            channelsSats: channelsSats,
+            sparkSats: 5000,
+            sparkFeeSats: sparkFeeSats,
+            isPricingSpark: sparkFeeSats == nil,
+            hasSparkQuoteFailed: false,
+            isSparkTooSmall: false
+        )
     }
 
     @MainActor
-    func testCommittingResetsThePickToAll() {
-        let transfer = TransferViewModel()
-        transfer.selectedChannelIds = ["a"]
-        transfer.isSparkSelected = false
+    func testAnAcceptedSwipeKeepsWhatItShowedUntilTheTransferEnded() async throws {
+        let swipe = SavingsConfirmSwipe()
+        let approved = confirmState(channelsSats: 40000, sparkFeeSats: nil)
+        let later = confirmState(channelsSats: 41000, sparkFeeSats: 1250)
+        XCTAssertEqual(swipe.shown(later), later)
+        swipe.thaw(hasTransfer: false)
+        let firstVisit = swipe.visit
 
-        transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false)
+        var shownAsProgressOpens: SavingsConfirmState?
+        try await swipe.accept(approved, commit: {}, openProgress: { shownAsProgressOpens = swipe.shown(later) })
 
-        XCTAssertNil(transfer.selectedChannelIds)
-        XCTAssertTrue(transfer.isSparkSelected)
+        XCTAssertEqual(shownAsProgressOpens, approved, "The accepted screen changed before progress opened")
+        XCTAssertEqual(swipe.shown(later).headlineSats, 40000)
+
+        swipe.thaw(hasTransfer: true)
+        XCTAssertEqual(swipe.shown(later), approved, "The screen went live while its transfer runs")
+        XCTAssertEqual(swipe.visit, firstVisit, "A fresh swipe button came while the transfer runs")
+
+        swipe.thaw(hasTransfer: false)
+        XCTAssertEqual(swipe.shown(later), later, "The screen stayed frozen after its transfer ended")
+        XCTAssertNotEqual(swipe.visit, firstVisit, "The used swipe button stayed after its transfer ended")
     }
 
     @MainActor
-    func testEnteringTheFlowDropsAPickLeftFromAnAbandonedVisit() {
-        let transfer = TransferViewModel()
-        transfer.selectedChannelIds = ["closed-since"]
-        transfer.isSparkSelected = false
+    func testARefusedSwipeLeavesTheScreenLiveAndOpensNoProgress() async {
+        let swipe = SavingsConfirmSwipe()
+        let approved = confirmState(channelsSats: 40000, sparkFeeSats: 1250)
+        let later = confirmState(channelsSats: 40000, sparkFeeSats: nil)
 
-        transfer.beginSavingsTransfer()
+        do {
+            try await swipe.accept(approved, commit: { throw SavingsCommitRefused() }, openProgress: { XCTFail("Progress opened") })
+            XCTFail("The refused swipe was accepted")
+        } catch {
+            XCTAssertTrue(error is SavingsCommitRefused)
+        }
 
-        XCTAssertNil(transfer.selectedChannelIds)
-        XCTAssertTrue(transfer.isSparkSelected)
+        XCTAssertNil(swipe.acceptedState)
+        XCTAssertEqual(swipe.shown(later), later)
     }
 
-    private func resolve(selected: Set<String>?, spark: Bool, sparkSats: UInt64) -> SavingsSelection {
-        SavingsSelection.resolve(readyChannelIds: channels, selectedChannelIds: selected, isSparkSelected: spark, sparkSats: sparkSats)
+    @MainActor
+    func testACommittedSwipeOpensProgressEvenWhenTheScreenLeaves() async {
+        let swipe = SavingsConfirmSwipe()
+        let progressOpened = expectation(description: "A committed transfer runs, as progress starts it")
+
+        let accepting = Task {
+            try await swipe.accept(
+                confirmState(channelsSats: 40000, sparkFeeSats: 1250),
+                commit: {},
+                openProgress: { progressOpened.fulfill() }
+            )
+        }
+        accepting.cancel()
+
+        await fulfillment(of: [progressOpened], timeout: 2)
     }
 }

@@ -137,11 +137,6 @@ class SettingsViewModel: NSObject, ObservableObject {
     @Published var electrumIsConnected: Bool = false
     @Published var electrumIsLoading: Bool = false
 
-    // RGS Server Settings
-    @Published var rgsServerUrl: String = ""
-    @Published var rgsIsLoading: Bool = false
-    @Published var rgsUrlIsValid: Bool = false
-    private var rgsValidationCancellable: AnyCancellable?
     private(set) var serverConnectionGeneration = UUID()
     private var serverConnectionTasks: [UUID: Task<Void, Never>] = [:]
     private var isWipingServerSettings = false
@@ -188,17 +183,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         updatePinEnabledState()
-        setupRgsValidationDebounce()
-    }
-
-    private func setupRgsValidationDebounce() {
-        rgsValidationCancellable = $rgsServerUrl
-            .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .receive(on: DispatchQueue.global(qos: .userInitiated))
-            .map { [weak self] url in self?.isValidRgsUrl(url) ?? false }
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] isValid in self?.rgsUrlIsValid = isValid }
     }
 
     deinit {
@@ -264,12 +248,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         loadElectrumSettings()
         electrumIsConnected = false
         electrumIsLoading = false
-
-        rgsValidationCancellable?.cancel()
-        loadRgsSettings()
-        rgsIsLoading = false
-        rgsUrlIsValid = false
-        setupRgsValidationDebounce()
     }
 
     // MARK: - QuickPay
@@ -378,7 +356,6 @@ class SettingsViewModel: NSObject, ObservableObject {
     private func invalidateServerConnections() {
         serverConnectionGeneration = UUID()
         electrumIsLoading = false
-        rgsIsLoading = false
         for task in serverConnectionTasks.values {
             task.cancel()
         }
@@ -410,23 +387,6 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     var electrumCanConnect: Bool {
         return electrumHasEdited || !electrumIsConnected
-    }
-
-    var rgsHasEdited: Bool {
-        let formUrl = rgsServerUrl.trimmingCharacters(in: .whitespaces)
-        let currentUrl = rgsConfigService.getCurrentServerUrl()
-        return formUrl != currentUrl
-    }
-
-    var rgsCanConnect: Bool {
-        let formUrl = rgsServerUrl.trimmingCharacters(in: .whitespaces)
-        return rgsHasEdited && !formUrl.isEmpty && rgsUrlIsValid
-    }
-
-    var rgsCanReset: Bool {
-        let formUrl = rgsServerUrl.trimmingCharacters(in: .whitespaces)
-        let defaultUrl = rgsConfigService.getDefaultServerUrl()
-        return formUrl != defaultUrl
     }
 
     /// Widget Settings

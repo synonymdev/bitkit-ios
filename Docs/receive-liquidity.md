@@ -1,6 +1,6 @@
 # Receive Liquidity Behavior
 
-This document describes how the receive flow decides whether to show a Lightning invoice, whether Spark or the LDK node creates it, and when it points the user to Manual Setup. Blocktank no longer sells Lightning channels, so Bitkit creates no CJIT invoice or channel order: when the channels cannot take a payment, Spark receives it. When Spark is not ready and the channels cannot take the payment, the Auto and Spending tabs hide and the flow shows Savings only. See [Spark.md](Spark.md#receiving) for Spark's side.
+This document describes how the receive flow decides whether to show a Lightning invoice, and whether Spark or the LDK node creates it. Blocktank no longer sells Lightning channels, so Bitkit creates no CJIT invoice or channel order: when the channels cannot take a payment, Spark receives it. When Spark is not ready and the channels cannot take the payment, the Auto and Spending tabs hide and the flow shows Savings only. See [Spark.md](Spark.md#receiving) for Spark's side.
 
 ## Who creates the invoice
 
