@@ -166,7 +166,9 @@ jobs:
             .github/ios-gate
           persist-credentials: false
       - name: Apply hosted iOS gate performance and synchronization changes
-        run: git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
+        run: |
+          git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
+          git apply --whitespace=error .ci/.github/ios-gate/stability.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -246,7 +248,7 @@ jobs:
       - name: Prepare Appium and WebdriverIO before simulator boot
         timeout-minutes: 7
         run: |
-          export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache"
+          export NODE_COMPILE_CACHE="$RUNNER_TEMP/node-compile-cache.noindex"
           echo "NODE_COMPILE_CACHE=$NODE_COMPILE_CACHE" >> "$GITHUB_ENV"
           ATTEMPT=1 bash .ci/.github/ios-gate/run-attempt.sh --prepare
           node --input-type=module -e "await Promise.all(['@wdio/cli', '@wdio/local-runner', 'webdriverio'].map(name => import(name)))"
@@ -293,6 +295,8 @@ jobs:
         run: |
           gate=.ci/.github/ios-gate/shards.mjs
           mkdir -p artifacts
+          python3 .ci/.github/ios-gate/simulator-load.py > artifacts/simulator-load.log 2>&1 &
+          posters=$!
           (
             while true; do
               date -u
@@ -303,7 +307,7 @@ jobs:
             done
           ) > artifacts/host-resources.log 2>&1 &
           sampler=$!
-          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          trap 'kill "$sampler" "$posters" 2>/dev/null || true' EXIT
           logs=()
           for attempt in 1 2 3; do
             filter=$(node "$gate" grep "$SHARD" "${logs[@]}")

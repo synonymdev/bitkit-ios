@@ -9,6 +9,7 @@ const shards = {
 };
 
 const gate = Object.values(shards).flat().sort();
+const scenarios = ids => ids.flatMap(id => id === 'send_2' ? [id, 'send_quickpay_2'] : [id]).sort();
 assert.equal(gate.length, 13);
 assert.equal(new Set(gate).size, 13, 'Duplicate gate assignment');
 
@@ -19,8 +20,9 @@ const nightly = {
 };
 if (command === 'verify') {
   const results = Object.keys(shards).flatMap(shard => {
-    const { ids, retries } = JSON.parse(readFileSync(`${name}/${shard}.json`, 'utf8'));
+    const { ids, completed, retries } = JSON.parse(readFileSync(`${name}/${shard}.json`, 'utf8'));
     assert.deepEqual(ids, shards[shard].toSorted());
+    assert.deepEqual(completed, scenarios(ids), `Missing or unexpected ${shard} scenarios`);
     console.log(`${shard} retries: ${retries.map(ids => ids.join(', ')).join(' then ') || 'none'}`);
     return ids;
   });
@@ -29,7 +31,8 @@ if (command === 'verify') {
 } else {
   const isNightly = Object.hasOwn(nightly, name);
   assert.ok(isNightly || Object.hasOwn(shards, name), `Unknown shard: ${name}`);
-  const expected = (isNightly ? nightly : shards)[name].toSorted();
+  const ids = (isNightly ? nightly : shards)[name].toSorted();
+  const expected = scenarios(ids);
   const tag = isNightly ? '' : '(?=.*@ios_gate\\b)';
   const filter = ids => `^${tag}(?=.*@(?:${ids.join('|')})\\b)`;
   const passed = new Set();
@@ -61,6 +64,6 @@ if (command === 'verify') {
   } else {
     assert.equal(command, 'check');
     assert.deepEqual(pending, [], 'Missing passing tests');
-    console.log(JSON.stringify({ ids: [...passed].sort(), retries }));
+    console.log(JSON.stringify({ ids, retries, ...(!isNightly && { completed: [...passed].sort() }) }));
   }
 }

@@ -1,0 +1,474 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+index a4f72ca..ba83443 100644
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -1344,12 +1344,9 @@ export async function switchAndFundEachAddressType({
+
+     await deposit(address, satsPerAddressType);
+-    const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
+     await mineBlocks(1);
+     if (waitForSync) {
+       await waitForSync();
+     }
+-    if (!didAcknowledgeReceivedPayment) {
+-      await acknowledgeReceivedPaymentIfPresent();
+-    }
++    await acknowledgeReceivedPayment();
+     await expectTotalBalance(satsPerAddressType * (i + 1));
+
+@@ -1469,5 +1466,4 @@ export async function transferSavingsToSpending({
+ export async function getReceiveAddress(which: addressType = 'bitcoin'): Promise<string> {
+   await tap('Receive');
+-  await sleep(500);
+   return getAddressFromQRCode(which);
+ }
+@@ -1508,22 +1504,19 @@ export async function closeReceiveBeforePayment() {
+ export async function getUriFromQRCode({
+   testId = 'QRCode',
+-}: { testId?: string } = {}): Promise<string> {
+-  const qrCode = await elementById(testId);
+-  await qrCode.waitForDisplayed();
++  requireLightning = false,
++}: { testId?: string; requireLightning?: boolean } = {}): Promise<string> {
++  await elementById(testId).waitForDisplayed();
+   let uri = '';
+   const waitTimeoutMs = 15_000;
+   await browser.waitUntil(
+     async () => {
+-      uri = await getAccessibleText(qrCode);
+-      if (!uri) {
+-        return false;
+-      } else {
+-        return true;
+-      }
++      uri = await getAccessibleText(elementById(testId));
++      if (!uri || uri === testId) return false;
++      return !requireLightning || Boolean(new URLSearchParams(uri.split('?')[1]).get('lightning'));
+     },
+     {
+       timeout: waitTimeoutMs,
+       interval: 300,
+-      timeoutMsg: `Timed out after ${waitTimeoutMs}ms waiting for QR code URI`,
++      timeoutMsg: `Timed out waiting for ${requireLightning ? 'Lightning invoice' : 'QR code URI'}`,
+     }
+   );
+@@ -1533,5 +1526,5 @@ export async function getUriFromQRCode({
+
+ export async function getAddressFromQRCode(which: addressType): Promise<string> {
+-  const uri = await getUriFromQRCode();
++  const uri = await getUriFromQRCode({ requireLightning: which === 'lightning' });
+   let address = '';
+   if (which === 'bitcoin') {
+diff --git a/test/helpers/gate-actions.ts b/test/helpers/gate-actions.ts
+index f876cba..c96c010 100644
+--- a/test/helpers/gate-actions.ts
++++ b/test/helpers/gate-actions.ts
+@@ -114,11 +114,13 @@ export async function enterGateScanPrompt(address: string, { acceptCameraPermiss
+   await tapAndExpect({ id: 'ScanPrompt' }, { anyVisible: [{ id: 'QRInput' }] });
+   await typeAndExpect('QRInput', address, {}, { verifyClear: true });
+-  if (driver.isIOS) await elementById('QRInput').addValue('\n');
+-  else await dismissKeyboardAndExpect();
++  if (driver.isIOS) {
++    await elementById('QRInput').addValue('\n');
++    await waitAndExpect({ all: [{ inputValue: { id: 'QRInput', value: address } }] });
++  } else await dismissKeyboardAndExpect();
+   await tapAndExpect(
+     { id: 'DialogConfirm' },
+     {
+       ...paymentDestination,
+-      all: [{ hidden: { id: 'QRInput' } }],
++      all: [{ hidden: { id: 'QRInput' } }, { hidden: { id: 'ScanPrompt' } }],
+     }
+   );
+diff --git a/test/helpers/hardware-wallet.ts b/test/helpers/hardware-wallet.ts
+index e3bc80a..04f3745 100644
+--- a/test/helpers/hardware-wallet.ts
++++ b/test/helpers/hardware-wallet.ts
+@@ -128,10 +128,8 @@ export async function completeHardwareWalletFlow(label: string) {
+   );
+
+-  await elementById('HardwareWalletFoundScreen').waitForDisplayed();
+   await tapAndExpect(
+     { id: 'HardwareWalletFoundConnect' },
+     { anyVisible: [{ id: 'HardwareWalletPairedScreen' }] }
+   );
+-  await elementById('HardwareWalletPairedScreen').waitForDisplayed();
+   await typeAndExpect('HardwareWalletLabelInput', label, {}, { verifyClear: true });
+   await tapAndExpect(
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 4799b19..9f036d1 100644
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -35,4 +35,8 @@ function label(target: VisibleTarget) {
+
+ const screenIds = new Set([
++  'TotalBalance-primary',
++  'ScanPrompt',
++  'QRInput',
++  'GRAB',
+   'BoostedButton',
+   'CPFPBoost',
+@@ -108,4 +112,13 @@ async function observe(condition: Condition): Promise<{ actual: unknown; passed:
+     return { actual, passed: 'visible' in condition ? actual : !actual };
+   }
++  if (driver.isIOS && 'inputValue' in condition &&
++      ['QRInput', 'RecipientInput'].includes(condition.inputValue.id)) {
++    const { id, value } = condition.inputValue;
++    const matches = await driver.findElements(
++      '-ios predicate string',
++      `name == ${JSON.stringify(id)} AND visible == 1 AND value == ${JSON.stringify(value)}`
++    );
++    return { actual: matches.length === 1, passed: matches.length === 1 };
++  }
+   const id = 'inputValue' in condition ? condition.inputValue.id : condition.textWithin.id;
+   const parent = elementById(id);
+@@ -218,4 +231,5 @@ export async function actAndExpect(
+     ) {
+       const names = destinations.map((target) => JSON.stringify('id' in target ? target.id : target.text));
++      const pairing = destinations.some((target) => 'id' in target && target.id === 'HardwareWalletPairedScreen');
+       const selector = names.length === 1 ? `name == ${names[0]}` : `name IN {${names.join(',')}}`;
+       const interval = names.length > 1 ? 500 : pollInterval(outcome);
+@@ -227,4 +241,12 @@ export async function actAndExpect(
+         );
+         observed = { visibleDestinations: matches.length };
++        if (pairing && !matches.length) {
++          const connecting = await driver.findElements(
++            '-ios predicate string',
++            'name == "HardwareWalletFoundConnect" AND type != "XCUIElementTypeButton" AND visible == 1'
++          );
++          observed.connecting = connecting.length > 0;
++          if (observed.connecting) record.pairingStarted = true;
++        }
+         let passed = matches.length > 0;
+         if (matches.length > 1) {
+@@ -377,5 +399,5 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
+     async () => {
+       if (driver.isIOS && 'id' in target && [
+-        'AddressContinue', 'DialogConfirm', 'HardwareWalletPairedFinish', 'UsdtRecipientContinue',
++        'AddressContinue', 'DialogConfirm', 'HardwareWalletFoundConnect', 'HardwareWalletPairedFinish', 'UsdtRecipientContinue',
+       ].includes(target.id)) {
+         let triedDismissal = false;
+@@ -386,8 +408,10 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
+             const last = previous;
+             previous = '';
+-            const button = element(target);
++            const button = target.id === 'HardwareWalletFoundConnect'
++              ? $('-ios predicate string:type == "XCUIElementTypeButton" AND name == "HardwareWalletFoundConnect" AND visible == 1 AND enabled == 1')
++              : element(target);
+             if (!(await button.isDisplayed()) || !(await button.isEnabled())) return false;
+             if (String(await button.getAttribute('hittable')) !== 'true') {
+-              if (!triedDismissal && (await iosKeyboardVisible())) {
++              if (target.id !== 'HardwareWalletFoundConnect' && !triedDismissal && (await iosKeyboardVisible())) {
+                 triedDismissal = true;
+                 await dismissIosKeyboard();
+@@ -490,5 +514,5 @@ export async function typeAndExpect(
+       const current = elementById(id);
+       await withMoveToSparkIntroRecovery(() => current.waitForDisplayed());
+-      const checkBeforeClear = driver.isIOS && verifyClear && id === 'RecipientInput';
++      const checkBeforeClear = driver.isIOS && verifyClear && ['RecipientInput', 'QRInput'].includes(id);
+       let cleared = !checkBeforeClear;
+       if (cleared) await current.clearValue();
+diff --git a/test/specs/lnurl.e2e.ts b/test/specs/lnurl.e2e.ts
+index 03f0c0f..7a2931f 100644
+--- a/test/specs/lnurl.e2e.ts
++++ b/test/specs/lnurl.e2e.ts
+@@ -219,5 +219,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+       await confirmInputOnKeyboard();
+       await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-      await elementById('SendSuccess').waitForDisplayed();
+       await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+       await expectTextWithin('ActivitySpending', '19 851'); // 20 001 - 150
+@@ -255,5 +254,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+       await expect(reviewAmt).toHaveText('222');
+       await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-      await elementById('SendSuccess').waitForDisplayed();
+       await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+       await expectTextWithin('ActivitySpending', '19 629'); // 19 851 - 222 = 19 629
+@@ -282,5 +280,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+       await tapAndExpect({ id: 'ContinueAmount' }, { anyVisible: [{ id: 'GRAB' }] });
+       await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-      await elementById('SendSuccess').waitForDisplayed();
+       await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+       await expectTextWithin('ActivitySpending', '19 308'); // 19 629 - 321 = 19 308
+@@ -371,5 +368,4 @@ describe('@lnurl @ios_gate - LNURL', () => {
+         await expect(reviewMoneyPay).toHaveText(valueSatsStr);
+         await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-        await elementById('SendSuccess').waitForDisplayed();
+         await expectText(valueSatsStr);
+         await tap('Close');
+diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
+index 49e7850..5d23b9a 100644
+--- a/test/specs/send.e2e.ts
++++ b/test/specs/send.e2e.ts
+@@ -13,5 +13,4 @@ import { encode } from 'bip21';
+ import initElectrum from '../helpers/electrum';
+ import {
+-  attemptRefreshOnHomeScreen,
+   completeOnboarding,
+   elementById,
+@@ -23,5 +22,4 @@ import {
+   closeReceiveBeforePayment,
+   receiveOnchainFunds,
+-  sleep,
+   swipeFullScreen,
+   multiTap,
+@@ -81,19 +79,5 @@ describe('@send - Send', () => {
+   });
+
+-  ciIt('@send_2 @ios_gate - Can receive funds and send to different invoices', async () => {
+-    // Test plan:
+-    // Prepare
+-    // - receive onchain funds
+-    // - open channel to LND node
+-    // - receive lightning funds
+-
+-    // Send
+-    // - try to send amount over balance
+-    // - send to onchain address
+-    // - send to lightning invoice
+-    // - send to unified invoice
+-    // - quickpay to lightning invoice
+-    // - quickpay to unified invoice
+-
++  async function prepareSendWallet(spending: number) {
+     await receiveOnchainFunds();
+
+@@ -128,24 +112,11 @@ describe('@send - Send', () => {
+     console.info('Receiving lightning funds...');
+
+-    let receive: string;
+-    try {
+-      receive = await getReceiveAddress('lightning');
+-    } catch {
+-      console.warn('No lightning invoice received yet, swiping down and trying again...');
+-      await swipeFullScreen('down');
+-      await sleep(10000);
+-      await attemptRefreshOnHomeScreen();
+-      await sleep(10000);
+-      await attemptRefreshOnHomeScreen();
+-      await sleep(1000);
+-      receive = await getReceiveAddress('lightning');
+-    }
+-    if (!receive) throw new Error('No lightning invoice received');
++    const receive = await getReceiveAddress('lightning');
+     await closeReceiveBeforePayment();
+
+     // const dec = await lnd.decodePayReq({ payReq: receive });
+     // console.info(JSON.stringify(dec, null, 2));
+-    const response = await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
+-    console.info({ response });
++    const response = await lnd.sendPaymentSync({ paymentRequest: receive, amt: String(spending) });
++    if (response.paymentError) throw new Error(`Lightning funding failed: ${response.paymentError}`);
+     await acknowledgeReceivedPayment();
+
+@@ -154,6 +125,6 @@ describe('@send - Send', () => {
+
+     const totalBalance = await elementByIdWithin('TotalBalance-primary', 'MoneyText');
+-    await expect(totalBalance).toHaveText('110 000'); // 100k onchain + 10k lightning
+-    await expectSpendingBalanceText('10 000');
++    await expect(totalBalance).toHaveText(formatSats(100_000 + spending));
++    await expectSpendingBalanceText(formatSats(spending));
+
+     if (driver.isIOS) {
+@@ -166,4 +137,9 @@ describe('@send - Send', () => {
+     }
+
++    return { lnd, totalBalance };
++  }
++
++  ciIt('@send_2 @ios_gate - Can receive funds and send to different invoices', async () => {
++    const { lnd, totalBalance } = await prepareSendWallet(10_000);
+     // try to send amount over balance and verify you cannot continue
+     console.info('Trying to send ln amount over balance...');
+@@ -188,5 +164,4 @@ describe('@send - Send', () => {
+     });
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-    await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+     const amtAfterOnchain = await totalBalanceChangedFrom(totalBalance, '110 000');
+@@ -205,5 +180,4 @@ describe('@send - Send', () => {
+     await tapAndExpect({ id: 'ContinueAmount' }, { anyVisible: [{ id: 'GRAB' }] });
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-    await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+     const amtAfterLightning = await totalBalanceChangedFrom(totalBalance, amtAfterOnchain);
+@@ -221,5 +195,4 @@ describe('@send - Send', () => {
+     await editRecipientAddress(onchainAddress);
+     await continueGateRecipient({ all: [{ visible: { id: 'AssetButton-savings' } }] });
+-    await elementById('AssetButton-savings').waitForDisplayed();
+     await tap('N2');
+     await multiTap('N0', 4);
+@@ -241,5 +214,4 @@ describe('@send - Send', () => {
+     await expect(reviewAmt).toHaveText('1 000'); // invoice amount
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-    await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+     const amtAfterUnified = await totalBalanceChangedFrom(totalBalance, amtAfterLightning);
+@@ -263,5 +235,4 @@ describe('@send - Send', () => {
+     await expect(reviewAmt).toHaveText('20 000');
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-    await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+     const amtAfterUnified2 = await totalBalanceChangedFrom(totalBalance, amtAfterUnified);
+@@ -288,9 +259,13 @@ describe('@send - Send', () => {
+     await expect(reviewAmt).toHaveText('10 000');
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-    await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+     const amtAfterUnified3 = await totalBalanceChangedFrom(totalBalance, amtAfterUnified2);
+     console.info({ amtAfterUnified3 });
+     await expectSpendingBalanceText('7 000');
++  });
++
++  ciIt('@send_quickpay_2 @ios_gate - Amountless unified invoices and QuickPay limits', async () => {
++    const { lnd, totalBalance } = await prepareSendWallet(7_000);
++    const { address: onchainAddress } = await lnd.newAddress();
+
+     // send to unified invoice w/o amount (lightning)
+@@ -312,10 +287,10 @@ describe('@send - Send', () => {
+     await multiTap('N0', 3);
+     await tap('ContinueAmount');
++    const reviewAmt = await elementByIdWithin('ReviewAmount-primary', 'MoneyText');
+     await reviewAmt.waitForDisplayed();
+     await expect(reviewAmt).toHaveText('1 000');
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-    await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+-    const amtAfterUnified4 = await totalBalanceChangedFrom(totalBalance, amtAfterUnified3);
++    const amtAfterUnified4 = await totalBalanceChangedFrom(totalBalance, '107 000');
+     console.info({ amtAfterUnified4 });
+     await expectSpendingBalanceText('6 000');
+@@ -350,5 +325,4 @@ describe('@send - Send', () => {
+     await tapAndExpect({ id: 'ContinueAmount' }, { anyVisible: [{ id: 'GRAB' }] });
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-    await elementById('SendSuccess').waitForDisplayed();
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+     const amtAfterUnified5 = await totalBalanceChangedFrom(totalBalance, amtAfterUnified4);
+@@ -356,5 +330,4 @@ describe('@send - Send', () => {
+     await expectSpendingBalanceText('6 000');
+
+-    // send to lightning invoice w/ amount (quickpay)
+     console.info('Sending to lightning invoice w/ amount (quickpay)...');
+     const { smallSats, aboveCapSats } = await quickPayInvoiceAmounts(amtAfterUnified5);
+@@ -422,21 +395,9 @@ describe('@send - Send', () => {
+     // sanity check activities displayed
+
+-    await elementById('ActivityShort-0').waitForDisplayed();
+-    await elementById('ActivityShort-1').waitForDisplayed();
+-    await elementById('ActivityShort-2').waitForDisplayed();
+-    await tapAndExpect({ id: 'ActivityShowAll' }, { all: [{ visible: { id: 'Activity-1' } }] });
+-    await elementById('Activity-1').waitForDisplayed();
+-    await elementById('Activity-2').waitForDisplayed();
+-    await elementById('Activity-3').waitForDisplayed();
++    await expectActivityRows('ActivityShowAll', 3);
+     await doNavigationClose();
+-    await swipeFullScreen('down');
+-    await swipeFullScreen('down');
+-    await tapAndExpect({ id: 'ActivitySavings' }, { all: [{ visible: { id: 'Activity-1' } }] });
+-    await elementById('Activity-1').waitForDisplayed();
+-    await elementById('Activity-2').waitForDisplayed();
++    await expectActivityRows('ActivitySavings', 2);
+     await doNavigationClose();
+-    await tapAndExpect({ id: 'ActivitySpending' }, { all: [{ visible: { id: 'Activity-1' } }] });
+-    await elementById('Activity-1').waitForDisplayed();
+-    await elementById('Activity-2').waitForDisplayed();
++    await expectActivityRows('ActivitySpending', 2);
+   });
+
+@@ -465,17 +426,5 @@ describe('@send - Send', () => {
+
+     // Ensure spending balance by paying ourselves from LND.
+-    let receive: string;
+-    try {
+-      receive = await getReceiveAddress('lightning');
+-    } catch {
+-      await swipeFullScreen('down');
+-      await sleep(10_000);
+-      await attemptRefreshOnHomeScreen();
+-      await sleep(10_000);
+-      await attemptRefreshOnHomeScreen();
+-      await sleep(1000);
+-      receive = await getReceiveAddress('lightning');
+-    }
+-    if (!receive) throw new Error('No lightning invoice received');
++    const receive = await getReceiveAddress('lightning');
+     await closeReceiveBeforePayment();
+     await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
+@@ -498,8 +447,6 @@ describe('@send - Send', () => {
+       await elementById('ReviewAmount-primary').waitForDisplayed({ timeout: 30_000 });
+       await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
+-      await elementById('SendSuccess').waitForDisplayed();
+       await expectText(valueSats);
+       await tapAndExpect({ id: 'Close' }, { all: [{ visible: { id: 'ActivityShort-0' } }] });
+-      await elementById('ActivityShort-0').waitForDisplayed();
+       await expectTextWithin('ActivityShort-0', '-');
+       await expectTextWithin('ActivityShort-0', 'Sent');
+@@ -519,4 +466,22 @@ describe('@send - Send', () => {
+ });
+
++async function expectActivityRows(button: string, count: number) {
++  if (button === 'ActivityShowAll') {
++    await browser.waitUntil(async () => {
++      const recent = await driver.findElements(
++        '-ios predicate string', 'name IN {"ActivityShort-0","ActivityShort-1","ActivityShort-2"} AND visible == 1'
++      );
++      return recent.length === 3;
++    }, { timeout: 30_000, interval: 500, timeoutMsg: 'Missing recent activities' });
++  }
++  await tap(button);
++  await browser.waitUntil(async () => {
++    const rows = await driver.findElements(
++      '-ios predicate string', 'name MATCHES "^Activity-[0-9]+$" AND visible == 1'
++    );
++    return rows.length >= count;
++  }, { timeout: 30_000, interval: 500, timeoutMsg: `${button}: expected ${count} visible activities` });
++}
++
+ async function quickPayInvoiceAmounts(balanceText: string) {
+   const usd = await displayedUsd('TotalBalance-secondary');
+diff --git a/wdio.conf.ts b/wdio.conf.ts
+index b85e558..abb3b13 100644
+--- a/wdio.conf.ts
++++ b/wdio.conf.ts
+@@ -25,4 +25,11 @@ const iosCILogFile =
+       )
+     : undefined;
++
++function markTest(title: string, event: 'start' | 'end') {
++  const id = title.match(/@(\w+_\d+)\b/)?.[1];
++  if (!iosCILogFile || !id) return;
++  const file = path.join(path.dirname(iosCILogFile), 'test-times.ndjson');
++  fs.appendFileSync(file, JSON.stringify({ id, event, ms: Date.now() }) + '\n');
++}
+ const androidUdid = process.env.ANDROID_UDID;
+ const androidDeviceName = process.env.ANDROID_DEVICE_NAME || 'Pixel_6';
+@@ -117,8 +124,13 @@ export const config: WebdriverIO.Config = {
+           'appium:skipLogCapture': true,
+           'appium:reduceMotion': true,
++          'appium:reduceTransparency': true,
++          'appium:autoFillPasswords': false,
+           'appium:connectHardwareKeyboard': false,
+           'appium:forceSimulatorSoftwareKeyboardPresence': true,
+           'appium:disableAutomaticScreenshots': true,
+-          'appium:settings': { waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3 },
++          'appium:settings': {
++            waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3,
++            keyboardAutocorrection: false, keyboardPrediction: false,
++          },
+           ...(process.env.IOS_WDA_LOCAL_PORT
+             ? { 'appium:wdaLocalPort': Number(process.env.IOS_WDA_LOCAL_PORT) }
+@@ -416,4 +428,5 @@ export const config: WebdriverIO.Config = {
+     if (!isAndroid) {
+       iosDiagnostics.beforeTest(test, context);
++      markTest(test.title, 'start');
+       console.log(`🧪 Start: ${test.parent} - ${test.title}`);
+       return;
+@@ -436,4 +449,7 @@ export const config: WebdriverIO.Config = {
+   afterTest: async function (test, context, { error }) {
+     if (privateMigration || test.title.includes('@migration_native_pubky_restore')) return;
+-    if (!isAndroid) return iosDiagnostics.afterTest({ error }, context);
++    if (!isAndroid) {
++      markTest(test.title, 'end');
++      return iosDiagnostics.afterTest({ error }, context);
++    }
+     const saveDiagnostics = Boolean(error) || process.env.SAVE_DIAGNOSTICS === 'true';
