@@ -73,7 +73,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         lock.withLock { lastUncertain }
     }
 
-    /// How often the feed was read to its end.
+    /// How often the feed was read to its end, with no message left waiting.
     var wholeReads: Int {
         lock.withLock { readsEnded }
     }
@@ -110,7 +110,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         news { $0.reports[attempt.attemptId] = attempt.state }
     }
 
-    /// The wallet's feed was read to its end.
+    /// The wallet's feed was read to its end, with no message left waiting.
     func feedWasRead() {
         news { $0.readsEnded += 1 }
     }

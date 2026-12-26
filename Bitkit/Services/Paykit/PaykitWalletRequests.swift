@@ -96,6 +96,17 @@ extension WalletReceiveReport {
         !more && !stopped && !accountGone && recordsUnlisted == nil && certificateRefused == nil && !keepsBatches
     }
 
+    /// Whether a message in the feed waits for something it needs, also where `PaykitFeedReadEnd` names something else that waits.
+    var hasDeferred: Bool {
+        events.contains {
+            if case .inbox(.protocolDeferred) = $0.data {
+                true
+            } else {
+                false
+            }
+        }
+    }
+
     /// Whether the server refused for good something that Paykit had kept. What it only dropped may have gone through.
     var hasRefusedKept: Bool {
         events.contains {
@@ -110,13 +121,6 @@ extension WalletReceiveReport {
 
 extension PaykitFeedReadEnd {
     init(_ report: WalletReceiveReport) {
-        let isDeferred = report.events.contains {
-            if case .inbox(.protocolDeferred) = $0.data {
-                true
-            } else {
-                false
-            }
-        }
         // Entries a refused certificate or a missing key holds back aren't in the records either. A key can come with the next
         // read.
         let isHeldBack = report.certificateRefused != nil
@@ -129,7 +133,7 @@ extension PaykitFeedReadEnd {
         } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited || isHeldBack {
             .incomplete
         } else {
-            isDeferred ? .deferred : .complete
+            report.hasDeferred ? .deferred : .complete
         }
     }
 }

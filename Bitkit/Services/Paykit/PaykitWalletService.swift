@@ -1532,7 +1532,10 @@ final class PaykitWalletService: Sendable {
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
                         if read.isWhole {
                             firstRead.continuation.finish()
-                            resumes.feedWasRead()
+                            // What decides a payment can be in the message.
+                            if !read.hasDeferred {
+                                resumes.feedWasRead()
+                            }
                         }
                     }
                     publications.ended(read)
@@ -1559,6 +1562,7 @@ final class PaykitWalletService: Sendable {
         let reconciliationVersion: Int
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
+        let hasDeferred: Bool
         let keepsBatches: Bool
         /// `PaykitAutomaticPayments.goneAtMs` before it.
         let gone: [String: UInt64]
@@ -1831,7 +1835,7 @@ final class PaykitWalletService: Sendable {
                     wasRead(FeedRead(
                         end: end, generation: report.generation, isReconciled: isReconciled,
                         reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore,
-                        keepsBatches: report.keepsBatches, gone: gone, awaitingRead: awaitingRead
+                        hasDeferred: report.hasDeferred, keepsBatches: report.keepsBatches, gone: gone, awaitingRead: awaitingRead
                     ))
                 } else {
                     wasRead(nil)
