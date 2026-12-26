@@ -5095,16 +5095,44 @@ final class PaykitWalletServiceTests: XCTestCase {
             let wallet = FeedWallet()
             let busy = WalletError.RetryLater(failure: PaykitFakeFailure(code: "rate_limited", retryAfterMs: 600_000))
             (wallet.allowListError, wallet.receiveError) = isFeedReached ? (busy, nil) : (nil, busy)
-            var again: Task<Void, Never>?
+            var (again, isOver): (Task<Void, Never>?, Bool) = (nil, false)
             try await whileTheFeedRuns(wallet) {
                 try await waitUntil { starts.isUnreached }
                 let receives = wallet.receives
-                again = Task { await PaykitWalletService.readAgain() }
+                again = Task {
+                    await PaykitWalletService.readAgain()
+                    isOver = true
+                }
                 try await Task.sleep(for: .milliseconds(200))
                 XCTAssertEqual(wallet.receives, receives, "feed reached: \(isFeedReached)")
+                XCTAssertFalse(isOver, "The button is busy until the next read: \(isFeedReached)")
             }
             // The button waits for no read that never comes.
             await again?.value
+        }
+    }
+
+    /// As where the app leaves the screen just after the tap.
+    @MainActor
+    func testTryAgainWaitsForNoReadWhereTheFeedEndedBeforeIt() async throws {
+        let wallet = FeedWallet()
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives > 0 }
+        }
+
+        var isOver = false
+        Task {
+            await PaykitWalletService.readAgain()
+            isOver = true
+        }
+        try await waitUntil("The button would stay busy for good") { isOver }
+
+        wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let receives = wallet.receives
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives > receives }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.receives, receives + 1, "The tap doesn't cut the next feed's pause short")
         }
     }
 

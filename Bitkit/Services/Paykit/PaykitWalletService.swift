@@ -1585,6 +1585,8 @@ final class PaykitWalletService: Sendable {
             if !PaykitWalletPause.shared.stands {
                 // Its first read brings what was asked for while no feed ran.
                 feedWaker.reset()
+                retryWaker.reset()
+                feedReads.feedStarted()
                 let reads = lastReads.start()
                 let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
@@ -1627,7 +1629,7 @@ final class PaykitWalletService: Sendable {
                 // The next feed doesn't join a wait on this one.
                 feedWaker.reset()
                 retryWaker.reset()
-                feedReads.ended()
+                feedReads.feedEnded()
             }
         }
         PaykitWalletStarts.setUnreached(false)
@@ -2462,6 +2464,7 @@ final class PaykitFeedReads: @unchecked Sendable {
     private var lastRead: String?
     private var missesSession = false
     private var waitsUntil = ContinuousClock.now
+    private var isFeedRunning = false
     private var waiting: [AsyncStream<Void>.Continuation] = []
 
     var lastReadIdentity: String? {
@@ -2511,14 +2514,32 @@ final class PaykitFeedReads: @unchecked Sendable {
         lock.withLock { waitsUntil = .now + pause }
     }
 
-    /// Ends with the read of the feed that is under way, or else the next one, and when none follows any more.
+    func feedStarted() {
+        lock.withLock { isFeedRunning = true }
+    }
+
+    /// No read follows until the next feed.
+    func feedEnded() {
+        lock.withLock { isFeedRunning = false }
+        ended()
+    }
+
+    /// Ends with the read of the feed that is under way, or else the next one, and at once when none follows.
     func nextEnd() -> AsyncStream<Void> {
         let (stream, continuation) = AsyncStream<Void>.makeStream()
-        lock.withLock { waiting.append(continuation) }
+        let isFeedRunning = lock.withLock {
+            if self.isFeedRunning {
+                waiting.append(continuation)
+            }
+            return self.isFeedRunning
+        }
+        if !isFeedRunning {
+            continuation.finish()
+        }
         return stream
     }
 
-    /// A read of the feed ended, however it did, or the feed itself.
+    /// A read of the feed ended, however it did.
     func ended() {
         let waiting = lock.withLock {
             defer { self.waiting = [] }
