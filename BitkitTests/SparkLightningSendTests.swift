@@ -81,7 +81,8 @@ final class SparkLightningSendTests: XCTestCase {
     }
 
     func testAnInvoiceNoChannelCouldPayIsStillRefused() async throws {
-        let connecting = makeUnifiedApp(channelOutboundSats: 50) { _ in false }
+        // A channel can't send the whole of what it has, as the fee comes on top.
+        let connecting = makeUnifiedApp(channelOutboundSats: 100) { _ in false }
         let usable = makeUnifiedApp(hasUsableChannels: true, channelOutboundSats: 5000) { _ in false }
 
         for app in [connecting, usable] {
