@@ -684,12 +684,12 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             return
         }
         await endAgain(allowances, wallet: wallet)
-        let ending = automaticPayments.endingAllowances
         let unresumed = allowances.filter {
             (Self.needsResume($0) || mayHaveStopped($0, at: generation)) && $0.isExecuted(by: appId)
-                && !automaticPayments.isNotResumed($0.record) && !ending.contains($0.record.hex)
+                && !automaticPayments.isNotResumed($0.record)
         }
-        for allowance in unresumed {
+        // The user can end one while another is resumed.
+        for allowance in unresumed where !automaticPayments.isEnding(allowance.record.hex) {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
             guard !Task.isCancelled else { return }
             do {

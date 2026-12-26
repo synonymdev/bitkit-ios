@@ -245,8 +245,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         /// As `changesUntold(requests:)`, for a subscription.
-        func changesUntold(recurring: [RecurringRequest]) {
+        func changesUntold(recurring: [RecurringRequest], leftOut: UInt64? = nil) {
             self.recurring = recurring
+            requestsLeftOut = leftOut ?? requestsLeftOut
         }
 
         private var heldRecurring: [CheckedContinuation<Void, Never>]?
@@ -1809,6 +1810,48 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertShown(.payable, .proposed, "as last read")
     }
 
+    func testAListReadBeforeADeclineWentOutDoesntTellHowTheRequestStandsSince() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let proposal = try recurring(status: .open, payee: key(4).bytes)
+        await wallet.set(recurring: [proposal])
+        await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        let host = host()
+        // The list comes from before, or was asked for before and comes only once the decline went out.
+        for isUnderWay in [false, true] {
+            _ = try await host.subscriptions()
+            let reminders = scheduled.withLock { $0.count }
+            try await host.decline(proposal.id)
+            // They read the list too, which would answer the next who asks.
+            try await waitUntil { self.scheduled.withLock { $0.count } > reminders }
+            if isUnderWay {
+                PaykitWalletReads.shared.expire()
+                await wallet.holdRecurring()
+            }
+            let reads = await wallet.recurringReads
+            let listing = Task { try await host.subscriptions().map(\.lifecycleState) }
+            if isUnderWay {
+                try await waitUntil { await wallet.recurringReads > reads }
+            } else {
+                _ = try await listing.value
+            }
+
+            _ = await host.reading(wallet) { report() }
+            await wallet.releaseRecurring()
+            var shown = try await listing.value
+            XCTAssertEqual(shown, [.rejected], "under way: \(isUnderWay)")
+
+            // Its record can't be read now.
+            await wallet.changesUntold(recurring: [], leftOut: 1)
+            shown = try await host.subscriptions().map(\.lifecycleState)
+            XCTAssertEqual(shown, [.rejected], "under way: \(isUnderWay)")
+
+            await wallet.set(requestsLeftOut: 0)
+            await wallet.set(recurring: [proposal])
+            shown = try await host.subscriptions().map(\.lifecycleState)
+            XCTAssertEqual(shown, [.proposed], "under way: \(isUnderWay)")
+        }
+    }
+
     func testAReadThatOverlapsTheOneThatOpenedTheRecordDoesntBringItsDeclineBack() async throws {
         let wallet = try XCTUnwrap(wallet)
         let request = try oneTime(payee: key(5).bytes)
@@ -2322,11 +2365,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
-        for _ in 0 ..< 300 where !condition() {
+    private func waitUntil(_ condition: () async -> Bool, line: UInt = #line) async throws {
+        for _ in 0 ..< 300 {
+            if await condition() {
+                return
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertTrue(condition(), line: line)
+        XCTFail("What was waited for never came", line: line)
     }
 
     // MARK: A request that ends while its payment is prepared
@@ -6256,6 +6302,55 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertNil(saved.usdtReceived)
         XCTAssertEqual(PaymentRequestEntry.sent(saved).statusText, t("wallet__payment_request_status_paid"))
         XCTAssertEqual(PaymentRequestEntry.sent(saved).paymentOption, .savings)
+    }
+
+    func testAPaidRequestKeepsTheUsdtTransferThatPaidItWhenAnOlderProofNamesAnotherOne() async throws {
+        let credited = transfer(units: 5_000_000)
+        // Its receipt can still be missing here, as after a restore.
+        for receipt in [PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer]), nil] {
+            var order = usdtOrder()
+            (order.status, order.usdtReceived, order.receipt) = (.paid, credited, receipt)
+            await start(order, .proofReceived)
+            await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")]])
+            let host = host()
+            await wallet.set(receiptMsgId: nil, duringConfirm: {
+                host.usdtReceived(attemptId: "a", PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs))
+                throw SendFailed()
+            })
+
+            await host.afterReceive(wallet)
+
+            let saved = try XCTUnwrap(orders.saved.first)
+            XCTAssertEqual(saved.usdtReceived, credited, "receipt: \(receipt != nil)")
+            XCTAssertEqual(saved.status, .paid, "receipt: \(receipt != nil)")
+        }
+    }
+
+    /// The backup had the receipt without the transfer it is for.
+    func testARestoredRequestTakesOnlyTheUsdtTransferItsReceiptNamesWhenConfirmingFails() async throws {
+        let credited = transfer(units: 5_000_000)
+        var order = usdtOrder(address: "bcrt1q")
+        (order.status, order.receipt) = (.paid, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer]))
+        let restored = try XCTUnwrap(PaykitBackedUpRequest(order)?.order(id: order.id))
+        await start(restored, .proofReceived)
+        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")]])
+        let host = host()
+        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
+        for (found, kept) in [(other, nil), (credited, credited), (other, credited)] {
+            await wallet.set(receiptMsgId: nil, duringConfirm: {
+                host.usdtReceived(attemptId: "a", found)
+                throw SendFailed()
+            })
+
+            await host.afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.first?.usdtReceived, kept)
+        }
+        let shown = try PaymentRequestEntry.sent(XCTUnwrap(orders.saved.first))
+        XCTAssertEqual(
+            shown.statusText, t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
+        )
+        XCTAssertEqual(shown.paymentOption, .usdt)
     }
 
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {
