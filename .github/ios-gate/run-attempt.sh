@@ -12,6 +12,7 @@ export KEEP_RETRY_VIDEO="$RECORD_VIDEO"
 export EXTERNAL_APPIUM=true
 export APPIUM_PORT=4723
 pidfile="$RUNNER_TEMP/gate-appium.pid"
+load_pidfile="$RUNNER_TEMP/gate-simulator-load.pid"
 ready() {
   curl -fs --max-time 3 "http://127.0.0.1:$APPIUM_PORT/status" |
     jq -e '.value.ready == true' >/dev/null
@@ -69,11 +70,21 @@ start_server() {
 }
 
 if [[ "$1" == --prepare ]]; then
+  python3 .ci/.github/ios-gate/simulator-load.py </dev/null > artifacts/simulator-load.log 2>&1 &
+  echo $! > "$load_pidfile"
   if start_server prepare; then
     echo "$server" > "$pidfile"
     trap - EXIT
   fi
   exit 0
+fi
+
+if [[ "$1" == --stop && -s "$load_pidfile" ]]; then
+  pid=$(cat "$load_pidfile")
+  if [[ "$pid" =~ ^[0-9]+$ ]] && ps -ww -p "$pid" -o command= | grep -q 'ios-gate/simulator-load.py'; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$load_pidfile"
 fi
 
 if [[ -f "$pidfile" ]]; then

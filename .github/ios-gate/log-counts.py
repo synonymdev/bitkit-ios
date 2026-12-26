@@ -18,8 +18,6 @@ for line in sys.stdin:
 json.dump({
     "seconds": 30,
     "events": sum(processes.values()),
-    "apsd": processes["apsd"],
-    "wallpaper": sum(count for name, count in processes.items() if "Poster" in name),
     "processes": dict(processes.most_common(20)),
     "subsystems": dict(subsystems.most_common(20)),
     "bitkitConsole": subsystems["to.bitkit"],
