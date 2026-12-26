@@ -21,11 +21,11 @@ final class PaykitAttemptLookups: @unchecked Sendable {
 
     /// An attempt began, or something happened that may have ended one, such as a payment of the node or a transaction.
     func attemptMayHaveChanged() {
-        let waking = lock.withLock {
+        let loops = lock.withLock {
             mayHaveEnded = true
             return [waking, wakingRecent]
         }
-        waking.forEach { $0?.yield() }
+        loops.forEach { $0?.yield() }
     }
 
     /// Runs until the task is cancelled. `open` answers with the IDs of the attempts still open.
