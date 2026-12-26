@@ -54,6 +54,27 @@ def approve_send():
         debug.close()
 
 
+def seed_emulator():
+    for _ in range(60):
+        devices = list(UdpTransport.enumerate())
+        if devices:
+            break
+        time.sleep(0.25)
+    transport, = devices
+    with transport, debuglink.TrezorTestContext(
+        transport, debug_transport=UdpTransport("127.0.0.1:21325")
+    ) as context:
+        mnemonic = (
+            " ".join(["all"] * 12)
+            if os.environ.get("TREZOR_SIGNING_SMOKE_TEST") == "1"
+            else Mnemonic("english").generate(strength=128)
+        )
+        debuglink.load_device(
+            context.get_session(passphrase=None), mnemonic,
+            pin=None, passphrase_protection=False, label="Bitkit Test Trezor",
+        )
+
+
 def fixture(start):
     for _ in range(60 if start else 1):
         devices = list(BridgeTransport.enumerate())
@@ -67,16 +88,6 @@ def fixture(start):
     with transport, debuglink.TrezorTestContext(
         transport, debug_transport=UdpTransport("127.0.0.1:21325")
     ) as context:
-        if start:
-            mnemonic = (
-                " ".join(["all"] * 12)
-                if os.environ.get("TREZOR_SIGNING_SMOKE_TEST") == "1"
-                else Mnemonic("english").generate(strength=128)
-            )
-            debuglink.load_device(
-                context.get_session(passphrase=None), mnemonic,
-                pin=None, passphrase_protection=False, label="Bitkit Test Trezor",
-            )
         with context.get_session() as session:
             address = btc.get_address(
                 session, "Regtest", parse_path(path),
@@ -90,7 +101,10 @@ def fixture(start):
     }))
 
 
-if sys.argv[1] == "approve-send":
+if sys.argv[1] == "seed":
+    signal.alarm(150)
+    seed_emulator()
+elif sys.argv[1] == "approve-send":
     signal.alarm(180)
     approve_send()
 elif sys.argv[1] in ("start", "status"):

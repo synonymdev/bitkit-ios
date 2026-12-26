@@ -4,11 +4,12 @@ set -euo pipefail
 artifacts="$PWD/artifacts/attempt-${ATTEMPT:-1}"
 cd "$RUNNER_TEMP/native-trezor"
 stop() {
-  if [[ -f bridge.pid ]]; then
+  if [[ -f emulator.pid ]]; then
     mkdir -p "$artifacts"
     {
       date -u
       for service in bridge emulator; do
+        [[ -f "$service.pid" ]] || continue
         if kill -0 "$(cat "$service.pid")" 2>/dev/null; then
           echo "$service running"
         else
@@ -16,7 +17,9 @@ stop() {
         fi
       done
       grep -Eo 'ButtonRequest (sent|acked): [a-z_]+' emulator.log || true
-      grep -Eo 'messageType: [0-9]+|transfer error|session not found' bridge.log || true
+      if [[ -f bridge.pid ]]; then
+        grep -Eo 'messageType: [0-9]+|transfer error|session not found' bridge.log || true
+      fi
     } >> "$artifacts/trezor-events.log"
   fi
   for pidfile in bridge.pid emulator.pid; do
@@ -42,6 +45,8 @@ case "$1" in
       TREZOR_PROFILE_DIR=$(mktemp -d "$PWD/profile.XXXXXX")
       ./firmware-emu -O0 -X heapsize=20M -m main </dev/null >emulator.log 2>&1 &
       echo $! > emulator.pid
+      # Finish debug provisioning before Bridge starts probing the same UDP endpoint.
+      venv/bin/python device.py seed
       node bin.js udp </dev/null >bridge.log 2>&1 &
       echo $! > bridge.pid
       if venv/bin/python device.py start; then

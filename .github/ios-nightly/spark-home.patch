@@ -1,3 +1,12 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -378,4 +378,4 @@
+       if (driver.isIOS && 'id' in target && [
+-        'AddressContinue', 'DialogConfirm', 'HardwareWalletPairedFinish', 'UsdtRecipientContinue',
++        'AddressContinue', 'DialogConfirm', 'HardwareWalletPairedFinish', 'UsdtRecipientContinue', 'ShowQrReceive',
+       ].includes(target.id)) {
+         let triedDismissal = false;
 diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
 index 410c6e8..da089cd 100644
 --- a/test/specs/spark.e2e.ts
