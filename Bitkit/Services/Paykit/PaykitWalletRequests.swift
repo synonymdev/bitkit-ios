@@ -291,6 +291,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let received: PaykitReceivedPayments
     private let walletBackup: PaykitWalletBackupStore
     private let openIdentity: @Sendable () -> String?
+    private let shown: PaykitShownRequests
     /// Whether the open wallet's app was just enrolled and hasn't read its feed to the end yet.
     private let awaitsFirstRead: @Sendable () throws -> Bool
     private let feedWasRead: @Sendable (PaykitRequestsWallet) async throws -> Void
@@ -405,6 +406,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         received: PaykitReceivedPayments = .live,
         walletBackup: PaykitWalletBackupStore = .keychain,
         openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
+        shown: PaykitShownRequests = .keychain,
         awaitsFirstRead: @escaping @Sendable () throws -> Bool = {
             try KeychainPaykitEnrollmentStateStore().load()?.awaitsFirstRead == true
         },
@@ -428,6 +430,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.received = received
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
+        self.shown = shown
         self.awaitsFirstRead = awaitsFirstRead
         self.feedWasRead = feedWasRead
         self.storeChanged = storeChanged
@@ -1425,6 +1428,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func decline(_ id: RequestId) async throws {
+        // Before Paykit hears of it, so it stays in the list when the answer fails or the app ends first: it doesn't open on its own,
+        // and no Allowance pays it.
+        if let identity = openIdentity() {
+            // The sheets note there what they show, too.
+            await MainActor.run { [shown] in shown.markShown(PaykitIncomingRequest.ID(request: id), identity: identity) }
+        }
+        automaticPayments().leaveToUser(id)
         try await stop(id) { wallet in
             do {
                 return try await wallet.rejectRequest(id: id, reason: nil)
