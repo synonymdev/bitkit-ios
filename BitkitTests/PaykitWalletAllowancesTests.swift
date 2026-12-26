@@ -643,10 +643,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let (unreached, listed) = ("check your connection and try again", "monthly limit")
         try await assertReview(window, shows: [unreached], hides: [listed, "spending limits"], "closed")
 
-        // The screen has read it then, so only the notification has it read again.
+        // It shows that before its own load is over, and after that only the notification has it load again.
+        await eventually("the screen's own load is over") { model.hasLoaded }
         isOpen.withLock { $0 = true }
         NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         PaykitWalletStarts.setUnreached(false)
+        await eventually("the screen has loaded the Allowances of the open wallet") { !model.entries.isEmpty }
         try await assertReview(window, shows: [listed], hides: [unreached], "open")
 
         isOpen.withLock { $0 = false }
@@ -739,27 +741,25 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         return (window, model)
     }
 
-    /// Fails unless the screen shows `shown` and none of `hidden` within the deadline.
+    /// Fails unless the screen shows `shown` and none of `hidden` within the time `eventually` waits.
     @MainActor
     private func assertReview(
         _ window: UIWindow, shows shown: [String], hides hidden: [String], _ name: String, line: UInt = #line
     ) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while true {
-            let (image, text) = try rendered(window)
-            if shown.allSatisfy(text.contains), !hidden.contains(where: text.contains) {
-                let attachment = XCTAttachment(image: image)
-                attachment.name = "\(name): \(shown[0])"
-                attachment.lifetime = .keepAlways
-                return add(attachment)
-            }
-            guard ContinuousClock.now < deadline else { return XCTFail("\(name): \(text)", line: line) }
-            try await Task.sleep(for: .milliseconds(50))
+        var last = try rendered(window)
+        await eventually("\(name) shows \(shown): \(last.text)", pollEvery: .milliseconds(50), line: line) {
+            guard !shown.allSatisfy(last.text.contains) || hidden.contains(where: last.text.contains) else { return true }
+            last = (try? rendered(window)) ?? last
+            return false
         }
+        let attachment = XCTAttachment(image: last.image)
+        attachment.name = "\(name): \(shown[0])"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor
-    private func rendered(_ window: UIWindow) throws -> (UIImage, text: String) {
+    private func rendered(_ window: UIWindow) throws -> (image: UIImage, text: String) {
         let view = try XCTUnwrap(window.rootViewController?.view)
         let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
             view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
