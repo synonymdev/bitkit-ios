@@ -5404,6 +5404,19 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testTheOfferToStartAgainGoesOnceAnotherPhoneTookOver() async throws {
+        try isolateLoss()
+        defer { PaykitWalletPause.shared.set(false) }
+        PaykitAccountLoss.shared.signerFound(isStopped: true, at: PaykitAccountLoss.shared.version)
+        XCTAssertEqual(PaykitAccountLoss.shared.offered, .lost(nil))
+        let wallet = FeedWallet()
+        wallet.pause = WalletPause(n: 2, seenAtMs: 1)
+
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { PaykitAccountLoss.shared.offered == .none }
+        }
+    }
+
     func testALossFromBeforeIsToldAsTheWalletOpensAndOnlyAReadEndsOne() async throws {
         try isolateLoss()
         let wallet = FeedWallet()

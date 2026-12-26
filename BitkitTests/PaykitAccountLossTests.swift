@@ -231,6 +231,17 @@ final class PaykitAccountLossTests: XCTestCase {
         XCTAssertEqual(accountLoss.offered, .none)
     }
 
+    /// That one starts the account again where it has to.
+    func testAPhoneThatAnotherOneTookOverFromOffersNoStartUntilItIsTakenBack() {
+        defer { PaykitWalletPause.shared.set(false) }
+        let accountLoss = accountLoss()
+        for isPaused in [true, false] {
+            PaykitWalletPause.shared.set(isPaused)
+            accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+            XCTAssertEqual(accountLoss.offered, isPaused ? .none : .lost(nil), "paused: \(isPaused)")
+        }
+    }
+
     func testAStopFromBeforeAStartOrOfAnotherIdentityCountsNoMore() async throws {
         let accountLoss = accountLoss()
         let earlier = accountLoss.version

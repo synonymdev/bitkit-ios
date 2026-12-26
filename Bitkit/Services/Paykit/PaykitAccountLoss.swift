@@ -103,11 +103,13 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
-    /// What a call of this phone's signer that began at `version` told of it.
+    /// What a call of this phone's signer that began at `version` told of it. Where another phone took over, that one starts the
+    /// account again.
     func signerFound(isStopped: Bool, at version: Int) {
+        let isOffered = isStopped && !PaykitWalletPause.shared.stands
         change { current in
             guard current.version == version, !current.state.isRunning else { return }
-            current.isSignerStopped = isStopped
+            current.isSignerStopped = isOffered
         }
     }
 
