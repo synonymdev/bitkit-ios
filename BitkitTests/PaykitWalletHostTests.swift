@@ -37,6 +37,18 @@ final class PaykitWalletStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testOnlyWhatPaykitWroteCounts() throws {
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "ns", owner: Data([1])))
+        let start = ContinuousClock.now
+
+        XCTAssertFalse(try store.commitIf(namespace: "ns", owner: Data([2]), writes: [.put(key: Data([1]), value: Data([8]))]))
+        XCTAssertLessThan(PaykitWalletStore.lastWrite ?? start - .seconds(1), start)
+
+        XCTAssertTrue(try store.commitIf(namespace: "ns", owner: Data([1]), writes: [.put(key: Data([1]), value: Data([9]))]))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(PaykitWalletStore.lastWrite), start)
+    }
+
     func testCommitNeedsTheExactLiveOwner() throws {
         let store = try PaykitWalletStore(directory: directory)
         let owner = Data([1])

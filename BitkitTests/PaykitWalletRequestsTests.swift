@@ -724,6 +724,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         keptWasRefused: @escaping @Sendable () async -> Void = {},
         wholeReadEnded: @escaping @Sendable (ContinuousClock.Instant) async -> Void = { _ in },
         namePayers: @escaping @Sendable () async -> Bool = { true },
+        lastStoreWrite: @escaping @Sendable () -> ContinuousClock.Instant? = { nil },
+        answerWait: Duration = .seconds(9),
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
         contacts: Set<String> = [],
@@ -773,6 +775,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             keptWasRefused: keptWasRefused,
             wholeReadEnded: wholeReadEnded,
             namePayers: namePayers,
+            lastStoreWrite: lastStoreWrite,
+            answerWait: answerWait,
             now: now
         )
     }
@@ -3508,6 +3512,120 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")))
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["receive", "pay"])
+    }
+
+    private let unanswered = PaykitPayResult.refused(code: "transport_no_answer")
+
+    /// Lets the wallet's reads end only once the test says so, or after ten seconds.
+    private func holdReads() async -> OSAllocatedUnfairLock<Bool> {
+        let isAnswered = OSAllocatedUnfairLock(initialState: false)
+        await wallet.set(duringCatchUp: {
+            for _ in 0 ..< 1000 where !isAnswered.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        })
+        return isAnswered
+    }
+
+    func testAPaymentByHandEndsSoonWithoutAnAnswerAndTheNextTryJoinsItsRead() async throws {
+        let isAnswered = await holdReads()
+        let goesOn = OSAllocatedUnfairLock(initialState: false)
+        let host = host(lastStoreWrite: { goesOn.withLock { $0 } ? .now : nil }, answerWait: .milliseconds(50))
+
+        let first = try await host.pay(requestId, plan: lightningPlan)
+
+        XCTAssertEqual(first.result, unanswered)
+        XCTAssertNil(first.attempt)
+        var calls = await wallet.calls
+        XCTAssertEqual(calls, ["receive"], "Paykit isn't told to pay")
+
+        goesOn.withLock { $0 = true }
+        async let second = host.pay(requestId, plan: lightningPlan)
+        try await Task.sleep(for: .milliseconds(100))
+        isAnswered.withLock { $0 = true }
+        let paid = try await second.result
+        XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")))
+        calls = await wallet.calls
+        XCTAssertEqual(calls, ["receive", "pay"])
+    }
+
+    func testAPeriodsPaymentAndItsReviewEndSoonWithoutAnAnswer() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let start = Date().paykitMs - dayMs / 2
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: start)])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let host = host(answerWait: .milliseconds(50), destinations: destinations)
+        let requests = try await host.incomingRequests()
+        let due = try XCTUnwrap(requests.first)
+        let isAnswered = await holdReads()
+        defer { isAnswered.withLock { $0 = true } }
+
+        let paid = try await host.pay(due, plan: lightningPlan).result
+        XCTAssertEqual(paid, unanswered)
+        do {
+            _ = try await host.destinations(of: due)
+            XCTFail("Expected no review")
+        } catch {
+            XCTAssertEqual(PaymentRequestObstacle(opening: error), .refused)
+        }
+
+        let (periodCalls, previews) = await (wallet.periodCalls.count, destinations.periods.count)
+        XCTAssertEqual([periodCalls, previews], [0, 0])
+    }
+
+    func testAReadThatEndsWithoutAnAnswerIsMadeOnceMoreBeforeAPaymentByHand() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        for (answersSecond, expected) in [(true, ["receive", "receive", "pay"]), (false, ["receive", "receive"])] {
+            await wallet.set(catchUpError: noAnswer)
+            reads.withLock { $0 = 0 }
+            await wallet.set(duringCatchUp: {
+                let read = reads.withLock { $0 += 1; return $0 }
+                if read == 2, answersSecond {
+                    await wallet.set(catchUpError: nil)
+                }
+            })
+            let before = await wallet.calls.count
+
+            let result = try await host().pay(requestId, plan: lightningPlan).result
+
+            XCTAssertEqual(result, answersSecond ? .outcome(.pending(attemptId: "a1")) : unanswered)
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), expected)
+        }
+    }
+
+    func testAPaymentByHandWaitsForASlowReadThatGoesOnAndForAnotherPayment() async throws {
+        let (plans, plan) = try (XCTUnwrap(plans), lightningPlan)
+        let isRead = OSAllocatedUnfairLock(initialState: false)
+        await wallet.set(duringCatchUp: {
+            try? await Task.sleep(for: .milliseconds(500))
+            isRead.withLock { $0 = true }
+        })
+        let wait = Duration.milliseconds(50)
+
+        let slow = try await host(lastStoreWrite: { .now }, answerWait: wait).pay(requestId, plan: plan).result
+        XCTAssertEqual(slow, .outcome(.pending(attemptId: "a1")))
+
+        isRead.withLock { $0 = false }
+        let (started, hasStarted) = AsyncStream.makeStream(of: Void.self)
+        let other = Task {
+            try await plans.during(plan) {
+                plans.began(attemptId: "other")
+                hasStarted.yield()
+                while !isRead.withLock({ $0 }) {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        for await _ in started {
+            break
+        }
+        let next = try await host(answerWait: wait).pay(requestId, plan: plan).result
+        XCTAssertEqual(next, .outcome(.pending(attemptId: "a1")))
+        try await other.value
     }
 
     /// The review of 1500 sats to a contact, who listed `address` for this wallet when Send opened.

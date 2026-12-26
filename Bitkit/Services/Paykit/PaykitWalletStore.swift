@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Paykit
 import SQLite3
 
@@ -167,6 +168,13 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         }
     }
 
+    private static let lastWriteLock = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+
+    /// When Paykit last wrote since the app started, as it does with each message it read.
+    static var lastWrite: ContinuousClock.Instant? {
+        lastWriteLock.withLock { $0 }
+    }
+
     func commitIf(namespace: String, owner: Data, writes: [StoreWrite]) throws -> Bool {
         try lock.withLock {
             guard owners[namespace]?.owner == owner else { return false }
@@ -176,6 +184,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
                     try apply(write, namespace: namespace)
                 }
                 try exec("COMMIT")
+                Self.lastWriteLock.withLock { $0 = .now }
                 return true
             } catch {
                 // A failed COMMIT may still have applied; only a rollback that succeeds proves nothing did.
