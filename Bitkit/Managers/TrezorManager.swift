@@ -124,6 +124,8 @@ final class TrezorManager: Sendable {
     private var hasSetupSubscriptions = false
     private var isConnectionOperationActive = false
     private var connectionOperationWaiters: [CheckedContinuation<Void, Never>] = []
+    private var staleDisconnectsInFlight = 0
+    private var staleDisconnectWaiters: [CheckedContinuation<Void, Never>] = []
 
     // MARK: - Initialization
 
@@ -383,10 +385,20 @@ final class TrezorManager: Sendable {
         }
     }
 
+    /// bitkit-core's disconnect cancels every connect in flight. A stale-session disconnect asked for before this
+    /// connect can still be on its way, and would then cancel this connect as if the user had. So this connect
+    /// starts after those disconnects are through.
+    private func connectService(device: TrezorDeviceInfo, selection: WalletSelection) async throws -> TrezorFeatures {
+        while staleDisconnectsInFlight > 0 {
+            await withCheckedContinuation { staleDisconnectWaiters.append($0) }
+        }
+        return try await trezorService.connect(deviceId: device.path, selection: selection)
+    }
+
     private func connectWithSessionRetry(device: TrezorDeviceInfo) async throws -> TrezorFeatures {
         let selection = uiHandler.currentSelection()
         do {
-            return try await trezorService.connect(deviceId: device.path, selection: selection)
+            return try await connectService(device: device, selection: selection)
         } catch {
             guard error.isTrezorSessionFailure() else { throw error }
 
@@ -398,7 +410,7 @@ final class TrezorManager: Sendable {
             )
 
             do {
-                return try await trezorService.connect(deviceId: device.path, selection: selection)
+                return try await connectService(device: device, selection: selection)
             } catch {
                 if error.isTrezorSessionFailure() {
                     await resetStaleSession(
@@ -1095,6 +1107,15 @@ final class TrezorManager: Sendable {
         transportPath: String? = nil,
         preserveWalletMode: Bool
     ) async {
+        staleDisconnectsInFlight += 1
+        defer {
+            staleDisconnectsInFlight -= 1
+            if staleDisconnectsInFlight == 0 {
+                let waiters = staleDisconnectWaiters
+                staleDisconnectWaiters = []
+                waiters.forEach { $0.resume() }
+            }
+        }
         await Task.detached { @MainActor [weak self] in
             guard let self else { return }
             let path = transportPath ?? knownDevices.first(where: { $0.id == deviceId })?.path ?? deviceId
