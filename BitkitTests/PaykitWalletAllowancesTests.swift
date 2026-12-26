@@ -108,7 +108,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             self.proposalDelay = proposalDelay
         }
 
-        func failProposals(with error: Error) {
+        func failProposals(with error: Error?) {
             proposeError = error
         }
 
@@ -151,6 +151,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         private func changeHeld() async {
             guard holdsChanges else { return }
             await withCheckedContinuation { heldChanges.append($0) }
+        }
+
+        private var whileCatchingUp: (@Sendable () async -> Void)?
+
+        /// What happens while the feed is read.
+        func set(whileCatchingUp: @escaping @Sendable () async -> Void) {
+            self.whileCatchingUp = whileCatchingUp
         }
 
         private var whileEnding: (@Sendable () async -> Void)?
@@ -309,6 +316,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         func catchUp() async throws -> PaykitFeedReadEnd {
             let start = ContinuousClock.now
             calls.append("catchUp")
+            await whileCatchingUp?()
             if let catchUpError, readEnds.count == 1 {
                 throw catchUpError
             }
@@ -747,53 +755,179 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
-    func testAnAllowanceThatMayHaveBeenSentIsNotSentAgainAndShowsOnceItWas() async throws {
+    func testAnAllowanceWithoutAnAnswerFailsAtOnceAndTheNextTryFindsTheOneThatWasSent() async throws {
         await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
         try await wallet.set(viewsAfterCatchUp: [view(1, status: .proposed)])
         let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
         let model = PaykitAllowancesModel(host: host(), underWay: underWay)
+        var told: [PaykitActionsUnderWay.Subject] = []
+        let telling = underWay.wentThrough.sink { told.append($0.subject) }
+        var found: [Data] = []
+        let finding = underWay.foundEarlier.sink { found.append($0.allowance.record) }
+        defer {
+            telling.cancel()
+            finding.cancel()
+        }
 
-        // It ends without an error, which would leave the sheet open to be saved again.
+        do {
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("Nothing says that it was set")
+        } catch WalletError.OutcomeUnknown {}
+        var calls = await wallet.calls
+        XCTAssertEqual(calls, [], "Another read would wait as long for the server again")
+        XCTAssertEqual(failedCalls.withLock { $0 }, [true], "The feed isn't read at once either")
+        XCTAssertEqual(told, [], "The sheet stays open")
+        XCTAssertNil(underWay.action(on: .contact(contact)), "The user can try again")
+
         try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
-        XCTAssertEqual(underWay.action(on: .contact(contact)), .propose, "Nothing says yet whether it went out")
-
-        let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
-        XCTAssertEqual(proposals, 1)
-        XCTAssertEqual(calls, ["catchUp"])
+        calls = await wallet.calls
+        XCTAssertEqual(calls, ["catchUp"], "It looks for the first one before it sends another")
         XCTAssertEqual(shownReads.withLock { $0 }, 1, "What the read brought for the requests shows, and stops the payments it ended")
-        XCTAssertEqual(model.entries.map(\.record), [Data([1])])
-
-        var told = 0
-        let telling = underWay.wentThrough.sink { _ in told += 1 }
-        defer { telling.cancel() }
-        underWay.feedWasRead(since: .now)
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1, "Two would pay up to twice the limits")
+        XCTAssertEqual(told, [], "The sheet doesn't only close")
+        XCTAssertEqual(found, [Data([1])], "It shows that one")
         XCTAssertNil(underWay.action(on: .contact(contact)))
-        XCTAssertEqual(told, 1, "A sheet left open could send it again")
+        try await waitUntil { model.entries.map(\.record) == [Data([1])] }
+    }
+
+    /// The first one came with a regular read. The list has it by the next try, but nothing says that the user looked at it.
+    @MainActor
+    func testATryAfterOneThatMayHaveBeenSentShowsThatOneAlsoWhenItIsListedAndTheLimitsDiffer() async throws {
+        let contact = try counterparty().publicKey
+        let (lower, lowerLimits) = (
+            PaykitWalletAllowances.terms(perPaymentSats: 1000, monthlySats: 10000), PaykitAllowanceLimits(perPaymentUsd: 1, monthlyUsd: 10)
+        )
+        for error in [
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), .Storage(failure: .Unavailable),
+        ] {
+            wallet = FakeWallet()
+            let (seen, first) = try (view(5), view(1, status: .proposed))
+            await wallet.set(views: [seen])
+            await wallet.failProposals(with: error)
+            let (host, underWay) = (host(), PaykitActionsUnderWay())
+            var (closed, found) = (0, [Data]())
+            let telling = underWay.wentThrough.sink { _ in closed += 1 }
+            let finding = underWay.foundEarlier.sink { found.append($0.allowance.record) }
+            defer {
+                telling.cancel()
+                finding.cancel()
+            }
+            do {
+                try await PaykitAllowancesModel(host: host, underWay: underWay)
+                    .propose(to: contact, terms: Self.terms, limits: Self.limits, besides: [seen.record])
+                XCTFail("Nothing says that it was set")
+            } catch is WalletError {}
+
+            await wallet.failProposals(with: nil)
+            await wallet.set(views: [seen, first])
+            func tryAgain() async throws {
+                try await PaykitAllowancesModel(host: host, underWay: underWay)
+                    .propose(to: contact, terms: lower, limits: lowerLimits, besides: [seen.record, first.record])
+            }
+            // The second time as after a sheet that was closed before it could show the first one.
+            for _ in 0 ..< 2 {
+                try await tryAgain()
+                let proposals = await wallet.proposals.count
+                XCTAssertEqual(proposals, 1, "Two would pay up to twice the limits: \(error)")
+            }
+            XCTAssertEqual(closed, 0, "The limits just picked aren't set: \(error)")
+            XCTAssertEqual(found, [first.record, first.record], "\(error)")
+
+            host.showsEarlier(for: contact)
+            try await tryAgain()
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 2, "The user saw the first one and wants another: \(error)")
+            XCTAssertEqual(closed, 1, "\(error)")
+        }
     }
 
     /// iOS takes the store when the background time ends during the call, and Paykit then can't tell whether it kept the proposal.
     @MainActor
-    func testAnAllowanceIsNotSentAgainAfterItsStoreFailed() async throws {
-        let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
-        let model = PaykitAllowancesModel(host: host(), underWay: underWay)
+    func testAnAllowanceThatMayHaveBeenKeptIsLookedForAndFailsUnlessItIsThere() async throws {
+        let contact = try counterparty().publicKey
+        let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let looks: [(name: String, views: [AllowanceView], error: Error?)] = try [
+            ("there", [view(1, status: .proposed)], nil), ("not there", [], nil), ("not readable", [], offline),
+        ]
         // The second one names what it kept.
         for error in [
             WalletError.Storage(failure: .Unavailable), .Recovery(failure: PaykitFakeFailure(code: "recovery", keptBatch: Data([1]))),
         ] {
-            await wallet.failProposals(with: error)
-            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
-            XCTAssertEqual(underWay.action(on: .contact(contact)), .propose, "Nothing says yet whether it goes out: \(error)")
+            for look in looks {
+                wallet = FakeWallet()
+                await wallet.failProposals(with: error)
+                await wallet.set(viewsAfterCatchUp: look.views)
+                await wallet.set(readEnds: [.complete], catchUpError: look.error)
+                let underWay = PaykitActionsUnderWay()
+                let model = PaykitAllowancesModel(host: host(), underWay: underWay)
 
-            underWay.feedWasRead(since: .now)
-            XCTAssertNil(underWay.action(on: .contact(contact)))
+                var failure: Error?
+                do {
+                    try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+                } catch {
+                    failure = error
+                }
+
+                XCTAssertEqual(failure.map { "\($0)" }, look.name == "there" ? nil : "\(error)", look.name)
+                let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
+                XCTAssertEqual(proposals, 1, look.name)
+                XCTAssertEqual(calls, ["catchUp"], look.name)
+                XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed, or the user can try again: \(look.name)")
+            }
         }
 
+        wallet = FakeWallet()
         await wallet.failProposals(with: WalletError.Closed)
         do {
-            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
             XCTFail("A closed wallet begins no call")
         } catch WalletError.Closed {}
-        XCTAssertNil(underWay.action(on: .contact(contact)), "It can be sent again")
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [], "There is nothing to look for")
+    }
+
+    /// Once the user closes the sheet while it looks for the first one, they don't get to see that.
+    @MainActor
+    func testAnAllowanceFoundCountsAsShownOnlyInASheetTheUserIsStillIn() async throws {
+        let key = try counterparty().publicKey
+        let contact = PubkyContact(publicKey: key, profile: .placeholder(publicKey: key))
+        for isSwipedDown in [false, true] {
+            wallet = FakeWallet()
+            await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+            let host = host()
+            let model = PaykitAllowancesModel(host: host)
+            do {
+                try await model.propose(to: key, terms: Self.terms, limits: Self.limits)
+                XCTFail("Nothing says that it was set")
+            } catch WalletError.OutcomeUnknown {}
+            await wallet.failProposals(with: nil)
+            let first = try view(1, status: .proposed)
+            await wallet.set(views: [first])
+
+            let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(.allowanceSet(contact), allowances: model)
+            let hide = try await PaykitActionsUnderWayTests.present(sheet)
+            defer { hide() }
+            if isSwipedDown {
+                await wallet.set(whileCatchingUp: { @MainActor in
+                    sheet.dismiss(animated: true)
+                    XCTAssertTrue(sheet.isBeingDismissed)
+                    XCTAssertTrue(sheets.isAnySheetOpen)
+                })
+            }
+            try await model.propose(to: key, terms: Self.terms, limits: Self.limits, besides: [first.record])
+
+            // From a sheet opened again, which has the first one in the list behind it.
+            do {
+                try await host.propose(to: key, terms: Self.terms, limits: Self.limits, besides: [first.record])
+                XCTAssertFalse(isSwipedDown, "The user saw no other one")
+            } catch let PaykitAllowanceError.alreadySet(allowance) {
+                XCTAssertTrue(isSwipedDown, "The user saw it")
+                XCTAssertEqual(allowance.record, first.record)
+            }
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, isSwipedDown ? 1 : 2)
+        }
     }
 
     @MainActor
@@ -829,11 +963,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             if count == 2 {
                 try await wallet.set(viewsAfterRead: [view(1, status: .proposed), view(2, status: .proposed)])
             }
-            try await PaykitAllowancesModel(host: host, underWay: underWay)
-                .propose(to: contact, terms: Self.terms, limits: Self.limits, besides: seen)
+            let model = PaykitAllowancesModel(host: host, underWay: underWay)
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits, besides: seen)
             let proposals = await wallet.proposals.count
             XCTAssertEqual(proposals, count, "The user can set another one only beside one they saw")
             XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
+            // As the sheet does.
+            host.showsEarlier(for: contact)
+            try await waitUntil { model.entry(id: Data([UInt8(count)])) != nil }
         }
     }
 
@@ -851,9 +988,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let underWay = PaykitActionsUnderWay()
             let model = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: underWay)
             await model.load()
-            var told: [PaykitActionsUnderWay.Subject] = []
-            let telling = underWay.wentThrough.sink { told.append($0.subject) }
-            defer { telling.cancel() }
+            var found: [Data] = []
+            let finding = underWay.foundEarlier.sink { found.append($0.allowance.record) }
+            defer { finding.cancel() }
 
             try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
 
@@ -861,9 +998,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertEqual(proposals, 0, "Two would pay up to twice the limits: \(first.status)")
             XCTAssertEqual(calls, ["catchUp"])
             XCTAssertEqual(shownReads.withLock { $0 }, 1)
-            XCTAssertEqual(told.first, .contact(contact), "The sheet closes")
-            XCTAssertEqual(model.entries.map(\.record), [Data([1]), Data([2])])
-            XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
+            XCTAssertEqual(found, [first.record], "The sheet shows it")
+            XCTAssertNil(underWay.action(on: .contact(contact)))
+            try await waitUntil { model.entries.map(\.record) == [listed.record, first.record] }
         }
     }
 
@@ -881,9 +1018,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await wallet.set(readEnds: ends, catchUpError: error)
             let underWay = PaykitActionsUnderWay()
             let model = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: underWay)
-            var told: [PaykitActionsUnderWay.Subject] = []
-            let telling = underWay.wentThrough.sink { told.append($0.subject) }
-            defer { telling.cancel() }
+            var found: [Data] = []
+            let finding = underWay.foundEarlier.sink { found.append($0.allowance.record) }
+            defer { finding.cancel() }
 
             do {
                 try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
@@ -893,8 +1030,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
             let proposals = await wallet.proposals.count
             XCTAssertEqual(proposals, 0, "\(ends)")
-            XCTAssertEqual(told.first, .contact(contact), "The sheet closes: \(ends)")
-            XCTAssertEqual(model.entries.map(\.record), [Data([1])], "\(ends)")
+            XCTAssertEqual(found, [Data([1])], "The sheet shows it: \(ends)")
+            try await waitUntil { model.entries.map(\.record) == [Data([1])] }
         }
     }
 
@@ -932,8 +1069,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
         await wallet.set(readEnds: [.complete], catchUpError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))
         let host = host()
-        let first = try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
-        XCTAssertNil(first)
+        do {
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("Nothing says that it was set")
+        } catch WalletError.OutcomeUnknown {}
 
         do {
             try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
@@ -942,8 +1081,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         await wallet.set(readEnds: [.complete])
         try await wallet.set(viewsAfterCatchUp: [view(1, status: .proposed)])
-        let shown = try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
-        XCTAssertEqual(shown, Data([1]), "It shows instead")
+        do {
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("There is one already")
+        } catch let PaykitAllowanceError.alreadySet(allowance) {
+            XCTAssertEqual(allowance.record, Data([1]), "It shows instead")
+        }
         let proposals = await wallet.proposals.count
         XCTAssertEqual(proposals, 1)
     }
@@ -966,8 +1109,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTFail("The list can lack one")
         } catch PaykitAllowanceError.unavailable {}
 
-        let shown = try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
-        XCTAssertEqual(shown, Data([1]), "It shows instead")
+        do {
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("There is one already")
+        } catch let PaykitAllowanceError.alreadySet(allowance) {
+            XCTAssertEqual(allowance.record, Data([1]), "It shows instead")
+        }
         let proposals = await wallet.proposals.count
         XCTAssertEqual(proposals, 0)
     }
@@ -1031,7 +1178,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
             XCTAssertEqual(proposals, 0, "refused: \(isRefused)")
             XCTAssertEqual(calls, ["catchUp"])
-            XCTAssertEqual(model.entries.map(\.record), [kept.record], "It shows instead")
+            try await waitUntil { model.entries.map(\.record) == [kept.record] }
         }
     }
 
