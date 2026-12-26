@@ -209,10 +209,19 @@ class ActivityService {
         )
     }
 
+    /// The stored details of a transaction. A row without inputs and outputs counts as missing: it is what the write
+    /// probe of `OnchainEventPump` can leave when the app dies half way. Call it on the core queue.
+    static func storedTransactionDetails(walletId: String, txId: String) throws -> BitkitCore.TransactionDetails? {
+        guard let stored = try BitkitCore.getTransactionDetails(walletId: walletId, txId: txId),
+              !(stored.inputs.isEmpty && stored.outputs.isEmpty)
+        else { return nil }
+        return stored
+    }
+
     private func fetchTransactionDetails(txid: String) async -> BitkitCore.TransactionDetails? {
         do {
             return try await ServiceQueue.background(.core) {
-                try BitkitCore.getTransactionDetails(walletId: WalletScope.default, txId: txid)
+                try Self.storedTransactionDetails(walletId: WalletScope.default, txId: txid)
             }
         } catch {
             Logger.warn("Failed to fetch stored transaction details for \(txid): \(error)", context: "ActivityService")
@@ -222,7 +231,7 @@ class ActivityService {
 
     func getTransactionDetails(txid: String, walletId: String = WalletScope.default) async throws -> BitkitCore.TransactionDetails? {
         if let stored = try await ServiceQueue.background(.core, {
-            try BitkitCore.getTransactionDetails(walletId: walletId, txId: txid)
+            try Self.storedTransactionDetails(walletId: walletId, txId: txid)
         }) {
             return stored
         }
@@ -988,6 +997,92 @@ class ActivityService {
             onchain.updatedAt = UInt64(Date().timeIntervalSince1970)
 
             try await self.upsertOnchainActivityPreservingFeeRate(onchain)
+        }
+    }
+
+    // MARK: - Events of the bitkit-core wallet
+
+    /// Applies the events of the bitkit-core on-chain wallet to the activities, in one database transaction. Only
+    /// `OnchainEventPump` calls it.
+    func applyOnchainWalletEvents(_ events: [OnchainWalletEvent], walletId: String = WalletScope.default) async throws {
+        try await ServiceQueue.background(.core) {
+            _ = try BitkitCore.applyOnchainWalletEvents(walletId: walletId, events: events)
+            if !events.isEmpty {
+                // A replacement got its link to what it replaced in the database, not through this service
+                self.boostTxIdsCache.invalidate(walletId: walletId)
+                self.activitiesChangedSubject.send()
+            }
+        }
+    }
+
+    /// Stores that the user was told about the activities, or will never be.
+    func markAnnounced(_ activities: [OnchainActivity]) async throws {
+        guard !activities.isEmpty else { return }
+        try await ServiceQueue.background(.core) {
+            let seenAt = UInt64(Date().timeIntervalSince1970)
+            // bitkit-core has no call that sets this for a list in one transaction. One that is gone or fails does
+            // not keep the others from being marked
+            var failure: Error?
+            for activity in activities {
+                do {
+                    try BitkitCore.markActivityAsSeen(walletId: activity.walletId, activityId: activity.id, seenAt: seenAt)
+                } catch {
+                    failure = failure ?? error
+                }
+            }
+            self.activitiesChangedSubject.send()
+            if let failure {
+                throw failure
+            }
+        }
+    }
+
+    /// Sets the contact of an incoming payment that has none, when one of its addresses was handed to a contact.
+    /// A contact the user removed stays removed.
+    func attributeOnchainReceiptContact(
+        txid: String, address: String, outputAddresses: [String], walletId: String = WalletScope.default
+    ) async {
+        guard let resolver = privateOnchainAddressContactResolver else { return }
+        let attribute: ReceiptOperationBody = { canAttribute in
+            guard let contact = await resolver(address, outputAddresses) else { return }
+            try await ServiceQueue.background(.core) {
+                guard var activity = try BitkitCore.getActivityByTxId(walletId: walletId, txId: txid),
+                      activity.txType == .received, activity.contact == nil,
+                      !self.isContactDetached(activityId: activity.id, walletId: walletId), canAttribute()
+                else { return }
+                activity.contact = contact
+                try updateActivity(activityId: activity.id, activity: .onchain(activity))
+                self.activitiesChangedSubject.send()
+            }
+        }
+        do {
+            if let receiptOperation {
+                try await receiptOperation(attribute)
+            } else {
+                try await attribute { true }
+            }
+        } catch {
+            Logger.error("Failed to set the contact of \(txid): \(error)", context: "CoreService.attributeOnchainReceiptContact")
+        }
+    }
+
+    /// The on-chain activities of `walletId` that are unconfirmed and exist.
+    func unconfirmedOnchainActivities(walletId: String = WalletScope.default) async throws -> [OnchainActivity] {
+        try await get(filter: .onchain, walletId: walletId).compactMap { activity in
+            guard case let .onchain(onchain) = activity, !onchain.confirmed, onchain.doesExist else { return nil }
+            return onchain
+        }
+    }
+
+    /// Hides an activity whose transaction is in no list any more, as an evicted one. The rest of it stays.
+    func markOnchainActivityRemoved(_ activity: OnchainActivity) async throws {
+        try await ServiceQueue.background(.core) {
+            guard var stored = try BitkitCore.getActivityByTxId(walletId: activity.walletId, txId: activity.txId),
+                  stored.id == activity.id, !stored.confirmed, stored.doesExist
+            else { return }
+            stored.doesExist = false
+            try updateActivity(activityId: stored.id, activity: .onchain(stored))
+            self.activitiesChangedSubject.send()
         }
     }
 

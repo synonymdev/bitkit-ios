@@ -2567,6 +2567,99 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         lock.withLock { storedCalls }
     }
 
+    // The events are kept out of `calls`, so that the tests of the other calls read as they did before the pump
+
+    private var storedEvents: [OnchainWalletEvent] = []
+    private var storedEventCalls: [String] = []
+    private var lastEventId: UInt64 = 0
+    var listEventsError: Error?
+    var acknowledgeError: Error?
+    /// The acknowledgements that work before every later one fails, as for an app that died.
+    var acknowledgeFailsAfter: Int?
+    var listEventsHold: Hold?
+    /// Reached after the events were applied and before the wallet forgets them.
+    var acknowledgeHold: Hold?
+    /// The events the next sync and the next full scan store.
+    var syncEvents: [OnchainWalletEvent] = []
+    var fullScanEvents: [OnchainWalletEvent] = []
+
+    var pendingEvents: [OnchainWalletEvent] {
+        lock.withLock { storedEvents }
+    }
+
+    /// `list <count>` and `acknowledge <id>`, in the order they were called.
+    var eventCalls: [String] {
+        lock.withLock { storedEventCalls }
+    }
+
+    /// Stores the events as the wallet does: each gets the next id of the store.
+    func addEvents(_ events: [OnchainWalletEvent]) {
+        lock.withLock {
+            for var event in events {
+                lastEventId += 1
+                event.id = lastEventId
+                storedEvents.append(event)
+            }
+        }
+    }
+
+    /// The txids the wallet lists, apart from those of its pending `Received` and `Confirmed` events.
+    var listedTxids: [String] = []
+    var listTransactionsError: Error?
+    /// Reached after the list was read.
+    var listTransactionsHold: Hold?
+
+    func listTransactions() async throws -> [OnchainWalletTransaction] {
+        let listed = try readTransactions()
+        await listTransactionsHold?.wait()
+        return listed
+    }
+
+    private func readTransactions() throws -> [OnchainWalletTransaction] {
+        try lock.withLock {
+            guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
+            if let listTransactionsError {
+                throw listTransactionsError
+            }
+            storedEventCalls.append("transactions")
+            return listedTxids.map {
+                OnchainWalletTransaction(
+                    txid: $0, amountSats: 0, feeSats: nil, isConfirmed: false, confirmationHeight: nil, confirmationBlockHash: nil,
+                    confirmationTime: nil, firstSeen: nil, lastSeen: nil
+                )
+            }
+        }
+    }
+
+    func listPendingEvents(limit: UInt32) async throws -> [OnchainWalletEvent] {
+        await listEventsHold?.wait()
+        return try lock.withLock {
+            guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
+            if let listEventsError {
+                throw listEventsError
+            }
+            let events = Array(storedEvents.prefix(Int(limit)))
+            storedEventCalls.append("list \(events.count)")
+            return events
+        }
+    }
+
+    func acknowledgeEvents(upToId: UInt64) async throws {
+        await acknowledgeHold?.wait()
+        try lock.withLock {
+            guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
+            if let acknowledgeError {
+                throw acknowledgeError
+            }
+            if let left = acknowledgeFailsAfter {
+                guard left > 0 else { throw OnchainWalletError.Persistence(reason: "died") }
+                acknowledgeFailsAfter = left - 1
+            }
+            storedEventCalls.append("acknowledge \(upToId)")
+            storedEvents.removeAll { $0.id <= upToId }
+        }
+    }
+
     var isStopped: Bool {
         lock.withLock { state.isStopped }
     }
@@ -2617,6 +2710,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func sync() async throws -> OnchainSyncResult {
         await syncHold?.wait()
+        // What a sync finds is stored with its events, also when the sync fails after that
+        addEvents(syncEvents)
+        syncEvents = []
         return try call("sync") { _ in
             if let syncError {
                 throw syncError
@@ -2631,6 +2727,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
             ([state.primary] + state.monitored).map { OnchainWalletAccount(addressType: $0, accountIndex: 0) } + state.accounts
         }
         await fullScanHold?.wait()
+        addEvents(fullScanEvents)
+        fullScanEvents = []
         return try call("fullScan(\(stopGap.map(String.init) ?? "nil"))", logsAcrossWallets: true) { _ in
             if let fullScanError {
                 throw fullScanError
