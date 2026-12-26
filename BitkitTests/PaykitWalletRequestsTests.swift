@@ -8246,6 +8246,39 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map(\.status), [.accepted])
     }
 
+    /// The older of two backups can have a request as still being sent. Its message is on the phone that sent it.
+    func testARequestRestoredAsBeingSentEndsAsAnotherBackupSaysWhicheverComesFirst() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let host = host()
+        let sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        XCTAssertEqual(sent.status, .sending)
+        XCTAssertEqual(sent.msgId, "m1")
+        try await wallet.set(activity: [[recordOfLastSent()]])
+        func copy(_ status: PaykitSentRequest.Status) throws -> PaykitSentRequest {
+            var known = sent
+            known.status = status
+            return try XCTUnwrap(PaykitBackedUpRequest(known)?.order(id: UUID()))
+        }
+        for status in [PaykitSentRequest.Status.failed, .cancelled] {
+            for copies in [[.sending, status], [status, .sending]] {
+                try orders.save([])
+
+                for known in copies {
+                    try host.restore([copy(known)])
+                }
+                XCTAssertEqual(orders.saved.map(\.status), [status], "\(copies)")
+                host.noteRead(wallet, end: .complete)
+                await host.afterReceive(wallet)
+                XCTAssertEqual(orders.saved.map(\.status), [status], "\(copies)")
+            }
+
+            // How the send of one from this phone ended is known here.
+            try orders.save([sent])
+            try host.restore([copy(status)])
+            XCTAssertEqual(orders.saved.map(\.status), [.sending])
+        }
+    }
+
     /// Two requests that take USDT alone have the same address, and without an expiry nothing tells them apart.
     func testARequestThatNeverWentOutHidesNoLaterOneOfTheSameTerms() async throws {
         await wallet.set(sendResult: .success(queued))

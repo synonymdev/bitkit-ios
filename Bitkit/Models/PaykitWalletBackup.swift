@@ -321,11 +321,14 @@ struct PaykitWalletBackup: Codable, Equatable {
         return .object(all.merging(others) { here, theirs in
             guard let own = here.object, let added = theirs.object else { return here }
             return .object(own.merging(added) { own, theirs in
-                guard let fields = own.object, let ended = theirs.object, !isPaid(fields) else { return own }
-                let isRequested = fields["status"]?.string == "requested"
-                let known: [String] = if isPaid(ended) {
+                guard let fields = own.object, let ended = theirs.object, !has("receipt", fields) else { return own }
+                let isUnanswered = ["sending", "requested"].contains(fields["status"]?.string)
+                let known: [String] = if isPaid(fields) {
+                    // Only the receipt says for sure which transfer paid it.
+                    has("receipt", ended) ? ["usdtReceived"] : []
+                } else if isPaid(ended) {
                     ["status", "paidAt", "paidWith", "usdtReceived"]
-                } else if isRequested, ["failed", "cancelled"].contains(ended["status"]?.string) {
+                } else if isUnanswered, ["failed", "cancelled"].contains(ended["status"]?.string) {
                     ["status"]
                 } else {
                     []
@@ -337,7 +340,11 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// The status alone doesn't say so: a payment without a proof is kept beside it.
     private static func isPaid(_ request: [String: JSONValue]) -> Bool {
-        request["status"]?.string == "paid" || ["paidAt", "receipt"].contains { request[$0] ?? .null != .null }
+        request["status"]?.string == "paid" || has("paidAt", request) || has("receipt", request)
+    }
+
+    private static func has(_ field: String, _ request: [String: JSONValue]) -> Bool {
+        request[field] ?? .null != .null
     }
 
     /// When a signer ID was saved, in Unix milliseconds; 0 for one saved without its time.

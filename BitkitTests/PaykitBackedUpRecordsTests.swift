@@ -362,15 +362,55 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         }
     }
 
+    /// A transfer that didn't pay the request can be known here, or beside a payment whose receipt isn't there yet.
+    func testARequestShowsTheUsdtTransferThatPaidItAsTheOneThatKnowsSoSays() throws {
+        let receipted = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
+        let transfer = receipted["usdtReceived"]?.object?["transfer"]?.string
+        var paid = receipted
+        paid["receipt"] = nil
+        var unclear = paid
+        unclear["usdtReceived"] = .object(["transfer": .string("another"), "units": .int(1), "receivedAt": .int(1_766_361_800_000)])
+        let backup = merged(unclear, unclear)
+        try saved.update { $0 = backup }
+        try records.restore()
+        let credited = try XCTUnwrap(restored(dollarRequest))
+        XCTAssertEqual(credited.usdtReceived?.transfer, "another")
+        var open = credited
+        open.status = .proofReceived
+        try orders.save([open])
+        let known = merged(paid, paid)
+        try saved.update { $0 = known }
+
+        try records.restore()
+
+        XCTAssertEqual(orders.saved.map(\.status), [.paid])
+        XCTAssertEqual(orders.saved.map { $0.usdtReceived?.transfer }, [transfer])
+
+        for backup in [merged(unclear, receipted), merged(receipted, unclear)] {
+            for here in [[], [open], [credited]] {
+                try orders.save(here)
+                try saved.update { $0 = backup }
+
+                try records.restore()
+
+                XCTAssertEqual(orders.saved.map(\.status), [.paid])
+                XCTAssertEqual(orders.saved.map { $0.usdtReceived?.transfer }, [transfer])
+                XCTAssertEqual(orders.saved.map(\.usdtPaymentFit), [.verified])
+            }
+        }
+    }
+
     func testARequestEndedAsTheOneOfTwoBackupsThatKnowsSoSaysUnlessItWasPaid() throws {
         var paid = try XCTUnwrap(sample().sentRequests(of: identity)[dollarRequest]?.object)
         paid["receipt"] = nil
         var open = paid
         (open["usdtReceived"], open["status"]) = (nil, .string("requested"))
+        var sending = open
+        sending["status"] = .string("sending")
         for status in [PaykitSentRequest.Status.failed, .cancelled] {
             var ended = open
             ended["status"] = .string(status.rawValue)
-            for (other, expected) in [(open, status), (paid, .paid)] {
+            for (other, expected) in [(open, status), (sending, status), (paid, .paid)] {
                 for backup in [merged(other, ended), merged(ended, other)] {
                     try orders.save([])
                     try saved.update { $0 = backup }
