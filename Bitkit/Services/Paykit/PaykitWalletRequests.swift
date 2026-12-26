@@ -2643,15 +2643,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The record of an order's request, by the payment reference it was sent with. A note is the reference of every request
-    /// that carries it, so the payer, the amount and the ways to pay must be the record's too, and one that another order
-    /// holds is not this one's.
+    /// that carries it, so the payer, the amount, the ways to pay and the expiry must be the record's too, and one that another
+    /// order holds is not this one's.
     static func record(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> PayeeRequest? {
         guard let peer = try? PaykitWalletContacts.peer(order.payer) else { return nil }
         let reference = PaykitPaymentReference.make(note: order.note, orderId: order.id)
         let linked = Set(orders.compactMap(\.requestHash))
         return records.first { record in
             guard let hash = record.requestHash, !linked.contains(hash), record.paymentReference == reference,
-                  record.payer == peer, record.amount == order.price.wire
+                  record.payer == peer, record.amount == order.price.wire,
+                  isSameExpiry(record.proposalExpiresAtMs, order.proposalExpiresAtMs)
             else { return false }
             if let frequency = order.frequency {
                 return record.recurrence == frequency.recurrence(startingAt: order.createdAt)
@@ -2665,9 +2666,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Whether nothing in their records would tell the two orders apart.
     private static func isSameRequest(_ one: PaykitSentRequest, _ other: PaykitSentRequest) -> Bool {
-        PubkyPublicKeyFormat.matches(one.payer, other.payer) && one.price == other.price && one.note == other.note &&
+        PubkyPublicKeyFormat.matches(one.payer, other.payer) && one.price == other.price &&
+            PaykitPaymentReference.make(note: one.note, orderId: one.id) == PaykitPaymentReference.make(note: other.note, orderId: other.id) &&
             one.invoice == other.invoice && one.address == other.address &&
+            isSameExpiry(one.proposalExpiresAtMs, other.proposalExpiresAtMs) &&
             one.frequency?.recurrence(startingAt: one.createdAt) == other.frequency?.recurrence(startingAt: other.createdAt)
+    }
+
+    /// An order from the wallet backup has its time rounded to the millisecond, where its terms have it cut off.
+    private static func isSameExpiry(_ one: UInt64?, _ other: UInt64?) -> Bool {
+        guard let one, let other else { return one == other }
+        return max(one, other) - min(one, other) <= 1
     }
 
     /// A sent request's status from its delivery: requested once the payer's inbox accepted it, failed once delivery

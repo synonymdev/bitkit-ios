@@ -136,6 +136,11 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// decides once nothing waits any more.
     var isCancelKept: Bool?
 
+    /// When it expires as its terms say it, in Unix milliseconds.
+    var proposalExpiresAtMs: UInt64? {
+        expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) }
+    }
+
     /// Whether the send ended, or the app was closed, before anything said that the request went out.
     var isSendUnclear: Bool {
         status == .sending && requestHash == nil

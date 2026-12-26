@@ -846,11 +846,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         of sent: (peer: Data, draft: RequestDraft), hash: Data, payer: Data? = nil, reference: String? = nil, amount: Amount? = nil,
         endpoints: [ListEndpoint]? = nil, label: String? = nil, status: PayeeStatus = .requested, attemptId: String? = nil
     ) -> PayeeRequest {
-        PayeeRequest(
+        var record = PayeeRequest(
             record: hash, payer: payer ?? sent.peer, requestHash: hash, paymentReference: reference ?? sent.draft.paymentReference,
             destination: endpoints.map { .endpoints(endpoints: $0) } ?? sent.draft.destination, amount: amount ?? sent.draft.amount, label: label,
             attemptId: attemptId, status: status, divergent: false, recurring: false, periods: []
         )
+        record.proposalExpiresAtMs = sent.draft.proposalExpiresAtMs
+        return record
     }
 
     private func paymentEntry(
@@ -5072,6 +5074,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             wallet = FakeWallet(plans: plans, orders: orders)
             var record = Self.record(of: (payer.bytes, draft), hash: hash)
             record.status = status ?? .requested
+            record.proposalExpiresAtMs = order.proposalExpiresAtMs
             await wallet.set(activity: [status == nil ? [] : [record]])
             let host = host(now: { [paidAt] in paidAt.addingTimeInterval(2) })
 
@@ -7685,11 +7688,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAnUnansweredProposalLinksOnlyToARecordOfTheSameTerms() async throws {
         await wallet.set(recordsOfSent: { sent in
-            let oneTime = PayeeRequest(
+            var oneTime = PayeeRequest(
                 record: Data([1]), payer: sent.peer, requestHash: Data([1]), paymentReference: sent.draft.paymentReference,
                 destination: .any, amount: sent.draft.amount, label: nil, attemptId: nil, status: .requested, divergent: false,
                 recurring: false, periods: []
             )
+            oneTime.proposalExpiresAtMs = sent.draft.proposalExpiresAtMs
             var yearly = oneTime
             yearly.requestHash = Data([2])
             yearly.recurring = true
@@ -7899,7 +7903,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var record = Self.record(of: (sent.peer, sent.draft), hash: hash, label: label, status: status, attemptId: attemptId)
         record.conversion = sent.draft.conversion
         record.createdAtMs = startMs
-        record.proposalExpiresAtMs = sent.draft.proposalExpiresAtMs
         return record
     }
 
@@ -8079,6 +8082,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try orders.save([unclear])
         try await host.followOrders(wallet)
         XCTAssertEqual(orders.saved.map(\.requestHash), [nil, record.requestHash], "It never went out, so the record is of another one")
+    }
+
+    /// Two requests that take USDT alone have the same address, so with the same note nothing else tells them apart.
+    func testARecordWithAnotherExpiryIsListedAsAnotherRequest() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let host = host()
+        let usdt = try offer(.init(asset: .usd, atomic: 550), sats: 0, takesUsdt: true)
+        _ = try await host.sendRequest(to: key(2).publicKey, offer: usdt, note: "Coffee", expiresAt: Date(paykitMs: expiresAtMs))
+        var unclear = try XCTUnwrap(orders.saved.first)
+        unclear.requestHash = nil
+        unclear.msgId = nil
+        unclear.status = .sending
+        // An order from the wallet backup can be a millisecond off.
+        for (expiry, isIts) in [(expiresAtMs, true), (expiresAtMs - 1, true), (expiresAtMs + 60000, false), (nil, false)] as [(UInt64?, Bool)] {
+            var record = try await recordOfLastSent()
+            record.proposalExpiresAtMs = expiry
+            await wallet.set(activity: [[record]])
+            try orders.save([unclear])
+            host.noteRead(wallet, end: .complete)
+
+            await host.afterReceive(wallet)
+
+            let name = String(describing: expiry)
+            XCTAssertEqual(orders.saved.map(\.requestHash), isIts ? [record.requestHash] : [nil, record.requestHash], name)
+            XCTAssertEqual(orders.saved.map(\.status), isIts ? [.requested] : [.failed, .requested], name)
+        }
     }
 
     func testARequestToABlockedContactListedFromItsRecordStaysHidden() async throws {
