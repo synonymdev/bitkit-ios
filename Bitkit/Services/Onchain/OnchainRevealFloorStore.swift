@@ -35,6 +35,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts whose ldk-node indexes are in `floors`, or were found to be none, or could not become a floor and
     /// are left to the recovery scan. Without `importOwed` this is not read.
     var imported: Set<String> = []
+    /// Set once the unconfirmed activities the store does not list were hidden, see `OnchainEventPump.hideUnlisted`.
+    /// A store that replaces a lost one does it again.
+    var unlistedHidden = false
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -90,6 +93,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         var copy = self
         copy.requiredGap = Self.recoveryGap
         copy.scanned = []
+        copy.unlistedHidden = false
         return copy
     }
 
@@ -289,5 +293,6 @@ extension OnchainWalletFloors {
             importOwed: container.decodeIfPresent(Bool.self, forKey: .importOwed) ?? (requiredGap != nil),
             imported: container.decodeIfPresent(Set<String>.self, forKey: .imported) ?? []
         )
+        unlistedHidden = try container.decodeIfPresent(Bool.self, forKey: .unlistedHidden) ?? false
     }
 }

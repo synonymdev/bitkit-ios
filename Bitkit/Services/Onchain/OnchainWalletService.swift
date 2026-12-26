@@ -46,6 +46,8 @@ actor OnchainWalletService: OnchainBackend {
     private let core: OnchainWalletCore
     private let environment: OnchainWalletEnvironment
     private let floorStore: OnchainRevealFloorStore
+    /// The one reader of the wallet's events. Nothing else lists, applies or acknowledges them.
+    private let pump: OnchainEventPump
 
     /// Opening, stopping, wiping, handing out an address and writing to the floor record take turns. A store may
     /// have one open wallet only, and an open beside a stop or another open could leave two, or delete a store that a
@@ -70,11 +72,13 @@ actor OnchainWalletService: OnchainBackend {
     init(
         core: OnchainWalletCore = .live(),
         environment: OnchainWalletEnvironment = .live,
-        floorStore: OnchainRevealFloorStore = OnchainRevealFloorStore()
+        floorStore: OnchainRevealFloorStore = OnchainRevealFloorStore(),
+        pump: OnchainEventPump = OnchainEventPump()
     ) {
         self.core = core
         self.environment = environment
         self.floorStore = floorStore
+        self.pump = pump
     }
 
     // MARK: - Lifecycle
@@ -91,7 +95,10 @@ actor OnchainWalletService: OnchainBackend {
     /// 1000, and other values are brought into that range.
     func open(walletIndex: Int, requiredGap: UInt32?) async throws -> OnchainWalletOpenResult {
         let requestedGap = requiredGap.map(OnchainWalletFloors.clamped)
-        return try await storeTurn.withTurn { try await openLocked(walletIndex: walletIndex, requestedGap: requestedGap) }
+        let result = try await storeTurn.withTurn { try await openLocked(walletIndex: walletIndex, requestedGap: requestedGap) }
+        // What the last session stored and did not get to apply
+        await drainEventsLogged()
+        return result
     }
 
     /// Stops the open wallet, if any. After it every wallet call fails until `open`.
@@ -109,6 +116,9 @@ actor OnchainWalletService: OnchainBackend {
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             await stopUnstopped()
             try await core.deleteStore(environment.storeUrl(walletIndex).path)
+            // The events went with the store, and a new store counts its events from the start again. Before the
+            // floor record, whose removal can fail
+            await pump.forgetFailures(walletIndex: walletIndex)
             // Whatever the record holds, also one that cannot be read. When this fails the record is one whose
             // store is gone: the same seed then owes the recovery scan, and the next wipe removes it.
             try floorStore.remove(walletIndex: walletIndex)
@@ -137,6 +147,8 @@ actor OnchainWalletService: OnchainBackend {
         } catch {
             synced = .failure(error)
         }
+        // Before the import and the owed scan, which can take long: what the sync found shows up now
+        await drainEventsLogged()
         // A wallet with no account left to import starts no import, and so waits for no read
         var importOutlivedGrace = false
         if (try? floors(open).importOwed) == true, await (try? accountsToImport(open, reread: false).isEmpty) == false {
@@ -151,6 +163,8 @@ actor OnchainWalletService: OnchainBackend {
             // is not scanned twice in one sync for that.
             try await runOwedScan(open)
         }
+        // For a store whose scan was recorded and whose step after it failed or never ran
+        await hideUnlistedOnce(open)
     }
 
     private func runOwedScan(_ open: OpenedWallet) async throws {
@@ -181,6 +195,8 @@ actor OnchainWalletService: OnchainBackend {
         let open = try requireOpen()
         let requested = OnchainWalletFloors.clamped(stopGap ?? Self.defaultStopGap)
         try await scan(open, stopGap: max(requested, floors(open).requiredGap ?? 0))
+        // Not part of the scan itself, which a sync may be waiting for: a sync does this at its own end
+        await hideUnlistedOnce(open)
     }
 
     private func owedScanStopGap(_ open: OpenedWallet) async throws -> UInt32? {
@@ -206,18 +222,34 @@ actor OnchainWalletService: OnchainBackend {
             }
             return ready
         }
-        let result = try await wallet.fullScan(stopGap: stopGap)
-        try await storeTurn.withTurn {
-            // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own
-            guard let current = opened, current.wallet === wallet else { return }
-            // bitkit-core leaves out an account that was loaded after the scan began
-            let covered = result.syncedAccounts
-                .filter { $0.kind == .fullScan }
-                .map { OnchainAccount(core: $0.account) }
-                .filter { ready[$0] == (current.reveals[$0] ?? 0) }
-            try updateFloors(open) { $0.scanned(stopGap: stopGap, accounts: covered) }
-            Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
+        let result: OnchainSyncResult
+        do {
+            result = try await wallet.fullScan(stopGap: stopGap)
+        } catch {
+            // A scan that fails half way stored what it found until then
+            await drainEventsLogged()
+            throw error
         }
+        // The scan's result first: an app that dies while the events are applied owes no second scan
+        let recorded: Result<Void, Error>
+        do {
+            try await storeTurn.withTurn {
+                // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own
+                guard let current = opened, current.wallet === wallet else { return }
+                // bitkit-core leaves out an account that was loaded after the scan began
+                let covered = result.syncedAccounts
+                    .filter { $0.kind == .fullScan }
+                    .map { OnchainAccount(core: $0.account) }
+                    .filter { ready[$0] == (current.reveals[$0] ?? 0) }
+                try updateFloors(open) { $0.scanned(stopGap: stopGap, accounts: covered) }
+                Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
+            }
+            recorded = .success(())
+        } catch {
+            recorded = .failure(error)
+        }
+        await drainEventsLogged()
+        try recorded.get()
     }
 
     /// Moves the open wallet to another Electrum server and syncs with it. When that sync fails, or the caller was
@@ -235,6 +267,7 @@ actor OnchainWalletService: OnchainBackend {
                 // finishes the call above also when the caller was cancelled during it.
                 try Task.checkCancellation()
                 _ = try await wallet.sync()
+                await drainEventsLogged()
                 try Task.checkCancellation()
             } catch {
                 do {
@@ -244,6 +277,62 @@ actor OnchainWalletService: OnchainBackend {
                 }
                 throw error
             }
+        }
+    }
+
+    // MARK: - Events
+
+    /// Applies the wallet's pending events to the activities and acknowledges them, see `OnchainEventPump`. `open`,
+    /// `sync`, `fullScan` and `setElectrumServer` do this themselves and only log a failure; this call reports it.
+    @discardableResult
+    func drainEvents() async throws -> OnchainEventDrainResult {
+        let open = try requireOpen()
+        return try await pump.drain(open.wallet, walletIndex: open.walletIndex) { [weak self] in await self?.isOpen(open.wallet) == true }
+    }
+
+    private func isOpen(_ wallet: any OnchainWalletHandle) -> Bool {
+        opened?.wallet === wallet
+    }
+
+    /// What the rest of the app does when the list of transactions changes. Without it the events only reach the
+    /// activities.
+    func setEventEffects(_ effects: OnchainEventEffects) async {
+        await pump.setEffects(effects)
+    }
+
+    /// Once per store of a seed that was used before, when every loaded account has had its scan and its import:
+    /// the wallet's list is then everything the seed has, and an unconfirmed activity that is not in it belongs to a
+    /// transaction that is gone, see `OnchainEventPump.hideUnlisted`. The store keeps what its full scan found, so
+    /// the list is as complete after a later sync, and a step that failed or that the app did not live to run is
+    /// made up for then. Nothing else depends on it: a failure is logged and leaves the mark unset.
+    private func hideUnlistedOnce(_ open: OpenedWallet) async {
+        do {
+            try await storeTurn.withTurn {
+                guard let current = opened, current.wallet === open.wallet else { return }
+                let floors = try floors(open)
+                guard floors.requiredGap != nil, !floors.unlistedHidden,
+                      try await !Self.loadedAccounts(open.wallet).contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) })
+                else {
+                    return
+                }
+                try await pump.hideUnlisted(open.wallet)
+                try updateFloors(open) {
+                    var floors = $0
+                    floors.unlistedHidden = true
+                    return floors
+                }
+            }
+        } catch {
+            Logger.warn("Failed to hide activities the wallet does not list: \(Self.redacted(error))", context: Self.context)
+        }
+    }
+
+    private func drainEventsLogged() async {
+        guard opened != nil else { return }
+        do {
+            try await drainEvents()
+        } catch {
+            Logger.warn("Failed to apply on-chain events: \(Self.redacted(error))", context: Self.context)
         }
     }
 
@@ -1162,6 +1251,10 @@ protocol OnchainWalletHandle: AnyObject, Sendable {
     func status() async throws -> OnchainWalletStatus
     func stop() async throws
 
+    func listTransactions() async throws -> [OnchainWalletTransaction]
+    func listPendingEvents(limit: UInt32) async throws -> [OnchainWalletEvent]
+    func acknowledgeEvents(upToId: UInt64) async throws
+
     func balance() async throws -> OnchainWalletBalance
     func getBalanceForOnchainWalletAccount(addressType: OnchainAddressType, accountIndex: UInt32) async throws -> OnchainAddressTypeBalance
 
@@ -1291,6 +1384,11 @@ enum OnchainWalletStorage {
 
     static func revealFloorsUrl(walletIndex: Int) -> URL {
         walletUrl(walletIndex).appendingPathComponent("onchain-floors").appendingPathComponent("reveal-floors.json")
+    }
+
+    /// The events `OnchainEventPump` could not apply.
+    static func eventFailuresUrl(walletIndex: Int) -> URL {
+        walletUrl(walletIndex).appendingPathComponent("onchain-events").appendingPathComponent("failures.json")
     }
 
     private static func walletUrl(_ walletIndex: Int) -> URL {

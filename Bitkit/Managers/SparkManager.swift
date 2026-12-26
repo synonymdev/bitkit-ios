@@ -1108,6 +1108,11 @@ final class SparkManager: ChannelFreeLightningRail {
         throw SparkWithdrawalFeeIncreased(feeSats: feeSats, shownFeeSats: shownFeeSats)
     }
 
+    /// The transactions that withdraw this wallet's Spark balance to Savings, as far as they are known now.
+    var withdrawalTxids: Set<String> {
+        sentWithdrawalTxIds.union(withdrawals.map(\.txid))
+    }
+
     /// Whether `txid` is a withdrawal of this wallet's Spark balance to Savings, so its receipt is a transfer.
     func isWithdrawal(txid: String) -> Bool {
         Self.isWithdrawal(txid: txid, sent: sentWithdrawalTxIds, withdrawals: withdrawals)
