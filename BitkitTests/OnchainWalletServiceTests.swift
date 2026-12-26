@@ -1932,18 +1932,22 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 3])
     }
 
-    func testFloorsWithoutATagAreNotAdoptedAndTheirGapStays() async throws {
-        try floorStore.seed(tag: nil, floors: [nativeSegwit: 3], requiredGap: 1000, scanned: [nativeSegwit])
-        core.storeExists = true
-        let wallet = core.willOpen()
+    func testFloorsWithoutATagAreDroppedAndTheRecoveryScanIsOwed() async throws {
+        for gap in [UInt32?.none, 50, 1000] {
+            try floorStore.seed(tag: nil, floors: [nativeSegwit: 3], requiredGap: gap, scanned: gap == nil ? [] : [nativeSegwit])
+            core.storeExists = true
+            let wallet = core.willOpen()
 
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+            let result = try await service.open(walletIndex: 0, requiredGap: nil)
 
-        XCTAssertEqual(result.owedScanStopGap, 1000)
-        XCTAssertEqual(try record().floors, [:])
-        XCTAssertEqual(try record().scanned, [])
-        XCTAssertEqual(try record().walletTag, FakeOnchainWallet.tag)
-        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("reveal") })
+            XCTAssertEqual(result.owedScanStopGap, 1000, "\(String(describing: gap))")
+            XCTAssertEqual(try record().floors, [:])
+            XCTAssertEqual(try record().scanned, [])
+            XCTAssertEqual(try record().walletTag, FakeOnchainWallet.tag)
+            XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("reveal") })
+            await assertScanOwed()
+            try await service.wipe(walletIndex: 0)
+        }
     }
 
     func testARecordWithoutATagOrFloorsKeepsItsScans() async throws {

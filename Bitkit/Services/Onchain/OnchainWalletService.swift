@@ -607,15 +607,16 @@ actor OnchainWalletService: OnchainBackend {
     /// The record gets the tag of the wallet that opened. A record with another tag is of another seed or network: a
     /// wipe removed that wallet's store and not its record. Its floors, its scans and its gap say nothing about this
     /// wallet. The requested gap is taken over whatever the tag: it was asked for at this open, or at one that died,
-    /// and a scan too many is safe. A record with floors and no tag is not one this service wrote: its floors are
-    /// dropped like those of another wallet, and its gap stays.
+    /// and a scan too many is safe. A record with floors and no tag is not one this service wrote, and whose
+    /// floors they are is not known: they are dropped, and the wallet owes the recovery scan as after a lost store.
     private func adoptFloors(_ wallet: any OnchainWalletHandle, walletIndex: Int) async throws -> OnchainWalletFloors {
         let tag = try await Self.walletTag(wallet)
         let adopted = try floorStore.update(walletIndex: walletIndex) { floors in
             var own = floors.flatMap { $0.walletTag == nil || $0.walletTag == tag ? $0 : nil }
             if let untagged = own, untagged.walletTag == nil, !untagged.floors.isEmpty {
+                // They may as well be this wallet's, so what it handed out is no longer known
+                own = untagged.withLostStore()
                 own?.floors = [:]
-                own?.scanned = []
             }
             if floors != nil, own?.floors != floors?.floors {
                 Logger.warn("Dropped floors of another wallet at index \(walletIndex)", context: Self.context)
