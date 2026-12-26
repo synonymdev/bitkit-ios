@@ -1102,6 +1102,8 @@ final class TransferServiceActivityTests: XCTestCase {
             let activities = try await activity.get(filter: .onchain, limit: 50, sortDirection: .desc)
             XCTAssertEqual(activities.count, (index + 1) * 2, "Repeated follow-up duplicated a durable activity")
             expectedAttempt.localFollowupComplete = true
+            // The follow-up keeps the fee it wrote as this transaction's own
+            expectedAttempt.recoveryContext?.candidateFeeSats = [txid: 123]
             XCTAssertEqual(store.snapshot().first, expectedAttempt, "Recovery changed the original accepted payment context")
             _ = try await restartedAgain.send(
                 using: node,
