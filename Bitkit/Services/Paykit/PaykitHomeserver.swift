@@ -88,6 +88,17 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         }
     }
 
+    /// bitkit-core lists only a folder's first page, with the files of the folders below. Never an empty list for that: Paykit would
+    /// take it that no payment was ever moved there.
+    func list(identity _: Data, folder _: String) async throws -> [String] {
+        throw HomeserverError.Unavailable
+    }
+
+    /// bitkit-core can't look up past the Pubky client's caches which homeserver an identity names now.
+    func sessionIsCurrent(identity _: Data) async throws -> Bool {
+        throw HomeserverError.Unavailable
+    }
+
     private func ownSessionSecret(_ identity: Data) async throws -> String {
         guard let secret = try await restoredSessionSecret(Self.publicKey(identity)) else { throw HomeserverError.Refused }
         return secret
