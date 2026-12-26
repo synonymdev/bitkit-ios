@@ -135,7 +135,8 @@ final class PaykitAllowancesModel {
         try await change(.end, on: .allowance(allowance.record)) {
             try await host.end(allowance)
         } isListed: {
-            hasEntries && entry(id: allowance.id)?.canEnd != true
+            // Paykit can have kept the end. The other app pays under it until that is sent, so the user can end it once more.
+            allowance.isPaidElsewhere || hasEntries && entry(id: allowance.id)?.canEnd != true
         }
     }
 

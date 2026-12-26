@@ -2746,6 +2746,34 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// The end can have been kept, and the other app pays under it until it is sent.
+    @MainActor
+    func testAnAllowanceAnotherAppPaysUnderCanBeEndedOnceMoreAsSoonAsItsListIsRead() async throws {
+        for (payer, executor, isUsable) in [("another app", Data([8]), true), ("this wallet", Data([7]), false)] {
+            await wallet.reset()
+            var view = try view(1)
+            view.executorAppId = executor
+            view.acceptanceCreatedAtMs = 1
+            let app = try await app([view], file: automaticFile())
+            let underWay = PaykitActionsUnderWay()
+            let model = PaykitAllowancesModel(host: app.host, underWay: underWay)
+            await model.load()
+            let shown = try XCTUnwrap(model.entries.first)
+            let subject = PaykitActionsUnderWay.Subject.allowance(shown.record)
+            await wallet.setWhileEnding { @MainActor in XCTAssertEqual(underWay.action(on: subject), .end, payer) }
+
+            try await model.end(shown)
+
+            XCTAssertEqual(underWay.action(on: subject), nil, payer)
+            XCTAssertEqual(model.entries.map(\.canEnd), [isUsable], payer)
+            if isUsable {
+                try await model.end(XCTUnwrap(model.entries.first))
+                let ends = await wallet.calls.filter { $0.hasPrefix("end") }.count
+                XCTAssertEqual(ends, 2, "Paykit is asked again")
+            }
+        }
+    }
+
     func testTheFirstEndIsKeptWhereASecondOneFailsWhileWhichOnesTheUserEndedCantBeRead() async throws {
         let file = try automaticFile()
         var view = try view(1)
