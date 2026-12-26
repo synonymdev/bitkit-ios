@@ -690,6 +690,53 @@ final class OnchainWalletServiceTests: XCTestCase {
         await assertScanOwed(legacy)
     }
 
+    // MARK: - Requests that can go stale, and the balance of any address
+
+    func testARequestThatWentStaleUsesUpNoAddress() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        let before = wallet.calls.filter { $0.hasPrefix("newAddress") }.count
+
+        do {
+            _ = try await service.newAddress(account: nativeSegwit, isCurrent: { false })
+            XCTFail("An address was handed out to a request that is no longer wanted")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("newAddress") }.count, before)
+        let address = try await service.newAddress(account: nativeSegwit, isCurrent: { true })
+        let next = try await service.newAddress(account: nativeSegwit)
+        XCTAssertEqual(next.index, address.index + 1)
+    }
+
+    func testAStaleRequestRevealsNothing() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        let before = wallet.calls.filter { $0.hasPrefix("reveal") }
+
+        do {
+            try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 7, isCurrent: { false })
+            XCTFail("Addresses were revealed for a request that is no longer wanted")
+        } catch is CancellationError {}
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("reveal") }, before)
+
+        try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 7, isCurrent: { true })
+        XCTAssertGreaterThan(wallet.calls.filter { $0.hasPrefix("reveal") }.count, before.count)
+    }
+
+    func testTheBalanceOfAnAddressIsAskedOfTheWalletsServer() async throws {
+        do {
+            _ = try await service.addressBalanceSats(address: "someone")
+            XCTFail("Asked without an open wallet")
+        } catch is OnchainWalletNotOpen {}
+        core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+
+        let sats = try await service.addressBalanceSats(address: "someone")
+
+        XCTAssertEqual(sats, 4321)
+        XCTAssertTrue(log.entries.contains("balance of someone at \(settings.electrumUrl)"), "\(log.entries)")
+    }
+
     // MARK: - Accounts and reveals around a scan
 
     func testAnAddressTypeAddedDuringTheScanStillOwesOne() async throws {
@@ -2507,7 +2554,11 @@ final class FakeOnchainCore: @unchecked Sendable {
                 }
                 self.storeExists = false
             },
-            storeExists: { _ in self.storeExists }
+            storeExists: { _ in self.storeExists },
+            addressBalanceSats: { address, electrumUrl in
+                self.log.add("balance of \(address) at \(electrumUrl)")
+                return 4321
+            }
         )
     }
 }

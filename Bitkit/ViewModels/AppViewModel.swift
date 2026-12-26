@@ -152,7 +152,7 @@ struct ScanPaymentOperations {
                 let channels = lightningService.channels
                 return ScanPaymentState(
                     isNodeRunning: lightningService.status?.isRunning == true,
-                    spendableOnchainBalanceSats: lightningService.balances?.spendableOnchainBalanceSats ?? 0,
+                    spendableOnchainBalanceSats: OnchainWallets.reading(node: lightningService).lastBalance?.spendableSats ?? 0,
                     totalLightningBalanceSats: (lightningService.balances?.totalLightningBalanceSats ?? 0)
                         + (lightningService.channelFreeRail?.balanceSats ?? 0),
                     hasChannels: channels?.isEmpty == false,
@@ -488,6 +488,7 @@ class AppViewModel: ObservableObject {
     }
 
     private let lightningService: LightningService
+    private let onchainReader: any OnchainReader
     private let coreService: CoreService
     private let sheetViewModel: SheetViewModel
     private let navigationViewModel: NavigationViewModel
@@ -518,6 +519,7 @@ class AppViewModel: ObservableObject {
         self.migrations = migrations
         self.postMigrationSyncOperations = postMigrationSyncOperations ?? .live(migrations: migrations)
         self.lightningService = lightningService
+        onchainReader = OnchainWallets.reading(node: lightningService)
         self.coreService = coreService
         self.sheetViewModel = sheetViewModel
         self.navigationViewModel = navigationViewModel
@@ -2396,7 +2398,7 @@ extension AppViewModel {
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
             dropRestoreScanReceivesIfNeeded(syncType: syncType, syncedBlockHeight: syncedBlockHeight)
             // Restore work waits for every on-chain wallet: the extra wallets sync in their own pass.
-            let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? lightningService.allOnchainWalletsSyncedHeight : nil
+            let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? onchainReader.allAccountsSyncedHeight : nil
 
             // After mnemonic restore, prune empty address types once sync has completed
             if allWalletsSyncedHeight != nil, SettingsViewModel.shared.pendingRestoreAddressTypePrune {
@@ -2411,7 +2413,7 @@ extension AppViewModel {
             // After a seed restore, the first on-chain sync has now discovered the historical txs.
             // Mark them seen so they don't pop a "Received" sheet, and lift the restore suppression. #588
             if let allWalletsSyncedHeight,
-               beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: lightningService.walletOnchainSyncedHeight)
+               beginCompletingPendingRestoreActivitySeen(walletSyncedHeight: onchainReader.ownAccountsSyncedHeight)
             {
                 Task { @MainActor in
                     await self.completePendingRestoreActivitySeen(syncedBlockHeight: allWalletsSyncedHeight)

@@ -137,6 +137,10 @@ class ActivityService {
     private let addressSearchCoordinator: AddressSearchCoordinator
     private let channelLookup: ((String, PaymentDirection, BitkitCore.TransactionDetails?) async -> String?)?
     private let nodeTransactionLookup: ((String) async -> LDKNode.TransactionDetails?)?
+    /// Reads a transaction's details from the on-chain wallet when none are stored. The app sets it once, at launch
+    /// and before anything reads an activity. This file is also compiled into the notification extension, which has no
+    /// wallet, never sets it and reads nothing.
+    static var walletTransactionDetails: (@Sendable (_ txid: String, _ walletIndex: Int) async -> BitkitCore.TransactionDetails?)?
 
     // MARK: - BoostTxIds Cache
 
@@ -179,6 +183,10 @@ class ActivityService {
     }
 
     private func mapToCoreTransactionDetails(txid: String, _ details: LDKNode.TransactionDetails) -> BitkitCore.TransactionDetails {
+        Self.coreTransactionDetails(txid: txid, details)
+    }
+
+    static func coreTransactionDetails(txid: String, _ details: LDKNode.TransactionDetails) -> BitkitCore.TransactionDetails {
         let inputs = details.inputs.map { input in
             BitkitCore.TxInput(
                 txid: input.txid,
@@ -241,13 +249,11 @@ class ActivityService {
         else { return nil }
 
         // Restored history can outlive the cached details written by payment events.
-        // Read the matching node's local wallet without adding network work or a delayed database write.
-        let details = if let nodeTransactionLookup {
-            await nodeTransactionLookup(txid)
-        } else {
-            await LightningService.shared.getTransactionDetails(txid: txid, walletIndex: coreService.walletIndex)
+        // Read the matching wallet's own copy without adding network work or a delayed database write.
+        if let nodeTransactionLookup {
+            return await nodeTransactionLookup(txid).map { mapToCoreTransactionDetails(txid: txid, $0) }
         }
-        return details.map { mapToCoreTransactionDetails(txid: txid, $0) }
+        return await Self.walletTransactionDetails?(txid, coreService.walletIndex)
     }
 
     // MARK: - Seen Tracking
@@ -3105,43 +3111,6 @@ class UtilityService {
                 details.outputs.contains { $0.scriptpubkeyAddress == address }
             }
         }
-    }
-
-    /// Get balance for a specific address in satoshis
-    /// - Parameter address: The Bitcoin address to check
-    /// - Returns: The current balance in satoshis
-    func getAddressBalance(address: String) async throws -> UInt64 {
-        return try await LightningService.shared.getAddressBalance(address: address)
-    }
-
-    /// Get balances for multiple addresses
-    /// - Parameter addresses: Array of Bitcoin addresses to check
-    /// - Returns: Dictionary mapping addresses to their balances in satoshis
-    func getMultipleAddressBalances(addresses: [String]) async throws -> [String: UInt64] {
-        var balances: [String: UInt64] = [:]
-
-        // Fetch balances concurrently for better performance
-        await withTaskGroup(of: (String, UInt64?).self) { group in
-            for address in addresses {
-                group.addTask {
-                    do {
-                        let balance = try await self.getAddressBalance(address: address)
-                        return (address, balance)
-                    } catch {
-                        Logger.error("Failed to get balance for address \(address): \(error)", context: "UtilityService")
-                        return (address, nil)
-                    }
-                }
-            }
-
-            for await (address, balance) in group {
-                if let balance {
-                    balances[address] = balance
-                }
-            }
-        }
-
-        return balances
     }
 }
 

@@ -1294,7 +1294,7 @@ final class SparkExitManager {
             let destination: String = if let pendingDestination {
                 pendingDestination
             } else {
-                try await LdkOnchainBackend.shared.newAddress(account: nil).address
+                try await OnchainWallets.sending.newAddress(account: nil).address
             }
             let newQuote = try await SparkExitQuote.prepare(
                 recovering,

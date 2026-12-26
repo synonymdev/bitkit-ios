@@ -7,11 +7,18 @@ import Foundation
 protocol OnchainBackend: OnchainSendWallet, Sendable {
     /// Read from the wallet's store, once every wallet sync requested before it has ended.
     func balance(account: OnchainAccount) async throws -> OnchainBalance
+    /// What `address` holds now, whether or not it is one of the wallet's. Asks the server.
+    func addressBalanceSats(address: String) async throws -> UInt64
 
     /// A new receive address. `nil` uses the primary address type.
     func newAddress(account: OnchainAccount?) async throws -> OnchainAddress
+    /// A new receive address of `account`. `isCurrent` is asked right before the address is revealed: when it says
+    /// no, `CancellationError` is thrown and no address is used up.
+    func newAddress(account: OnchainAccount, isCurrent: @escaping @Sendable () -> Bool) async throws -> OnchainAddress
     func addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt32) async throws -> OnchainAddress
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws
+    /// `isCurrent` is asked right before the addresses are revealed, as in `newAddress`.
+    func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32, isCurrent: @escaping @Sendable () -> Bool) async throws
 
     func monitoredAddressTypes() async throws -> [AddressType]
     func setPrimaryAddressType(_ type: AddressType) async throws
@@ -71,6 +78,36 @@ protocol OnchainSendWallet {
     /// A confirmed transaction that spends one of `coins` and is none of `candidates`. Nil when there is none, and
     /// when its inputs or outputs cannot be read. A coin that is merely not spendable is no evidence.
     func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender?
+}
+
+extension OnchainBackend {
+    /// The balances of several addresses, asked for at the same time. An address whose balance cannot be read is left
+    /// out.
+    func addressBalances(of addresses: [String]) async -> [String: UInt64] {
+        var balances: [String: UInt64] = [:]
+
+        await withTaskGroup(of: (String, UInt64?).self) { group in
+            for address in addresses {
+                group.addTask {
+                    do {
+                        let balance = try await self.addressBalanceSats(address: address)
+                        return (address, balance)
+                    } catch {
+                        Logger.error("Failed to get balance for address \(address): \(error)", context: "OnchainBackend")
+                        return (address, nil)
+                    }
+                }
+            }
+
+            for await (address, balance) in group {
+                if let balance {
+                    balances[address] = balance
+                }
+            }
+        }
+
+        return balances
+    }
 }
 
 extension OnchainSendWallet {
@@ -238,9 +275,20 @@ final class OnchainBroadcastOnce: @unchecked Sendable {
     }
 }
 
-/// The wallet the app sends from. This is the one place that names it.
+/// The on-chain wallet the app uses. This is the one place that names it.
 enum OnchainWallets {
+    /// The wallet that addresses, coins, fees and sends come from.
     static var sending: any OnchainBackend {
         LdkOnchainBackend.shared
+    }
+
+    /// Where the numbers come from that the app reads without a call to the wallet.
+    static var reading: any OnchainReader {
+        reading(node: .shared)
+    }
+
+    /// `node` is the caller's ldk-node service, which tests replace.
+    static func reading(node: LightningService) -> any OnchainReader {
+        LdkOnchainReader(lightning: node)
     }
 }

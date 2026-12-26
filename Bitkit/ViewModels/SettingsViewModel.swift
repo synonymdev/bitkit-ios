@@ -143,7 +143,10 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     // Services
     let lightningService: LightningService
-    private let onchainBackend: any OnchainBackend = LdkOnchainBackend.shared
+    private var onchainBackend: any OnchainBackend {
+        OnchainWallets.sending
+    }
+
     let electrumConfigService: ElectrumConfigService
     let rgsConfigService: RgsConfigService
 

@@ -128,7 +128,7 @@ class WalletViewModel: ObservableObject {
         Self.hasSavingsHistory(
             isNodeRunning: nodeLifecycleState == .running,
             hasSyncedSinceStart: hasSyncedOnchainSinceStart,
-            latestOnchainSyncTimestamp: nodeStatus?.latestOnchainWalletSyncTimestamp
+            latestOnchainSyncTimestamp: onchainLastSyncTime
         )
     }
 
@@ -155,6 +155,9 @@ class WalletViewModel: ObservableObject {
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
     private let onchainBackend: any OnchainBackend
+    private let onchainReader: any OnchainReader
+    /// When the on-chain wallet last synced, taken with `nodeStatus`.
+    private var onchainLastSyncTime: UInt64?
     private let receiveAddressReservations: PrivatePaykitAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
@@ -217,6 +220,7 @@ class WalletViewModel: ObservableObject {
     init(
         lightningService: LightningService = .shared,
         onchainBackend: any OnchainBackend = OnchainWallets.sending,
+        onchainReader: (any OnchainReader)? = nil,
         nodeLifecycle: NodeLifecycleService? = nil,
         coreService: CoreService = .shared,
         electrumConfigService: ElectrumConfigService = ElectrumConfigService(),
@@ -235,6 +239,8 @@ class WalletViewModel: ObservableObject {
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
         self.onchainBackend = onchainBackend
+        let onchainReader = onchainReader ?? OnchainWallets.reading(node: lightningService)
+        self.onchainReader = onchainReader
         self.receiveAddressReservations = receiveAddressReservations
         self.receiveSessionIsCurrent = receiveSessionIsCurrent
         self.nodeLifecycle = nodeLifecycle ?? lightningService
@@ -251,6 +257,7 @@ class WalletViewModel: ObservableObject {
         BackupService.shared.usdtWallet = self.usdtWallet
         balanceManager = BalanceManager(
             lightningService: lightningService,
+            onchainReader: onchainReader,
             transferService: transferService,
             coreService: coreService
         )
@@ -1612,6 +1619,7 @@ class WalletViewModel: ObservableObject {
 
     /// Sync node status and lifecycle state
     private func syncNodeStatus() {
+        onchainLastSyncTime = onchainReader.lastSyncTime
         nodeStatus = lightningService.status
 
         // Sync lifecycle state based on service status
@@ -1650,7 +1658,9 @@ class WalletViewModel: ObservableObject {
         // Only update balanceDetails if we have valid data (don't overwrite with nil during restart)
         if let newBalances = lightningService.balances {
             balanceDetails = newBalances
-            spendableOnchainBalanceSats = Int(newBalances.spendableOnchainBalanceSats)
+        }
+        if let onchainBalance = onchainReader.lastBalance {
+            spendableOnchainBalanceSats = Int(onchainBalance.spendableSats)
         }
 
         Task { @MainActor in

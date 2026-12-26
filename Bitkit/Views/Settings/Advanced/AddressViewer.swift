@@ -358,20 +358,13 @@ struct AddressViewer: View {
 
         isLoadingBalances = true
 
-        do {
-            let addressStrings = addresses.map(\.address)
-            let balances = try await CoreService.shared.utility.getMultipleAddressBalances(addresses: addressStrings)
+        // An address whose balance cannot be read is left out; the read as a whole does not fail.
+        let balances = await OnchainWallets.sending.addressBalances(of: addresses.map(\.address))
 
-            await MainActor.run {
-                addressBalances = balances
-                isLoadingBalances = false
-                app.toast(type: .success, title: "Balances Updated", description: "Address balances have been refreshed")
-            }
-        } catch {
-            await MainActor.run {
-                app.toast(type: .error, title: "Error Checking Balances", description: error.localizedDescription)
-                isLoadingBalances = false
-            }
+        await MainActor.run {
+            addressBalances = balances
+            isLoadingBalances = false
+            app.toast(type: .success, title: "Balances Updated", description: "Address balances have been refreshed")
         }
     }
 
@@ -380,18 +373,13 @@ struct AddressViewer: View {
         // Don't interfere if user is already checking balances manually
         guard !isLoadingBalances else { return }
 
-        do {
-            let balances = try await CoreService.shared.utility.getMultipleAddressBalances(addresses: newAddresses)
+        let balances = await OnchainWallets.sending.addressBalances(of: newAddresses)
 
-            await MainActor.run {
-                // Merge new balances with existing ones
-                for (address, balance) in balances {
-                    addressBalances[address] = balance
-                }
+        await MainActor.run {
+            // Merge new balances with existing ones
+            for (address, balance) in balances {
+                addressBalances[address] = balance
             }
-        } catch {
-            Logger.error("Failed to automatically check balances for new addresses: \(error)", context: "AddressViewer")
-            // Silently fail for automatic balance checking
         }
     }
 }
