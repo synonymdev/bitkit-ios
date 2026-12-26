@@ -16,57 +16,6 @@ final class ServerConnectionResetTests: XCTestCase {
         }
     }
 
-    func testRgsEndpointSuccessAfterResetCannotSaveOrRestart() async {
-        await verifyLateRgsEndpoint(isReachable: true)
-    }
-
-    func testRgsEndpointFailureAfterResetCannotChangeNewLoadingState() async {
-        await verifyLateRgsEndpoint(isReachable: false)
-    }
-
-    private func verifyLateRgsEndpoint(isReachable: Bool) async {
-        let endpoint = ConnectionGate<Bool>()
-        settings.rgsServerUrl = "https://old.example.com/snapshot"
-        var restartCount = 0
-        let connection = Task {
-            await settings.connectToRgsServer(checkEndpoint: { _ in await endpoint.wait() }) { _, _ in
-                restartCount += 1
-            }
-        }
-        await endpoint.assertReached(by: connection)
-
-        clearServerPreferencesAndReset()
-        settings.rgsIsLoading = true
-        endpoint.resume(isReachable)
-        let result = await connection.value
-
-        XCTAssertNil(result, "A stale attempt must not produce a success or error toast")
-        XCTAssertEqual(restartCount, 0)
-        XCTAssertNil(UserDefaults.standard.string(forKey: "rapidGossipSyncUrl"))
-        XCTAssertEqual(settings.rgsServerUrl, settings.rgsConfigService.getDefaultServerUrl())
-        XCTAssertTrue(settings.rgsIsLoading, "The old completion must not clear a new attempt's loading flag")
-    }
-
-    func testRgsRestartFailureAfterResetIsIgnored() async {
-        let restart = ConnectionGate<Void>()
-        settings.rgsServerUrl = "https://old.example.com/snapshot"
-        let connection = Task {
-            await settings.connectToRgsServer(checkEndpoint: { _ in true }) { _, _ in
-                await restart.wait()
-                throw TestError.restartFailed
-            }
-        }
-        await restart.assertReached(by: connection)
-        clearServerPreferencesAndReset()
-        settings.rgsIsLoading = true
-        restart.resume(())
-
-        let result = await connection.value
-        XCTAssertNil(result)
-        XCTAssertNil(UserDefaults.standard.string(forKey: "rapidGossipSyncUrl"))
-        XCTAssertTrue(settings.rgsIsLoading)
-    }
-
     func testElectrumRestartSuccessAfterResetCannotSave() async {
         await verifyLateElectrumRestart(fails: false)
     }
@@ -126,25 +75,17 @@ final class ServerConnectionResetTests: XCTestCase {
 
     func testWipeDrainsRestartBlocksNewAttemptsAndAllowsConnectionsAfterward() async {
         let restart = ConnectionGate<Void>()
-        let electrumRestart = ConnectionGate<Void>()
-        settings.rgsServerUrl = "https://old.example.com/snapshot"
         let oldGeneration = settings.serverConnectionGeneration
-        let connection = Task {
-            await settings.connectToRgsServer(checkEndpoint: { _ in true }) { _, _ in
-                await restart.wait()
-            }
-        }
         setOldElectrumForm()
-        let electrumConnection = Task {
+        let connection = Task {
             await settings.connectToElectrumServer(restartNode: { _, _ in
-                await electrumRestart.wait()
+                await restart.wait()
             }, waitForConnection: {}, isNodeRunning: { true })
         }
         await restart.assertReached(by: connection)
-        await electrumRestart.assertReached(by: electrumConnection)
 
         let invalidated = expectation(description: "Wipe invalidates the pending connection")
-        let observation = settings.$rgsIsLoading.dropFirst().filter { !$0 }.first().sink { _ in invalidated.fulfill() }
+        let observation = settings.$electrumIsLoading.dropFirst().filter { !$0 }.first().sink { _ in invalidated.fulfill() }
         defer { observation.cancel() }
         var wipeFinished = false
         let wipe = Task {
@@ -155,33 +96,18 @@ final class ServerConnectionResetTests: XCTestCase {
         XCTAssertFalse(wipeFinished, "Node storage must not be wiped while a restart is still executing")
         XCTAssertFalse(settings.isCurrentServerConnection(oldGeneration))
 
-        let blockedRgs = await settings.connectToRgsServer(checkEndpoint: { _ in
-            XCTFail("No endpoint check should start during wipe")
-            return true
-        }, restartNode: { _, _ in XCTFail("No RGS restart should start during wipe") })
-        let blockedElectrum = await settings.connectToElectrumServer(restartNode: { _, _ in
+        let blockedConnection = await settings.connectToElectrumServer(restartNode: { _, _ in
             XCTFail("No Electrum restart should start during wipe")
         }, waitForConnection: {}, isNodeRunning: { true })
-        XCTAssertNil(blockedRgs)
-        XCTAssertNil(blockedElectrum)
+        XCTAssertNil(blockedConnection)
 
         restart.resume(())
-        let staleResult = await connection.value
-        XCTAssertFalse(wipeFinished, "Wipe must drain Electrum as well as RGS")
-        electrumRestart.resume(())
         await wipe.value
-        let staleElectrumResult = await electrumConnection.value
+        let staleResult = await connection.value
         XCTAssertTrue(wipeFinished)
         XCTAssertNil(staleResult)
-        XCTAssertNil(staleElectrumResult)
         clearServerPreferencesAndReset()
         settings.endServerSettingsWipe()
-
-        settings.rgsServerUrl = "https://new.example.com/snapshot"
-        let rgsResult = await settings.connectToRgsServer(checkEndpoint: { _ in true }, restartNode: { _, _ in })
-        XCTAssertEqual(rgsResult?.success, true)
-        XCTAssertEqual(settings.rgsConfigService.getCurrentServerUrl(), "https://new.example.com/snapshot")
-        XCTAssertFalse(settings.rgsIsLoading)
 
         setOldElectrumForm()
         let electrumResult = await settings.connectToElectrumServer(
@@ -194,14 +120,6 @@ final class ServerConnectionResetTests: XCTestCase {
     }
 
     func testInvalidSettingsStillReturnFailureInsteadOfCancellation() async {
-        settings.rgsServerUrl = "http://invalid.example.com"
-        let rgs = await settings.connectToRgsServer(checkEndpoint: { _ in
-            XCTFail("Invalid URL should not be checked")
-            return true
-        }, restartNode: { _, _ in XCTFail("Invalid URL should not restart the node") })
-        XCTAssertEqual(rgs?.success, false)
-        XCTAssertFalse(settings.rgsIsLoading)
-
         settings.electrumHost = ""
         let electrum = await settings.connectToElectrumServer(restartNode: { _, _ in
             XCTFail("Invalid host should not restart the node")
@@ -211,20 +129,6 @@ final class ServerConnectionResetTests: XCTestCase {
     }
 
     func testConnectionFailuresStillReturnResultsAndClearLoading() async {
-        settings.rgsServerUrl = "https://old.example.com/snapshot"
-        let unreachable = await settings.connectToRgsServer(checkEndpoint: { _ in false }, restartNode: { _, _ in
-            XCTFail("Unreachable endpoint must not restart the node")
-        })
-        XCTAssertEqual(unreachable?.success, false)
-        XCTAssertFalse(settings.rgsIsLoading)
-
-        let rgsFailure = await settings.connectToRgsServer(checkEndpoint: { _ in true }, restartNode: { _, _ in
-            throw TestError.restartFailed
-        })
-        XCTAssertEqual(rgsFailure?.success, false)
-        XCTAssertNotNil(rgsFailure?.errorMessage)
-        XCTAssertFalse(settings.rgsIsLoading)
-
         setOldElectrumForm()
         let electrumFailure = await settings.connectToElectrumServer(restartNode: { _, _ in
             throw TestError.restartFailed
@@ -241,20 +145,23 @@ final class ServerConnectionResetTests: XCTestCase {
     }
 
     func testCallerCancellationStopsConnectionAndClearsLoadingWithoutReset() async {
-        let endpoint = ConnectionGate<Bool>()
-        settings.rgsServerUrl = "https://old.example.com/snapshot"
+        let restart = ConnectionGate<Void>()
+        setOldElectrumForm()
         let connection = Task {
-            await settings.connectToRgsServer(checkEndpoint: { _ in await endpoint.wait() }, restartNode: { _, _ in
-                XCTFail("Cancelled request must not restart the node")
-            })
+            await settings.connectToElectrumServer(restartNode: { _, _ in
+                await restart.wait()
+            }, waitForConnection: {
+                XCTFail("Cancelled request must not wait for the connection")
+            }, isNodeRunning: { true })
         }
-        await endpoint.assertReached(by: connection)
+        await restart.assertReached(by: connection)
         connection.cancel()
-        endpoint.resume(true)
+        restart.resume(())
 
         let result = await connection.value
         XCTAssertNil(result)
-        XCTAssertFalse(settings.rgsIsLoading)
+        XCTAssertNil(settings.electrumConfigService.getStoredServer())
+        XCTAssertFalse(settings.electrumIsLoading)
     }
 
     private func clearServerPreferencesAndReset() {

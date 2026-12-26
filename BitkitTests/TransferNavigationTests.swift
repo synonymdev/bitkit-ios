@@ -38,24 +38,43 @@ final class TransferNavigationTests: XCTestCase {
 
     func testSavingsTransferWithOnlySparkSkipsAvailability() {
         let navigation = NavigationViewModel()
-        let transfer = TransferViewModel()
-        transfer.isSparkSelected = false
 
-        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: transfer)
+        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: TransferViewModel())
 
         XCTAssertEqual(navigation.path, [.savingsConfirm])
-        XCTAssertTrue(transfer.isSparkSelected, "the transfer starts over from moving everything")
     }
 
     func testSavingsTransferWithAChannelOpensAvailability() {
         let navigation = NavigationViewModel()
-        let transfer = TransferViewModel()
-        transfer.isSparkSelected = false
 
-        navigation.navigateToTransferSavings(isSparkOnly: false, transfer: transfer)
+        navigation.navigateToTransferSavings(isSparkOnly: false, transfer: TransferViewModel())
 
         XCTAssertEqual(navigation.path, [.savingsAvailability])
-        XCTAssertFalse(transfer.isSparkSelected, "Availability starts the transfer on Continue")
+    }
+
+    func testSavingsTransferOpensTheProgressOfOneThatRunsOrHasAResultToShow() async throws {
+        let transfer = TransferViewModel()
+        let assertOpensProgress = { (state: String) in
+            for isSparkOnly in [true, false] {
+                let navigation = NavigationViewModel()
+                navigation.navigateToTransferSavings(isSparkOnly: isSparkOnly, transfer: transfer)
+                XCTAssertEqual(navigation.path, [.savingsProgress], state)
+            }
+        }
+
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+        assertOpensProgress("running")
+        for _ in 0 ..< 100 where transfer.isSavingsTransferRunning {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(transfer.savingsProgress, .ended(.success))
+        assertOpensProgress("ended")
+
+        XCTAssertEqual(transfer.takeSavingsResult(), .success)
+        XCTAssertNil(transfer.takeSavingsResult(), "The result shows twice")
+        let navigation = NavigationViewModel()
+        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: transfer)
+        XCTAssertEqual(navigation.path, [.savingsConfirm])
     }
 
     func testSparkOnlyNeedsARunningNodeWithNoOpenChannelAndASparkBalance() {
@@ -78,10 +97,10 @@ final class TransferNavigationTests: XCTestCase {
 
     func testAStartedForceTransferOpensItsProgressAboveTheSparkConnection() {
         let navigation = NavigationViewModel()
-        navigation.path = [.connections, .sparkConnectionDetail, .sparkExitIntro, .sparkExitQuote, .sparkExitFunding, .sparkExitPay]
+        navigation.path = [.spendingSettings, .sparkConnectionDetail, .sparkExitIntro, .sparkExitQuote, .sparkExitFunding, .sparkExitPay]
 
         navigation.openSparkExitProgress()
 
-        XCTAssertEqual(navigation.path, [.connections, .sparkConnectionDetail, .sparkExitProgress])
+        XCTAssertEqual(navigation.path, [.spendingSettings, .sparkConnectionDetail, .sparkExitProgress])
     }
 }

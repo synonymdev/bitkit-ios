@@ -77,23 +77,6 @@ struct AppStatusHelper {
         }
     }
 
-    static func nodeStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
-        let isOnline = network.isConnected
-
-        if !isOnline {
-            return .error
-        }
-
-        switch wallet.nodeLifecycleState {
-        case .running:
-            return .ready
-        case .starting, .initializing, .stopping, .stopped:
-            return .pending
-        case .errorStarting:
-            return .error
-        }
-    }
-
     static func channelsStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
         channelsStatus(
             isOnline: network.isConnected,
@@ -132,7 +115,7 @@ struct AppStatusHelper {
         )
     }
 
-    /// Spark's detail shows a zero balance until Spark has read its state; once it has, the detail opens offline too.
+    /// Spark's detail has no balance to show until Spark has read its state; once it has, the detail opens offline too.
     nonisolated static func opensSparkDetail(status: HealthStatus, isReady: Bool) -> Bool {
         status == .ready || isReady
     }
@@ -174,14 +157,13 @@ struct AppStatusHelper {
     static func combinedAppStatus(from wallet: WalletViewModel, network: NetworkMonitor) -> HealthStatus {
         let internetState = internetStatus(network: network)
         let bitcoinNodeState = bitcoinNodeStatus(from: wallet, network: network)
-        let nodeState = nodeStatus(from: wallet, network: network)
 
         let exit = SparkExitManager.shared
         let sparkState: HealthStatus? = exitStep(record: exit.record, fundingState: exit.fundingState) != nil
             ? .pending
             : sparkStatus(network: network)
 
-        return combinedStatus(of: [internetState, bitcoinNodeState, nodeState, sparkState])
+        return combinedStatus(of: [internetState, bitcoinNodeState, sparkState])
     }
 
     /// Red when any component errs, yellow when any is pending, green otherwise; a nil component (Spark where it is

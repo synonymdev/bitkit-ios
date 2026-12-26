@@ -438,7 +438,6 @@ struct AppScene: View {
     @StateObject private var suggestionsManager = SuggestionsManager()
     @StateObject private var tagManager = TagManager()
     @StateObject private var transferTracking: TransferTrackingManager
-    @StateObject private var channelDetails = ChannelDetailsViewModel.shared
     @StateObject private var migrations = MigrationsService.shared
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @StateObject private var languageManager = LanguageManager.shared
@@ -531,11 +530,12 @@ struct AppScene: View {
             pubkyProfile: pubkyProfile,
             receiveSessionIsCurrent: sessionManager.receiveSessionIsCurrent
         )
-        _app = StateObject(wrappedValue: AppViewModel(
+        let appVm = AppViewModel(
             sheetViewModel: sheetViewModel,
             navigationViewModel: navigationViewModel,
             usdtBalance: { walletVm.usdtWallet.balance }
-        ))
+        )
+        _app = StateObject(wrappedValue: appVm)
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
@@ -547,11 +547,13 @@ struct AppScene: View {
         let jadeManager = JadeManager()
         let hwWalletManager = HwWalletManager(trezorSession: trezorManager, jadeSession: jadeManager)
 
-        _transfer = StateObject(wrappedValue: TransferViewModel(
+        let transferVm = TransferViewModel(
             transferService: transferService,
             sheetViewModel: sheetViewModel,
             onBalanceRefresh: { await walletVm.updateBalanceState() }
-        ))
+        )
+        transferVm.onSavingsFailure = { appVm.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: $0) }
+        _transfer = StateObject(wrappedValue: transferVm)
         _widgets = StateObject(wrappedValue: WidgetsViewModel())
         _settings = StateObject(wrappedValue: SettingsViewModel.shared)
 
@@ -748,7 +750,6 @@ struct AppScene: View {
             .environmentObject(suggestionsManager)
             .environmentObject(tagManager)
             .environmentObject(transferTracking)
-            .environmentObject(channelDetails)
             .environmentObject(pubkyProfile)
             .environmentObject(contactsManager)
             .environment(keyboardManager)

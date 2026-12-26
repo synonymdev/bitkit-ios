@@ -105,10 +105,10 @@ final class AppStatusHelperTests: XCTestCase {
     }
 
     func testCombinedStatusCountsSpark() {
-        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .ready, .ready]), .ready)
-        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .ready, nil]), .ready)
-        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .ready, .pending]), .pending)
-        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .pending, .ready, .error]), .error)
+        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .ready]), .ready)
+        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, nil]), .ready)
+        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .ready, .pending]), .pending)
+        XCTAssertEqual(AppStatusHelper.combinedStatus(of: [.ready, .pending, .error]), .error)
     }
 
     func testSparkCannotPayDuringAnEmergencyExit() {

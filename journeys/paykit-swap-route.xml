@@ -9,7 +9,7 @@
     -PUBKY_SWAPS_ROUTES=true argument; bitkit-docker's default stack with the marketplace, payment-requests and
     lnurl-pay profiles; the provider running against bitkit-docker's LND and funded. The simulator reaches the host's
     loopback directly, so it needs no port forwarding.
-    The wallet has a spending balance from an LNURL channel with bitkit-docker's LND and an empty savings balance,
+    The wallet has a spending balance from a channel opened by an older build with bitkit-docker's LND and an empty savings balance,
     a Pubky profile on the local homeserver, and both the provider's and the fixture-issuer's pubkys saved as contacts.
     The contact is bitkit-docker's fixture-issuer, which publishes only a btc-regtest-p2wpkh endpoint.
   </description>

@@ -26,21 +26,13 @@ struct ScannerScreen: View {
         return .main
     }
 
-    /// Whether the scanner reads payment requests over NFC and Bluetooth: only when it scans for a payment, not for
-    /// a node to connect to during manual channel setup.
-    static func readsNearby(context: ScannerContext, path: [Route]) -> Bool {
-        context == .main && !path.contains(where: isNodeSetup)
-    }
-
-    private static func isNodeSetup(_ route: Route) -> Bool {
-        if case .fundManual = route {
-            return true
-        }
-        return false
+    /// Whether the scanner reads payment requests over NFC and Bluetooth: only when it scans for a payment.
+    static func readsNearby(context: ScannerContext) -> Bool {
+        context == .main
     }
 
     private var readsNearby: Bool {
-        Self.readsNearby(context: scannerContext, path: navigation.path)
+        Self.readsNearby(context: scannerContext)
     }
 
     var body: some View {

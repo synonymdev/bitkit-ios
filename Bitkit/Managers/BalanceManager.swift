@@ -102,7 +102,7 @@ class BalanceManager {
 
     // MARK: - Private Helper Methods
 
-    /// Calculates the total balance in pending (not yet usable) channels opened through Manual Setup.
+    /// Calculates the total balance in pending (not yet usable) channels no Blocktank order funded, which only older versions opened.
     private func getPendingChannelsSats(
         transfers: [Transfer],
         channels: [ChannelDetails],

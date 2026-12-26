@@ -48,7 +48,7 @@ xcodebuildmcp simulator build-and-run                 # build, install, launch, 
 xcodebuildmcp simulator snapshot-ui                   # semantic snapshot with elementRef targets
 xcodebuildmcp ui-automation tap --element-ref e12     # tap one ref from the latest snapshot
 xcodebuildmcp ui-automation type-text --element-ref e8 --text "..."
-xcodebuildmcp ui-automation wait-for-ui --predicate textContains --text "Manual Setup Required"
+xcodebuildmcp ui-automation wait-for-ui --predicate textContains --text "Transfer Unavailable"
 xcodebuildmcp ui-automation wait-for-ui --identifier TransferUnavailable --predicate exists
 xcodebuildmcp simulator screenshot                    # only when a snapshot cannot settle a question
 ```
@@ -173,7 +173,7 @@ Their descriptions record extra iOS manual checks and necessary platform mechani
 | --- | --- |
 | Original payment retry | Max retains its original rate; custom fees use `getFeeLimits()`. Additional channel funding, payer/wallet race and backup checks are in the description. |
 | `send/prepared-fee-recovery.md` | Same four manual fault cases and file on both platforms; the recipe records original-send versus replacement fee retention and iOS Max/identity-flow adaptations. These faults are not journey capabilities. |
-| `send/onchain-connecting-view.xml` | The LDK Debug Restart route does not bring the view up on iOS, since the restart keeps the node in the running state, and returning from the background leaves it running; hold the node down with the `-E2E_LOCAL_HOST=127.0.0.2` launch argument, as the description says. |
+| `send/onchain-connecting-view.xml` | Returning from the background leaves the node running on iOS, so the Android route does not bring the view up; hold the node down with the `-E2E_LOCAL_HOST=127.0.0.2` launch argument, as the description says. |
 | Accepted result | `xcrun simctl openurl`; confirm change before the Max leg, use Manual coin selection and restore Autopilot afterward. The existing Autopilot Max limitation is not claimed fixed. |
 | Hardware Shop proof | The sign screen uses `HardwareSendSign` and `HardwareSendSignAmount`; verify the original issuer destination under "To address (confirm on device)". iOS Bridge setup and extra durable returning-payer and later tag-edit replay checks are in the description. |
 
@@ -184,7 +184,6 @@ Known naming differences:
 | Send amount screen | `send_amount_screen` | `SendAmount` |
 | Send available balance | `AvailableAmount` and `available_balance` (Android emits both) | `AvailableAmount` |
 | Send max | `SendAmountMax` | *(no button — tap `AvailableAmount`)* |
-| External amount available | — | `ExternalAmountAvailable` |
 | Payment Request details screen | `PaymentRequestDetailsScreen` | `PaymentRequestDetailScreen` |
 | Request Payment button | `PaymentRequestCreate` | `PaymentRequestRequestPayment` |
 | Hardware wallet receive tab | `Tab-hardware` (after bitkit-android#1231) | `Tab-trezor` for a Trezor wallet, `Tab-jade` for a Jade |
@@ -193,7 +192,6 @@ Known naming differences:
 | Pubky Ring choice row | `PubkyChoiceIdentity` (the same tag on every row; tell rows apart by their key caption) | `PubkyChoiceRing_<pubky>` (bare z32 key) |
 | Pubky Ring choice row lookup spinner | `PubkyChoiceIdentityLookup` (the same tag on every row) | `PubkyChoiceRingLookup_<pubky>` (bare z32 key) |
 | Contact import overview profile and friend count | — *(no tag; read the "Import" title and the "N friends" text)* | `ContactImportOverviewProfile`, `ContactImportOverviewSummary` |
-| Lightning Connections add connection | `add_connection_button` | `NavigationAction` |
 | Send contact row | `SendContact_<pubky>` | `SendContact-<pubky>` |
 
 `SubscriptionRow-<paymentRequestId>` matches Android exactly. `PaymentRequestRow` keeps that prefix
@@ -202,7 +200,7 @@ subscription carries the same `paymentRequestId` and they can list together — 
 and lets those rows collide. Match on the prefix when a journey needs to work on both platforms.
 
 Everything else — `N0`–`N9`, `N000`, `NDecimal`, `NRemove`, `SpendingAmount*`, `TransferUnavailable*`, `Fund*`,
-`External*`, `Hardware*`, `Widget*` — matches Android exactly.
+`Hardware*`, `Widget*` — matches Android exactly.
 
 ## Capabilities
 
@@ -222,13 +220,13 @@ journey PR, which is what made this file conflict on every merge.
 | Spark connected (App Status Spark row, spending through Spark, Spark Lightning payments) | a Debug build, which connects Spark to its regtest with no key. Transfers from regtest Savings also need the build launched with `SPARK_CHAIN_SERVICE_URL` set to the regtest's Esplora URL, as Spark's default regtest is its own chain; without it they show the Transfer Unavailable sheet. Spark's claim of a deposit (Instant or after 3 confirmations) depends on the provider's quote, so the setting-up states are covered by previews and unit tests — [app status](settings/app-status-spark-row.xml), [transfer](transfer/spark-transfer-to-spending.xml) |
 | Spark emergency exit up to the swipe | a Debug build with Spark connected on its regtest and a Spark balance from Lightspark's regtest faucet; the states after the swipe take days of blocks, so they are covered by unit tests — [transfer](transfer/spark-emergency-exit.xml) |
 | The Lightning node held down while Spark connects | an onboarded Debug build on a simulator that has opened Receive once with the node running, so an address is cached; then terminate the app and write `electrumServer` as the JSON `{"host":"127.0.0.1","port":1,"protocolType":"tcp"}` with `xcrun simctl spawn <udid> defaults write <app data container>/Library/Preferences/to.bitkit electrumServer -data <hex>` (written straight into the plist file, it is not seen), so the next launch's node start fails while Spark connects. Delete the key afterwards — [receive](receive/receive-spark-invoice-without-node.xml) |
-| Lightning channels | a channel opened through Manual Setup to the node of the LSP the `E2E_BUILD` app targets, as an external LN peer, or to bitkit-docker's LND (`.agents/skills/manual-channel/SKILL.md`) — [Backend preconditions](#backend-preconditions) |
+| Lightning channels | Bitkit opens none, so a new wallet has no channel. Open one with an older build that still has Manual Setup (v3.2.1 or earlier), to the node of the LSP the `E2E_BUILD` app targets or to bitkit-docker's LND, then install the build under test over it — [Backend preconditions](#backend-preconditions) |
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker`, reached through Trezor Bridge on the host; the simulator has no Bluetooth LE and iOS cannot do WebUSB, so BLE pairing and USB are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild |
 | An incoming Payment Request from a linked issuer | the fixture issuer, saved as a contact and linked as identities — [payment-requests](payment-requests/README.md) |
 | A Pubky identity and a two-wallet marketplace purchase | a Bitkit-generated Pubky profile, plus the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-auth](pubky-auth/README.md), [pubky-marketplace](pubky-marketplace/README.md) |
-| LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, reached by a simulator app built with `E2E_BUILD`, whose default `E2E_BACKEND=local` targets the host at `127.0.0.1`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint |
+| LNURL pay, withdraw and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, reached by a simulator app built with `E2E_BUILD`, whose default `E2E_BACKEND=local` targets the host at `127.0.0.1`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint |
 | Deep links handed to the app | `xcrun simctl openurl <device> "<uri>"`; only `bitkit://pubky-auth/setup` and `/signin`, `bitkit://contact?pubky=`, web URLs, Pubky callbacks and payment URIs route — there is no screen or sheet router — [pubky-auth](pubky-auth/README.md), [deeplinks](deeplinks), [Not ported](#not-ported) |
 
 Device-clock fault injection requires a separate manual run: [Paykit clock changes](paykit-clock-changes.md).
