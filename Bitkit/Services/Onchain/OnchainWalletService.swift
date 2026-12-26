@@ -10,6 +10,10 @@ import Foundation
 /// Wallet calls are not queued: bitkit-core runs them side by side and lets balance, address and quote calls through
 /// while a sync is on the network. An actor only guards the fields below, and every call into the wallet suspends, so
 /// the actor is free while it runs. The three places that do take turns say why.
+///
+/// A store that was lost is replaced by a new one, revealed up to the floors of `OnchainRevealFloorStore`. The lost
+/// store may have known payments above a floor, because a sync reveals up to each payment it finds. So an account of
+/// such a wallet hands out no address until a full scan has covered it, and what says so is kept outside the store.
 actor OnchainWalletService: OnchainBackend {
     static let shared = OnchainWalletService()
 
@@ -18,34 +22,45 @@ actor OnchainWalletService: OnchainBackend {
     /// One open, and one more after each of: a deleted corrupt store, a store in use, accounts left out.
     private static let maxOpenAttempts = 4
 
-    /// One reveal call goes 10,000 addresses ahead at most, so this reaches ten million.
-    private static let maxRevealSteps = 1000
+    /// The stop gap of a full scan in bitkit-core when none is given.
+    static let defaultStopGap: UInt32 = 20
 
-    /// The widest scan bitkit-core runs, for a store that went missing or is rebuilt from floors that were lost once.
-    static let wideStopGap: UInt32 = 1000
+    /// The stop gap of the scan after a corrupt store. A sync looks 25 addresses past the last revealed one, so the
+    /// lost store can have known a payment that far above a floor. The scan has to reach further than that.
+    static let recoveryStopGap: UInt32 = 50
+
+    /// The widest scan bitkit-core runs, for a store rebuilt without floors to trust: they were lost before, or the
+    /// store vanished and the floor file may be as old as what took it.
+    static let widestStopGap = OnchainWalletFloors.stopGaps.upperBound
+
+    /// How far a store is revealed from a floor, and the highest index `revealReceiveAddresses` takes. bitkit-core
+    /// derives every revealed address again at each open, so a higher index would slow every open down. A store that
+    /// is rebuilt from a higher floor gets the widest scan instead.
+    static let maxRevealIndex: UInt32 = 10000
+
+    /// The highest index a derivation path has. A floor above it was not written by this app.
+    static let maxIndex = UInt32(Int32.max)
 
     private let core: OnchainWalletCore
     private let environment: OnchainWalletEnvironment
     private let floorStore: OnchainRevealFloorStore
 
-    /// Opening, stopping and wiping take turns. A store may have one open wallet only, and an open that ran beside a
-    /// stop or another open could leave two, or delete a store that a wallet still writes to.
-    private let lifecycle = OnchainTurnGate()
+    /// Opening, stopping, wiping, handing out an address and writing to the floor record take turns. A store may
+    /// have one open wallet only, and an open beside a stop or another open could leave two, or delete a store that a
+    /// wallet still writes to. An address is handed out together with its floor, and a store is replaced together with
+    /// the note that its accounts owe a scan, so neither can fall between the two halves of the other. None of these
+    /// calls waits for the network.
+    private let storeTurn = OnchainTurnGate()
 
-    /// Handing out an address and writing its floor take turns with whatever reads the floors to reveal a store up to
-    /// them: the recovery of a corrupt store, an open, and the load of an account. So every address handed out before
-    /// has its floor on disk when the floors are read, and no address comes from an account that is not yet revealed
-    /// up to its floor. Taken after `lifecycle`, never before.
-    private let floorGate = OnchainTurnGate()
+    /// Two syncs that both find a scan owed run one scan: the second waits and finds it paid. bitkit-core does not
+    /// join full scans.
+    private let owedScan = OnchainTurnGate()
 
     /// A server change is "set, sync, set back on failure". Two at once could each set the other's server back and
     /// leave the wallet on a server the settings do not name.
     private let serverChange = OnchainTurnGate()
 
     private var opened: OpenedWallet?
-
-    /// The scan that is owed, while it runs.
-    private var owedScan: (wallet: any OnchainWalletHandle, task: Task<Void, Error>)?
 
     /// Wallets whose stop failed. They may still hold their store, so they are stopped again when a store is in use.
     private var unstopped: [any OnchainWalletHandle] = []
@@ -64,111 +79,83 @@ actor OnchainWalletService: OnchainBackend {
 
     /// Opens the wallet of `walletIndex` from its store, without a network call, after stopping the one that is open.
     ///
-    /// A corrupt store is replaced: see `OnchainWalletOpenResult`. No other failure deletes a store. Watch-only accounts
-    /// that do not load are left out and reported, so that they cannot keep the wallet closed.
+    /// A corrupt store is replaced. No other failure deletes a store. Watch-only accounts that do not load are left
+    /// out and reported, so that they cannot keep the wallet closed. A store of another seed or network is an error
+    /// and stays where it is.
     ///
-    /// A store that replaces a lost one hands out no new address until a full scan of it has ended: see
-    /// `OnchainWalletFullScanPending`.
-    func open(walletIndex: Int) async throws -> OnchainWalletOpenResult {
-        let (wallet, openResult) = try await lifecycle.withTurn { try await openLocked(walletIndex: walletIndex) }
-        var result = openResult
-        // A scan left over from an earlier open is not waited for here, so that an open stays quick without a
-        // network: the next `sync` runs it.
-        guard result.recoveredCorruptStore || result.storeWasMissing, let scan = result.pendingFullScan else { return result }
-
-        // Outside the turn, so that a stop does not wait for the scan: it ends the scan instead.
-        do {
-            try await runOwedScan(wallet, stopGap: scan.stopGap)
-            result.pendingFullScan = nil
-        } catch {
-            Logger.warn("Failed full scan of replaced on-chain store: \(Self.redacted(error))", context: Self.context)
-            result.fullScanError = error
-        }
-        return result
+    /// `requiredGap` is set for a seed that was used before this store existed, a restored one or one that ldk-node
+    /// ran: no account hands out an address until a full scan with this stop gap has covered it. It is kept until the
+    /// wallet is wiped. bitkit-core takes 1 to 1000, and other values are brought into that range.
+    func open(walletIndex: Int, requiredGap: UInt32? = nil) async throws -> OnchainWalletOpenResult {
+        let requestedGap = requiredGap.map(OnchainWalletFloors.clamped)
+        return try await storeTurn.withTurn { try await openLocked(walletIndex: walletIndex, requestedGap: requestedGap) }
     }
 
     /// Stops the open wallet, if any. After it every wallet call fails until `open`.
     func stop() async throws {
-        try await lifecycle.withTurn { try await stopLocked() }
+        try await storeTurn.withTurn { try await stopLocked() }
     }
 
-    /// Stops the wallet of `walletIndex` if it is open, then deletes its store and its floors.
+    /// Stops the wallet of `walletIndex` if it is open, then deletes its store and its floor record.
     func wipe(walletIndex: Int) async throws {
-        try await lifecycle.withTurn {
+        try await storeTurn.withTurn {
             if opened?.walletIndex == walletIndex {
                 try await stopLocked()
             }
+            // A wallet whose stop failed may still hold the store, which then could never be deleted
             await stopUnstopped()
-            try await floorGate.withTurn {
-                try await core.deleteStore(environment.storeUrl(walletIndex).path)
-                try floorStore.clear(walletIndex: walletIndex)
-            }
+            try await core.deleteStore(environment.storeUrl(walletIndex).path)
+            try floorStore.update(walletIndex: walletIndex) { _ in nil }
         }
         Logger.info("Wiped on-chain wallet \(walletIndex)", context: Self.context)
     }
 
     // MARK: - Sync
 
-    /// Brings the store up to date with the Electrum server. A call made while a sync runs joins it.
-    ///
-    /// While a full scan is owed, this runs that scan instead, until one has succeeded. Calls made meanwhile wait for
-    /// the same scan.
+    /// Brings the store up to date with the Electrum server. A call made while a sync runs joins it. While a loaded
+    /// account owes a scan this runs that full scan instead, so the app's usual syncs pay the debt.
     func sync() async throws {
         let open = try requireOpen()
-        if let scan = open.pendingFullScan {
-            try await runOwedScan(open.wallet, stopGap: scan.stopGap)
-        } else {
+        guard try await owedScanStopGap(open) != nil else {
             _ = try await open.wallet.sync()
+            return
+        }
+        try await owedScan.withTurn {
+            // The scan this call waited for may have paid it
+            guard let stopGap = try await owedScanStopGap(open) else { return }
+            try await scan(open.wallet, stopGap: stopGap)
         }
     }
 
-    /// Scans every account again until `stopGap` unused addresses in a row, 20 when `nil`.
+    /// Scans every account again until `stopGap` unused addresses in a row: 20 when `nil`, 1 to 1000, and never less
+    /// than the gap the wallet requires.
     func fullScan(stopGap: UInt32? = nil) async throws {
-        try await runFullScan(wallet(), stopGap: stopGap)
+        let open = try requireOpen()
+        let requested = OnchainWalletFloors.clamped(stopGap ?? Self.defaultStopGap)
+        let required = try floorStore.load(walletIndex: open.walletIndex)?.requiredGap ?? 0
+        try await scan(open.wallet, stopGap: max(requested, required))
     }
 
-    /// Says that the seed of `walletIndex` was used before this store saw it: it was restored, or ldk-node ran it.
-    /// Called before the first `open`, and after a `wipe` if there was one. The wallet then hands out no new address
-    /// until a full scan with at least `stopGap` has succeeded, as after a lost store. Floors can still be raised and
-    /// revealed meanwhile, which the import of ldk-node's indexes needs.
-    func oweFullScan(walletIndex: Int, stopGap: UInt32? = nil) async throws {
-        try await floorGate.withTurn {
-            let floors = try floorStore.setFullScanPending(walletIndex: walletIndex, true, stopGap: stopGap)
-            if opened?.walletIndex == walletIndex {
-                opened?.pendingFullScan = Self.pendingFullScan(floors)
-            }
+    private func owedScanStopGap(_ open: OpenedWallet) async throws -> UInt32? {
+        guard let floors = try floorStore.load(walletIndex: open.walletIndex), let requiredGap = floors.requiredGap else { return nil }
+        return try await Self.loadedAccounts(open.wallet).contains(where: floors.isScanOwed) ? requiredGap : nil
+    }
+
+    private func scan(_ wallet: any OnchainWalletHandle, stopGap: UInt32) async throws {
+        // What counts as covered is fixed before the scan starts, because bitkit-core plans its accounts then
+        let planned = await storeTurn.withTurn { opened?.wallet === wallet ? opened?.changes : nil }
+        let result = try await wallet.fullScan(stopGap: stopGap)
+        try await storeTurn.withTurn {
+            // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own
+            guard let planned, let open = opened, open.wallet === wallet else { return }
+            // Not an account that was loaded, or revealed by the caller, while the scan ran
+            let covered = result.syncedAccounts
+                .filter { $0.kind == .fullScan }
+                .map { OnchainAccount(core: $0.account) }
+                .filter { open.changes[$0] == planned[$0] }
+            try floorStore.update(walletIndex: open.walletIndex) { $0?.scanned(stopGap: stopGap, accounts: covered) }
+            Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
         }
-    }
-
-    /// bitkit-core does not join full scans, so the callers that find a scan owed share one here.
-    private func runOwedScan(_ wallet: any OnchainWalletHandle, stopGap: UInt32?) async throws {
-        if let running = owedScan, running.wallet === wallet {
-            return try await running.task.value
-        }
-        let task = Task { try await self.runFullScan(wallet, stopGap: stopGap) }
-        owedScan = (wallet, task)
-        defer {
-            if owedScan?.task == task {
-                owedScan = nil
-            }
-        }
-        try await task.value
-    }
-
-    private static func pendingFullScan(_ floors: OnchainRevealFloors) -> OnchainPendingFullScan? {
-        guard floors.isFullScanPending else { return nil }
-        let incompleteGap = floors.isComplete ? nil : wideStopGap
-        return OnchainPendingFullScan(stopGap: OnchainPendingFullScan.wider(floors.fullScanStopGap, incompleteGap))
-    }
-
-    private func runFullScan(_ wallet: any OnchainWalletHandle, stopGap: UInt32?) async throws {
-        _ = try await wallet.fullScan(stopGap: stopGap)
-        // A wallet opened meanwhile may have replaced its store again, and that scan is its own
-        guard let open = opened, open.wallet === wallet, let pending = open.pendingFullScan,
-              OnchainPendingFullScan(stopGap: stopGap).covers(pending)
-        else { return }
-        try floorStore.setFullScanPending(walletIndex: open.walletIndex, false)
-        opened?.pendingFullScan = nil
     }
 
     /// Moves the open wallet to another Electrum server and syncs with it. When that sync fails, or the caller was
@@ -215,22 +202,30 @@ actor OnchainWalletService: OnchainBackend {
 
     // MARK: - Addresses
 
+    /// Fails with `OnchainWalletScanOwed` while the account owes a scan, and returns no address whose floor is not
+    /// written.
     func newAddress(account: OnchainAccount?) async throws -> OnchainAddress {
-        try await floorGate.withTurn {
-            let open = try requireOpenForNewAddresses()
-            // Named, so that the floor is written for the account the address came from even when the primary type
-            // changes meanwhile
+        try await storeTurn.withTurn {
+            let open = try requireOpen()
+            // Named, so that the floor is written for the account the address came from
             let target: OnchainAccount = if let account {
                 account
             } else {
                 try await Self.primaryAccount(open.wallet)
             }
+            let floors = try floorStore.load(walletIndex: open.walletIndex)
+            if floors?.isScanOwed(target) == true {
+                throw OnchainWalletScanOwed()
+            }
+            // An account is usable only once it is revealed to its floor. The reveal at its load may have failed, and
+            // asking again costs nothing when the store is already there.
+            try await Self.revealToFloor(open.wallet, floors, target)
             let info = try await open.wallet.newAddressInfoForAccount(
                 addressType: target.addressType.core, accountIndex: target.accountIndex
             )
             // No address leaves without its floor on disk. Neither call here ends early when the caller is cancelled,
             // so a revealed address is not left without its floor that way either.
-            try floorStore.raise(walletIndex: open.walletIndex, account: target, to: info.index)
+            try floorStore.update(walletIndex: open.walletIndex) { ($0 ?? OnchainWalletFloors()).raise(target, to: info.index) }
             return OnchainAddress(core: info)
         }
     }
@@ -248,14 +243,18 @@ actor OnchainWalletService: OnchainBackend {
         ).map(OnchainAddress.init(core:))
     }
 
+    /// The addresses up to `toIndex` count as handed out. This works while a scan is owed, for the import of indexes
+    /// another wallet handed out: it returns no address. On a wallet that requires a gap the account owes a scan
+    /// afterwards, because the addresses it now has may have been paid.
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws {
-        try await floorGate.withTurn {
-            // Not refused while a scan is owed: this hands out nothing, and the import of earlier indexes runs then
+        try await storeTurn.withTurn {
             let open = try requireOpen()
-            // The store first: a floor is only ever an index the wallet accepted for this account. One it refuses
-            // would make every later open fail, since an open reveals up to the floors.
+            guard toIndex <= Self.maxRevealIndex else { throw OnchainRevealLimitError() }
+            // Before the wallet has the addresses, so that a death in between costs a scan and not an address
+            try unscan(open, account)
+            // The wallet before the floor: a floor is only ever an index the wallet accepted for this account
             try await Self.reveal(open.wallet, account, to: toIndex)
-            try floorStore.raise(walletIndex: open.walletIndex, account: account, to: toIndex)
+            try floorStore.update(walletIndex: open.walletIndex) { ($0 ?? OnchainWalletFloors()).raise(account, to: toIndex) }
         }
     }
 
@@ -363,21 +362,11 @@ actor OnchainWalletService: OnchainBackend {
         try requireOpen().wallet
     }
 
-    /// A sync reveals addresses up to any payment it finds, so a store that was lost may have been ahead of the
-    /// floors. Until the store that replaced it has been scanned, its next address may be one that was paid before.
-    private func requireOpenForNewAddresses() throws -> OpenedWallet {
-        let open = try requireOpen()
-        if let scan = open.pendingFullScan {
-            throw OnchainWalletFullScanPending(stopGap: scan.stopGap)
-        }
-        return open
-    }
-
-    private func openLocked(walletIndex: Int) async throws -> (any OnchainWalletHandle, OnchainWalletOpenResult) {
+    private func openLocked(walletIndex: Int, requestedGap: UInt32?) async throws -> OnchainWalletOpenResult {
         // A failed stop is kept in `unstopped` and tried again when the store turns out to be in use
         try? await stopLocked()
         let request = try openRequest(walletIndex: walletIndex)
-        let storeWasMissing = try await markLostStore(request)
+        try markLostStore(request, requestedGap: requestedGap)
         let store = try await openStore(request)
         do {
             var failedAccounts = request.unsupportedAccounts
@@ -387,21 +376,22 @@ actor OnchainWalletService: OnchainBackend {
             for failure in failedAccounts {
                 Logger.error("Failed to load watch-only account \(failure.recordId): \(Self.redacted(failure.error))", context: Self.context)
             }
-            let floors = try await revealToFloors(store.wallet, walletIndex: walletIndex)
+            let floors = try await adoptFloors(store.wallet, walletIndex: walletIndex)
+            let accounts = try await Self.loadedAccounts(store.wallet)
+            for account in accounts {
+                try await Self.revealToFloor(store.wallet, floors, account)
+            }
             // bitkit-core opened the store although the caller was cancelled; the wallet is stopped below
             try Task.checkCancellation()
-            let pendingFullScan = Self.pendingFullScan(floors)
-            opened = OpenedWallet(wallet: store.wallet, walletIndex: walletIndex, pendingFullScan: pendingFullScan)
-            Logger.info("Opened on-chain wallet \(walletIndex)", context: Self.context)
-            let result = OnchainWalletOpenResult(
-                recoveredCorruptStore: store.recoveredCorruptStore,
-                storeWasMissing: storeWasMissing,
-                pendingFullScan: pendingFullScan,
-                floorsIncomplete: !floors.isComplete,
+            let owedScanStopGap = accounts.contains(where: floors.isScanOwed) ? floors.requiredGap : nil
+            opened = OpenedWallet(wallet: store.wallet, walletIndex: walletIndex)
+            Logger.info("Opened on-chain wallet \(walletIndex), owed stop gap \(owedScanStopGap.map(String.init) ?? "none")", context: Self.context)
+            return OnchainWalletOpenResult(
+                replacedCorruptStore: store.replacedCorruptStore,
+                owedScanStopGap: owedScanStopGap,
                 failedAccounts: failedAccounts,
-                accountRecordsError: request.accountRecordsError
+                accountStoreError: request.accountStoreError
             )
-            return (store.wallet, result)
         } catch {
             // A wallet that is not handed over must not keep the store
             await stopHandle(store.wallet)
@@ -417,7 +407,7 @@ actor OnchainWalletService: OnchainBackend {
 
         var accounts: [OpenRequest.Account] = []
         var unsupportedAccounts: [OnchainAccountLoadFailure] = []
-        var accountRecordsError: Error?
+        var accountStoreError: Error?
         do {
             for record in try environment.watchOnlyAccounts(walletIndex) {
                 if let addressType = AddressType.from(string: record.addressType) {
@@ -430,7 +420,7 @@ actor OnchainWalletService: OnchainBackend {
         } catch {
             // The records cannot be read, so the wallet opens without them and says so
             Logger.error("Failed to read watch-only accounts: \(Self.redacted(error))", context: Self.context)
-            accountRecordsError = error
+            accountStoreError = error
         }
 
         let storeUrl = environment.storeUrl(walletIndex)
@@ -442,7 +432,7 @@ actor OnchainWalletService: OnchainBackend {
             config: Self.walletConfig(environment.addressTypes()),
             accounts: accounts,
             unsupportedAccounts: unsupportedAccounts,
-            accountRecordsError: accountRecordsError,
+            accountStoreError: accountStoreError,
             electrumUrl: environment.electrumUrl(),
             storePath: storeUrl.path
         )
@@ -464,7 +454,7 @@ actor OnchainWalletService: OnchainBackend {
 
     private func openStore(_ request: OpenRequest) async throws -> OpenedStore {
         var accounts = request.accounts.map(\.config)
-        var recoveredCorruptStore = false
+        var replacedCorruptStore = false
         var stoppedLeftovers = false
         for _ in 0 ..< Self.maxOpenAttempts {
             // No wallet is open between two attempts, so ending here leaves none behind
@@ -477,15 +467,15 @@ actor OnchainWalletService: OnchainBackend {
                 let wallet = try await core.open(request.mnemonic, request.passphrase, config, request.electrumUrl, request.storePath)
                 return OpenedStore(
                     wallet: wallet,
-                    recoveredCorruptStore: recoveredCorruptStore,
+                    replacedCorruptStore: replacedCorruptStore,
                     accountsLeftOut: accounts.count < request.accounts.count
                 )
             } catch let error as OnchainWalletError {
                 switch error {
-                case let .StoreCorrupt(reason) where !recoveredCorruptStore:
+                case let .StoreCorrupt(reason) where !replacedCorruptStore:
                     Logger.error("On-chain store of wallet \(request.walletIndex) is corrupt: \(Self.redacted(reason))", context: Self.context)
                     try await deleteCorruptStore(request)
-                    recoveredCorruptStore = true
+                    replacedCorruptStore = true
                 case .StoreInUse where !stoppedLeftovers:
                     stoppedLeftovers = true
                     await stopUnstopped()
@@ -511,34 +501,49 @@ actor OnchainWalletService: OnchainBackend {
         throw OnchainWalletOpenError.storeInUse
     }
 
-    /// bitkit-core opens a missing or empty store file as a new store, without an error. When the floor file shows
-    /// that a store was there before, that is a lost store, and the new one owes a full scan. The mark is on disk
-    /// before bitkit-core creates the file.
-    ///
-    /// The tag alone is such a trace: it is written at the first open, and a sync reveals addresses in the store
-    /// before the app hands one out. The scan is the wide one, because the floor file may be as old as the store was
-    /// new: a device backup holds the floors and not the store.
-    private func markLostStore(_ request: OpenRequest) async throws -> Bool {
-        guard !core.storeExists(request.storePath) else { return false }
-        return try await floorGate.withTurn {
-            let floors = try floorStore.load(walletIndex: request.walletIndex)
-            guard floors.walletTag != nil || !floors.floors.isEmpty || !floors.isComplete else { return false }
-            Logger.error("On-chain store of wallet \(request.walletIndex) is missing", context: Self.context)
-            try floorStore.setFullScanPending(walletIndex: request.walletIndex, true, stopGap: Self.wideStopGap)
-            return true
+    /// Written before the store is opened: afterwards a new store looks like the one that was lost. bitkit-core opens
+    /// a missing or empty store file as a new store, without an error.
+    private func markLostStore(_ request: OpenRequest, requestedGap: UInt32?) throws {
+        let storeExists = core.storeExists(request.storePath)
+        let walletIndex = request.walletIndex
+        try floorStore.update(walletIndex: walletIndex) { floors in
+            var marked = floors ?? OnchainWalletFloors()
+            let hadStore = marked.isStoreCreated || marked.walletTag != nil || !marked.floors.isEmpty
+            if storeExists, floors == nil || (!marked.isStoreCreated && !marked.isComplete) {
+                // The store is there and its record is missing or was unreadable: what was handed out and what was
+                // scanned is not known. The floors start again from nothing.
+                Logger.error("Found on-chain store of wallet \(walletIndex) without its floors", context: Self.context)
+                marked.isStoreCreated = true
+                marked.isComplete = false
+                marked = marked.withLostStore().requireGap(Self.widestStopGap)
+            } else if !storeExists, hadStore || !marked.isComplete {
+                // The store was created and is gone or empty, with or without floors: a sync reveals in the store
+                // alone. What took the store may have put back an old floor file too, as a device backup does, so the
+                // floors are not trusted.
+                Logger.error("Lost on-chain store of wallet \(walletIndex)", context: Self.context)
+                marked = marked.withLostStore().requireGap(Self.widestStopGap)
+            }
+            // Otherwise a record from before the first store, or a store with its record. What the caller asks for
+            // is kept apart until the record is known to be of this wallet, see adoptFloors.
+            return marked.requestGap(requestedGap)
         }
     }
 
-    /// The only place that deletes a store because of an error.
+    /// The only place that deletes a store because of an error. That the store is lost is written before it goes, so
+    /// it is known however far the rest gets. A failure to write it leaves the store where it is.
     private func deleteCorruptStore(_ request: OpenRequest) async throws {
-        try await floorGate.withTurn {
-            // The floors have to be readable, and the scan the new store needs has to be on disk, before the store
-            // goes. A failure here leaves the store where it is.
-            _ = try floorStore.load(walletIndex: request.walletIndex)
-            try floorStore.setFullScanPending(walletIndex: request.walletIndex, true)
-            Logger.error("Deleting corrupt on-chain store of wallet \(request.walletIndex)", context: Self.context)
-            try await core.deleteStore(request.storePath)
+        try floorStore.update(walletIndex: request.walletIndex) {
+            var floors = $0 ?? OnchainWalletFloors()
+            floors.isStoreCreated = true
+            return floors.withLostStore().requireGap(Self.recoveryStopGap(floors))
         }
+        Logger.error("Deleting corrupt on-chain store of wallet \(request.walletIndex)", context: Self.context)
+        try await core.deleteStore(request.storePath)
+    }
+
+    /// Floors that are incomplete, or higher than the store is revealed to again, need the widest scan.
+    private static func recoveryStopGap(_ floors: OnchainWalletFloors) -> UInt32 {
+        floors.isComplete && floors.floors.values.allSatisfy { $0 <= maxRevealIndex } ? recoveryStopGap : widestStopGap
     }
 
     private func addAccountsOneByOne(_ wallet: any OnchainWalletHandle, _ accounts: [OpenRequest.Account]) async -> [OnchainAccountLoadFailure] {
@@ -557,49 +562,84 @@ actor OnchainWalletService: OnchainBackend {
 
     // MARK: - Floors
 
-    /// Reveals every loaded account up to its floor, before the wallet is handed out. It is done at every open and not
-    /// only after a store was replaced: a store already at its floor writes nothing, and the app then needs no record
-    /// of which store was revealed to which floor.
-    private func revealToFloors(_ wallet: any OnchainWalletHandle, walletIndex: Int) async throws -> OnchainRevealFloors {
-        try await floorGate.withTurn {
-            let floors = try await floorStore.adopt(walletIndex: walletIndex, walletTag: Self.walletTag(wallet))
-            for account in try await Self.loadedAccounts(wallet) {
-                if let floor = floors.floors[account] {
-                    try await Self.reveal(wallet, account, to: floor)
-                }
+    /// The record gets the tag of the wallet that opened. A record with another tag is of another seed or network: a
+    /// wipe removed that wallet's store and not its record. Its floors, its scans and its gap say nothing about this
+    /// wallet. What the caller asked for is about this wallet and is kept.
+    private func adoptFloors(_ wallet: any OnchainWalletHandle, walletIndex: Int) async throws -> OnchainWalletFloors {
+        let tag = try await Self.walletTag(wallet)
+        let adopted = try floorStore.update(walletIndex: walletIndex) { floors in
+            let own = floors.flatMap { $0.walletTag == nil || $0.walletTag == tag ? $0 : nil }
+            if floors != nil, own == nil {
+                Logger.warn("Dropped floors of another wallet at index \(walletIndex)", context: Self.context)
             }
-            return floors
+            var kept = (own ?? OnchainWalletFloors()).withoutFloorsAbove(Self.maxIndex)
+            if kept.isComplete != (own?.isComplete ?? true) {
+                Logger.error("Dropped floors out of range of wallet \(walletIndex)", context: Self.context)
+            }
+            kept.isStoreCreated = true
+            kept.walletTag = tag
+            kept.requestedGap = nil
+            return floors?.requestedGap.map(kept.requireGap) ?? kept
         }
+        return adopted ?? OnchainWalletFloors()
+    }
+
+    /// A scan that runs now does not count for the account either, see `scan`.
+    private func unscan(_ open: OpenedWallet, _ account: OnchainAccount) throws {
+        if opened?.wallet === open.wallet {
+            opened?.changes[account, default: 0] += 1
+        }
+        try floorStore.update(walletIndex: open.walletIndex) { $0?.unscanned(account) }
     }
 
     /// Loads an account and reveals it up to its floor in one turn, so that no address comes from it in between.
     private func loadAccount(_ account: OnchainAccount, _ load: (any OnchainWalletHandle) async throws -> Void) async throws {
-        try await floorGate.withTurn {
+        try await storeTurn.withTurn {
             let open = try requireOpen()
-            try await load(open.wallet)
-            if let floor = try floorStore.load(walletIndex: open.walletIndex).floors[account] {
-                try await Self.reveal(open.wallet, account, to: floor)
+            // An account that was not loaded was in no scan, whatever the record says of an earlier time
+            let wasLoaded = try await Self.loadedAccounts(open.wallet).contains(account)
+            if !wasLoaded {
+                try unscan(open, account)
             }
+            try await load(open.wallet)
+            var floors = try floorStore.load(walletIndex: open.walletIndex)
+            if !wasLoaded, let floor = floors?.floorOf(account), floor > Self.maxRevealIndex {
+                // It is revealed less far than it handed out, so only the widest scan finds what it was paid
+                floors = try floorStore.update(walletIndex: open.walletIndex) { $0?.requireGap(Self.widestStopGap) }
+            }
+            // When this fails the account stays loaded, and `newAddress` reveals again before it hands anything out
+            try await Self.revealToFloor(open.wallet, floors, account)
         }
+    }
+
+    /// Reveals at every open, load and new address, with no record of what was revealed before: bitkit-core ignores
+    /// an index at or below the one its store has, and a record could say "revealed" about a store that was replaced
+    /// since.
+    private static func revealToFloor(_ wallet: any OnchainWalletHandle, _ floors: OnchainWalletFloors?, _ account: OnchainAccount) async throws {
+        guard let floor = floors?.floorOf(account) else { return }
+        try await reveal(wallet, account, to: min(floor, maxRevealIndex))
     }
 
     private static func reveal(_ wallet: any OnchainWalletHandle, _ account: OnchainAccount, to index: UInt32) async throws {
-        for _ in 0 ..< maxRevealSteps {
+        var reachedIndex: UInt32?
+        while true {
             do {
-                try await wallet.revealReceiveAddressesToAccount(
+                return try await wallet.revealReceiveAddressesToAccount(
                     addressType: account.addressType.core, accountIndex: account.accountIndex, index: index
                 )
-                return
             } catch let OnchainWalletError.RevealLimitExceeded(maxIndex) {
+                // One call goes a limited way ahead and names how far. Go there and ask again, while that gets further.
+                if let reachedIndex, maxIndex <= reachedIndex {
+                    throw OnchainRevealLimitError()
+                }
                 try await wallet.revealReceiveAddressesToAccount(
                     addressType: account.addressType.core, accountIndex: account.accountIndex, index: maxIndex
                 )
+                reachedIndex = maxIndex
             }
         }
-        throw OnchainWalletOpenError.revealLimit
     }
 
-    /// Tells the wallets of two seeds or networks apart without storing anything of either: a hash of an account
     /// public key. The key itself is never logged or stored by the app.
     private static func walletTag(_ wallet: any OnchainWalletHandle) async throws -> String {
         let xpub = try await wallet.exportOnchainWalletAccountXpub(addressType: .nativeSegwit, accountIndex: 0)
@@ -663,22 +703,14 @@ actor OnchainWalletService: OnchainBackend {
 
 /// What `OnchainWalletService.open` did besides opening.
 struct OnchainWalletOpenResult {
-    /// The store could not be read and was replaced by a new one, revealed up to the floors.
-    var recoveredCorruptStore = false
-    /// There was no store although addresses had been handed out, so a new one was made and revealed up to the floors.
-    var storeWasMissing = false
-    /// The full scan a replaced store still needs. Until it has ended the balance and the transactions are not
-    /// complete and no new address is handed out. `sync` runs it.
-    var pendingFullScan: OnchainPendingFullScan?
-    /// Why the full scan right after the replacement failed.
-    var fullScanError: Error?
-    /// The floors were lost once, so addresses handed out before that may be handed out again, and a replaced store
-    /// is scanned further ahead.
-    var floorsIncomplete = false
+    /// The store could not be read and was replaced by a new one.
+    var replacedCorruptStore = false
+    /// Not `nil` while a loaded account hands out no address, see `OnchainWalletScanOwed`.
+    var owedScanStopGap: UInt32?
     /// The watch-only accounts that did not load. The wallet is open without them.
     var failedAccounts: [OnchainAccountLoadFailure] = []
-    /// Why the watch-only account records could not be read. The wallet is open without any of them.
-    var accountRecordsError: Error?
+    /// Why the watch-only accounts could not be read. The wallet is open without any of them.
+    var accountStoreError: Error?
 }
 
 /// A watch-only account the wallet was opened without, by the id of its record.
@@ -699,17 +731,17 @@ enum OnchainWalletOpenError: Error, Equatable {
     case storeInUse
     /// The record names an address type the wallet does not have.
     case unsupportedAccount
-    /// A floor is further ahead than the wallet reveals.
-    case revealLimit
 }
 
 struct OnchainWalletNotOpen: Error {}
 
-/// No new address is handed out yet: the store replaced one that was lost, and its full scan has not ended. Run
-/// `sync`, or `fullScan` with at least `stopGap` (`nil`: bitkit-core's own), and ask again when it succeeded.
-struct OnchainWalletFullScanPending: Error, Equatable {
-    let stopGap: UInt32?
-}
+/// The seed was used before this store existed, or a store of it was lost, and no full scan has covered the account
+/// since. Its next address could be one that was handed out, or paid, before. `OnchainWalletService.sync` runs the
+/// scan.
+struct OnchainWalletScanOwed: Error, Equatable {}
+
+/// The index is further than the wallet reveals.
+struct OnchainRevealLimitError: Error, Equatable {}
 
 struct OnchainSendAllQuote: Equatable, Sendable {
     let feeSats: UInt64
@@ -720,33 +752,16 @@ struct OnchainSendAllQuote: Equatable, Sendable {
     let leftOutSats: UInt64
 }
 
-/// A full scan the wallet owes before it hands out a new address. `stopGap` is `nil` for bitkit-core's own, 20.
-struct OnchainPendingFullScan: Equatable {
-    let stopGap: UInt32?
-
-    /// The stop gap that looks as far as both.
-    static func wider(_ first: UInt32?, _ second: UInt32?) -> UInt32? {
-        let gap = max(first ?? defaultStopGap, second ?? defaultStopGap)
-        return gap > defaultStopGap ? gap : nil
-    }
-
-    /// Whether a scan with this stop gap looks at least as far as `other`.
-    func covers(_ other: OnchainPendingFullScan) -> Bool {
-        (stopGap ?? Self.defaultStopGap) >= (other.stopGap ?? Self.defaultStopGap)
-    }
-
-    private static let defaultStopGap: UInt32 = 20
-}
-
 private struct OpenedWallet {
     let wallet: any OnchainWalletHandle
     let walletIndex: Int
-    var pendingFullScan: OnchainPendingFullScan?
+    /// How often an account was loaded, or revealed by the caller. Changed during the service's store turn.
+    var changes: [OnchainAccount: Int] = [:]
 }
 
 private struct OpenedStore {
     let wallet: any OnchainWalletHandle
-    let recoveredCorruptStore: Bool
+    let replacedCorruptStore: Bool
     let accountsLeftOut: Bool
 }
 
@@ -764,7 +779,7 @@ private struct OpenRequest: CustomReflectable {
     let config: OnchainWalletConfig
     let accounts: [Account]
     let unsupportedAccounts: [OnchainAccountLoadFailure]
-    let accountRecordsError: Error?
+    let accountStoreError: Error?
     let electrumUrl: String
     let storePath: String
 

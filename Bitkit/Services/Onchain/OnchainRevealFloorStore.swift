@@ -1,28 +1,110 @@
 import Foundation
 
-/// What the floor file of one wallet holds.
-struct OnchainRevealFloors: Equatable {
-    /// Names the seed and network the floors belong to, without giving either away. `nil` until a wallet adopted the file.
-    var walletTag: String?
-    /// The highest revealed receive index per account. An account without one revealed nothing.
-    var floors: [OnchainAccount: UInt32] = [:]
-    /// False once the file was unreadable and started again, so indexes revealed before are missing.
+/// What the app has to know about one on-chain wallet when its store is gone, kept in a file outside that store.
+struct OnchainWalletFloors: Codable, Equatable {
+    /// The stop gaps bitkit-core scans with. A gap outside them could never be paid.
+    static let stopGaps: ClosedRange<UInt32> = 1 ... 1000
+
+    /// The highest receive index handed out per account, by `OnchainAccount.floorKey`. An account without one handed
+    /// out nothing.
+    var floors: [String: UInt32] = [:]
+    /// The wallet store was created. When this is set and the store is missing, the store was lost.
+    var isStoreCreated = false
+    /// Set for good once the seed was used before this store existed or a store of it was lost: the stop gap a full
+    /// scan needs before an account hands out an address. It only goes up, and only a wipe removes it.
+    var requiredGap: UInt32?
+    /// The accounts a full scan with at least `requiredGap` has covered. Without a `requiredGap` no account needs a
+    /// scan and this is not read.
+    var scanned: Set<String> = []
+    /// What the caller of an open asked `requiredGap` to be, kept from before the open until the record is known to
+    /// be of the wallet that opened.
+    var requestedGap: UInt32?
+    /// False when floors were lost before, so `floors` may be lower than what was handed out.
     var isComplete = true
-    /// A full scan is owed: the store replaced a lost one, or the seed was used before, and no scan has succeeded yet.
-    var isFullScanPending = false
-    /// The stop gap of that scan when it is wider than bitkit-core's own.
-    var fullScanStopGap: UInt32?
+    /// Names the seed and network the record belongs to, without giving either away. A record of another wallet,
+    /// left by a wipe that did not finish, is dropped and not applied.
+    var walletTag: String?
+
+    func floorOf(_ account: OnchainAccount) -> UInt32? {
+        floors[account.floorKey]
+    }
+
+    /// A floor never goes down.
+    func raise(_ account: OnchainAccount, to index: UInt32) -> OnchainWalletFloors {
+        guard floors[account.floorKey].map({ $0 < index }) ?? true else { return self }
+        var copy = self
+        copy.floors[account.floorKey] = index
+        return copy
+    }
+
+    /// Floors above `maxIndex` are not ones this app wrote. They are dropped, and the floors count as incomplete.
+    func withoutFloorsAbove(_ maxIndex: UInt32) -> OnchainWalletFloors {
+        let kept = floors.filter { $0.value <= maxIndex }
+        guard kept.count != floors.count else { return self }
+        var copy = self
+        copy.floors = kept
+        copy.isComplete = false
+        return copy
+    }
+
+    /// The required gap never shrinks. When it grows, the scans so far did not look far enough.
+    func requireGap(_ stopGap: UInt32) -> OnchainWalletFloors {
+        guard requiredGap.map({ $0 < stopGap }) ?? true else { return self }
+        var copy = self
+        copy.requiredGap = stopGap
+        copy.scanned = []
+        return copy
+    }
+
+    func requestGap(_ stopGap: UInt32?) -> OnchainWalletFloors {
+        guard let stopGap else { return self }
+        var copy = self
+        copy.requestedGap = max(requestedGap ?? 0, stopGap)
+        return copy
+    }
+
+    /// True while `account` must not hand out an address.
+    func isScanOwed(_ account: OnchainAccount) -> Bool {
+        requiredGap != nil && !scanned.contains(account.floorKey)
+    }
+
+    /// No scan so far says anything about `account`.
+    func unscanned(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.scanned.remove(account.floorKey)
+        return copy
+    }
+
+    /// A new store knows nothing of what a scan of the lost one found.
+    func withLostStore() -> OnchainWalletFloors {
+        var copy = self
+        copy.scanned = []
+        return copy
+    }
+
+    /// Records a full scan of `accounts` that succeeded with `stopGap`. Too small a scan changes nothing.
+    func scanned(stopGap: UInt32, accounts: [OnchainAccount]) -> OnchainWalletFloors {
+        guard let requiredGap, stopGap >= requiredGap else { return self }
+        var copy = self
+        copy.scanned.formUnion(accounts.map(\.floorKey))
+        return copy
+    }
 }
 
-/// The highest receive index the app revealed per account, in a file outside the wallet store.
+extension OnchainAccount {
+    var floorKey: String {
+        "\(addressType.stringValue):\(accountIndex)"
+    }
+}
+
+/// One record per wallet (`OnchainWalletFloors`), each in its own file outside the wallet store.
 ///
 /// The store is the only other place that knows which addresses were handed out. After the store is lost the wallet
-/// reveals up to these indexes again: otherwise it would hand the same addresses to another payer and stop looking for
+/// reveals up to these floors again: otherwise it would hand the same addresses to another payer and stop looking for
 /// payments to them.
 ///
 /// A floor is a lower bound, so an older copy of the file is still true. That is why the file, unlike the store, may be
-/// part of a device backup. It names its wallet by a tag, and floors of another wallet are dropped, because revealing
-/// them would move the first addresses of that wallet past what a restore from the seed looks through.
+/// part of a device backup.
 final class OnchainRevealFloorStore: @unchecked Sendable {
     private let fileUrl: @Sendable (Int) -> URL
     private let lock = NSLock()
@@ -31,55 +113,27 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
         self.fileUrl = fileUrl
     }
 
-    /// Throws when the file is there and cannot be read. A file that is read and makes no sense starts again, marked as
-    /// not complete, and that is written before this returns.
-    func load(walletIndex: Int) throws -> OnchainRevealFloors {
-        try lock.withLock { try read(walletIndex).floorsByAccount }
+    /// The record of `walletIndex`, or `nil` when the app never opened that wallet or has wiped it.
+    ///
+    /// Throws when the file is there and cannot be read. A file that is read and makes no sense starts again as a
+    /// record marked incomplete, and that is written before this returns.
+    func load(walletIndex: Int) throws -> OnchainWalletFloors? {
+        try lock.withLock { try read(walletIndex) }
     }
 
-    /// Makes the file the one of the wallet `walletTag` names. Floors of another wallet are dropped.
-    func adopt(walletIndex: Int, walletTag: String) throws -> OnchainRevealFloors {
-        try update(walletIndex) { file in
-            if let current = file.walletTag, current != walletTag {
-                Logger.warn("Dropping reveal floors of another wallet at index \(walletIndex)", context: Self.context)
-                // A scan that is owed stays owed, with its stop gap
-                file = FloorFile(
-                    isComplete: file.isComplete || !file.isFullScanPending,
-                    isFullScanPending: file.isFullScanPending,
-                    fullScanStopGap: file.fullScanStopGap
-                )
-            }
-            file.walletTag = walletTag
-        }
-    }
-
-    /// Raises the floor of `account` to `index`. A floor never goes down.
-    func raise(walletIndex: Int, account: OnchainAccount, to index: UInt32) throws {
-        _ = try update(walletIndex) { file in
-            let key = Self.key(account)
-            guard file.floors[key].map({ $0 < index }) ?? true else { return }
-            file.floors[key] = index
-        }
-    }
-
-    /// Writes that a full scan is owed, or that it was done. A scan that is already owed keeps the wider stop gap.
+    /// Replaces the record of `walletIndex` in one write and returns the new one. `nil` removes the record.
     @discardableResult
-    func setFullScanPending(walletIndex: Int, _ isPending: Bool, stopGap: UInt32? = nil) throws -> OnchainRevealFloors {
-        try update(walletIndex) { file in
-            let owedGap = file.isFullScanPending ? file.fullScanStopGap : nil
-            file.isFullScanPending = isPending
-            file.fullScanStopGap = isPending ? OnchainPendingFullScan.wider(owedGap, stopGap) : nil
-        }
-    }
-
-    /// Forgets the floors of a wallet that was wiped.
-    func clear(walletIndex: Int) throws {
+    func update(walletIndex: Int, _ transform: (OnchainWalletFloors?) -> OnchainWalletFloors?) throws -> OnchainWalletFloors? {
         try lock.withLock {
-            do {
-                try FileManager.default.removeItem(at: fileUrl(walletIndex))
-            } catch CocoaError.fileNoSuchFile {
-                return
+            let stored = try read(walletIndex)
+            let next = transform(stored)
+            guard next != stored else { return next }
+            if let next {
+                try write(next, walletIndex)
+            } else {
+                try remove(walletIndex)
             }
+            return next
         }
     }
 
@@ -87,70 +141,35 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
 
     private static let context = "OnchainRevealFloorStore"
 
-    /// The highest index a derivation path has.
-    static let maxIndex = UInt32(Int32.max)
-
-    fileprivate struct FloorFile: Codable, Equatable {
-        var walletTag: String?
-        var floors: [String: UInt32] = [:]
-        var isComplete = true
-        var isFullScanPending = false
-        var fullScanStopGap: UInt32?
-
-        var floorsByAccount: OnchainRevealFloors {
-            var result = OnchainRevealFloors(
-                walletTag: walletTag, isComplete: isComplete, isFullScanPending: isFullScanPending, fullScanStopGap: fullScanStopGap
-            )
-            for (key, index) in floors {
-                guard let account = OnchainRevealFloorStore.account(key) else {
-                    Logger.error("Skipping reveal floor with unknown account '\(key)'", context: OnchainRevealFloorStore.context)
-                    continue
-                }
-                // The service only writes indexes the wallet took. One it cannot take was not written by it, so the
-                // real floor of the account is not known.
-                guard index <= OnchainRevealFloorStore.maxIndex else {
-                    Logger.error("Skipping reveal floor \(index) of '\(key)'", context: OnchainRevealFloorStore.context)
-                    result.isComplete = false
-                    continue
-                }
-                result.floors[account] = index
-            }
-            return result
-        }
-    }
-
-    private func update(_ walletIndex: Int, _ change: (inout FloorFile) -> Void) throws -> OnchainRevealFloors {
-        try lock.withLock {
-            let stored = try read(walletIndex)
-            var file = stored
-            change(&file)
-            if file != stored {
-                try write(file, walletIndex)
-            }
-            return file.floorsByAccount
-        }
-    }
-
-    private func read(_ walletIndex: Int) throws -> FloorFile {
+    private func read(_ walletIndex: Int) throws -> OnchainWalletFloors? {
         let data: Data
         do {
             data = try Data(contentsOf: fileUrl(walletIndex))
         } catch CocoaError.fileReadNoSuchFile {
-            return FloorFile()
+            return nil
         }
         do {
-            return try JSONDecoder().decode(FloorFile.self, from: data)
+            return try JSONDecoder().decode(OnchainWalletFloors.self, from: data)
         } catch {
             Logger.error("Replacing unreadable reveal floors of wallet \(walletIndex): \(error)", context: Self.context)
-            let file = FloorFile(isComplete: false)
-            try write(file, walletIndex)
-            return file
+            let record = OnchainWalletFloors(isComplete: false)
+            try write(record, walletIndex)
+            return record
         }
+    }
+
+    private func remove(_ walletIndex: Int) throws {
+        do {
+            try FileManager.default.removeItem(at: fileUrl(walletIndex))
+        } catch CocoaError.fileNoSuchFile {
+            return
+        }
+        try Self.flushDirectory(fileUrl(walletIndex).deletingLastPathComponent())
     }
 
     /// The new content is on disk under another name before it takes the place of the old one, so a crash or a power
     /// cut leaves one of the two whole. A file cut short would lose every floor.
-    private func write(_ file: FloorFile, _ walletIndex: Int) throws {
+    private func write(_ file: OnchainWalletFloors, _ walletIndex: Int) throws {
         let url = fileUrl(walletIndex)
         try OnchainWalletStorage.prepareDirectory(url.deletingLastPathComponent(), isBackedUp: true)
         let encoder = JSONEncoder()
@@ -184,35 +203,38 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
             unlink(temporaryUrl.path)
             throw error
         }
+        try Self.flushDirectory(url.deletingLastPathComponent())
+    }
+
+    /// A new name is only on disk once its directory is. Without this a power cut could bring the old file back.
+    private static func flushDirectory(_ url: URL) throws {
+        let descriptor = Darwin.open(url.path, O_RDONLY)
+        guard descriptor >= 0 else { throw posixError() }
+        defer { close(descriptor) }
+        guard fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0 else { throw posixError() }
     }
 
     private static func posixError() -> Error {
         POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
-
-    private static func key(_ account: OnchainAccount) -> String {
-        "\(account.addressType.stringValue):\(account.accountIndex)"
-    }
-
-    private static func account(_ key: String) -> OnchainAccount? {
-        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, let addressType = AddressType.from(string: String(parts[0])), let accountIndex = UInt32(parts[1]) else {
-            return nil
-        }
-        return OnchainAccount(addressType: addressType, accountIndex: accountIndex)
-    }
 }
 
-/// Only `floors` has to be there, so that a file from a version with fewer fields is not taken for an unreadable one.
-private extension OnchainRevealFloorStore.FloorFile {
+/// Every field has a default, so that a file from a version with fewer fields is not taken for an unreadable one.
+extension OnchainWalletFloors {
+    static func clamped(_ stopGap: UInt32) -> UInt32 {
+        min(max(stopGap, stopGaps.lowerBound), stopGaps.upperBound)
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
-            walletTag: container.decodeIfPresent(String.self, forKey: .walletTag),
-            floors: container.decode([String: UInt32].self, forKey: .floors),
+            floors: container.decodeIfPresent([String: UInt32].self, forKey: .floors) ?? [:],
+            isStoreCreated: container.decodeIfPresent(Bool.self, forKey: .isStoreCreated) ?? false,
+            requiredGap: container.decodeIfPresent(UInt32.self, forKey: .requiredGap).map(Self.clamped),
+            scanned: container.decodeIfPresent(Set<String>.self, forKey: .scanned) ?? [],
+            requestedGap: container.decodeIfPresent(UInt32.self, forKey: .requestedGap).map(Self.clamped),
             isComplete: container.decodeIfPresent(Bool.self, forKey: .isComplete) ?? true,
-            isFullScanPending: container.decodeIfPresent(Bool.self, forKey: .isFullScanPending) ?? false,
-            fullScanStopGap: container.decodeIfPresent(UInt32.self, forKey: .fullScanStopGap)
+            walletTag: container.decodeIfPresent(String.self, forKey: .walletTag)
         )
     }
 }

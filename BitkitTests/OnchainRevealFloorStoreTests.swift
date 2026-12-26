@@ -22,193 +22,150 @@ final class OnchainRevealFloorStoreTests: XCTestCase {
         directory.appendingPathComponent("wallet\(walletIndex)/floors.json")
     }
 
-    func testAWalletWithoutAFileHasNoFloorsAndIsComplete() throws {
-        XCTAssertEqual(try store.load(walletIndex: 0), OnchainRevealFloors())
+    private func raise(_ walletIndex: Int, _ account: OnchainAccount, to index: UInt32) throws {
+        try store.update(walletIndex: walletIndex) { ($0 ?? OnchainWalletFloors()).raise(account, to: index) }
+    }
+
+    private func write(_ json: String, _ walletIndex: Int = 0) throws {
+        try FileManager.default.createDirectory(at: fileUrl(walletIndex).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: fileUrl(walletIndex))
+    }
+
+    // MARK: - File
+
+    func testAWalletWithoutAFileHasNoRecord() throws {
+        XCTAssertNil(try store.load(walletIndex: 0))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileUrl(0).path))
     }
 
     func testAFloorOnlyRises() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 5)
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 3)
-        XCTAssertEqual(try store.load(walletIndex: 0).floors, [nativeSegwit: 5])
+        try raise(0, nativeSegwit, to: 5)
+        try raise(0, nativeSegwit, to: 3)
+        XCTAssertEqual(try store.load(walletIndex: 0)?.floorOf(nativeSegwit), 5)
 
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 6)
-        XCTAssertEqual(try store.load(walletIndex: 0).floors, [nativeSegwit: 6])
+        try raise(0, nativeSegwit, to: 6)
+        XCTAssertEqual(try store.load(walletIndex: 0)?.floorOf(nativeSegwit), 6)
     }
 
     func testIndexZeroIsAFloor() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 0)
-        XCTAssertEqual(try store.load(walletIndex: 0).floors, [nativeSegwit: 0])
+        try raise(0, nativeSegwit, to: 0)
+        XCTAssertEqual(try store.load(walletIndex: 0)?.floors, [nativeSegwit.floorKey: 0])
     }
 
-    func testFloorsAreKeptPerWalletAndAccount() throws {
-        let watchOnly = OnchainAccount(addressType: .nativeSegwit, accountIndex: 3)
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
-        try store.raise(walletIndex: 0, account: taproot, to: 9)
-        try store.raise(walletIndex: 0, account: watchOnly, to: 999)
-        try store.raise(walletIndex: 1, account: nativeSegwit, to: 1)
+    func testRecordsAreKeptPerWalletAndAccount() throws {
+        let second = OnchainAccount(addressType: .nativeSegwit, accountIndex: 1)
+        try raise(0, nativeSegwit, to: 1)
+        try raise(0, taproot, to: 2)
+        try raise(0, second, to: 3)
+        try raise(1, nativeSegwit, to: 9)
 
-        XCTAssertEqual(try store.load(walletIndex: 0).floors, [nativeSegwit: 4, taproot: 9, watchOnly: 999])
-        XCTAssertEqual(try store.load(walletIndex: 1).floors, [nativeSegwit: 1])
+        XCTAssertEqual(try store.load(walletIndex: 0)?.floors, ["nativeSegwit:0": 1, "taproot:0": 2, "nativeSegwit:1": 3])
+        XCTAssertEqual(try store.load(walletIndex: 1)?.floors, ["nativeSegwit:0": 9])
     }
 
-    func testFloorsSurviveANewStoreObject() throws {
-        try store.raise(walletIndex: 0, account: taproot, to: 7)
+    func testEveryFieldSurvivesANewStoreObject() throws {
+        let record = OnchainWalletFloors(
+            floors: ["taproot:0": 7], isStoreCreated: true, requiredGap: 50, scanned: ["taproot:0"], requestedGap: 200, isComplete: false,
+            walletTag: "tag"
+        )
+        try store.update(walletIndex: 0) { _ in record }
+
         let directory = try XCTUnwrap(directory)
         let reopened = OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors.json") })
-        XCTAssertEqual(try reopened.load(walletIndex: 0).floors, [taproot: 7])
+        XCTAssertEqual(try reopened.load(walletIndex: 0), record)
     }
 
-    func testAdoptKeepsTheFloorsOfTheSameWallet() throws {
-        XCTAssertEqual(try store.adopt(walletIndex: 0, walletTag: "a").walletTag, "a")
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
+    func testAnUpdateToNothingRemovesOneWalletsRecord() throws {
+        try raise(0, nativeSegwit, to: 4)
+        try raise(1, nativeSegwit, to: 5)
 
-        let floors = try store.adopt(walletIndex: 0, walletTag: "a")
-        XCTAssertEqual(floors.floors, [nativeSegwit: 4])
-        XCTAssertEqual(floors.walletTag, "a")
-    }
+        try store.update(walletIndex: 0) { _ in nil }
+        try store.update(walletIndex: 2) { _ in nil }
 
-    func testAdoptTakesOverFloorsWrittenBeforeAnyWalletWasNamed() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
-        XCTAssertEqual(try store.adopt(walletIndex: 0, walletTag: "a").floors, [nativeSegwit: 4])
-    }
-
-    func testAdoptDropsTheFloorsOfAnotherWallet() throws {
-        _ = try store.adopt(walletIndex: 0, walletTag: "a")
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 40)
-        try store.setFullScanPending(walletIndex: 0, true)
-
-        let floors = try store.adopt(walletIndex: 0, walletTag: "b")
-        XCTAssertEqual(floors.floors, [:])
-        XCTAssertEqual(floors.walletTag, "b")
-        XCTAssertTrue(floors.isComplete)
-        XCTAssertTrue(floors.isFullScanPending, "the store that was replaced still needs its scan")
-        XCTAssertEqual(try store.load(walletIndex: 0), floors)
-    }
-
-    func testAnOwedScanKeepsItsWideGapWhenTheFloorsOfAnotherWalletAreDropped() throws {
-        try FileManager.default.createDirectory(at: fileUrl(0).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("{\"floors\":{},\"walletTag\":\"a\",\"isComplete\":false,\"isFullScanPending\":true}".utf8).write(to: fileUrl(0))
-
-        let floors = try store.adopt(walletIndex: 0, walletTag: "b")
-        XCTAssertTrue(floors.isFullScanPending)
-        XCTAssertFalse(floors.isComplete)
-    }
-
-    func testAFloorNoWalletCanTakeIsSkippedAndTheFloorsCountAsIncomplete() throws {
-        try FileManager.default.createDirectory(at: fileUrl(0).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("{\"floors\":{\"taproot:0\":3,\"nativeSegwit:0\":2147483648,\"legacy:0\":2147483647}}".utf8).write(to: fileUrl(0))
-
-        let floors = try store.load(walletIndex: 0)
-        XCTAssertEqual(floors.floors, [taproot: 3, OnchainAccount(addressType: .legacy): 2_147_483_647])
-        XCTAssertFalse(floors.isComplete)
-    }
-
-    func testAnOwedScanKeepsTheWiderStopGapUntilItIsCleared() throws {
-        XCTAssertNil(try store.setFullScanPending(walletIndex: 0, true).fullScanStopGap)
-        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true, stopGap: 1000).fullScanStopGap, 1000)
-        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true, stopGap: 200).fullScanStopGap, 1000)
-        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true).fullScanStopGap, 1000)
-        XCTAssertEqual(try store.adopt(walletIndex: 0, walletTag: "a").fullScanStopGap, 1000)
-        XCTAssertEqual(try store.adopt(walletIndex: 0, walletTag: "b").fullScanStopGap, 1000)
-
-        let cleared = try store.setFullScanPending(walletIndex: 0, false)
-        XCTAssertFalse(cleared.isFullScanPending)
-        XCTAssertNil(cleared.fullScanStopGap)
-        XCTAssertEqual(try store.setFullScanPending(walletIndex: 0, true, stopGap: 200).fullScanStopGap, 200)
-        XCTAssertNil(try store.setFullScanPending(walletIndex: 1, true, stopGap: 20).fullScanStopGap, "20 is bitkit-core's own gap")
-    }
-
-    func testThePendingFullScanIsStored() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 2)
-        try store.setFullScanPending(walletIndex: 0, true)
-        XCTAssertTrue(try store.load(walletIndex: 0).isFullScanPending)
-        XCTAssertEqual(try store.load(walletIndex: 0).floors, [nativeSegwit: 2])
-
-        try store.setFullScanPending(walletIndex: 0, false)
-        XCTAssertFalse(try store.load(walletIndex: 0).isFullScanPending)
-    }
-
-    func testClearRemovesOneWalletsFloors() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
-        try store.raise(walletIndex: 1, account: nativeSegwit, to: 8)
-
-        try store.clear(walletIndex: 0)
-        try store.clear(walletIndex: 0)
-
-        XCTAssertEqual(try store.load(walletIndex: 0), OnchainRevealFloors())
-        XCTAssertEqual(try store.load(walletIndex: 1).floors, [nativeSegwit: 8])
+        XCTAssertNil(try store.load(walletIndex: 0))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileUrl(0).path))
+        XCTAssertEqual(try store.load(walletIndex: 1)?.floorOf(nativeSegwit), 5)
     }
 
     func testAFileThatMakesNoSenseStartsAgainMarkedIncomplete() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
-        try Data("{\"floors\":".utf8).write(to: fileUrl(0))
+        try raise(0, nativeSegwit, to: 4)
+        try write("{ not json")
 
-        let floors = try store.load(walletIndex: 0)
-        XCTAssertEqual(floors.floors, [:])
+        XCTAssertEqual(try store.load(walletIndex: 0), OnchainWalletFloors(isComplete: false))
+
+        // That is written, so a later record cannot look complete
+        try raise(0, nativeSegwit, to: 1)
+        let floors = try XCTUnwrap(store.load(walletIndex: 0))
         XCTAssertFalse(floors.isComplete)
-
-        // The mark is on disk and stays through later writes
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 1)
-        _ = try store.adopt(walletIndex: 0, walletTag: "a")
-        let later = try store.load(walletIndex: 0)
-        XCTAssertFalse(later.isComplete)
-        XCTAssertEqual(later.floors, [nativeSegwit: 1])
+        XCTAssertEqual(floors.floorOf(nativeSegwit), 1)
     }
 
-    func testAnEmptyFileIsNotTakenForAWalletWithoutFloors() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
-        try Data().write(to: fileUrl(0))
-        XCTAssertFalse(try store.load(walletIndex: 0).isComplete)
+    func testAnEmptyOrShortenedFileIsNotTakenForAWalletWithoutARecord() throws {
+        try write("")
+        XCTAssertEqual(try store.load(walletIndex: 0), OnchainWalletFloors(isComplete: false))
+
+        try store.update(walletIndex: 1) { _ in OnchainWalletFloors(floors: ["nativeSegwit:0": 4], requiredGap: 50) }
+        let data = try Data(contentsOf: fileUrl(1))
+        try data.prefix(data.count - 3).write(to: fileUrl(1))
+        XCTAssertEqual(try store.load(walletIndex: 1), OnchainWalletFloors(isComplete: false))
     }
 
     func testAFileThatCannotBeReadThrowsAndIsLeftAlone() throws {
-        // A directory where the file should be: reading fails, and it is not a missing file
         try FileManager.default.createDirectory(at: fileUrl(0), withIntermediateDirectories: true)
 
         XCTAssertThrowsError(try store.load(walletIndex: 0))
-        XCTAssertThrowsError(try store.raise(walletIndex: 0, account: nativeSegwit, to: 1))
+        XCTAssertThrowsError(try raise(0, nativeSegwit, to: 1))
+        XCTAssertThrowsError(try store.update(walletIndex: 0) { _ in nil })
         var isDirectory: ObjCBool = false
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileUrl(0).path, isDirectory: &isDirectory))
         XCTAssertTrue(isDirectory.boolValue)
     }
 
     func testAFileWithFewerFieldsIsRead() throws {
-        try FileManager.default.createDirectory(at: fileUrl(0).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("{\"floors\":{\"taproot:0\":3,\"nativeSegwit:2\":11}}".utf8).write(to: fileUrl(0))
+        try write(#"{"floors":{"nativeSegwit:0":4}}"#)
 
-        let floors = try store.load(walletIndex: 0)
-        XCTAssertEqual(floors.floors, [taproot: 3, OnchainAccount(addressType: .nativeSegwit, accountIndex: 2): 11])
-        XCTAssertTrue(floors.isComplete)
-        XCTAssertFalse(floors.isFullScanPending)
-        XCTAssertNil(floors.walletTag)
+        XCTAssertEqual(try store.load(walletIndex: 0), OnchainWalletFloors(floors: ["nativeSegwit:0": 4]))
     }
 
-    func testAFloorOfAnUnknownAccountIsSkippedAndKeptInTheFile() throws {
-        try FileManager.default.createDirectory(at: fileUrl(0).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("{\"floors\":{\"taproot:0\":3,\"future:0\":8}}".utf8).write(to: fileUrl(0))
+    func testAFloorOfAnUnknownAccountIsKept() throws {
+        try write(#"{"floors":{"future:0":8,"taproot:0":4}}"#)
 
-        XCTAssertEqual(try store.load(walletIndex: 0).floors, [taproot: 3])
-        try store.raise(walletIndex: 0, account: taproot, to: 4)
+        try raise(0, taproot, to: 5)
 
-        let written = try XCTUnwrap(String(data: Data(contentsOf: fileUrl(0)), encoding: .utf8))
-        XCTAssertTrue(written.contains("\"future:0\":8"), written)
-        XCTAssertTrue(written.contains("\"taproot:0\":4"), written)
+        XCTAssertEqual(try store.load(walletIndex: 0)?.floors, ["future:0": 8, "taproot:0": 5])
+    }
+
+    func testAStopGapOutsideWhatAScanTakesIsBroughtIntoIt() throws {
+        try write(#"{"floors":{},"requiredGap":5000,"requestedGap":0}"#)
+
+        let floors = try XCTUnwrap(store.load(walletIndex: 0))
+
+        XCTAssertEqual(floors.requiredGap, 1000)
+        XCTAssertEqual(floors.requestedGap, 1)
     }
 
     func testAWriteLeavesNoTemporaryFile() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 5)
+        try raise(0, nativeSegwit, to: 4)
+        try raise(0, nativeSegwit, to: 5)
         let names = try FileManager.default.contentsOfDirectory(atPath: fileUrl(0).deletingLastPathComponent().path)
         XCTAssertEqual(names, ["floors.json"])
     }
 
-    func testAnUnchangedFloorIsNotWrittenAgain() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
+    func testAWriteThatDiedBeforeItsRenameLeavesTheOldRecord() throws {
+        try raise(0, nativeSegwit, to: 4)
+        try Data("{ half a rec".utf8).write(to: fileUrl(0).appendingPathExtension("tmp"))
+
+        XCTAssertEqual(try store.load(walletIndex: 0)?.floorOf(nativeSegwit), 4)
+        try raise(0, nativeSegwit, to: 5)
+        XCTAssertEqual(try store.load(walletIndex: 0)?.floorOf(nativeSegwit), 5)
+    }
+
+    func testAnUnchangedRecordIsNotWrittenAgain() throws {
+        try raise(0, nativeSegwit, to: 4)
         let before = try FileManager.default.attributesOfItem(atPath: fileUrl(0).path)[.systemFileNumber] as? UInt64
 
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 2)
+        try raise(0, nativeSegwit, to: 4)
+        try raise(0, nativeSegwit, to: 2)
 
         // A write puts a new file in place, so the same file number means there was none
         let after = try FileManager.default.attributesOfItem(atPath: fileUrl(0).path)[.systemFileNumber] as? UInt64
@@ -217,8 +174,60 @@ final class OnchainRevealFloorStoreTests: XCTestCase {
     }
 
     func testTheFloorFileStaysInDeviceBackups() throws {
-        try store.raise(walletIndex: 0, account: nativeSegwit, to: 4)
+        try raise(0, nativeSegwit, to: 4)
         let values = try fileUrl(0).deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(values.isExcludedFromBackup, false)
+    }
+
+    // MARK: - Record
+
+    func testNoAccountOwesAScanWithoutARequiredGap() {
+        let floors = OnchainWalletFloors()
+
+        XCTAssertFalse(floors.isScanOwed(nativeSegwit))
+        XCTAssertEqual(floors.scanned(stopGap: 1000, accounts: [nativeSegwit]), floors, "there is nothing to record")
+    }
+
+    func testAnAccountOwesAScanUntilOneThatLooksFarEnoughCoveredIt() {
+        let floors = OnchainWalletFloors().requireGap(50)
+        XCTAssertTrue(floors.isScanOwed(nativeSegwit))
+
+        XCTAssertTrue(floors.scanned(stopGap: 49, accounts: [nativeSegwit]).isScanOwed(nativeSegwit))
+        let scanned = floors.scanned(stopGap: 50, accounts: [nativeSegwit])
+        XCTAssertFalse(scanned.isScanOwed(nativeSegwit))
+        XCTAssertTrue(scanned.isScanOwed(taproot))
+        XCTAssertTrue(scanned.isScanOwed(OnchainAccount(addressType: .nativeSegwit, accountIndex: 1)))
+        XCTAssertTrue(scanned.unscanned(nativeSegwit).isScanOwed(nativeSegwit))
+        XCTAssertTrue(scanned.withLostStore().isScanOwed(nativeSegwit))
+        XCTAssertEqual(scanned.withLostStore().requiredGap, 50)
+    }
+
+    func testTheRequiredGapOnlyRisesAndAWiderOneIsOwedAgain() {
+        let scanned = OnchainWalletFloors().requireGap(200).scanned(stopGap: 200, accounts: [nativeSegwit])
+
+        XCTAssertEqual(scanned.requireGap(50), scanned)
+        XCTAssertEqual(scanned.requireGap(200), scanned)
+        let wider = scanned.requireGap(1000)
+        XCTAssertEqual(wider.requiredGap, 1000)
+        XCTAssertTrue(wider.isScanOwed(nativeSegwit))
+    }
+
+    func testARequestedGapOnlyRisesAndIsNotTheRequiredOne() {
+        let floors = OnchainWalletFloors().requestGap(nil)
+        XCTAssertNil(floors.requestedGap)
+
+        let requested = floors.requestGap(200).requestGap(50)
+        XCTAssertEqual(requested.requestedGap, 200)
+        XCTAssertNil(requested.requiredGap)
+        XCTAssertFalse(requested.isScanOwed(nativeSegwit))
+    }
+
+    func testFloorsAboveALimitAreDroppedAndTheRestCountsAsIncomplete() {
+        let floors = OnchainWalletFloors(floors: ["nativeSegwit:0": 9, "taproot:0": 11])
+
+        XCTAssertEqual(floors.withoutFloorsAbove(11), floors)
+        let cut = floors.withoutFloorsAbove(10)
+        XCTAssertEqual(cut.floors, ["nativeSegwit:0": 9])
+        XCTAssertFalse(cut.isComplete)
     }
 }

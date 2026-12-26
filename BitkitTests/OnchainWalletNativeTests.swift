@@ -67,7 +67,7 @@ final class OnchainWalletNativeTests: XCTestCase {
 
     func testAddressesFollowBip84AndTheNextOneSurvivesAReopen() async throws {
         let opened = try await service.open(walletIndex: 0)
-        XCTAssertFalse(opened.recoveredCorruptStore)
+        XCTAssertFalse(opened.replacedCorruptStore)
         XCTAssertTrue(FileManager.default.fileExists(atPath: storeFile.path))
 
         let first = try await service.newAddress(account: nil)
@@ -87,8 +87,8 @@ final class OnchainWalletNativeTests: XCTestCase {
         } catch OnchainWalletError.WalletStopped {}
 
         let reopened = try await service.open(walletIndex: 0)
-        XCTAssertFalse(reopened.recoveredCorruptStore)
-        XCTAssertNil(reopened.pendingFullScan)
+        XCTAssertFalse(reopened.replacedCorruptStore)
+        XCTAssertNil(reopened.owedScanStopGap)
         let second = try await service.newAddress(account: nil)
         XCTAssertEqual(second, OnchainAddress(address: Self.secondReceive, index: 1, keychain: .receive))
     }
@@ -142,10 +142,9 @@ final class OnchainWalletNativeTests: XCTestCase {
 
         let result = try await service.open(walletIndex: 0)
 
-        XCTAssertTrue(result.recoveredCorruptStore)
-        XCTAssertNotNil(result.fullScanError, "there is no server to scan with")
-        XCTAssertEqual(result.pendingFullScan, OnchainPendingFullScan(stopGap: nil))
-        try await assertRevealedToIndexOneAndNoNewAddress(stopGap: nil)
+        XCTAssertTrue(result.replacedCorruptStore)
+        XCTAssertEqual(result.owedScanStopGap, 50)
+        try await assertRevealedToIndexOneAndNoNewAddress()
     }
 
     func testAStoreThatGoesMissingBeforeTheFirstAddressIsALostStore() async throws {
@@ -155,13 +154,12 @@ final class OnchainWalletNativeTests: XCTestCase {
 
         let result = try await service.open(walletIndex: 0)
 
-        XCTAssertTrue(result.storeWasMissing)
-        XCTAssertEqual(result.pendingFullScan, OnchainPendingFullScan(stopGap: 1000))
+        XCTAssertEqual(result.owedScanStopGap, 1000)
         do {
             _ = try await service.newAddress(account: nil)
             XCTFail("an address was handed out before the scan")
         } catch {
-            XCTAssertEqual(error as? OnchainWalletFullScanPending, OnchainWalletFullScanPending(stopGap: 1000), "\(error)")
+            XCTAssertTrue(error is OnchainWalletScanOwed, "\(error)")
         }
     }
 
@@ -174,28 +172,25 @@ final class OnchainWalletNativeTests: XCTestCase {
         // bitkit-core opens an empty file as a new store, without an error
         try Data().write(to: storeFile)
         let afterEmpty = try await service.open(walletIndex: 0)
-        XCTAssertTrue(afterEmpty.storeWasMissing)
-        XCTAssertFalse(afterEmpty.recoveredCorruptStore)
-        XCTAssertNotNil(afterEmpty.fullScanError, "there is no server to scan with")
-        try await assertRevealedToIndexOneAndNoNewAddress(stopGap: 1000)
+        XCTAssertEqual(afterEmpty.owedScanStopGap, 1000)
+        XCTAssertFalse(afterEmpty.replacedCorruptStore)
+        try await assertRevealedToIndexOneAndNoNewAddress()
         try await service.stop()
 
         try FileManager.default.removeItem(at: storeFile)
         let afterGone = try await service.open(walletIndex: 0)
-        XCTAssertTrue(afterGone.storeWasMissing)
-        try await assertRevealedToIndexOneAndNoNewAddress(stopGap: 1000)
+        XCTAssertEqual(afterGone.owedScanStopGap, 1000)
+        try await assertRevealedToIndexOneAndNoNewAddress()
     }
 
     /// Index 0 and 1 were handed out before the store was lost. The new store is revealed up to them and hands out
     /// nothing until it has been scanned.
-    private func assertRevealedToIndexOneAndNoNewAddress(
-        stopGap: UInt32?, file: StaticString = #filePath, line: UInt = #line
-    ) async throws {
+    private func assertRevealedToIndexOneAndNoNewAddress(file: StaticString = #filePath, line: UInt = #line) async throws {
         do {
             _ = try await service.newAddress(account: nil)
             XCTFail("an address was handed out before the scan", file: file, line: line)
         } catch {
-            XCTAssertEqual(error as? OnchainWalletFullScanPending, OnchainWalletFullScanPending(stopGap: stopGap), "\(error)", file: file, line: line)
+            XCTAssertTrue(error is OnchainWalletScanOwed, "\(error)", file: file, line: line)
         }
         let second = try await service.addressAt(account: nativeSegwit, keychain: .receive, index: 1)
         XCTAssertEqual(second.address, Self.secondReceive, file: file, line: line)
@@ -203,6 +198,49 @@ final class OnchainWalletNativeTests: XCTestCase {
         let wallet = try XCTUnwrap(handles.all.last, file: file, line: line)
         let next = try await wallet.newAddressInfoForAccount(addressType: .nativeSegwit, accountIndex: 0)
         XCTAssertEqual(next.index, 2, file: file, line: line)
+    }
+
+    func testAStopGapAboveWhatTheLibraryTakesIsNotPassedOn() async throws {
+        _ = try await service.open(walletIndex: 0, requiredGap: 1001)
+        let wallet = try XCTUnwrap(handles.all.last)
+        let refusedGap = await Self.error { _ = try await wallet.fullScan(stopGap: 1001) }
+        let noServer = await Self.error { _ = try await wallet.fullScan(stopGap: 1000) }
+        XCTAssertNotEqual(refusedGap, noServer, "the library takes 1000 and refuses 1001")
+
+        let owed = await Self.error { try await self.service.sync() }
+
+        XCTAssertEqual(owed, noServer, "the owed scan fails for want of a server, not for its gap")
+    }
+
+    private static func error(_ work: () async throws -> Void) async -> String? {
+        do {
+            try await work()
+            return nil
+        } catch {
+            return String(describing: error)
+        }
+    }
+
+    /// bitkit-core derives every revealed address again at each open, so a floor is not revealed past a limit.
+    func testAFloorFarAboveWhatWasRevealedDoesNotSlowTheOpen() async throws {
+        _ = try await service.open(walletIndex: 0)
+        try await service.stop()
+        let floorsUrl = directory.appendingPathComponent("floors/reveal-floors.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: floorsUrl)) as? [String: Any])
+        json["floors"] = ["nativeSegwit:0": 2_000_000_000]
+        try JSONSerialization.data(withJSONObject: json).write(to: floorsUrl)
+
+        for _ in 0 ..< 2 {
+            let started = Date()
+            _ = try await service.open(walletIndex: 0)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+            try await service.stop()
+        }
+
+        _ = try await service.open(walletIndex: 0)
+        let wallet = try XCTUnwrap(handles.all.last)
+        let next = try await wallet.newAddressInfoForAccount(addressType: .nativeSegwit, accountIndex: 0)
+        XCTAssertEqual(next.index, 10001)
     }
 
     func testWipeRemovesTheStoreAndTheNextWalletStartsAtIndexZero() async throws {
