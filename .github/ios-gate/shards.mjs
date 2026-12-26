@@ -45,7 +45,7 @@ if (command === 'verify') {
     assert.ok(pending.length, 'Unexpected retry after all tests passed');
     if (index > 0) retries.push(pending);
     const text = stripVTControlCharacters(readFileSync(log, 'utf8'));
-    for (const [, control] of text.matchAll(/\[navigation-retry\] (HeaderMenu|ReceiveScreen)\b/g)) {
+    for (const [, control] of text.matchAll(/\[navigation-retry\] (HeaderMenu|ReceiveScreen|RestoredBoost)\b/g)) {
       navigationRetries.push({ attempt: index + 1, control });
     }
     const starts = [...text.matchAll(/🧪 Start: (.+)/g)].map(([, title]) => {
