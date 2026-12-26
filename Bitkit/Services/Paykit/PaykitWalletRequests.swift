@@ -2509,21 +2509,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private static func unlisted(in records: [PayeeRequest], orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
         var listed = Set(orders.compactMap(\.requestHash))
         let unlinked = orders.filter { $0.requestHash == nil }
-        return records.filter { record in
+        return records.compactMap { record in
             guard let hash = record.requestHash, !listed.contains(hash),
-                  !unlinked.contains(where: { mayBe(record, of: $0, orders: orders) })
-            else { return false }
-            return listed.insert(hash).inserted
-        }.compactMap { $0.recurring ? PaykitSentRequest(subscription: $0) : PaykitSentRequest(oneTime: $0) }
+                  let request = record.recurring ? PaykitSentRequest(subscription: record) : PaykitSentRequest(oneTime: record),
+                  !unlinked.contains(where: { mayBe(record, of: $0) })
+            else { return nil }
+            listed.insert(hash)
+            return request
+        }
     }
 
-    private static func mayBe(_ record: PayeeRequest, of order: PaykitSentRequest, orders: [PaykitSentRequest]) -> Bool {
+    /// Whether `record`, which no order holds, may be of `order`.
+    private static func mayBe(_ record: PayeeRequest, of order: PaykitSentRequest) -> Bool {
         if order.isSendUnclear, order.frequency == nil, !record.recurring, let peer = try? PaykitWalletContacts.peer(order.payer),
            record.payer == peer, record.paymentReference == PaykitPaymentReference.make(note: order.note, orderId: order.id)
         {
             return true
         }
-        return Self.record(of: order, in: [record], orders: orders) != nil
+        return Self.record(of: order, in: [record], orders: []) != nil
     }
 
     /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found.
