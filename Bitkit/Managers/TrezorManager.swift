@@ -126,6 +126,12 @@ final class TrezorManager: Sendable {
     private var connectionOperationWaiters: [CheckedContinuation<Void, Never>] = []
     /// Stale-session disconnects that have not returned. Set from outside only by tests.
     var staleDisconnectsInFlight = 0
+    /// The connect and the stale-session disconnect of bitkit-core. Replaced only by tests.
+    @ObservationIgnored var serviceConnect: @MainActor (String, WalletSelection) async throws -> TrezorFeatures = {
+        try await TrezorService.shared.connect(deviceId: $0, selection: $1)
+    }
+
+    @ObservationIgnored var serviceDisconnect: @MainActor () async throws -> Void = { try await TrezorService.shared.disconnect() }
     /// Goes up when a connect gave up waiting. The disconnects from before are then no longer counted.
     private var staleDisconnectRound = 0
 
@@ -390,9 +396,9 @@ final class TrezorManager: Sendable {
     /// bitkit-core's disconnect cancels every connect in flight. A stale-session disconnect asked for before this
     /// connect can still be on its way, and would then cancel this connect as if the user had. So this connect
     /// starts after those disconnects are through.
-    private func connectService(device: TrezorDeviceInfo, selection: WalletSelection) async throws -> TrezorFeatures {
-        try await waitForStaleDisconnects()
-        return try await trezorService.connect(deviceId: device.path, selection: selection)
+    func connectService(path: String, selection: WalletSelection, waitLimit: Duration = .seconds(10)) async throws -> TrezorFeatures {
+        try await waitForStaleDisconnects(limit: waitLimit)
+        return try await serviceConnect(path, selection)
     }
 
     /// Ends when no stale-session disconnect is in flight. A disconnect that hangs must not block every later
@@ -414,7 +420,7 @@ final class TrezorManager: Sendable {
     private func connectWithSessionRetry(device: TrezorDeviceInfo) async throws -> TrezorFeatures {
         let selection = uiHandler.currentSelection()
         do {
-            return try await connectService(device: device, selection: selection)
+            return try await connectService(path: device.path, selection: selection)
         } catch {
             guard error.isTrezorSessionFailure() else { throw error }
 
@@ -426,7 +432,7 @@ final class TrezorManager: Sendable {
             )
 
             do {
-                return try await connectService(device: device, selection: selection)
+                return try await connectService(path: device.path, selection: selection)
             } catch {
                 if error.isTrezorSessionFailure() {
                     await resetStaleSession(
@@ -1118,13 +1124,29 @@ final class TrezorManager: Sendable {
         await resetStaleSession(deviceId: deviceId, preserveWalletMode: false)
     }
 
+    /// A stale-session disconnect that runs in its own task. It counts from this call on, not from when the task
+    /// first runs, so a connect that begins in between waits for it.
+    @discardableResult
+    func scheduleStaleSessionDisconnect(deviceId: String) -> Task<Void, Never> {
+        let round = beginStaleDisconnect()
+        return Task { await self.finishStaleDisconnect(round: round, deviceId: deviceId, transportPath: nil, preserveWalletMode: false) }
+    }
+
     private func resetStaleSession(
         deviceId: String,
         transportPath: String? = nil,
         preserveWalletMode: Bool
     ) async {
-        let round = staleDisconnectRound
+        let round = beginStaleDisconnect()
+        await finishStaleDisconnect(round: round, deviceId: deviceId, transportPath: transportPath, preserveWalletMode: preserveWalletMode)
+    }
+
+    private func beginStaleDisconnect() -> Int {
         staleDisconnectsInFlight += 1
+        return staleDisconnectRound
+    }
+
+    private func finishStaleDisconnect(round: Int, deviceId: String, transportPath: String?, preserveWalletMode: Bool) async {
         defer {
             if round == staleDisconnectRound {
                 staleDisconnectsInFlight -= 1
@@ -1134,7 +1156,7 @@ final class TrezorManager: Sendable {
             guard let self else { return }
             let path = transportPath ?? knownDevices.first(where: { $0.id == deviceId })?.path ?? deviceId
             do {
-                try await trezorService.disconnect()
+                try await serviceDisconnect()
             } catch {
                 trezorLog("Failed to disconnect stale session for '\(deviceId)': \(error)", level: "warn")
             }

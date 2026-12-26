@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
 import XCTest
 
@@ -55,6 +56,68 @@ final class TrezorManagerSessionTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
+    }
+
+    func testAConnectIsNotCancelledByADisconnectScheduledBeforeIt() async throws {
+        let manager = TrezorManager()
+        let disconnecting = AsyncStream<Void>.makeStream()
+        var calls: [String] = []
+        manager.serviceDisconnect = {
+            calls.append("disconnect begins")
+            for await _ in disconnecting.stream {
+                break
+            }
+            calls.append("disconnect ends")
+        }
+        manager.serviceConnect = { _, _ in
+            calls.append("connect")
+            throw CancellationError()
+        }
+
+        // As when the connect sheet closes: the disconnect is scheduled and its task has not run yet
+        let disconnect = manager.scheduleStaleSessionDisconnect(deviceId: "device")
+        XCTAssertEqual(manager.staleDisconnectsInFlight, 1)
+        let connect = Task { try await manager.connectService(path: "path", selection: .standard) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(calls, ["disconnect begins"], "the connect waits for the disconnect")
+
+        disconnecting.continuation.yield()
+        await disconnect.value
+        _ = try? await connect.value
+
+        XCTAssertEqual(calls, ["disconnect begins", "disconnect ends", "connect"])
+        XCTAssertEqual(manager.staleDisconnectsInFlight, 0)
+    }
+
+    func testAConnectFailsWithTheReconnectErrorWhenTheDisconnectHangs() async throws {
+        let manager = TrezorManager()
+        let hanging = AsyncStream<Void>.makeStream()
+        var connects = 0
+        manager.serviceDisconnect = {
+            for await _ in hanging.stream {
+                break
+            }
+        }
+        manager.serviceConnect = { _, _ in
+            connects += 1
+            throw CancellationError()
+        }
+        manager.scheduleStaleSessionDisconnect(deviceId: "device")
+
+        do {
+            _ = try await manager.connectService(path: "path", selection: .standard, waitLimit: .milliseconds(100))
+            XCTFail("no error")
+        } catch {
+            XCTAssertEqual((error as? Bitkit.AppError)?.message, "Reconnect Hardware Device", "\(error)")
+        }
+        XCTAssertEqual(connects, 0, "the connect did not start beside the disconnect")
+
+        // The next attempt goes ahead, and the late return of the disconnect does not unbalance the count
+        _ = try? await manager.connectService(path: "path", selection: .standard, waitLimit: .milliseconds(100))
+        XCTAssertEqual(connects, 1)
+        hanging.continuation.yield()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(manager.staleDisconnectsInFlight, 0)
     }
 
     func testReleasingCancelsAPendingForegroundReconnect() async {
