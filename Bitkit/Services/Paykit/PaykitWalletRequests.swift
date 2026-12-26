@@ -660,14 +660,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func subscriptions() async throws -> [PaykitSubscription] {
+        try await paidSubscriptions() + sentRequests().compactMap(PaykitSubscription.init)
+    }
+
+    private func paidSubscriptions() async throws -> [PaykitSubscription] {
         let wallet = try await openWallet()
         async let blockedPeers = reads.blockedCounterparties(of: wallet)
         let recurring = try await recurringRequests(wallet)
         let blocked = try await blockedPeers
-        let paid = recurring.filter { !blocked.contains($0.id.payee) }.compactMap { request in
+        return recurring.filter { !blocked.contains($0.id.payee) }.compactMap { request in
             (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
         }
-        return try await paid + sentRequests().compactMap(PaykitSubscription.init)
     }
 
     /// A subscription a contact proposed whose review didn't open by itself yet.
@@ -689,10 +692,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// When each subscription that runs with this contact, or with anyone when it is nil, ends, whichever side pays it; nil for
-    /// one without an end. Only one the Subscriptions screen shows counts, as the user can end no other.
+    /// one without an end. Only one the Subscriptions screen shows counts, as the user can end no other, and one it will show
+    /// once a new app's first read is noted.
     func activeSubscriptionEnds(with publicKey: String? = nil) async throws -> [Date?] {
         let peer = try publicKey.map(Self.peer)
-        let running = try await subscriptions().filter {
+        let blocked = try await reads.blockedCounterparties(of: openWallet())
+        let sent = try sentRequests { blocked.contains($0) }.compactMap(PaykitSubscription.init)
+        let running = try await (paidSubscriptions() + sent).filter {
             $0.lifecycleState == .activeRecurring && (peer == nil || (try? Self.peer($0.counterparty)) == peer)
         }
         let date = now()
@@ -1759,10 +1765,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func sentRequests() async throws -> [PaykitSentRequest] {
-        let sent = try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
-        guard let wallet = await wallet() else { return sent }
-        let isHidden = try await hiddenPeers(wallet)
-        return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !isHidden($0) } ?? true }
+        guard let wallet = await wallet() else { return try sentRequests { _ in false } }
+        return try await sentRequests(hiding: hiddenPeers(wallet))
+    }
+
+    private func sentRequests(hiding isHidden: (Data) -> Bool) throws -> [PaykitSentRequest] {
+        try lock.withLock { try orders.load() }
+            .filter { (try? PaykitWalletContacts.peer($0.payer)).map { !isHidden($0) } ?? true }
+            .sorted { $0.createdAt > $1.createdAt }
     }
 
     func legacyPayments() async -> [LegacyPaykitPayment] {
@@ -1869,8 +1879,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         noteRead(wallet, end: PaykitFeedReadEnd(report))
         if report.showsWhatWasDone {
             lock.withLock {
+                // Not what a read meanwhile found sent already, as its record may have been read since.
+                sentEnds.formUnion(ended.intersection(keptEnds))
                 keptEnds.subtract(ended)
-                sentEnds.formUnion(ended)
                 keptCancels.subtract(cancelled)
                 (readWallet, readStart) = (wallet as AnyObject, start)
             }

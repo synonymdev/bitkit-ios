@@ -1788,6 +1788,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertShown(.payable, .proposed, "as last read")
     }
 
+    func testAReadThatOverlapsTheOneThatOpenedTheRecordDoesntBringItsDeclineBack() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        let host = host()
+        _ = try await host.incomingRequests()
+        try await host.decline(request.id)
+
+        _ = try await host.reading(wallet) {
+            _ = await host.reading(wallet) { report() }
+            let refused = try await host.incomingRequests()
+            XCTAssertEqual(refused.map(\.status), [.payable], "The server refused it, as the record says")
+            await wallet.set(requests: [])
+            await wallet.set(requestsLeftOut: 1)
+            return report(scopeKeysAwaited: true)
+        }
+
+        let shown = try await host.incomingRequests()
+        XCTAssertEqual(shown.map(\.status), [.payable])
+    }
+
     /// Paykit drops what it kept once the server refuses it for good, and the payer can then still accept or go on.
     func testASentSubscriptionWhoseCancelPaykitKeptIsCanceledUntilNothingWaitsAndThenAsItsRecordSays() async throws {
         let kept = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1])))
@@ -7533,6 +7555,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let name = frequency.map { "\($0)" } ?? "one-time"
             XCTAssertEqual(ends.count, expected, "One the contact pays: \(status), \(name)")
         }
+    }
+
+    func testASubscriptionANewAppDoesntShowYetKeepsItsContact() async throws {
+        let contact = try key(3)
+        var order = sentOrder(to: contact.publicKey)
+        (order.status, order.frequency) = (.accepted, .monthly)
+        try orders.save([order])
+        await wallet.set(activity: [[]])
+        let host = host(awaitsFirstRead: { true })
+        let shown = try await host.subscriptions()
+        XCTAssertEqual(shown.map(\.id), [])
+
+        let ends = try await host.activeSubscriptionEnds(with: contact.publicKey)
+        XCTAssertEqual(ends, [nil])
+        let others = try await host.activeSubscriptionEnds(with: key(4).publicKey)
+        XCTAssertEqual(others, [])
     }
 
     func testASubscriptionTheUserCantSeeKeepsNoContact() async throws {
