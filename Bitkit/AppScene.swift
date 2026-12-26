@@ -438,7 +438,6 @@ struct AppScene: View {
     @StateObject private var suggestionsManager = SuggestionsManager()
     @StateObject private var tagManager = TagManager()
     @StateObject private var transferTracking: TransferTrackingManager
-    @StateObject private var channelDetails = ChannelDetailsViewModel.shared
     @StateObject private var migrations = MigrationsService.shared
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @StateObject private var languageManager = LanguageManager.shared
@@ -748,7 +747,6 @@ struct AppScene: View {
             .environmentObject(suggestionsManager)
             .environmentObject(tagManager)
             .environmentObject(transferTracking)
-            .environmentObject(channelDetails)
             .environmentObject(pubkyProfile)
             .environmentObject(contactsManager)
             .environment(keyboardManager)

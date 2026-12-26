@@ -1342,19 +1342,11 @@ extension AppViewModel {
         case let .lnurlWithdraw(data: lnurlWithdrawData):
             Logger.debug("LNURL: \(lnurlWithdrawData)")
             handleLnurlWithdraw(lnurlWithdrawData)
-        case let .lnurlChannel(data: lnurlChannelData):
-            Logger.debug("LNURL: \(lnurlChannelData)")
-            handleLnurlChannel(lnurlChannelData)
         case let .lnurlAuth(data: lnurlAuthData):
             Logger.debug("LNURL: \(lnurlAuthData)")
             handleLnurlAuth(lnurlAuthData, lnurl: uri)
-        case let .nodeId(url, _):
-            guard lightningService.status?.isRunning == true else {
-                toast(type: .error, title: "Lightning not running", description: "Please try again later.")
-                return
-            }
-
-            handleNodeUri(url)
+        case .lnurlChannel, .nodeId:
+            refuseNodeConnection()
         case .pubkyAuth:
             guard PubkyAuthRequest.isProtocolURL(rawUri) else {
                 if let claimedContactPaymentContext {
@@ -1558,17 +1550,6 @@ extension AppViewModel {
         lnurlWithdrawData = data
     }
 
-    private func handleLnurlChannel(_ data: LnurlChannelData) {
-        // Check if lightning service is running
-        guard lightningService.status?.isRunning == true else {
-            toast(type: .error, title: "Lightning not running", description: "Please try again later.")
-            return
-        }
-
-        sheetViewModel.hideSheet()
-        navigationViewModel.navigate(.lnurlChannel(channelData: data))
-    }
-
     private func handleLnurlAuth(_ data: LnurlAuthData, lnurl: String) {
         // Check if lightning service is running
         guard lightningService.status?.isRunning == true else {
@@ -1651,9 +1632,16 @@ extension AppViewModel {
         showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
     }
 
-    private func handleNodeUri(_ url: String) {
+    /// A scanned node or LNURL channel request asks for a connection to another Lightning node.
+    private func refuseNodeConnection() {
+        Logger.info("Refused a scanned Lightning node or channel request", context: "AppViewModel")
         sheetViewModel.hideSheet()
-        navigationViewModel.navigate(.fundManual(nodeUri: url))
+        toast(
+            type: .warning,
+            title: t("other__connection_unsupported_title"),
+            description: t("other__connection_unsupported_text"),
+            accessibilityIdentifier: "ConnectionUnsupportedToast"
+        )
     }
 
     func claimContactPaymentContext(_ context: ContactPaymentContext, isPreparationCurrent: (() -> Bool)? = nil) -> Bool {

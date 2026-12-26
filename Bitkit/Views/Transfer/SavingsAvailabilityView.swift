@@ -2,7 +2,6 @@ import SwiftUI
 
 struct SavingsAvailabilityView: View {
     @EnvironmentObject var navigation: NavigationViewModel
-    @EnvironmentObject var transfer: TransferViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -32,7 +31,6 @@ struct SavingsAvailabilityView: View {
                 }
 
                 CustomButton(title: t("common__continue")) {
-                    transfer.beginSavingsTransfer()
                     navigation.navigate(.savingsConfirm)
                 }
                 .accessibilityIdentifier("AvailabilityContinue")

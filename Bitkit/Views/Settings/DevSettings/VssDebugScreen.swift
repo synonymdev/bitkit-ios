@@ -209,15 +209,6 @@ struct VssDebugScreen: View {
                 FootnoteText(ldkNamespaceLabel(item.namespace) + " (v\(item.keyVersion.version))")
             }
             Spacer(minLength: 8)
-            Button {
-                Task { await deleteLdkKey(item) }
-            } label: {
-                Image("trash")
-                    .foregroundColor(.redAccent)
-            }
-            .buttonStyle(PlainButtonStyle())
-            .disabled(isLoading)
-            .accessibilityLabel("Delete key \(item.keyVersion.key)")
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 16)
@@ -307,24 +298,6 @@ struct VssDebugScreen: View {
         } catch {
             Logger.error("VSS list LDK keys failed: \(error)", context: "VssDebugScreen")
             app.toast(type: .error, title: "Failed to list LDK keys", description: error.localizedDescription)
-        }
-    }
-
-    @MainActor
-    private func deleteLdkKey(_ item: VssLdkKeyItem) async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            let wasDeleted = try await VssBackupClient.shared.deleteObjectLdk(key: item.keyVersion.key, namespace: item.namespace)
-            if wasDeleted {
-                ldkKeys.removeAll { $0.id == item.id }
-                app.toast(type: .success, title: "Deleted LDK key: \(item.keyVersion.key)", description: "The LDK key was removed from VSS.")
-            } else {
-                app.toast(type: .warning, title: "Key not found: \(item.keyVersion.key)", description: "The key may have been deleted already.")
-            }
-        } catch {
-            Logger.error("VSS delete LDK key failed: \(error)", context: "VssDebugScreen")
-            app.toast(type: .error, title: "Failed to delete LDK key", description: error.localizedDescription)
         }
     }
 

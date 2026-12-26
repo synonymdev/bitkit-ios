@@ -249,7 +249,6 @@ class LightningService: NodeLifecycleService {
     // MainActor isolated to prevent data races between background writes and UI reads
     @MainActor private var cachedStatus: NodeStatus?
     @MainActor private var cachedBalances: BalanceDetails?
-    @MainActor private var cachedPeers: [PeerDetails]?
     @MainActor private var cachedChannels: [ChannelDetails]?
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
@@ -2599,25 +2598,6 @@ class LightningService: NodeLifecycleService {
         )
     }
 
-    func disconnectPeer(peer: PeerDetails) async throws {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        let uri = "\(peer.nodeId)@\(peer.address)"
-        Logger.debug("Disconnecting peer: \(uri)")
-
-        do {
-            try await ServiceQueue.background(.ldk) {
-                try node.disconnect(nodeId: peer.nodeId)
-            }
-            Logger.info("Peer disconnected: \(uri)")
-        } catch {
-            Logger.warn("Peer disconnect error: \(uri)")
-            throw error
-        }
-    }
-
     func sign(message: String) async throws -> String {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
@@ -2629,25 +2609,6 @@ class LightningService: NodeLifecycleService {
 
         return try await ServiceQueue.background(.ldk) {
             node.signMessage(msg: [UInt8](msg))
-        }
-    }
-
-    func openChannel(peer: LnPeer, channelAmountSats: UInt64, pushToCounterpartySats: UInt64? = nil, channelConfig: ChannelConfig? = nil) async throws
-        -> UserChannelId
-    {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-        try await Self.waitForWalletSync()
-
-        return try await ServiceQueue.background(.ldk) {
-            try node.openChannel(
-                nodeId: peer.nodeId,
-                address: peer.address,
-                channelAmountSats: channelAmountSats,
-                pushToCounterpartyMsat: pushToCounterpartySats == nil ? nil : pushToCounterpartySats! * 1000,
-                channelConfig: channelConfig
-            )
         }
     }
 
@@ -2786,27 +2747,6 @@ class LightningService: NodeLifecycleService {
         Logger.info(sb, context: "LightningService")
     }
 
-    func logNetworkGraphInfo() async throws -> String {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        let nodeStatus = node.status()
-        let networkGraph = node.networkGraph()
-        let allNodes = networkGraph.listNodes()
-        let lastRgsSync = nodeStatus.latestRgsSnapshotTimestamp
-
-        var lastRgsSyncString = "Never"
-        if let lastRgsSync {
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-            dateFormatter.timeZone = TimeZone(abbreviation: "UTC")
-            lastRgsSyncString = dateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(lastRgsSync)))
-        }
-
-        return "Nodes: \(allNodes.count), Last Synced: \(lastRgsSyncString)"
-    }
-
     // MARK: - Configuration Helpers
 
     private func configureGossipSource(builder: Builder, rgsServerUrl: String?) {
@@ -2824,10 +2764,6 @@ class LightningService: NodeLifecycleService {
 // MARK: UI Helpers (Published via WalletViewModel)
 
 extension LightningService {
-    struct ProbeDispatch {
-        let paymentIds: Set<PaymentId>
-    }
-
     var nodeId: String? {
         node?.nodeId()
     }
@@ -2847,10 +2783,6 @@ extension LightningService {
 
     @MainActor var status: NodeStatus? {
         cachedStatus
-    }
-
-    @MainActor var peers: [PeerDetails]? {
-        cachedPeers
     }
 
     @MainActor var channels: [ChannelDetails]? {
@@ -2892,11 +2824,10 @@ extension LightningService {
 
         do {
             // Fetch all values in a single background queue call
-            let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
+            let (newStatus, newBalances, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
                     node.status(),
                     node.listBalances(),
-                    node.listPeers(),
                     node.listChannels()
                 )
             }
@@ -2907,7 +2838,6 @@ extension LightningService {
                 guard isConfigured(node) else { return }
                 cachedStatus = newStatus
                 cachedBalances = newBalances
-                cachedPeers = newPeers
                 cachedChannels = newChannels
             }
         } catch {
@@ -2920,7 +2850,6 @@ extension LightningService {
     func clearCache() {
         cachedStatus = nil
         cachedBalances = nil
-        cachedPeers = nil
         cachedChannels = nil
     }
 
@@ -3778,47 +3707,6 @@ extension LightningService {
             linearSuccessProbability: defaultParameters.linearSuccessProbability,
             probingDiversityPenaltyMsat: defaultParameters.probingDiversityPenaltyMsat
         )
-    }
-
-    /// Sends a probe to test if a payment route exists for the given invoice.
-    /// - Parameters:
-    ///   - bolt11: The Lightning invoice string (BOLT 11)
-    ///   - amountSats: Optional amount in sats for variable-amount invoices
-    func sendProbe(bolt11: String, amountSats: UInt64? = nil) async throws -> ProbeDispatch {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            let invoice = try Bolt11Invoice.fromStr(invoiceStr: bolt11)
-            let handles: [ProbeHandle]
-            if let amountSats {
-                let amountMsat = amountSats * 1000
-                handles = try node.bolt11Payment().sendProbesUsingAmount(invoice: invoice, amountMsat: amountMsat, routeParameters: nil)
-            } else {
-                handles = try node.bolt11Payment().sendProbes(invoice: invoice, routeParameters: nil)
-            }
-
-            return ProbeDispatch(paymentIds: Set(handles.map(\.paymentId)))
-        }
-    }
-
-    /// Sends payment probes over all paths of a route that would be used to pay the given
-    /// amount to the given nodeId.
-    /// - Parameters:
-    ///   - nodeId: The ID of the node to send the probe to
-    ///   - amountSats: Amount in sats to send
-    func sendProbesSpontaneous(nodeId: String, amountSats: UInt64) async throws -> ProbeDispatch {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        return try await ServiceQueue.background(.ldk) {
-            let amountMsat = amountSats * 1000
-            let handles = try node.spontaneousPayment().sendProbes(amountMsat: amountMsat, nodeId: nodeId)
-
-            return ProbeDispatch(paymentIds: Set(handles.map(\.paymentId)))
-        }
     }
 }
 

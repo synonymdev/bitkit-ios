@@ -4,10 +4,6 @@ import SwiftUI
 
 @MainActor
 class TransferViewModel: ObservableObject {
-    /// Channels picked in the Advanced list of Transfer to Savings; nil transfers them all.
-    @Published var selectedChannelIds: Set<String>?
-    /// Whether the Advanced list of Transfer to Savings picks Spark's balance.
-    @Published var isSparkSelected = true
     /// Spark's fee to withdraw its balance to savings, for the confirm screen; nil until priced.
     @Published var sparkWithdrawFeeSats: UInt64?
     @Published var isPricingSparkWithdrawal = false
@@ -83,179 +79,12 @@ class TransferViewModel: ObservableObject {
         )
     }
 
-    // MARK: - Manual Channel Opening
-
-    /// Opens a manual channel and tracks the transfer
-    /// - Parameters:
-    ///   - peer: The Lightning peer to open the channel with
-    ///   - amountSats: The channel funding amount in satoshis
-    ///   - onEvent: Closure to register an event listener (receives eventId and handler)
-    ///   - removeEvent: Closure to remove an event listener (receives eventId)
-    /// - Returns: Tuple containing the channel ID and optional funding transaction ID
-    /// - Throws: Error if channel opening fails
-    func openManualChannel(
-        peer: LnPeer,
-        amountSats: UInt64,
-        onEvent: @escaping (String, @escaping (NodeEvent) -> Void) -> Void,
-        removeEvent: @escaping (String) -> Void
-    ) async throws -> (channelId: String, fundingTxId: String?) {
-        // Open the channel - this returns the user channel ID
-        let userChannelId = try await lightningService.openChannel(
-            peer: peer,
-            channelAmountSats: amountSats
-        )
-
-        Logger.info("Channel opened successfully with user channel ID: \(userChannelId)", context: "TransferViewModel")
-
-        // Wait for the channel pending event to capture both the actual channel ID and funding tx
-        let (actualChannelId, fundingTxId) = await Self.waitForChannelPendingEvent(
-            userChannelId: userChannelId,
-            onEvent: onEvent,
-            removeEvent: removeEvent
-        )
-
-        guard let actualChannelId else {
-            throw AppError(
-                message: "Timeout waiting for channel pending event",
-                debugMessage: "Did not receive channelPending event for userChannelId: \(userChannelId)"
-            )
-        }
-
-        Logger.info(
-            "Captured actual channel ID: \(actualChannelId) and fundingTxId: \(fundingTxId ?? "nil")",
-            context: "TransferViewModel"
-        )
-
-        // Create transfer tracking record with the ACTUAL channel ID (not user channel ID)
-        do {
-            let transferId = try await transferService.createTransfer(
-                type: .toSpending,
-                amountSats: amountSats,
-                channelId: actualChannelId,
-                fundingTxId: fundingTxId
-            )
-            Logger.info(
-                "Created transfer tracking record: \(transferId) with channelId: \(actualChannelId) fundingTxId: \(fundingTxId ?? "nil")",
-                context: "TransferViewModel"
-            )
-        } catch {
-            Logger.error("Failed to create transfer tracking record", context: error.localizedDescription)
-            // Don't throw - channel is already open
-        }
-
-        return (actualChannelId, fundingTxId)
-    }
-
-    /// Waits for a channel pending event and captures both the channel ID and funding transaction ID
-    /// - Parameters:
-    ///   - userChannelId: The user channel ID returned from openChannel
-    ///   - onEvent: Closure to register an event listener
-    ///   - removeEvent: Closure to remove an event listener
-    /// - Returns: Tuple with actual channel ID and funding transaction ID (both nil if timeout)
-    private static func waitForChannelPendingEvent(
-        userChannelId: String,
-        onEvent: @escaping (String, @escaping (NodeEvent) -> Void) -> Void,
-        removeEvent: @escaping (String) -> Void
-    ) async -> (channelId: String?, fundingTxId: String?) {
-        let channelCapture = ChannelPendingCapture()
-        let eventId = "manual-channel-funding-\(userChannelId)"
-
-        onEvent(eventId) { event in
-            if case let .ldk(.channelPending(
-                   eventChannelId,
-                   eventUserChannelId,
-                   _,
-                   _,
-                   fundingTxo
-               )) = event,
-               // Match by user channel ID
-               eventUserChannelId.description == userChannelId
-            {
-                Task {
-                    await channelCapture.setChannelData(
-                        channelId: eventChannelId.description,
-                        fundingTxId: fundingTxo.txid.description
-                    )
-                    Logger.debug(
-                        "Captured channel pending event: channelId=\(eventChannelId.description) userChannelId=\(userChannelId) fundingTxId=\(fundingTxo.txid.description)",
-                        context: "TransferViewModel"
-                    )
-                }
-            }
-        }
-
-        let (channelId, fundingTxId) = await waitForChannelData(
-            capture: channelCapture,
-            maxAttempts: 10,
-            initialDelayMs: 50
-        )
-
-        removeEvent(eventId)
-
-        return (channelId, fundingTxId)
-    }
-
-    /// Wait for channel data (channel ID and funding tx) with exponential backoff
-    /// - Parameters:
-    ///   - capture: The actor holding the channel data
-    ///   - maxAttempts: Maximum number of polling attempts
-    ///   - initialDelayMs: Initial delay in milliseconds (will be doubled each attempt)
-    /// - Returns: Tuple with channel ID and funding transaction ID (both nil if timeout)
-    private static func waitForChannelData(
-        capture: ChannelPendingCapture,
-        maxAttempts: Int,
-        initialDelayMs: UInt64
-    ) async -> (channelId: String?, fundingTxId: String?) {
-        var delayMs = initialDelayMs
-
-        for attempt in 1 ... maxAttempts {
-            // Check if we have the channel data
-            if let data = await capture.getChannelData() {
-                Logger.debug(
-                    "Got channel data on attempt \(attempt): channelId=\(data.channelId)",
-                    context: "TransferViewModel"
-                )
-                return (data.channelId, data.fundingTxId)
-            }
-
-            // Don't sleep after the last attempt
-            guard attempt < maxAttempts else { break }
-
-            // Sleep with exponential backoff
-            let delayNs = delayMs * 1_000_000 // Convert ms to nanoseconds
-            do {
-                try await Task.sleep(nanoseconds: delayNs)
-            } catch {
-                Logger.debug("Sleep interrupted while waiting for channel data", context: "TransferViewModel")
-                break
-            }
-
-            // Exponential backoff: double the delay, max 2 seconds
-            delayMs = min(delayMs * 2, 2000)
-        }
-
-        return (nil, nil)
-    }
-
     // MARK: - Savings Transfer Methods
 
-    /// Opens Transfer to Savings with nothing left from an earlier visit that ended before the swipe.
-    func beginSavingsTransfer() {
-        selectAllForSavings()
-    }
-
-    /// Back to transferring everything, the default.
-    func selectAllForSavings() {
-        selectedChannelIds = nil
-        isSparkSelected = true
-    }
-
-    /// What the current pick moves, out of the ready channels and Spark's balance.
+    /// What Transfer to Savings moves: every ready channel and Spark's balance.
     func savingsSelection(readyChannelIds: [String], sparkSats: UInt64) -> SavingsSelection {
         SavingsSelection.resolve(
             readyChannelIds: readyChannelIds,
-            selectedChannelIds: selectedChannelIds,
-            isSparkSelected: isSparkSelected,
             sparkSats: sparkSats,
             isSparkTooSmall: isSparkWithdrawTooSmall
         )
@@ -400,7 +229,6 @@ class TransferViewModel: ObservableObject {
         approvedSparkFeeSats: UInt64? = nil
     ) -> Bool {
         guard !withdrawsSpark || (isSparkWithdrawalPriced(withdrawsSpark: true) && !isRecheckingSparkFee) else { return false }
-        selectAllForSavings()
         channelsToClose = channels
         self.withdrawsSpark = withdrawsSpark
         // Spark withdraws at the fee shown now, even if the screen prices it again before the withdrawal runs.
@@ -413,7 +241,7 @@ class TransferViewModel: ObservableObject {
         !channelsToClose.isEmpty
     }
 
-    /// Withdraws Spark's balance when selected, then closes the selected channels. A failed withdrawal doesn't stop
+    /// Withdraws Spark's balance when it moves, then closes the channels. A failed withdrawal doesn't stop
     /// the closes; it is kept in `sparkWithdrawError` for the progress screen.
     func closeSelectedChannels() async throws -> [ChannelDetails] {
         await withdrawSelectedSpark()
@@ -657,19 +485,16 @@ struct SavingsSelection: Equatable {
         channelIds.isEmpty && !withdrawsSpark
     }
 
-    /// Without a pick (`selectedChannelIds` nil) every ready channel moves. Spark moves when picked and holding a balance
-    /// its withdrawal fee leaves something of, so one too small to move never holds the channels back. Its balance is 0
-    /// during an emergency exit.
+    /// Every ready channel moves. Spark moves when it holds a balance its withdrawal fee leaves something of, so one too
+    /// small to move never holds the channels back. Its balance is 0 during an emergency exit.
     static func resolve(
         readyChannelIds: [String],
-        selectedChannelIds: Set<String>?,
-        isSparkSelected: Bool,
         sparkSats: UInt64,
         isSparkTooSmall: Bool = false
     ) -> SavingsSelection {
         SavingsSelection(
-            channelIds: readyChannelIds.filter { selectedChannelIds?.contains($0) ?? true },
-            withdrawsSpark: isSparkSelected && sparkSats > 0 && !isSparkTooSmall
+            channelIds: readyChannelIds,
+            withdrawsSpark: sparkSats > 0 && !isSparkTooSmall
         )
     }
 }
@@ -679,7 +504,7 @@ enum SavingsTransferOutcome: Equatable {
     case success
     /// Channels failed to close cooperatively and are retried.
     case channelsInterrupted
-    /// Spark's withdrawal failed; `channelsMoved` when the selected channels still moved.
+    /// Spark's withdrawal failed; `channelsMoved` when the channels still moved.
     case sparkFailed(channelsMoved: Bool)
 
     static func resolve(sparkFailed: Bool, movedChannels: Bool, channelsFailedToClose: Bool) -> SavingsTransferOutcome {
@@ -695,25 +520,6 @@ enum SavingsTransferOutcome: Equatable {
 
 /// The swipe's commit was refused, as Spark's withdrawal fee is being priced again; nothing was committed.
 struct SavingsCommitRefused: Error {}
-
-/// Actor to safely capture channel data from channel pending events
-/// Ensures thread-safe access when the event callback may execute on different threads
-actor ChannelPendingCapture {
-    struct ChannelData {
-        let channelId: String
-        let fundingTxId: String
-    }
-
-    private var channelData: ChannelData?
-
-    func setChannelData(channelId: String, fundingTxId: String) {
-        channelData = ChannelData(channelId: channelId, fundingTxId: fundingTxId)
-    }
-
-    func getChannelData() -> ChannelData? {
-        return channelData
-    }
-}
 
 /// The first value any of several racing tasks resumes with; later ones are dropped.
 private final class FirstResult<T: Sendable>: @unchecked Sendable {

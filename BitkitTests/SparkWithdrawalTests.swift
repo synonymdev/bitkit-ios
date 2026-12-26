@@ -93,7 +93,6 @@ final class SparkWithdrawalTests: XCTestCase {
     @MainActor
     func testASparkBalanceTooSmallToMoveLeavesTheChannelsToMoveByDefault() async {
         let transfer = TransferViewModel()
-        transfer.beginSavingsTransfer()
         transfer.priceSparkWithdrawal = { _ in 1250 }
         transfer.loadSparkWithdrawFee(balanceSats: 1000, savingsAddress: "bcrt1q-savings")
         await waitUntilPriced(transfer)

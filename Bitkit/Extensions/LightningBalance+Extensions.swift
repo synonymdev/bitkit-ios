@@ -3,6 +3,18 @@ import LDKNode
 
 /// Extension to provide convenient access to common properties across all LightningBalance cases
 extension LightningBalance {
+    var channelIdString: String {
+        switch self {
+        case let .contentiousClaimable(channelId, _, _, _, _, _),
+             let .maybePreimageClaimableHtlc(channelId, _, _, _, _),
+             let .counterpartyRevokedOutputClaimable(channelId, _, _),
+             let .claimableOnChannelClose(channelId, _, _, _, _, _, _, _),
+             let .claimableAwaitingConfirmations(channelId, _, _, _, _),
+             let .maybeTimeoutClaimableHtlc(channelId, _, _, _, _, _):
+            return channelId
+        }
+    }
+
     /// Get the amount in satoshis for any LightningBalance case
     var amountSats: UInt64 {
         switch self {
@@ -18,24 +30,6 @@ extension LightningBalance {
             return amount
         case let .counterpartyRevokedOutputClaimable(_, _, amount):
             return amount
-        }
-    }
-
-    /// Get a user-friendly description of the balance type
-    var balanceUiText: String {
-        switch self {
-        case .claimableOnChannelClose:
-            return "Claimable on Channel Close"
-        case let .claimableAwaitingConfirmations(_, _, _, confirmationHeight, _):
-            return "Claimable Awaiting Confirmations (Height: \(confirmationHeight))"
-        case .contentiousClaimable:
-            return "Contentious Claimable"
-        case .maybeTimeoutClaimableHtlc:
-            return "Maybe Timeout Claimable HTLC"
-        case .maybePreimageClaimableHtlc:
-            return "Maybe Preimage Claimable HTLC"
-        case .counterpartyRevokedOutputClaimable:
-            return "Counterparty Revoked Output Claimable"
         }
     }
 

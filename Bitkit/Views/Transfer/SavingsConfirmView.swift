@@ -18,22 +18,13 @@ struct SavingsConfirmView: View {
         SparkManager.shared.isExiting ? 0 : SparkManager.shared.balanceSats
     }
 
-    /// Each ready channel and a Spark balance is a row of the Advanced list.
-    private var hasMultipleItems: Bool {
-        readyChannels.count + (sparkSats > 0 ? 1 : 0) > 1
-    }
-
-    private var hasSelectedItems: Bool {
-        transfer.selectedChannelIds != nil || !transfer.isSparkSelected
-    }
-
     private var selection: SavingsSelection {
         transfer.savingsSelection(readyChannelIds: readyChannels.map(\.channelId), sparkSats: sparkSats)
     }
 
-    /// Spark is priced while picked with a balance, also once too small to move, so a receive can bring it back in.
+    /// Spark is priced while it holds a balance, also once too small to move, so a receive can bring it back in.
     private var pricesSpark: Bool {
-        transfer.isSparkSelected && sparkSats > 0
+        sparkSats > 0
     }
 
     private var channels: [ChannelDetails] {
@@ -67,22 +58,6 @@ struct SavingsConfirmView: View {
                         MoneyText(sats: Int(headlineSats), size: .display, symbol: true)
 
                         sparkSection
-
-                        if hasMultipleItems {
-                            HStack(spacing: 16) {
-                                if hasSelectedItems {
-                                    CustomButton(title: t("lightning__savings_confirm__transfer_all"), size: .small) {
-                                        transfer.selectAllForSavings()
-                                    }
-                                } else {
-                                    CustomButton(title: t("common__advanced"), size: .small) {
-                                        navigation.navigate(.savingsAdvanced)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 32)
-                        }
 
                         Spacer(minLength: 0)
                     }

@@ -31,16 +31,8 @@ struct DevSettingsView: View {
                         )
                     }
 
-                    NavigationLink(value: Route.ldkDebug) {
-                        SettingsRow(title: "LDK")
-                    }
-
                     NavigationLink(value: Route.vssDebug) {
                         SettingsRow(title: "VSS")
-                    }
-
-                    NavigationLink(value: Route.probingTool) {
-                        SettingsRow(title: "Probing Tool")
                     }
 
                     NavigationLink(value: Route.trezor) {

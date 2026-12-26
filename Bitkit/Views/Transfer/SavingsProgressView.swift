@@ -4,7 +4,7 @@ enum SavingsProgressState: Equatable {
     case inProgress
     case success
     case failed
-    /// Spark's balance didn't move; `channelsMoved` when the selected channels still did.
+    /// Spark's balance didn't move; `channelsMoved` when the channels still did.
     case sparkFailed(channelsMoved: Bool)
 }
 

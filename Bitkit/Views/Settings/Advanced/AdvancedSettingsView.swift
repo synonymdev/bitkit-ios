@@ -2,15 +2,9 @@ import SwiftUI
 
 struct AdvancedSettingsView: View {
     @EnvironmentObject private var settings: SettingsViewModel
-    @EnvironmentObject private var wallet: WalletViewModel
 
     @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
     @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
-
-    private var connectionsRowRightText: String? {
-        let openChannelCount = wallet.channels?.filter(\.isChannelReady).count ?? 0
-        return openChannelCount > 0 ? String(openChannelCount) : nil
-    }
 
     private var electrumRowRightText: String {
         let currentServerUrl = settings.electrumCurrentServer.fullUrl
@@ -84,23 +78,13 @@ struct AdvancedSettingsView: View {
                     SettingsSectionHeader(t("settings__adv__section_networks"))
                         .padding(.top, 16)
 
-                    NavigationLink(value: Route.connections) {
+                    NavigationLink(value: Route.spendingSettings) {
                         SettingsRow(
-                            title: t("settings__adv__lightning_connections"),
-                            iconName: "bolt-hollow",
-                            rightText: connectionsRowRightText
+                            title: t("lightning__funding__nav_title"),
+                            iconName: "bolt-hollow"
                         )
                     }
                     .accessibilityIdentifier("Channels")
-
-                    NavigationLink(value: Route.node) {
-                        SettingsRow(
-                            title: t("settings__adv__lightning_node"),
-                            iconName: "git-branch",
-                            rightText: wallet.nodeId?.ellipsis(maxLength: 5, style: .end)
-                        )
-                    }
-                    .accessibilityIdentifier("LightningNodeInfo")
 
                     NavigationLink(value: Route.electrumSettings) {
                         SettingsRow(
@@ -110,14 +94,6 @@ struct AdvancedSettingsView: View {
                         )
                     }
                     .accessibilityIdentifier("ElectrumConfig")
-
-                    NavigationLink(value: Route.rgsSettings) {
-                        SettingsRow(
-                            title: t("settings__adv__rgs_server"),
-                            iconName: "broadcast"
-                        )
-                    }
-                    .accessibilityIdentifier("RGSServer")
                 }
                 .padding(.top, 16)
                 .padding(.horizontal, 16)

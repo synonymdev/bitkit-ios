@@ -138,13 +138,10 @@ class WalletViewModel: ObservableObject {
         hasSyncedSinceStart || (isNodeRunning && latestOnchainSyncTimestamp != nil)
     }
 
-    @Published var nodeId: String?
     @Published var balanceDetails: BalanceDetails?
-    @Published var peers: [PeerDetails]?
     @Published var channels: [ChannelDetails]?
     private var eventHandlers: [String: (NodeEvent) -> Void] = [:]
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
-    private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
     @AppStorage(PaykitFeatureFlags.uiEnabledKey) private var isPaykitUIEnabled = PaykitFeatureFlags.uiEnabledByDefault
     @AppStorage(PublicPaykitService.publishingEnabledKey) private var sharesPublicPaykitEndpoints = false
@@ -468,22 +465,6 @@ class WalletViewModel: ObservableObject {
 
                 // Handle specific events for targeted UI updates
                 switch event {
-                case let .ldk(.probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat)):
-                    self.cacheProbeOutcome(
-                        success: true,
-                        paymentId: paymentId,
-                        paymentHash: paymentHash,
-                        shortChannelId: nil,
-                        routeFeeMsat: routeFeeMsat
-                    )
-                case let .ldk(.probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat)):
-                    self.cacheProbeOutcome(
-                        success: false,
-                        paymentId: paymentId,
-                        paymentHash: paymentHash,
-                        shortChannelId: shortChannelId.map(String.init),
-                        routeFeeMsat: routeFeeMsat
-                    )
                 case let .payment(.received(_, paymentHash, _)):
                     self.invalidateReceiveInvoice()
                     let rotatedPublicInvoice = self.isPaykitUIActive && self.rotatePublicPaykitInvoiceIfNeeded(paymentHash: paymentHash)
@@ -668,7 +649,6 @@ class WalletViewModel: ObservableObject {
         }
 
         nodeLifecycleState = .stopped
-        probeOutcomes.removeAll()
         syncState()
     }
 
@@ -1160,95 +1140,9 @@ class WalletViewModel: ObservableObject {
         }
     }
 
-    struct ProbeOutcome {
-        let success: Bool
-        let paymentId: PaymentId
-        let paymentHash: PaymentHash
-        let shortChannelId: String?
-        let routeFeeMsat: UInt64?
-    }
-
     struct SettledLightningPayment {
         let paymentHash: PaymentHash
         let feePaidSats: UInt64
-    }
-
-    /// Waits for probe results that match one of the returned probe `paymentId`s.
-    /// If any matching probe succeeds, this resolves success immediately.
-    /// If all matching probes fail, this resolves with the final failed probe event.
-    func waitForProbeOutcome(paymentIds: Set<PaymentId>) async throws -> ProbeOutcome {
-        guard !paymentIds.isEmpty else {
-            throw AppError(message: "No probe handles returned", debugMessage: "Cannot wait for probe outcome without payment IDs")
-        }
-
-        if let immediate = consumeProbeOutcomeIfReady(paymentIds: paymentIds) {
-            return immediate
-        }
-
-        let eventId = "probe-outcome-\(UUID().uuidString)"
-        var pendingPaymentIds = paymentIds
-        var lastFailure: ProbeOutcome?
-
-        return await withCheckedContinuation { (continuation: CheckedContinuation<ProbeOutcome, Never>) in
-            var resumed = false
-
-            addOnEvent(id: eventId) { event in
-                guard !resumed else { return }
-                switch event {
-                case let .ldk(.probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat)):
-                    guard pendingPaymentIds.contains(paymentId) else { return }
-                    resumed = true
-                    self.removeOnEvent(id: eventId)
-                    continuation.resume(returning: .init(
-                        success: true,
-                        paymentId: paymentId,
-                        paymentHash: paymentHash,
-                        shortChannelId: nil,
-                        routeFeeMsat: routeFeeMsat
-                    ))
-                case let .ldk(.probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat)):
-                    guard pendingPaymentIds.remove(paymentId) != nil else { return }
-                    lastFailure = .init(
-                        success: false,
-                        paymentId: paymentId,
-                        paymentHash: paymentHash,
-                        shortChannelId: shortChannelId.map(String.init),
-                        routeFeeMsat: routeFeeMsat
-                    )
-                    if pendingPaymentIds.isEmpty, let lastFailure {
-                        resumed = true
-                        self.removeOnEvent(id: eventId)
-                        continuation.resume(returning: lastFailure)
-                    }
-                default:
-                    break
-                }
-            }
-        }
-    }
-
-    private func cacheProbeOutcome(success: Bool, paymentId: PaymentId, paymentHash: PaymentHash, shortChannelId: String?, routeFeeMsat: UInt64?) {
-        probeOutcomes[paymentId] = ProbeOutcome(
-            success: success,
-            paymentId: paymentId,
-            paymentHash: paymentHash,
-            shortChannelId: shortChannelId,
-            routeFeeMsat: routeFeeMsat
-        )
-    }
-
-    private func consumeProbeOutcomeIfReady(paymentIds: Set<PaymentId>) -> ProbeOutcome? {
-        let matched = paymentIds.compactMap { probeOutcomes[$0] }
-        guard !matched.isEmpty, matched.count == paymentIds.count else { return nil }
-
-        for paymentId in paymentIds {
-            probeOutcomes.removeValue(forKey: paymentId)
-        }
-
-        if let firstSuccess = matched.first(where: \.success) {
-            return firstSuccess
-        }
-        return matched.last
     }
 
     /// Sends a lightning payment with an optional timeout.
@@ -1390,22 +1284,12 @@ class WalletViewModel: ObservableObject {
         syncState()
     }
 
-    func disconnectPeer(_ peer: PeerDetails) async throws {
-        try await lightningService.disconnectPeer(peer: peer)
-        syncState()
-    }
-
-    func connectPeer(_ peer: LnPeer) async throws {
-        try await lightningService.connectPeer(peer: peer)
-        syncState()
-    }
-
-    /// Sync all state (node status, channels, peers, balances)
+    /// Sync all state (node status, channels, balances)
     /// Use this for initial load or after sync operations
     /// Note: Uses cached values from LightningService - call syncStateAsync() for fresh data
     func syncState() {
         syncNodeStatus()
-        syncChannelsAndPeers()
+        syncChannels()
         syncBalances()
     }
 
@@ -1708,7 +1592,7 @@ class WalletViewModel: ObservableObject {
     /// Clears the stored Lightning network graph: the copy ldk-node kept in VSS before it had the local cache, which it
     /// still reads at build when the local file is missing, and then the local cache file. The VSS copy is ldk-node's
     /// own object, so it is deleted through the LDK client; the app client derives other keys and cannot address it.
-    /// Used by the manual recovery reset and the LDK debug screen.
+    /// Used by the manual recovery reset.
     func clearNetworkGraph() async throws {
         try await VssBackupClient.shared.deleteLdkNetworkGraph()
         try await lightningService.deleteNetworkGraph()
@@ -1740,10 +1624,9 @@ class WalletViewModel: ObservableObject {
         return nodeLifecycleState == .running || nodeLifecycleState == .stopped
     }
 
-    /// Sync node status, ID and lifecycle state
+    /// Sync node status and lifecycle state
     private func syncNodeStatus() {
         nodeStatus = lightningService.status
-        nodeId = lightningService.nodeId
 
         // Sync lifecycle state based on service status
         if let status = lightningService.status {
@@ -1756,10 +1639,9 @@ class WalletViewModel: ObservableObject {
         }
     }
 
-    /// Sync channels and peers only
-    private func syncChannelsAndPeers() {
+    /// Sync channels only
+    private func syncChannels() {
         let hadUsableChannels = channels?.contains(where: \.isUsable) ?? false
-        peers = lightningService.peers
         channels = lightningService.channels
         let hasUsableChannels = channels?.contains(where: \.isUsable) ?? false
 
@@ -1876,18 +1758,6 @@ class WalletViewModel: ObservableObject {
             channelSats = currentSats
         }
         return max(channelSats, isExiting ? 0 : Int(sparkSendableSats))
-    }
-
-    var totalInboundLightningSats: UInt64? {
-        guard let channels else {
-            return nil
-        }
-
-        var capacity: UInt64 = 0
-        for channel in channels {
-            capacity += channel.inboundCapacityMsat / 1000
-        }
-        return capacity
     }
 
     var totalReadyInboundLightningSats: UInt64? {
@@ -2813,8 +2683,6 @@ class WalletViewModel: ObservableObject {
         }
 
         try await SparkManager.shared.wipe(walletIndex: 0)
-
-        probeOutcomes.removeAll()
 
         // Reset AppStorage display values
         totalBalanceSats = 0

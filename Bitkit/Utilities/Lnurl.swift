@@ -14,11 +14,6 @@ private struct LnurlWithdrawResponse: Codable {
     let reason: String?
 }
 
-private struct LnurlChannelResponse: Codable {
-    let status: String
-    let reason: String?
-}
-
 // MARK: - HTTP Helper
 
 private extension LnurlHelper {
@@ -108,14 +103,6 @@ private extension LnurlHelper {
             Logger.error("LNURL request failed: \(errorMessage)")
             throw NSError(domain: "LNURL", code: -1, userInfo: [NSLocalizedDescriptionKey: errorMessage])
         }
-
-        if let errorResponse = response as? LnurlChannelResponse,
-           errorResponse.status == "ERROR"
-        {
-            let errorMessage = errorResponse.reason ?? "Unknown error"
-            Logger.error("LNURL request failed: \(errorMessage)")
-            throw NSError(domain: "LNURL", code: -1, userInfo: [NSLocalizedDescriptionKey: errorMessage])
-        }
     }
 
     static func mapLnurlPayInvoiceError(_ error: Error) -> Error {
@@ -175,33 +162,5 @@ struct LnurlHelper {
 
         try handleLnurlError(withdrawResponse)
         Logger.debug("LNURL withdraw successful")
-    }
-
-    /// Handles LNURL Channel Requests
-    /// - Parameters:
-    ///   - params: The LNURL channel parameters
-    ///   - nodeId: The node ID to send with the request
-    /// - Throws: Network or parsing errors
-    static func handleLnurlChannel(
-        params: LnurlChannelData,
-        nodeId: String
-    ) async throws {
-        let callbackUrlString = try createChannelRequestUrl(
-            k1: params.k1,
-            callback: params.callback,
-            localNodeId: nodeId,
-            isPrivate: true,
-            cancel: false
-        )
-
-        guard let callbackURL = URL(string: callbackUrlString) else {
-            throw NSError(domain: "LNURL", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid callback URL"])
-        }
-
-        let responseString = try await makeHttpGetRequest(url: callbackURL)
-        let channelResponse = try parseJsonResponse(responseString, as: LnurlChannelResponse.self)
-
-        try handleLnurlError(channelResponse)
-        Logger.debug("LNURL channel request successful")
     }
 }

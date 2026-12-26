@@ -38,24 +38,18 @@ final class TransferNavigationTests: XCTestCase {
 
     func testSavingsTransferWithOnlySparkSkipsAvailability() {
         let navigation = NavigationViewModel()
-        let transfer = TransferViewModel()
-        transfer.isSparkSelected = false
 
-        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: transfer)
+        navigation.navigateToTransferSavings(isSparkOnly: true)
 
         XCTAssertEqual(navigation.path, [.savingsConfirm])
-        XCTAssertTrue(transfer.isSparkSelected, "the transfer starts over from moving everything")
     }
 
     func testSavingsTransferWithAChannelOpensAvailability() {
         let navigation = NavigationViewModel()
-        let transfer = TransferViewModel()
-        transfer.isSparkSelected = false
 
-        navigation.navigateToTransferSavings(isSparkOnly: false, transfer: transfer)
+        navigation.navigateToTransferSavings(isSparkOnly: false)
 
         XCTAssertEqual(navigation.path, [.savingsAvailability])
-        XCTAssertFalse(transfer.isSparkSelected, "Availability starts the transfer on Continue")
     }
 
     func testSparkOnlyNeedsARunningNodeWithNoOpenChannelAndASparkBalance() {
@@ -78,10 +72,10 @@ final class TransferNavigationTests: XCTestCase {
 
     func testAStartedForceTransferOpensItsProgressAboveTheSparkConnection() {
         let navigation = NavigationViewModel()
-        navigation.path = [.connections, .sparkConnectionDetail, .sparkExitIntro, .sparkExitQuote, .sparkExitFunding, .sparkExitPay]
+        navigation.path = [.spendingSettings, .sparkConnectionDetail, .sparkExitIntro, .sparkExitQuote, .sparkExitFunding, .sparkExitPay]
 
         navigation.openSparkExitProgress()
 
-        XCTAssertEqual(navigation.path, [.connections, .sparkConnectionDetail, .sparkExitProgress])
+        XCTAssertEqual(navigation.path, [.spendingSettings, .sparkConnectionDetail, .sparkExitProgress])
     }
 }

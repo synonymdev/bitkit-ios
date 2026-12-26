@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The Spark wallet as a connection: shown once it holds a balance or a deposit, and always on regtest so testers
+/// The Spark wallet behind the spending balance: shown once it holds a balance or a deposit, and always on regtest so testers
 /// reach its deposit address to fund it from the faucet.
 struct SparkConnectionRow: View {
     @EnvironmentObject var navigation: NavigationViewModel
@@ -12,9 +12,10 @@ struct SparkConnectionRow: View {
         let spark = SparkManager.shared
         // An exit's progress and result stay reachable while Spark is not ready, such as with the operators down.
         let hasExit = spark.isExiting || spark.recoverableFundsSats > 0
-        // An earlier exit's address stays reachable once Spark holds nothing.
+        // An earlier exit's address stays reachable once Spark holds nothing, and a balance while Spark is not ready.
         return SparkExitManager.shared.showsResult || !SparkExitManager.shared.shownEarlierAddresses.isEmpty
-            || spark.isReady && (spark.shownBalanceSats > 0 || !spark.deposits.isEmpty || hasExit || Env.network == .regtest)
+            || spark.shownBalanceSats > 0
+            || spark.isReady && (!spark.deposits.isEmpty || hasExit || Env.network == .regtest)
     }
 
     var body: some View {
@@ -32,7 +33,7 @@ struct SparkConnectionRow: View {
                 }
                 .padding(.bottom, 6)
 
-                SparkChannel(balanceSats: spark.shownBalanceSats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
+                SparkBalanceBar(balanceSats: spark.shownBalanceSats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
                     .padding(.bottom, 16)
 
                 CustomDivider()
@@ -41,23 +42,6 @@ struct SparkConnectionRow: View {
         }
         .buttonStyle(PlainButtonStyle())
         .accessibilityIdentifier("SparkConnection")
-    }
-}
-
-/// Spark's balance as a channel bar: its spending balance, and receiving with no limit while Spark can receive.
-private struct SparkChannel: View {
-    let balanceSats: UInt64
-    let isReceiving: Bool
-
-    var body: some View {
-        LightningChannel(
-            capacity: balanceSats,
-            localBalance: balanceSats,
-            remoteBalance: 0,
-            status: .open,
-            showReceiving: isReceiving,
-            receivingUnlimited: isReceiving
-        )
     }
 }
 
@@ -94,7 +78,6 @@ struct SparkConnectionDetailView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var network: NetworkMonitor
-    @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var wallet: WalletViewModel
     @Environment(\.openURL) private var openURL
 
@@ -108,7 +91,7 @@ struct SparkConnectionDetailView: View {
         spark.shownBalanceSats > 0 || spark.recoverableFundsSats > 0 || SparkExitManager.shared.showsResult
     }
 
-    /// Spark's connection state, worded and coloured like a channel's: open, connecting or offline; while a force
+    /// Spark's connection state, open, connecting or offline; while a force
     /// transfer runs, its pending state worded as on App Status.
     private var status: (text: String, color: Color) {
         let exit = SparkExitManager.shared
@@ -129,7 +112,7 @@ struct SparkConnectionDetailView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    SparkChannel(balanceSats: spark.shownBalanceSats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
+                    SparkBalanceBar(balanceSats: spark.shownBalanceSats, isReceiving: AppStatusHelper.isSparkReceiving(network: network))
                         .padding(.bottom, 16)
 
                     CustomDivider()
@@ -229,7 +212,7 @@ struct SparkConnectionDetailView: View {
                         .foregroundColor(.textPrimary)
                 ) {
                     if app.hasSeenTransferToSavingsIntro {
-                        navigation.navigateToTransferSavings(wallet: wallet, transfer: transfer)
+                        navigation.navigateToTransferSavings(wallet: wallet)
                     } else {
                         navigation.navigate(.savingsIntro)
                     }
