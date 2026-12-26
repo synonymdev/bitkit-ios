@@ -28,6 +28,9 @@ protocol OnchainBackend: OnchainSendWallet, Sendable {
     /// The rate, rounded up to a whole sat/vB, a child needs to bring its parent to the target.
     func cpfpFeeRate(parentTxid: String) async throws -> UInt64
 
+    /// Whether the wallet's own events link a replacement to the activity it replaces. The app records the link
+    /// itself only for a wallet that does not.
+    var replacementsComeAsEvents: Bool { get }
     /// Replaces the wallet's own unconfirmed `txid` by one that pays `satsPerVByte`.
     func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome
     /// Spends an output of the unconfirmed `txid` to `destination`, or to a new address of the wallet, at a rate
@@ -150,8 +153,52 @@ struct OnchainSpender: Equatable, Sendable {
 
     /// What the transaction pays to `address`, nil when it has no output to it.
     func paidSats(to address: String) -> UInt64? {
-        let paid = outputs.filter { $0.address == address }
+        let wanted = Self.comparable(address)
+        let paid = outputs.filter { $0.address.map(Self.comparable) == wanted }
         return paid.isEmpty ? nil : paid.reduce(0) { $0 + $1.sats }
+    }
+
+    /// A segwit address is the same address in upper and in lower case; every other kind is compared as written.
+    static func comparable(_ address: String) -> String {
+        let lowered = address.lowercased()
+        return ["bc1", "tb1", "bcrt1"].contains(where: lowered.hasPrefix) ? lowered : address
+    }
+}
+
+/// The confirmed transactions already read for the coins of one payment and found to spend none of them. A
+/// transaction's inputs never change, so these are not read again while the search is for the same coins.
+final class OnchainSpenderMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var coins: Set<OnchainOutpoint> = []
+    private var unrelated: Set<String> = []
+
+    func unrelated(to coins: Set<OnchainOutpoint>) -> Set<String> {
+        lock.withLock { self.coins == coins ? unrelated : [] }
+    }
+
+    func add(_ txids: [String], unrelatedTo coins: Set<OnchainOutpoint>) {
+        guard !txids.isEmpty else { return }
+        lock.withLock {
+            if self.coins != coins {
+                self.coins = coins
+                unrelated = []
+            }
+            unrelated.formUnion(txids.map { $0.lowercased() })
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            coins = []
+            unrelated = []
+        }
+    }
+
+    /// The lowest block a confirmed spender of one of the coins can be in: a transaction cannot confirm below the
+    /// transaction whose output it spends. Zero, which bounds nothing, when the height of a coin's transaction is not
+    /// known.
+    static func lowestSpenderHeight(of coins: Set<OnchainOutpoint>, heights: (_ txid: String) -> UInt32?) -> UInt32 {
+        coins.map { heights($0.txid) ?? 0 }.min() ?? 0
     }
 }
 

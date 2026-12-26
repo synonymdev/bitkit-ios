@@ -26,6 +26,8 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
     case localFollowupNotSaved
     case retryConstruction
     case retryUnavailable
+    /// The wallet builds the retry only at this rate or above.
+    case retryFeeTooLow(minSatsPerVByte: UInt64)
     case preDispatch(Error)
     case preDispatchCleanupFailed
 
@@ -45,7 +47,7 @@ enum OnchainSendAttemptError: LocalizedError, CustomStringConvertible {
             t("wallet__onchain_followup_failed")
         case .retryConstruction:
             t("wallet__onchain_retry_construction")
-        case .retryUnavailable:
+        case .retryUnavailable, .retryFeeTooLow:
             t("wallet__onchain_retry_unavailable")
         case let .preDispatch(error):
             error.localizedDescription
@@ -108,6 +110,9 @@ struct OnchainSendAttempt: Codable, Equatable {
     /// Set when the payment was found as a confirmed transaction that pays the address less than a request asked
     /// for: the attempt is settled with what was paid, and no proof of payment is written for the request.
     var paidShort: Bool? = nil
+    /// The amount the send was made for, set when the payment was found as a transaction that pays another amount.
+    /// A request's proof was started for this amount, and an order's transfer was sized for it.
+    var askedAmountSats: UInt64? = nil
 
     var isSparkFunding: Bool {
         sparkFunding == true && requestId == nil && orderId == nil
@@ -144,6 +149,11 @@ struct OnchainSendAttempt: Codable, Equatable {
     /// finishes as an ordinary send does.
     var provesRequest: Bool {
         requestId != nil && paidShort != true
+    }
+
+    /// The amount the payment's proof was started with.
+    var proofAmountSats: UInt64 {
+        askedAmountSats ?? amountSats
     }
 
     /// A Paykit payment from the node wallet that the network never confirmed accepting. Once its request
@@ -248,6 +258,23 @@ struct OnchainSendLocalFollowup: OnchainSendLocalFollowupHandling {
         return fee.flatMap { $0 > 0 ? $0 : nil }
     }
 
+    /// The fee and rate the follow-up gives the payment's activity, and whether each replaces what an existing
+    /// activity holds.
+    ///
+    /// The first transaction's values are the ones the send was built with, and an existing activity keeps its own.
+    /// For a later transaction only what is known of that transaction is written: the first one's fee and rate are
+    /// not its fee and rate. What is not known is zero for a new activity and left alone on an existing one.
+    static func activityFees(
+        _ attempt: OnchainSendAttempt, txid: String, context: OnchainSendFollowupContext
+    ) -> (feeSats: UInt64, feeRate: UInt32, overwritesFee: Bool, overwritesRate: Bool) {
+        guard let recovery = attempt.recoveryContext, recovery.candidateTxids.first?.caseInsensitiveCompare(txid) != .orderedSame else {
+            return (context.feeSats, context.feeRate, false, false)
+        }
+        let fee = recovery.candidateFeeSats?[txid.lowercased()]
+        let rate = recovery.feeRate(for: txid)
+        return (fee ?? 0, rate ?? 0, fee != nil, rate != nil)
+    }
+
     private static func metadata(_ attempt: OnchainSendAttempt, txid: String, context: OnchainSendFollowupContext) -> BitkitCore.PreActivityMetadata {
         BitkitCore.PreActivityMetadata(
             walletId: WalletScope.default, paymentId: txid, tags: context.tags, paymentHash: nil,
@@ -274,10 +301,11 @@ struct OnchainSendLocalFollowup: OnchainSendLocalFollowupHandling {
         let activity = CoreService.shared.activity
         if let context = attempt.followupContext {
             try await activity.upsertPreActivityMetadata([Self.metadata(attempt, txid: txid, context: context)])
+            let fees = Self.activityFees(attempt, txid: txid, context: context)
             guard await activity.createSentOnchainActivityFromSendResult(
                 txid: txid, address: attempt.address, amount: attempt.amountSats,
-                fee: context.feeSats, feeRate: context.feeRate, contact: context.contact,
-                feeIsExact: attempt.recoveryContext.map { $0.candidateTxids.first?.caseInsensitiveCompare(txid) != .orderedSame } ?? false,
+                fee: fees.feeSats, feeRate: fees.feeRate, contact: context.contact,
+                feeIsExact: fees.overwritesFee, feeRateIsExact: fees.overwritesRate,
                 // Retrying an unacknowledged save must preserve later contact edits, including removal.
                 preserveExistingContact: true
             ) else { throw OnchainSendAttemptError.localFollowupNotSaved }
@@ -384,6 +412,8 @@ actor OnchainSendAttemptService {
     private var heldCandidate: HeldCandidate?
     private weak var stoppingWallet: AnyObject?
     private var nativeDispatchInProgress: UUID?
+    /// The releases whose broadcast this process entered, by ID in lower case.
+    private var releasesHandedOver: Set<String> = []
     private var requestFollowupInProgress: UUID?
     private var ordinaryFollowupInProgress: UUID?
 
@@ -651,8 +681,21 @@ actor OnchainSendAttemptService {
         }
         guard let prepared else { throw OnchainSendAttemptError.unresolved }
 
-        if let winner = try winningResult(attemptId: attemptId) {
-            return winner
+        // Nothing of this call is out yet: an exit here frees the coins. A winner with this very ID is the
+        // transaction itself, which is then left alone.
+        let earlier: OnchainSendOutcome?
+        do {
+            earlier = try winningResult(attemptId: attemptId)
+        } catch {
+            await prepared.release()
+            throw error
+        }
+        if let earlier {
+            if case let .accepted(txid) = earlier, txid.caseInsensitiveCompare(prepared.txid) != .orderedSame {
+                await prepared.release()
+                await localFollowup.unstage(txid: prepared.txid)
+            }
+            return earlier
         }
         let result: OnchainSendOutcome
         // Only `PreparedOnchainSendNotSubmitted` says that nothing was sent. After any other error the transaction may
@@ -677,6 +720,10 @@ actor OnchainSendAttemptService {
             try record(result, attemptId: attemptId)
         } catch {
             Logger.warn("Could not persist the known on-chain outcome; the durable attempt still blocks another send", context: "OnchainSendAttempt")
+        }
+        if case .unknown = result {
+            // What the wallet learned while the broadcast was under way was not written then: read it once now.
+            _ = try? await settleNow(using: wallet, flight: attemptId)
         }
         return (try? winningResult(attemptId: attemptId)) ?? result
     }
@@ -723,6 +770,8 @@ actor OnchainSendAttemptService {
                     return winner
                 }
                 throw OnchainSendAttemptError.retryConstruction
+            case let .replacementFeeTooLow(minSatsPerVByte, _):
+                throw OnchainSendAttemptError.retryFeeTooLow(minSatsPerVByte: minSatsPerVByte)
             default:
                 throw OnchainSendAttemptError.retryUnavailable
             }
@@ -829,6 +878,10 @@ actor OnchainSendAttemptService {
         }
         do { try record(result, attemptId: original.id) }
         catch { Logger.warn("Could not persist the known recovery outcome; original inputs remain guarded", context: "OnchainSendAttempt") }
+        if case .unknown = result {
+            // What the wallet learned while the broadcast was under way was not written then: read it once now.
+            _ = try? await settleNow(using: sender, flight: original.id)
+        }
         return (try? winningResult(attemptId: original.id)) ?? result
     }
 
@@ -1083,8 +1136,14 @@ actor OnchainSendAttemptService {
         }
         if let fee = observed, !original.amountSats.addingReportingOverflow(fee).overflow {
             context.feeSats = fee
+            // Kept as this transaction's own fee, which the follow-up writes for a later transaction
+            if attempt.recoveryContext?.candidateFeeSats?[txid.lowercased()] == nil {
+                var fees = attempt.recoveryContext?.candidateFeeSats ?? [:]
+                fees[txid.lowercased()] = fee
+                attempt.recoveryContext?.candidateFeeSats = fees
+            }
         }
-        guard context != attempt.followupContext else { return attempt }
+        guard context != attempt.followupContext || attempt.recoveryContext != original.recoveryContext else { return attempt }
         attempt.followupContext = context
         try store.save([attempt])
         knownAttempt = attempt
@@ -1191,13 +1250,36 @@ actor OnchainSendAttemptService {
 
     /// Broadcasts the saved release as the attempt's own work, so that `settle` writes nothing until its outcome is
     /// back: a transaction of the payment that the wallet still lists while the release replaces it is not the payment.
+    ///
+    /// When the journal cannot start it (other work on the attempt is under way, or the attempt changed), nothing was
+    /// sent by this call and `PreparedOnchainSendNotSubmitted` says so, so that the caller frees the coins. The one
+    /// exception is a release with the ID of one whose broadcast this process already entered: that one may be on its
+    /// way, and its coins must not be freed.
     func broadcastRelease(_ expected: OnchainSendAttempt, _ prepared: PreparedOnchainSend) async throws -> OnchainSendOutcome {
-        guard nativeDispatchInProgress == nil, let attempt = try currentAttempt(), attempt == expected,
-              attempt.releaseTxid == prepared.txid.lowercased()
-        else { throw OnchainSendAttemptError.unresolved }
+        let txid = prepared.txid.lowercased()
+        guard nativeDispatchInProgress == nil, let attempt = try? currentAttempt(), attempt == expected, attempt.releaseTxid == txid else {
+            guard !releasesHandedOver.contains(txid) else { throw OnchainSendAttemptError.unresolved }
+            throw PreparedOnchainSendNotSubmitted(underlying: OnchainSendAttemptError.unresolved)
+        }
         nativeDispatchInProgress = attempt.id
         defer { nativeDispatchInProgress = nil }
-        return try await prepared.broadcast()
+        releasesHandedOver.insert(txid)
+        do {
+            let outcome = try await prepared.broadcast()
+            if case .rejected = outcome {
+                releasesHandedOver.remove(txid)
+            }
+            return outcome
+        } catch let notSent as PreparedOnchainSendNotSubmitted {
+            releasesHandedOver.remove(txid)
+            throw notSent
+        }
+    }
+
+    /// Whether a release with this ID was handed to the wallet for sending by this process and was neither refused
+    /// nor reported as not sent. Its coins are never freed.
+    func releaseMayBeOut(txid: String) -> Bool {
+        releasesHandedOver.contains(txid.lowercased())
     }
 
     func clearBeforeDispatch(attemptId: UUID) throws {
@@ -1353,6 +1435,9 @@ actor OnchainSendAttemptService {
                     context: "OnchainSendAttempt"
                 )
             }
+            if current.askedAmountSats == nil {
+                current.askedAmountSats = current.amountSats
+            }
             current.amountSats = paidSats
         }
         current.status = .accepted
@@ -1374,11 +1459,15 @@ actor OnchainSendAttemptService {
 
     /// Removes an attempt none of whose transactions can confirm any more: its coins were spent back to the wallet,
     /// or a confirmed transaction that does not pay its address spent one of them.
-    func closeUnpayable(_ expected: OnchainSendAttempt) throws {
+    func closeUnpayable(_ expected: OnchainSendAttempt) async throws {
         guard nativeDispatchInProgress == nil, let attempt = try currentAttempt(), attempt == expected,
               attempt.status != .accepted, attempt.txid != nil
         else { throw OnchainSendAttemptError.unresolved }
         try store.save([])
         knownAttempt = nil
+        // None of its transactions becomes an activity: what was stored for them goes too.
+        for txid in attempt.orderedCandidates {
+            await localFollowup.unstage(txid: txid)
+        }
     }
 }

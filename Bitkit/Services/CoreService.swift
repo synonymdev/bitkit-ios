@@ -1750,6 +1750,7 @@ class ActivityService {
         contact: String? = nil,
         walletId: String = WalletScope.default,
         feeIsExact: Bool = false,
+        feeRateIsExact: Bool? = nil,
         preserveExistingContact: Bool = false
     ) async -> Bool {
         let normalizedContact = contact.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
@@ -1759,6 +1760,8 @@ class ActivityService {
                     var updated = existing
                     if feeIsExact {
                         updated.fee = fee
+                    }
+                    if feeRateIsExact ?? feeIsExact {
                         updated.feeRate = UInt64(feeRate)
                     }
                     if isTransfer {

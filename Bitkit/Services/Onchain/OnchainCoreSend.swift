@@ -8,10 +8,12 @@ struct OnchainCoreSend: Sendable {
     let wallet: any OnchainWalletHandle
     /// Whether `wallet` is still the wallet the service has open.
     let isOpen: @Sendable () async -> Bool
-    /// A new address of the wallet, handed out as the service hands out every address.
-    let ownAddress: @Sendable () async throws -> String
+    /// An address of the wallet for the cancel of one attempt: a new one at the first call, the same one after.
+    let cancelAddress: @Sendable (_ attemptId: UUID) async throws -> String
     /// The inputs and outputs the event pump stored for a transaction, nil when it stored none.
     let storedDetails: @Sendable (_ txid: String) async -> BitkitCore.TransactionDetails?
+    /// What earlier searches for a confirmed spender already read.
+    let spenderMemory: OnchainSpenderMemory
 
     // MARK: - Prepare
 
@@ -58,28 +60,47 @@ struct OnchainCoreSend: Sendable {
         )
     }
 
-    /// A send of the original coins, and of no other, to a new address of this wallet. Every transaction of the
-    /// payment spends those coins, so none can confirm once this one does. It pays more than each of them, so it
-    /// replaces one a server still holds.
+    /// A send of the original coins, and of no other, to an address of this wallet. Every transaction of the payment
+    /// spends those coins, so none can confirm once this one does. It pays more than each of them, so it replaces
+    /// one a server still holds.
     ///
-    /// When the coins cost more than they hold at the first rate, the lowest rate that still replaces is tried. When
-    /// bitkit-core refuses that too, its `UneconomicalOutputs` is thrown and the attempt waits.
+    /// The rate starts just above the payment's highest and follows what bitkit-core answers:
+    /// - `ReplacementFeeTooLow` names a rate, since bitkit-core counts every transaction it handed out on these coins
+    ///   and is not in a block, a dropped one and an earlier cancel too. The cancel is built again at that rate, as
+    ///   named, in sat/kwu.
+    /// - A fee that is not above the best-paying transaction of the payment: again at the rate that makes it so.
+    /// - `UneconomicalOutputs`: once at the lowest rate that may still replace. When a rate at or above one that was
+    ///   refused this way is needed, that error is thrown and the attempt waits; the two answers are never followed
+    ///   in turns.
     func prepareCancel(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSend {
         guard let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
-        let lowestRate = UInt64(max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0)) + 1
+        let highestRate = UInt64(max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0))
         let candidateFee = OnchainSendAttemptService.highestCandidateFee(attempt)
-        let address = try await ownAddress()
-        var rate = lowestRate + 1
-        var lowered = false
-        for _ in 0 ..< 5 {
+        let address = try await cancelAddress(attempt.id)
+        // The lowest rate that may be asked, raised when bitkit-core names one
+        var floor = OnchainWalletService.feeRate(satsPerVByte: highestRate + 1).satPerKwu
+        var rate = OnchainWalletService.feeRate(satsPerVByte: highestRate + 2).satPerKwu
+        var notWorthAt: (rate: UInt64, error: any Error)?
+        for _ in 0 ..< Self.cancelRounds {
+            if let notWorthAt, rate >= notWorthAt.rate {
+                throw notWorthAt.error
+            }
             let built: any PreparedOnchainSendProtocol
             do {
                 built = try await wallet.preparedSendAll(
-                    address: address, feeRate: OnchainWalletService.feeRate(satsPerVByte: rate), utxos: recovery.inputs.map(\.core)
+                    address: address, feeRate: OnchainFeeRate(satPerKwu: rate), utxos: recovery.inputs.map(\.core)
                 )
-            } catch where !lowered && rate > lowestRate && OnchainError.of(error)?.kind == .coinsNotWorthFee {
-                lowered = true
-                rate = lowestRate
+            } catch {
+                switch OnchainError.of(error)?.kind {
+                case let .replacementFeeTooLow(_, named) where named > rate:
+                    floor = max(floor, named)
+                    rate = named
+                case .coinsNotWorthFee where rate > floor:
+                    notWorthAt = (rate, error)
+                    rate = floor
+                default:
+                    throw error
+                }
                 continue
             }
             let release = prepared(built, deadline: nil)
@@ -89,10 +110,16 @@ struct OnchainCoreSend: Sendable {
             await release.release()
             guard let fee = release.miningFeeSats, fee > 0 else { break }
             // The same transaction at the rate whose fee is just above the best-paying candidate's
-            rate = max(rate + 1, (candidateFee + 1) * rate / fee + 1)
+            let (scaled, overflow) = (candidateFee + 1).multipliedReportingOverflow(by: rate)
+            guard !overflow else { break }
+            rate = max(rate + 1, scaled / fee + 1)
+            floor = max(floor, rate)
         }
         throw OnchainSendAttemptError.retryConstruction
     }
+
+    /// How often a cancel is built before it gives up. Each round follows one answer of bitkit-core.
+    static let cancelRounds = 8
 
     // MARK: - Boost
 
@@ -239,7 +266,9 @@ struct OnchainCoreSend: Sendable {
     /// A confirmed transaction that spends one of `coins` and is none of `candidates`, with its outputs.
     ///
     /// bitkit-core's list has neither inputs nor outputs; they come from the details the event pump stored. A
-    /// transaction without stored details is skipped, so nothing is concluded from it.
+    /// transaction without stored details is skipped, so nothing is concluded from it, and it is read again at the
+    /// next call. Not read at all: a transaction in a block below the lowest block of the coins' own transactions,
+    /// which cannot spend one of them, and one that an earlier call read and found to spend none.
     func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {
         guard !coins.isEmpty else { return nil }
         // A coin that a confirmed transaction spent is never spendable, so a wallet that still has every coin is not
@@ -247,13 +276,24 @@ struct OnchainCoreSend: Sendable {
         let spendable = try await Set(wallet.listSpendableOutputs().map { OnchainUtxo(core: $0).outpoint })
         guard coins.contains(where: { !spendable.contains($0) }) else { return nil }
         let wanted = Set(coins)
-        let confirmed = try await wallet.listTransactions()
-            .filter { $0.isConfirmed && !candidates.contains($0.txid.lowercased()) }
+        let listed = try await wallet.listTransactions()
+        let heights = Dictionary(listed.map { ($0.txid.lowercased(), $0.confirmationHeight) }) { first, _ in first }
+        let lowest = OnchainSpenderMemory.lowestSpenderHeight(of: wanted) { heights[$0.lowercased()] ?? nil }
+        let unrelated = spenderMemory.unrelated(to: wanted)
+        let confirmed = listed
+            .filter {
+                $0.isConfirmed && !candidates.contains($0.txid.lowercased()) && !unrelated.contains($0.txid.lowercased()) &&
+                    ($0.confirmationHeight ?? .max) >= lowest
+            }
             .sorted { ($0.confirmationHeight ?? 0) > ($1.confirmationHeight ?? 0) }
+        var read: [String] = []
+        defer { spenderMemory.add(read, unrelatedTo: wanted) }
         for transaction in confirmed {
-            guard let details = await storedDetails(transaction.txid),
-                  details.inputs.contains(where: { wanted.contains(OnchainOutpoint(txid: $0.txid, vout: $0.vout)) })
-            else { continue }
+            guard let details = await storedDetails(transaction.txid) else { continue }
+            guard details.inputs.contains(where: { wanted.contains(OnchainOutpoint(txid: $0.txid, vout: $0.vout)) }) else {
+                read.append(transaction.txid)
+                continue
+            }
             guard !details.outputs.isEmpty, details.outputs.allSatisfy({ $0.value >= 0 }) else { return nil }
             return OnchainSpender(
                 txid: transaction.txid, feeSats: transaction.feeSats,

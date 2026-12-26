@@ -331,15 +331,21 @@ class ActivityListViewModel: ObservableObject {
                 try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate))
             }
             sent.set(outcome)
-            switch outcome {
-            case let .accepted(txid): return txid
-            case .unknown: return nil
-            case let .rejected(_, reason):
-                throw AppError(message: "wallet__boost_error_msg", debugMessage: "The boost was refused: \(reason)")
-            }
+            return try Self.boostToRecord(outcome, isCpfp: isCpfp, replacementsComeAsEvents: wallet.replacementsComeAsEvents)
         }
         guard let outcome = sent.value else { throw OnchainSendAttemptError.unresolved }
         return outcome
+    }
+
+    /// The txid the app records on the boosted activity itself. Nil leaves the activities to the wallet's events: for
+    /// a boost that may be out, and for a replacement on a wallet whose events link it. A refused boost throws.
+    nonisolated static func boostToRecord(_ outcome: OnchainSendOutcome, isCpfp: Bool, replacementsComeAsEvents: Bool) throws -> String? {
+        switch outcome {
+        case let .accepted(txid): !isCpfp && replacementsComeAsEvents ? nil : txid
+        case .unknown: nil
+        case let .rejected(_, reason):
+            throw AppError(message: "wallet__boost_error_msg", debugMessage: "The boost was refused: \(reason)")
+        }
     }
 
     /// Boosts the activity's transaction. `accepted`: the boost is out and recorded. `unknown`: it may be out; the

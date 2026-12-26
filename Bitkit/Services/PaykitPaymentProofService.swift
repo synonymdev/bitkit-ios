@@ -671,7 +671,7 @@ actor PaykitPaymentProofService {
               }),
               !proof.hasUnsupportedOnchainWallet, proof.onchainAcceptanceVerified != true, proof.proofData == nil,
               proof.onchainAddress == nil || proof.onchainAddress == attempt.address,
-              proof.onchainAmountSats == nil || proof.onchainAmountSats == attempt.amountSats,
+              proof.onchainAmountSats == nil || proof.onchainAmountSats == attempt.proofAmountSats,
               proof.paymentIdentifier == nil || attempt.containsCandidate(proof.paymentIdentifier)
         else { throw PaykitPaymentRequestError.operationInProgress }
         let records = try await sdk.paymentRequests()
@@ -694,7 +694,7 @@ actor PaykitPaymentProofService {
             }
             request = original
         }
-        guard request.id == requestId, request.matchesOnchainPayment(proof, amountSats: attempt.amountSats), !request.requiresAcceptance,
+        guard request.id == requestId, request.matchesOnchainPayment(proof, amountSats: attempt.proofAmountSats), !request.requiresAcceptance,
               request.acceptedPaymentEndpointIdentifiers.contains(proof.paymentEndpointIdentifier),
               !request.isExpired(at: Date()), record.state != .proofSubmitted,
               !record.paymentProofs.contains(where: { Self.billingPeriod($0.billingPeriod, matches: proof.billingPeriod) })
@@ -708,7 +708,7 @@ actor PaykitPaymentProofService {
                 guard let index = proofs.lastIndex(of: proof) else { throw PaykitPaymentRequestError.operationInProgress }
                 proofs[index].paymentStarted = true
                 proofs[index].onchainAddress = attempt.address
-                proofs[index].onchainAmountSats = attempt.amountSats
+                proofs[index].onchainAmountSats = attempt.proofAmountSats
                 try await persist(proofs)
             }
         }
@@ -716,12 +716,12 @@ actor PaykitPaymentProofService {
     }
 
     /// Whether Send Pending offers to end the unresolved payment: its request has ended, or a confirmed transaction
-    /// that is none of its own spent one of its coins without paying its address.
-    func onchainCancelIsOffered(_ attempt: OnchainSendAttempt, wallet: any OnchainSendWallet) async -> Bool {
-        if attempt.canBeAbandoned, await (try? onchainRequestHasEnded(attempt)) == true {
+    /// that is none of its own spent one of its coins without paying its address, which the caller has looked up.
+    func onchainCancelIsOffered(_ attempt: OnchainSendAttempt, coinsSpentElsewhere: Bool) async -> Bool {
+        if coinsSpentElsewhere {
             return true
         }
-        return await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: wallet)) == true
+        return attempt.canBeAbandoned ? await (try? onchainRequestHasEnded(attempt)) == true : false
     }
 
     /// Whether the request behind an unresolved payment can no longer be paid: the payee ended it, or its deadline
@@ -866,7 +866,10 @@ actor PaykitPaymentProofService {
             try await approveRelease(prepared)
             attempt = try await attemptService.recordRelease(attempt, txid: prepared.txid)
         } catch {
-            await prepared.release()
+            // A second cancel can build the release that the first one is sending: that one keeps its coins.
+            if await !attemptService.releaseMayBeOut(txid: prepared.txid) {
+                await prepared.release()
+            }
             throw error
         }
         let outcome: OnchainSendOutcome
@@ -1431,7 +1434,7 @@ actor PaykitPaymentProofService {
                     if accepted.recoveryContext != nil {
                         // Only this original operation can associate its pending candidate with the winner.
                         // Never overwrite a proof already verified/submitted for another candidate.
-                        guard $0.onchainAddress == accepted.address, $0.onchainAmountSats == accepted.amountSats,
+                        guard $0.onchainAddress == accepted.address, $0.onchainAmountSats == accepted.proofAmountSats,
                               $0.onchainAcceptanceVerified != true
                         else { return false }
                         return ($0.paymentIdentifier == nil && $0.proofData == nil) ||

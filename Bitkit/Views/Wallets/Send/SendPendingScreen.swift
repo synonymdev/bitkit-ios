@@ -499,9 +499,10 @@ struct SendPendingScreen: View {
     @MainActor
     private func loadAbandonableAttempt() async -> Bool {
         guard let attempt = try? await attemptService.blockingAttempt() else { return true }
-        let wallet = OnchainWallets.sending
-        coinsSpentElsewhere = await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: wallet)) == true
-        abandonableAttempt = await proofService.onchainCancelIsOffered(attempt, wallet: wallet) ? attempt : nil
+        // One search of the wallet per refresh
+        let spentElsewhere = await (try? OnchainSendAttemptService.isSpentWithoutPayment(attempt, wallet: OnchainWallets.sending)) == true
+        coinsSpentElsewhere = spentElsewhere
+        abandonableAttempt = await proofService.onchainCancelIsOffered(attempt, coinsSpentElsewhere: spentElsewhere) ? attempt : nil
         return !attempt.isBlocktankFunding
     }
 

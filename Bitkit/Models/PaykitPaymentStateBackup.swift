@@ -229,6 +229,10 @@ struct PaykitPaymentStateBackup: Codable {
         let transfer: Transfer?
         /// A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
         let sparkFunding: Bool?
+        /// Optional keys, absent in a record of an earlier version and ignored by one: the payment was found as a
+        /// transaction that pays another amount than the send was made for.
+        let paidShort: Bool?
+        let askedAmountSats: String?
 
         init(_ attempt: OnchainSendAttempt, wallet: Wallet, billingPeriod: PaykitBillingPeriod? = nil) throws {
             guard attempt.walletId == wallet.originalWalletId else { throw invalidBackup("On-chain attempt belongs to another backup wallet") }
@@ -282,6 +286,8 @@ struct PaykitPaymentStateBackup: Codable {
                                 originalOrderClientBalanceSats: String($0.clientBalanceSats), originalOrderFeeSats: String(fee))
             }
             sparkFunding = attempt.isSparkFunding ? true : nil
+            paidShort = attempt.paidShort
+            askedAmountSats = attempt.askedAmountSats.map { String($0) }
         }
 
         func restored(wallet destination: Wallet, proofs: [PendingPaykitPaymentProof]) throws -> (OnchainSendAttempt, [PendingPaykitPaymentProof]) {
@@ -295,6 +301,8 @@ struct PaykitPaymentStateBackup: Codable {
             else { throw invalidBackup("On-chain backup wallet or operation mismatch") }
             let amount: UInt64 = try number(amountSats)
             guard amount > 0 else { throw invalidBackup("Invalid on-chain backup amount") }
+            let asked: UInt64? = try askedAmountSats.map { try number($0) }
+            guard asked != 0, paidShort != true || (asked ?? 0) > amount else { throw invalidBackup("Invalid on-chain backup asked amount") }
             let rate: UInt32 = try number(feeRateSatsPerVByte)
             let inputs = try originalInputs.map { values in
                 try values.map { input -> OnchainOutpoint in
@@ -341,7 +349,7 @@ struct PaykitPaymentStateBackup: Codable {
                       restoredProofs.contains(where: {
                           PubkyPublicKeyFormat.matches($0.identity, payerIdentity) && $0.requestId == restoredRequest &&
                               $0.kind == .onchain && $0.paymentStarted && ($0.onchainWalletId == nil || $0.onchainWalletId == WalletScope.default) &&
-                              $0.onchainAddress == address && $0.onchainAmountSats == amount &&
+                              $0.onchainAddress == address && $0.onchainAmountSats == asked ?? amount &&
                               ($0.paymentIdentifier == nil || candidateTxids.contains($0.paymentIdentifier?.lowercased() ?? "")) &&
                               ($0.proofData == nil || candidateTxids.contains($0.proofData?.lowercased() ?? "")) &&
                               ($0.onchainAcceptanceVerified != true || $0.paymentIdentifier == txid && $0.proofData == txid && state == .accepted)
@@ -358,8 +366,9 @@ struct PaykitPaymentStateBackup: Codable {
             let orderContext = try transfer.map { value -> OnchainSendTransferContext in
                 let originalFee: UInt64 = try number(value.originalOrderFeeSats)
                 let transactionTotal: UInt64 = try number(value.txTotalSats)
-                guard orderId != nil, amount <= transactionTotal,
-                      isMaxAmount ? amount >= originalFee : amount == originalFee
+                let sized = asked ?? amount
+                guard orderId != nil, sized <= transactionTotal,
+                      isMaxAmount ? sized >= originalFee : sized == originalFee
                 else { throw invalidBackup("Original transfer context mismatch") }
                 return try OnchainSendTransferContext(clientBalanceSats: number(value.originalOrderClientBalanceSats),
                                                       txTotalSats: number(value.txTotalSats),
@@ -375,7 +384,7 @@ struct PaykitPaymentStateBackup: Codable {
                                                                                          paymentIdentity: payerIdentity,
                                                                                          candidateTxids: candidateTxids, candidateFeeRates: rates,
                                                                                          candidateFeeSats: miningFees),
-                                             sparkFunding: sparkFunding)
+                                             sparkFunding: sparkFunding, paidShort: paidShort, askedAmountSats: asked)
             return (attempt, restoredProofs)
         }
 

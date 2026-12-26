@@ -12,7 +12,9 @@ struct OnchainError: LocalizedError {
         case insufficientFunds
         case cannotBuild
         case amountBelowDust(minSats: UInt64)
-        case replacementFeeTooLow(minSatsPerVByte: UInt64)
+        /// The wallet names the lowest rate it would build at: whole sat/vB rounded up for the user, and sat/kwu as
+        /// named for a caller that asks again.
+        case replacementFeeTooLow(minSatsPerVByte: UInt64, minSatPerKwu: UInt64)
         case coinsNotWorthFee
         /// The coins changed since the quote or the preparation: quote again.
         case coinsChanged
@@ -71,7 +73,9 @@ extension OnchainError {
             .cannotBuild
         case let .AmountBelowDust(minSats): .amountBelowDust(minSats: minSats)
         case let .ReplacementFeeTooLow(minSatPerKwu), let .FeeRateTooLow(minSatPerKwu):
-            .replacementFeeTooLow(minSatsPerVByte: OnchainWalletService.satsPerVByteCeil(OnchainFeeRate(satPerKwu: minSatPerKwu)))
+            .replacementFeeTooLow(
+                minSatsPerVByte: OnchainWalletService.satsPerVByteCeil(OnchainFeeRate(satPerKwu: minSatPerKwu)), minSatPerKwu: minSatPerKwu
+            )
         case .UneconomicalOutputs: .coinsNotWorthFee
         case .UtxoNotSpendable, .InputsAlreadySpent, .PreparedSendExpired, .PreparedSendCancelled: .coinsChanged
         case .TooManyUnconfirmedAncestors: .tooManyUnconfirmed

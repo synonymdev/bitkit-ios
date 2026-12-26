@@ -65,11 +65,20 @@ actor OnchainWalletService: OnchainBackend {
     private let serverChange = OnchainTurnGate()
 
     private var opened: OpenedWallet? {
-        didSet { sendingMirror.set(walletIndex: opened?.walletIndex, wallet: opened?.wallet) }
+        didSet {
+            sendingMirror.set(walletIndex: opened?.walletIndex, wallet: opened?.wallet)
+            if opened?.wallet !== oldValue?.wallet {
+                cancelAddresses = [:]
+                spenderMemory.reset()
+            }
+        }
     }
 
     /// What the send journal reads of the open wallet without waiting for the service.
     private let sendingMirror = OnchainSendingMirror()
+    private let spenderMemory = OnchainSpenderMemory()
+    /// The addresses handed to cancels, by attempt. Emptied when the wallet stops.
+    private var cancelAddresses: [UUID: String] = [:]
 
     /// Wallets whose stop failed. They may still hold their store, so they are stopped again when a store is in use.
     private var unstopped: [any OnchainWalletHandle] = []
@@ -798,12 +807,30 @@ actor OnchainWalletService: OnchainBackend {
         OnchainCoreSend(
             wallet: open.wallet,
             isOpen: { [weak self] in await self?.isOpen(open.wallet) == true },
-            ownAddress: { [weak self] in
+            cancelAddress: { [weak self] attemptId in
                 guard let self else { throw OnchainWalletNotOpen() }
-                return try await newAddress(account: nil).address
+                return try await cancelAddress(for: attemptId, of: open.wallet)
             },
-            storedDetails: environment.transactionDetails
+            storedDetails: environment.transactionDetails,
+            spenderMemory: spenderMemory
         )
+    }
+
+    /// One address per cancelled attempt, so that building a cancel again reveals no further address. Kept while the
+    /// wallet is open; a new one after a restart costs one address.
+    private func cancelAddress(for attemptId: UUID, of wallet: any OnchainWalletHandle) async throws -> String {
+        if let known = cancelAddresses[attemptId] {
+            return known
+        }
+        let address = try await newAddress(account: nil).address
+        guard isOpen(wallet) else { throw OnchainWalletNotOpen() }
+        cancelAddresses[attemptId] = address
+        return address
+    }
+
+    /// bitkit-core's `Replaced` event links a fee bump to the activity it replaces.
+    nonisolated var replacementsComeAsEvents: Bool {
+        true
     }
 
     func sendAllFee(address: String, satsPerVByte: UInt64) async throws -> UInt64 {

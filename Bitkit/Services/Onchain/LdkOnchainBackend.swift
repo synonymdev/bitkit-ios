@@ -94,6 +94,10 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         try await lightning.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true).toSatPerVbCeil()
     }
 
+    var replacementsComeAsEvents: Bool {
+        false
+    }
+
     /// ldk-node hands the replacement over itself and returns its txid, or throws.
     func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome {
         try await .accepted(txid: lightning.bumpFeeByRbf(txid: txid, satsPerVbyte: Self.ldkFeeRate(satsPerVByte)))
@@ -131,6 +135,10 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
 // MARK: - The send journal's wallet
 
 extension LdkOnchainBackend {
+    /// What earlier searches for a confirmed spender already read. A restored or switched wallet has other coins,
+    /// and the memory starts again for other coins.
+    private static let spenderMemory = OnchainSpenderMemory()
+
     var currentWalletIndex: Int {
         lightning.currentWalletIndex
     }
@@ -195,7 +203,7 @@ extension LdkOnchainBackend {
     }
 
     func confirmedSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {
-        try await lightning.confirmedOnchainSpender(of: coins, notIn: candidates)
+        try await lightning.confirmedOnchainSpender(of: coins, notIn: candidates, memory: Self.spenderMemory)
     }
 }
 
@@ -351,19 +359,31 @@ extension LightningService {
     }
 
     /// Looks through the confirmed on-chain payments for one that spends a coin. Only run when a coin is no longer
-    /// spendable, which every spent coin is, so a wallet whose coins are all there reads no transaction.
-    func confirmedOnchainSpender(of coins: [OnchainOutpoint], notIn candidates: Set<String>) async throws -> OnchainSpender? {
+    /// spendable, which every spent coin is, so a wallet whose coins are all there reads no transaction. Not read: a
+    /// payment in a block below the lowest block of the coins' own transactions, and one an earlier call read and
+    /// found to spend none of the coins.
+    func confirmedOnchainSpender(
+        of coins: [OnchainOutpoint], notIn candidates: Set<String>, memory: OnchainSpenderMemory
+    ) async throws -> OnchainSpender? {
         guard let node = onchainDispatchNode as? Node, !coins.isEmpty else { return nil }
         let spendable = try await Set(listSpendableOutputs().map { OnchainOutpoint(ldk: $0.outpoint) })
         guard coins.contains(where: { !spendable.contains($0) }) else { return nil }
         let wanted = Set(coins)
-        let confirmed = await confirmedOnchainTxids().filter { !candidates.contains($0.lowercased()) }
+        let heights = await confirmedOnchainHeights()
+        let lowest = OnchainSpenderMemory.lowestSpenderHeight(of: wanted) { heights[$0.lowercased()] }
+        let unrelated = memory.unrelated(to: wanted)
+        let confirmed = heights.filter { !candidates.contains($0.key) && !unrelated.contains($0.key) && $0.value >= lowest }
+            .sorted { $0.value > $1.value }.map(\.key)
         return try await ServiceQueue.background(.ldk, wrapErrors: false) {
             guard self.onchainDispatchNode === node else { return nil }
+            var read: [String] = []
+            defer { memory.add(read, unrelatedTo: wanted) }
             for txid in confirmed {
-                guard let details = node.getTransactionDetails(txid: txid),
-                      details.inputs.contains(where: { wanted.contains(OnchainOutpoint(txid: $0.txid, vout: $0.vout)) })
-                else { continue }
+                guard let details = node.getTransactionDetails(txid: txid) else { continue }
+                guard details.inputs.contains(where: { wanted.contains(OnchainOutpoint(txid: $0.txid, vout: $0.vout)) }) else {
+                    read.append(txid)
+                    continue
+                }
                 guard details.outputs.allSatisfy({ $0.value >= 0 }) else { return nil }
                 let fee = try? LdkOnchainBackend.exactFee(details: details, previous: { node.getTransactionDetails(txid: $0) })
                 return OnchainSpender(
@@ -373,6 +393,16 @@ extension LightningService {
             }
             return nil
         }
+    }
+
+    /// The confirmed on-chain payments with the height of their block, by txid in lower case.
+    private func confirmedOnchainHeights() async -> [String: UInt32] {
+        var heights: [String: UInt32] = [:]
+        for payment in await listPayments() ?? [] {
+            guard case let .onchain(txid, .confirmed(_, height, _)) = payment.kind else { continue }
+            heights[txid.lowercased()] = height
+        }
+        return heights
     }
 }
 
