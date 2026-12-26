@@ -7,6 +7,7 @@ on:
       - .github/native-trezor/**
       - .github/native-regtest/**
       - .github/ios-gate/**
+      - .github/ios-pr-gate/**
   workflow_dispatch:
 
 permissions:
@@ -164,11 +165,13 @@ jobs:
           sparse-checkout: |
             .github/native-regtest
             .github/ios-gate
+            .github/ios-pr-gate
           persist-credentials: false
       - name: Apply hosted iOS gate performance and synchronization changes
         run: |
           git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
           git apply --whitespace=error .ci/.github/ios-gate/stability.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/send-tag.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -380,7 +383,7 @@ jobs:
         if: always() && (steps.gate.outcome != 'skipped' || steps.trezor.outcome == 'failure')
         uses: actions/upload-artifact@v7
         with:
-          name: hosted-arm64-e2e-${{ matrix.shard }}
+          name: hosted-arm64-e2e-${{ matrix.shard }}-${{ github.run_attempt }}
           path: gate.noindex/artifacts/
           retention-days: 7
 

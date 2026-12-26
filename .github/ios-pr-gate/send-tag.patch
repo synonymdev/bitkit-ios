@@ -1,0 +1,98 @@
+diff --git a/test/helpers/gate-actions.ts b/test/helpers/gate-actions.ts
+index c96c010..e454798 100644
+--- a/test/helpers/gate-actions.ts
++++ b/test/helpers/gate-actions.ts
+@@ -143,4 +143,17 @@ export async function enterGateAmount(amountSats: number, toast?: string) {
+ }
+
++export async function addGateSendTag(tag: string) {
++  await tapAndExpect({ id: 'SendConfirmToggleDetails' }, { anyVisible: [{ id: 'TagsAddSend' }] });
++  await tapAndExpect({ id: 'TagsAddSend' }, { anyVisible: [{ id: 'TagInputSend' }] });
++  await typeAndExpect('TagInputSend', tag);
++  await tapAndExpect(
++    { id: 'SendTagsSubmit' },
++    {
++      anyVisible: [{ id: 'GRAB' }],
++      all: [{ hidden: { id: 'TagInputSend' } }, { hidden: { id: 'SendTagsSubmit' } }],
++    }
++  );
++}
++
+ /** Commit the transaction once; a failed observation must never submit it again. */
+ export async function confirmGateAction(outcome: Outcome) {
+diff --git a/test/helpers/hardware-wallet.ts b/test/helpers/hardware-wallet.ts
+index 04f3745..1de7c99 100644
+--- a/test/helpers/hardware-wallet.ts
++++ b/test/helpers/hardware-wallet.ts
+@@ -1,4 +1,4 @@
+ import { actAndExpect, tapAndExpect, typeAndExpect } from './outcome';
+-import { enterGateAddress, confirmGateAction } from './gate-actions';
++import { addGateSendTag, enterGateAddress, confirmGateAction } from './gate-actions';
+ import { execFileSync, spawn } from 'node:child_process';
+ import fs from 'node:fs';
+@@ -7,5 +7,4 @@ import path from 'node:path';
+ import {
+   acknowledgeReceivedPaymentIfPresent,
+-  addSendTag,
+   doNavigationClose,
+   elementById,
+@@ -19,5 +18,4 @@ import {
+   getAddressFromQRCode,
+   getAmountUnder,
+-  sleep,
+   swipeFullScreen,
+   tap,
+@@ -327,8 +325,5 @@ export async function sendOnchainFromHardwareWallet({
+   );
+   await elementById('GRAB').waitForDisplayed({ timeout: 120_000 });
+-  if (tag) {
+-    await addSendTag(tag);
+-    await sleep(500);
+-  }
++  if (tag) await addGateSendTag(tag);
+   await confirmGateAction({
+     anyVisible: [{ id: 'HardwareSendOpenTrezorConnect' }],
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 9f036d1..4b146e7 100644
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -399,6 +399,8 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
+     async () => {
+       if (driver.isIOS && 'id' in target && [
+-        'AddressContinue', 'DialogConfirm', 'HardwareWalletFoundConnect', 'HardwareWalletPairedFinish', 'UsdtRecipientContinue',
++        'AddressContinue', 'DialogConfirm', 'HardwareWalletFoundConnect', 'HardwareWalletPairedFinish',
++        'SendTagsSubmit', 'UsdtRecipientContinue',
+       ].includes(target.id)) {
++        const canDismissKeyboard = !['HardwareWalletFoundConnect', 'SendTagsSubmit'].includes(target.id);
+         let triedDismissal = false;
+         let previous = '';
+@@ -413,5 +415,5 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
+             if (!(await button.isDisplayed()) || !(await button.isEnabled())) return false;
+             if (String(await button.getAttribute('hittable')) !== 'true') {
+-              if (target.id !== 'HardwareWalletFoundConnect' && !triedDismissal && (await iosKeyboardVisible())) {
++              if (canDismissKeyboard && !triedDismissal && (await iosKeyboardVisible())) {
+                 triedDismissal = true;
+                 await dismissIosKeyboard();
+diff --git a/test/specs/lightning.e2e.ts b/test/specs/lightning.e2e.ts
+index 48687b3..bbcdec3 100644
+--- a/test/specs/lightning.e2e.ts
++++ b/test/specs/lightning.e2e.ts
+@@ -1,4 +1,4 @@
+ import { editGateLightningInvoice } from '../helpers/receive-invoice';
+-import { enterGateAddress, confirmGateAction } from '../helpers/gate-actions';
++import { addGateSendTag, enterGateAddress, confirmGateAction } from '../helpers/gate-actions';
+ import { tapAndExpect, typeAndExpect, tapStationaryAndExpect } from '../helpers/outcome';
+ import initElectrum from '../helpers/electrum';
+@@ -22,5 +22,4 @@ import {
+   dismissBackgroundPaymentsTimedSheet,
+   acknowledgeReceivedPayment,
+-  addSendTag,
+   waitForBackup,
+   waitForToast,
+@@ -171,5 +170,5 @@ describe('@lightning @ios_gate - Lightning', () => {
+     await console.info('I cannot edit the amount on Review screen');
+     await tap('ReviewAmount-primary');
+-    await addSendTag('stag');
++    await addGateSendTag('stag');
+
+     await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
