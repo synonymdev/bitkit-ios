@@ -627,13 +627,21 @@ final class HwWalletManager: Sendable {
         // Captured now: a removal landing before the task runs would leave nothing to read it from.
         let vendor = vendor(walletId: walletId)
 
+        // Started here and not in the task below: a Trezor disconnect cancels every connect in flight, so it has to
+        // count before a connect can begin
+        let trezorDisconnect = vendor == .trezor ? trezorSession?.scheduleStaleSessionDisconnect(deviceId: deviceId) : nil
         staleSessionCleanupTasks[deviceId] = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await performStaleSessionCleanup(deviceId: deviceId, vendor: vendor)
-            staleSessionCleanupTasks[deviceId] = nil
+            if let trezorDisconnect {
+                await trezorDisconnect.value
+            } else {
+                await self?.performStaleSessionCleanup(deviceId: deviceId, vendor: vendor)
+            }
+            self?.staleSessionCleanupTasks[deviceId] = nil
         }
     }
 
+    /// The Trezor session ends its cleanup after a limited time also when the disconnect of bitkit-core hangs, so
+    /// this wait and the one in `disconnectStaleSession` end.
     private func waitForStaleSessionCleanup(deviceId: String) async {
         await staleSessionCleanupTasks[deviceId]?.value
     }

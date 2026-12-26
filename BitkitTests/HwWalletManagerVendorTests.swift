@@ -73,6 +73,13 @@ final class HwWalletManagerVendorTests: XCTestCase {
             )
         }
 
+        var scheduledDisconnects: [String] = []
+
+        func scheduleStaleSessionDisconnect(deviceId: String) -> Task<Void, Never> {
+            scheduledDisconnects.append(deviceId)
+            return Task { await disconnectStaleSession(deviceId: deviceId) }
+        }
+
         func disconnectStaleSession(deviceId: String) async {
             log.record("trezor.stale:\(deviceId)")
             staleDisconnects.append(deviceId)
@@ -973,6 +980,18 @@ final class HwWalletManagerVendorTests: XCTestCase {
 
         XCTAssertEqual(jade.staleDisconnects, [jadeDeviceId])
         XCTAssertTrue(trezor.staleDisconnects.isEmpty)
+    }
+
+    /// A Trezor disconnect cancels every connect in flight, so it has to count before the cleanup task first runs.
+    func testAScheduledTrezorCleanupIsHandedToTheSessionAtOnce() async {
+        trezor.storedDevices = [makeTrezorEntry()]
+        let manager = makeManager()
+
+        manager.scheduleStaleSessionCleanup(walletId: trezorWalletId)
+
+        XCTAssertEqual(trezor.scheduledDisconnects, [trezorDeviceId])
+        await waitUntil { !self.trezor.staleDisconnects.isEmpty }
+        XCTAssertEqual(trezor.staleDisconnects, [trezorDeviceId])
     }
 
     func testKnownBluetoothDeviceIsAskedOfTheWalletsVendor() {

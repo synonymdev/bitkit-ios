@@ -28,6 +28,10 @@ protocol TrezorSessioning: AnyObject, Sendable {
         passphrase: String
     ) async throws -> TrezorFeatures
     func disconnectStaleSession(deviceId: String) async
+    /// The same in its own task. The disconnect counts from this call on, not from when the task first runs, so a
+    /// connect that begins in between waits for it.
+    @discardableResult
+    func scheduleStaleSessionDisconnect(deviceId: String) -> Task<Void, Never>
     /// Closes the session, after any connection work already running, so another vendor can take
     /// over. Runs to completion even when the caller is cancelled.
     func releaseSession() async

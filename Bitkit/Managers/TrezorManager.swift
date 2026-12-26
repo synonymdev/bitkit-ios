@@ -124,16 +124,18 @@ final class TrezorManager: Sendable {
     private var hasSetupSubscriptions = false
     private var isConnectionOperationActive = false
     private var connectionOperationWaiters: [CheckedContinuation<Void, Never>] = []
-    /// Stale-session disconnects that have not returned. Set from outside only by tests.
-    var staleDisconnectsInFlight = 0
-    /// The connect and the stale-session disconnect of bitkit-core. Replaced only by tests.
+    /// Disconnects of bitkit-core that have not returned. Set from outside only by tests.
+    var disconnectsInFlight = 0
+    /// How long a caller waits for a disconnect of bitkit-core. Replaced only by tests.
+    @ObservationIgnored var disconnectLimit: Duration = .seconds(10)
+    /// The connect and the disconnect of bitkit-core. Replaced only by tests.
     @ObservationIgnored var serviceConnect: @MainActor (String, WalletSelection) async throws -> TrezorFeatures = {
         try await TrezorService.shared.connect(deviceId: $0, selection: $1)
     }
 
     @ObservationIgnored var serviceDisconnect: @MainActor () async throws -> Void = { try await TrezorService.shared.disconnect() }
     /// Goes up when a connect gave up waiting. The disconnects from before are then no longer counted.
-    private var staleDisconnectRound = 0
+    private var disconnectRound = 0
 
     // MARK: - Initialization
 
@@ -373,7 +375,7 @@ final class TrezorManager: Sendable {
         let features = try await connectWithSessionRetry(device: device)
 
         if Task.isCancelled {
-            try? await trezorService.disconnect()
+            try? await disconnectCore()
             trezorLog("Connect cancelled before pairing; disconnected \(device.path)")
             throw CancellationError()
         }
@@ -393,25 +395,25 @@ final class TrezorManager: Sendable {
         }
     }
 
-    /// bitkit-core's disconnect cancels every connect in flight. A stale-session disconnect asked for before this
+    /// bitkit-core's disconnect cancels every connect in flight. A disconnect asked for before this
     /// connect can still be on its way, and would then cancel this connect as if the user had. So this connect
     /// starts after those disconnects are through.
-    func connectService(path: String, selection: WalletSelection, waitLimit: Duration = .seconds(10)) async throws -> TrezorFeatures {
-        try await waitForStaleDisconnects(limit: waitLimit)
+    func connectService(path: String, selection: WalletSelection, waitLimit: Duration? = nil) async throws -> TrezorFeatures {
+        try await waitForDisconnects(limit: waitLimit)
         return try await serviceConnect(path, selection)
     }
 
-    /// Ends when no stale-session disconnect is in flight. A disconnect that hangs must not block every later
+    /// Ends when no disconnect of bitkit-core is in flight. A disconnect that hangs must not block every later
     /// connect, so after `limit` this fails the connect, which is better than starting one that the disconnect then
     /// cancels, and stops counting the disconnects it waited for: the next connect goes ahead. It also ends when the
     /// caller is cancelled.
-    func waitForStaleDisconnects(limit: Duration = .seconds(10)) async throws {
-        let deadline = ContinuousClock.now + limit
-        while staleDisconnectsInFlight > 0 {
+    func waitForDisconnects(limit: Duration? = nil) async throws {
+        let deadline = ContinuousClock.now + (limit ?? disconnectLimit)
+        while disconnectsInFlight > 0 {
             guard ContinuousClock.now < deadline else {
-                staleDisconnectRound += 1
-                staleDisconnectsInFlight = 0
-                throw AppError(message: "Reconnect Hardware Device", debugMessage: "A stale session disconnect did not finish")
+                disconnectRound += 1
+                disconnectsInFlight = 0
+                throw Self.disconnectHangs
             }
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -425,11 +427,10 @@ final class TrezorManager: Sendable {
             guard error.isTrezorSessionFailure() else { throw error }
 
             trezorLog("Resetting stale session before reconnecting to \(device.path)", level: "warn")
-            await resetStaleSession(
-                deviceId: device.id,
-                transportPath: device.path,
-                preserveWalletMode: true
-            )
+            // A connect beside a disconnect that hangs would be cancelled by it late
+            guard await resetStaleSession(deviceId: device.id, transportPath: device.path, preserveWalletMode: true) else {
+                throw Self.disconnectHangs
+            }
 
             do {
                 return try await connectService(path: device.path, selection: selection)
@@ -455,8 +456,16 @@ final class TrezorManager: Sendable {
         // disconnect and remains controllable from the device-list screen. It is only
         // torn down on a network switch (different Electrum server) or via stopWatcher().
 
+        let path = connectedDevice?.path
         do {
-            try await trezorService.disconnect()
+            guard let result = await endedCoreDisconnect() else {
+                // bitkit-core closes the transport when its disconnect ends. One that hangs has not.
+                if let path {
+                    _ = transport.closeDevice(path: path)
+                }
+                throw Self.disconnectHangs
+            }
+            try result.get()
             // Clear connection state but preserve device list for quick reconnection
             clearDisconnectedDeviceState()
 
@@ -620,10 +629,13 @@ final class TrezorManager: Sendable {
         if hadSession {
             // The service is called directly (not the manager's disconnect()) so
             // connectedDevice/deviceFeatures stay populated for the reconnect.
-            do {
-                try await trezorService.disconnect()
-            } catch {
+            switch await endedCoreDisconnect() {
+            case nil:
+                throw Self.disconnectHangs
+            case let .failure(error):
                 trezorLog("Disconnect before wallet-mode switch failed: \(error)", level: "warn")
+            case .success:
+                break
             }
             // Results derived from the previous wallet no longer hold once the session is reset.
             clearWalletDerivedState()
@@ -1045,7 +1057,9 @@ final class TrezorManager: Sendable {
             }
             // A stale or mismatched session blocks a clean reconnect — clear it first.
             if self.connectedDevice != nil {
-                await self.disconnectStaleSession(deviceId: self.connectedDevice?.id ?? deviceId)
+                guard await self.resetStaleSession(deviceId: self.connectedDevice?.id ?? deviceId, preserveWalletMode: false) else {
+                    throw Self.disconnectHangs
+                }
             }
             try await self.reconnectKnownDevice(deviceId: deviceId)
             try self.requireUnlocked(features: self.deviceFeatures)
@@ -1128,44 +1142,98 @@ final class TrezorManager: Sendable {
     /// first runs, so a connect that begins in between waits for it.
     @discardableResult
     func scheduleStaleSessionDisconnect(deviceId: String) -> Task<Void, Never> {
-        let round = beginStaleDisconnect()
-        return Task { await self.finishStaleDisconnect(round: round, deviceId: deviceId, transportPath: nil, preserveWalletMode: false) }
+        let call = beginCoreDisconnect()
+        return Task { _ = await self.finishStaleDisconnect(call, deviceId: deviceId, transportPath: nil, preserveWalletMode: false) }
     }
 
+    /// False when the disconnect of bitkit-core did not end within the limit. The transport is closed and the
+    /// session state cleared either way.
+    @discardableResult
     private func resetStaleSession(
         deviceId: String,
         transportPath: String? = nil,
         preserveWalletMode: Bool
-    ) async {
-        let round = beginStaleDisconnect()
-        await finishStaleDisconnect(round: round, deviceId: deviceId, transportPath: transportPath, preserveWalletMode: preserveWalletMode)
+    ) async -> Bool {
+        await finishStaleDisconnect(beginCoreDisconnect(), deviceId: deviceId, transportPath: transportPath, preserveWalletMode: preserveWalletMode)
     }
 
-    private func beginStaleDisconnect() -> Int {
-        staleDisconnectsInFlight += 1
-        return staleDisconnectRound
+    private func finishStaleDisconnect(
+        _ call: Task<Result<Void, Error>, Never>, deviceId: String, transportPath: String?, preserveWalletMode: Bool
+    ) async -> Bool {
+        let path = transportPath ?? knownDevices.first(where: { $0.id == deviceId })?.path ?? deviceId
+        let result = await Self.value(of: call, within: disconnectLimit)
+        switch result {
+        case nil:
+            trezorLog("The disconnect of the stale session for '\(deviceId)' did not finish", level: "warn")
+        case let .failure(error):
+            trezorLog("Failed to disconnect stale session for '\(deviceId)': \(error)", level: "warn")
+        case .success:
+            break
+        }
+        let closeResult = transport.closeDevice(path: path)
+        if !closeResult.success {
+            trezorLog("Failed to close stale transport for '\(deviceId)': \(closeResult.error)", level: "warn")
+        }
+        clearDisconnectedDeviceState(preserveWalletMode: preserveWalletMode)
+        return result != nil
     }
 
-    private func finishStaleDisconnect(round: Int, deviceId: String, transportPath: String?, preserveWalletMode: Bool) async {
-        defer {
-            if round == staleDisconnectRound {
-                staleDisconnectsInFlight -= 1
+    // MARK: - Disconnect of bitkit-core
+
+    private static let disconnectHangs = AppError(message: "Reconnect Hardware Device", debugMessage: "A disconnect of bitkit-core did not finish")
+
+    private func disconnectCore() async throws {
+        guard let result = await endedCoreDisconnect() else { throw Self.disconnectHangs }
+        try result.get()
+    }
+
+    /// Every disconnect asked of bitkit-core goes through `beginCoreDisconnect`. This one waits for it for a limited
+    /// time: it can hang in bitkit-core behind the device's running operation, and the caller holds the connection
+    /// operation meanwhile. Nil when it did not end in time. It then goes on, still counted.
+    private func endedCoreDisconnect() async -> Result<Void, Error>? {
+        await Self.value(of: beginCoreDisconnect(), within: disconnectLimit)
+    }
+
+    /// bitkit-core's disconnect cancels every connect in flight, whoever asked for it. So each one counts from this
+    /// call until it ends, not from when its task first runs, and a connect waits for them, see `connectService`.
+    private func beginCoreDisconnect() -> Task<Result<Void, Error>, Never> {
+        disconnectsInFlight += 1
+        let round = disconnectRound
+        return Task {
+            let result: Result<Void, Error>
+            do {
+                try await self.serviceDisconnect()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            if round == self.disconnectRound {
+                self.disconnectsInFlight -= 1
+            }
+            return result
+        }
+    }
+
+    /// The value of `task`, or nil when it takes longer than `limit`. It does not end early when the caller is
+    /// cancelled: a caller that gives up its own work still has to leave the session closed.
+    private static func value<T: Sendable>(of task: Task<T, Never>, within limit: Duration) async -> T? {
+        let wait = LimitedWait<T>()
+        return await withCheckedContinuation { continuation in
+            wait.continuation = continuation
+            let timer = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: limit)
+                } catch {
+                    return
+                }
+                wait.resume(nil)
+            }
+            Task { @MainActor in
+                let value = await task.value
+                timer.cancel()
+                wait.resume(value)
             }
         }
-        await Task.detached { @MainActor [weak self] in
-            guard let self else { return }
-            let path = transportPath ?? knownDevices.first(where: { $0.id == deviceId })?.path ?? deviceId
-            do {
-                try await serviceDisconnect()
-            } catch {
-                trezorLog("Failed to disconnect stale session for '\(deviceId)': \(error)", level: "warn")
-            }
-            let closeResult = transport.closeDevice(path: path)
-            if !closeResult.success {
-                trezorLog("Failed to close stale transport for '\(deviceId)': \(closeResult.error)", level: "warn")
-            }
-            clearDisconnectedDeviceState(preserveWalletMode: preserveWalletMode)
-        }.value
     }
 
     /// Reconstruct a `TrezorDeviceInfo` for reconnecting to a known BLE device when a fresh scan
@@ -1213,5 +1281,15 @@ final class TrezorManager: Sendable {
 
     private func errorMessage(from error: Error) -> String {
         TrezorErrorPresenter.userMessage(from: error)
+    }
+}
+
+@MainActor
+private final class LimitedWait<T: Sendable> {
+    var continuation: CheckedContinuation<T?, Never>?
+
+    func resume(_ value: T?) {
+        continuation?.resume(returning: value)
+        continuation = nil
     }
 }
