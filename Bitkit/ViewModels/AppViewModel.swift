@@ -176,7 +176,7 @@ struct ScanPaymentOperations {
                         publishedChannels: channels,
                         storedChannelCount: UserDefaults.standard.object(forKey: "channelCount") as? Int
                     ),
-                    channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
+                    channelOutboundSats: LightningService.outboundSats(channels ?? [])
                 )
             },
             canSendLightning: lightningService.canSend
@@ -1658,7 +1658,7 @@ extension AppViewModel {
     /// that, and moves to Savings when it doesn't come.
     nonisolated static func awaitsChannel(_ state: ScanPaymentState, amountSats: UInt64) -> Bool {
         guard state.isNodeRunning else { return state.hasKnownChannels }
-        return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats >= max(1, amountSats)
+        return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats > amountSats
     }
 
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
