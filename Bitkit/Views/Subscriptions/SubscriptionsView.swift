@@ -746,7 +746,7 @@ struct SubscriptionSheet: View {
 
     @State private var route: SubscriptionSheetItem.Route
     @State private var previousRoute: SubscriptionSheetItem.Route?
-    @State private var model = SubscriptionsModel()
+    @State private var model: SubscriptionsModel
     @State private var allowances: PaykitAllowancesModel
     @State private var now = Date()
     /// This sheet's own acceptance, until it shows how that went.
@@ -769,7 +769,9 @@ struct SubscriptionSheet: View {
         self.askAboutNotifications = askAboutNotifications
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
-        _allowances = State(initialValue: allowances ?? PaykitAllowancesModel())
+        let allowances = allowances ?? PaykitAllowancesModel()
+        _allowances = State(initialValue: allowances)
+        _model = State(initialValue: SubscriptionsModel(underWay: allowances.underWay))
     }
 
     var body: some View {

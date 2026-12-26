@@ -299,13 +299,13 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     func testTheSheetOfANewAllowanceShowsTheOneItsContactHadAlready() async throws {
         let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
-        let (underWay, earlier) = try (PaykitActionsUnderWay.shared, allowance())
-        let allowances = PaykitAllowancesModel(underWay: PaykitActionsUnderWay())
+        let (underWay, earlier) = try (PaykitActionsUnderWay(), allowance())
+        let allowances = PaykitAllowancesModel(underWay: underWay)
         let (sheets, window) = try showSheet(.allowanceSet(contact), allowances: allowances)
         defer { Self.hide(window) }
 
         for found in ["another", contact.publicKey] {
-            allowances.underWay.foundEarlier.send((found, earlier))
+            underWay.foundEarlier.send((found, earlier))
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertTrue(sheets.isAnySheetOpen, "It doesn't only close")
             // Ending an Allowance closes the sheet that shows it, and no other.
