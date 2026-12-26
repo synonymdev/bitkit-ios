@@ -2445,7 +2445,7 @@ struct SendSheet: View {
     @discardableResult
     private func retryIncomingPaymentRequest(_ requestId: PaykitIncomingRequest.ID) async -> Bool {
         // The payment that failed can have changed it.
-        await paymentRequests.load()
+        await paymentRequests.loadForRetry(of: requestId)
         guard isCurrentPresentation else { return true }
         if let obstacle = paymentRequests.obstacle(toPaying: requestId) {
             obstacle.toast(in: app)
