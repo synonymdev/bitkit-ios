@@ -141,6 +141,11 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         expiresAt.flatMap { UInt64(exactly: ($0.timeIntervalSince1970 * 1000).rounded(.towardZero)) }
     }
 
+    /// Whether Paykit answered that it has the request, which then goes out by itself, also after a restart.
+    var isWithPaykit: Bool {
+        msgId != nil || requestHash != nil
+    }
+
     /// Whether the send ended, or the app was closed, before anything said that the request went out.
     var isSendUnclear: Bool {
         status == .sending && requestHash == nil
