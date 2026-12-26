@@ -107,12 +107,10 @@ struct OnchainSendAttempt: Codable, Equatable {
     var releaseTxid: String? = nil
     /// Set on a transfer from savings to the Spark deposit address, which pays no order.
     var sparkFunding: Bool? = nil
-    /// Set when the payment was found as a confirmed transaction that pays the address less than a request asked
-    /// for: the attempt is settled with what was paid, and no proof of payment is written for the request.
-    var paidShort: Bool? = nil
-    /// The amount the send was made for, set when the payment was found as a transaction that pays another amount.
-    /// A request's proof was started for this amount, and an order's transfer was sized for it.
-    var askedAmountSats: UInt64? = nil
+    /// What the payment's transaction pays the address, set when the payment was found as a confirmed transaction
+    /// that pays another value. `amountSats` stays the amount the send was made for: a request's proof and a retry
+    /// compare with that one.
+    var paidAmountSats: UInt64? = nil
 
     var isSparkFunding: Bool {
         sparkFunding == true && requestId == nil && orderId == nil
@@ -145,15 +143,20 @@ struct OnchainSendAttempt: Codable, Equatable {
         return ((recoveryContext?.candidateTxids ?? []) + [txid].compactMap { $0 }).map { $0.lowercased() }.filter { seen.insert($0).inserted }
     }
 
+    /// What the payment paid: shown and stored as the payment's value.
+    var settledAmountSats: UInt64 {
+        paidAmountSats ?? amountSats
+    }
+
+    /// A request's payment found paying less than the request asked.
+    var paidShort: Bool {
+        requestId != nil && settledAmountSats < amountSats
+    }
+
     /// Whether the accepted payment is proven to its request. One found paying less than the request asked is not: it
     /// finishes as an ordinary send does.
     var provesRequest: Bool {
-        requestId != nil && paidShort != true
-    }
-
-    /// The amount the payment's proof was started with.
-    var proofAmountSats: UInt64 {
-        askedAmountSats ?? amountSats
+        requestId != nil && !paidShort
     }
 
     /// A Paykit payment from the node wallet that the network never confirmed accepting. Once its request
@@ -263,7 +266,9 @@ struct OnchainSendLocalFollowup: OnchainSendLocalFollowupHandling {
     ///
     /// The first transaction's values are the ones the send was built with, and an existing activity keeps its own.
     /// For a later transaction only what is known of that transaction is written: the first one's fee and rate are
-    /// not its fee and rate. What is not known is zero for a new activity and left alone on an existing one.
+    /// not its fee and rate. What is not known is left alone on an existing activity and is zero on a new one and in
+    /// the metadata stored for the transaction: the activity has no other value for an unknown fee or rate, and the
+    /// wallet's event for the transaction replaces a zero.
     static func activityFees(
         _ attempt: OnchainSendAttempt, txid: String, context: OnchainSendFollowupContext
     ) -> (feeSats: UInt64, feeRate: UInt32, overwritesFee: Bool, overwritesRate: Bool) {
@@ -275,10 +280,12 @@ struct OnchainSendLocalFollowup: OnchainSendLocalFollowupHandling {
         return (fee ?? 0, rate ?? 0, fee != nil, rate != nil)
     }
 
-    private static func metadata(_ attempt: OnchainSendAttempt, txid: String, context: OnchainSendFollowupContext) -> BitkitCore.PreActivityMetadata {
-        BitkitCore.PreActivityMetadata(
+    /// What is stored for a transaction before its activity exists. The rate is the transaction's own.
+    static func metadata(_ attempt: OnchainSendAttempt, txid: String, context: OnchainSendFollowupContext) -> BitkitCore.PreActivityMetadata {
+        let fees = activityFees(attempt, txid: txid, context: context)
+        return BitkitCore.PreActivityMetadata(
             walletId: WalletScope.default, paymentId: txid, tags: context.tags, paymentHash: nil,
-            txId: txid, address: attempt.address, isReceive: false, feeRate: UInt64(context.feeRate),
+            txId: txid, address: attempt.address, isReceive: false, feeRate: UInt64(fees.feeRate),
             isTransfer: false, channelId: nil, createdAt: context.createdAt
         )
     }
@@ -303,7 +310,7 @@ struct OnchainSendLocalFollowup: OnchainSendLocalFollowupHandling {
             try await activity.upsertPreActivityMetadata([Self.metadata(attempt, txid: txid, context: context)])
             let fees = Self.activityFees(attempt, txid: txid, context: context)
             guard await activity.createSentOnchainActivityFromSendResult(
-                txid: txid, address: attempt.address, amount: attempt.amountSats,
+                txid: txid, address: attempt.address, amount: attempt.settledAmountSats,
                 fee: fees.feeSats, feeRate: fees.feeRate, contact: context.contact,
                 feeIsExact: fees.overwritesFee, feeRateIsExact: fees.overwritesRate,
                 // Retrying an unacknowledged save must preserve later contact edits, including removal.
@@ -413,6 +420,7 @@ actor OnchainSendAttemptService {
     private weak var stoppingWallet: AnyObject?
     private var nativeDispatchInProgress: UUID?
     /// The releases whose broadcast this process entered, by ID in lower case.
+    // In memory only: after a restart a prepared release is a new object that was never sent, so freeing it is right.
     private var releasesHandedOver: Set<String> = []
     private var requestFollowupInProgress: UUID?
     private var ordinaryFollowupInProgress: UUID?
@@ -1193,15 +1201,15 @@ actor OnchainSendAttemptService {
         guard let context = attempt.followupContext else {
             throw OnchainSendAttemptError.localFollowupNotSaved
         }
+        let fees = OnchainSendLocalFollowup.activityFees(attempt, txid: txid, context: context)
         try await CoreService.shared.activity.upsertPreActivityMetadata([BitkitCore.PreActivityMetadata(
             walletId: WalletScope.default, paymentId: txid, tags: context.tags, paymentHash: nil,
-            txId: txid, address: attempt.address, isReceive: false, feeRate: UInt64(context.feeRate),
+            txId: txid, address: attempt.address, isReceive: false, feeRate: UInt64(fees.feeRate),
             isTransfer: true, channelId: nil, createdAt: context.createdAt
         )])
         guard await CoreService.shared.activity.createSentOnchainActivityFromSendResult(
-                  txid: txid, address: attempt.address, amount: attempt.amountSats, fee: context.feeSats,
-                  feeRate: context.feeRate, isTransfer: true,
-                  feeIsExact: attempt.recoveryContext.map { $0.candidateTxids.first?.caseInsensitiveCompare(txid) != .orderedSame } ?? false
+                  txid: txid, address: attempt.address, amount: attempt.settledAmountSats, fee: fees.feeSats,
+                  feeRate: fees.feeRate, isTransfer: true, feeIsExact: fees.overwritesFee, feeRateIsExact: fees.overwritesRate
               ), let activity = try await CoreService.shared.activity.getOnchainActivityByTxId(txid: txid),
               activity.txType == .sent, activity.isTransfer
         else { throw OnchainSendAttemptError.localFollowupNotSaved }
@@ -1428,17 +1436,13 @@ actor OnchainSendAttemptService {
             current.recoveryContext?.candidateFeeSats = fees
         }
         if let paidSats = payment.paidSats, paidSats != current.amountSats {
-            if current.requestId != nil, paidSats < current.amountSats {
-                current.paidShort = true
+            current.paidAmountSats = paidSats
+            if current.paidShort {
                 Logger.warn(
                     "Transaction \(txid) pays \(paidSats) of the \(current.amountSats) sats a request asked for; no proof is written",
                     context: "OnchainSendAttempt"
                 )
             }
-            if current.askedAmountSats == nil {
-                current.askedAmountSats = current.amountSats
-            }
-            current.amountSats = paidSats
         }
         current.status = .accepted
         current.txid = txid

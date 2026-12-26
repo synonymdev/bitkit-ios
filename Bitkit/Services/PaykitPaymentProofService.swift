@@ -671,7 +671,7 @@ actor PaykitPaymentProofService {
               }),
               !proof.hasUnsupportedOnchainWallet, proof.onchainAcceptanceVerified != true, proof.proofData == nil,
               proof.onchainAddress == nil || proof.onchainAddress == attempt.address,
-              proof.onchainAmountSats == nil || proof.onchainAmountSats == attempt.proofAmountSats,
+              proof.onchainAmountSats == nil || proof.onchainAmountSats == attempt.amountSats,
               proof.paymentIdentifier == nil || attempt.containsCandidate(proof.paymentIdentifier)
         else { throw PaykitPaymentRequestError.operationInProgress }
         let records = try await sdk.paymentRequests()
@@ -694,7 +694,7 @@ actor PaykitPaymentProofService {
             }
             request = original
         }
-        guard request.id == requestId, request.matchesOnchainPayment(proof, amountSats: attempt.proofAmountSats), !request.requiresAcceptance,
+        guard request.id == requestId, request.matchesOnchainPayment(proof, amountSats: attempt.amountSats), !request.requiresAcceptance,
               request.acceptedPaymentEndpointIdentifiers.contains(proof.paymentEndpointIdentifier),
               !request.isExpired(at: Date()), record.state != .proofSubmitted,
               !record.paymentProofs.contains(where: { Self.billingPeriod($0.billingPeriod, matches: proof.billingPeriod) })
@@ -708,7 +708,7 @@ actor PaykitPaymentProofService {
                 guard let index = proofs.lastIndex(of: proof) else { throw PaykitPaymentRequestError.operationInProgress }
                 proofs[index].paymentStarted = true
                 proofs[index].onchainAddress = attempt.address
-                proofs[index].onchainAmountSats = attempt.proofAmountSats
+                proofs[index].onchainAmountSats = attempt.amountSats
                 try await persist(proofs)
             }
         }
@@ -1434,7 +1434,7 @@ actor PaykitPaymentProofService {
                     if accepted.recoveryContext != nil {
                         // Only this original operation can associate its pending candidate with the winner.
                         // Never overwrite a proof already verified/submitted for another candidate.
-                        guard $0.onchainAddress == accepted.address, $0.onchainAmountSats == accepted.proofAmountSats,
+                        guard $0.onchainAddress == accepted.address, $0.onchainAmountSats == accepted.amountSats,
                               $0.onchainAcceptanceVerified != true
                         else { return false }
                         return ($0.paymentIdentifier == nil && $0.proofData == nil) ||

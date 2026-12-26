@@ -824,6 +824,10 @@ actor OnchainWalletService: OnchainBackend {
         }
         let address = try await newAddress(account: nil).address
         guard isOpen(wallet) else { throw OnchainWalletNotOpen() }
+        // Another cancel of the attempt may have stored its address while this one waited
+        if let known = cancelAddresses[attemptId] {
+            return known
+        }
         cancelAddresses[attemptId] = address
         return address
     }
