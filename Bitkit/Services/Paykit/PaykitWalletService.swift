@@ -2247,6 +2247,7 @@ final class PaykitWalletService: Sendable {
         case .settlementMarksChanged: "settlement_marks_changed"
         case .settlementCreditedTwice: "settlement_credited_twice"
         case .settlementCreditedElsewhere: "settlement_credited_elsewhere"
+        case .duplicatePaymentProof: "duplicate_payment_proof"
         case .droppedMessagesLost: "dropped_messages_lost"
         case .floorRaiseWaiting: "floor_raise_waiting"
         case .stopNotRecorded: "stop_not_recorded"
@@ -2265,6 +2266,7 @@ final class PaykitWalletService: Sendable {
         case .tag: "tag"
         case .requestedProof: "requested_proof"
         case .creditedElsewhere: "credited_elsewhere"
+        case .duplicateProof: "duplicate_proof"
         case .other: "other"
         }
     }

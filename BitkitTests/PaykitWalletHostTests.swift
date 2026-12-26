@@ -6725,7 +6725,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             generation: generation, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, sendersAwaited: 0,
             events: feed + (deferringReads.contains(receives) ? [Self.deferred] : []), applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-            certificateRefused: nil, recordsUnlisted: recordsUnlisted, scopeKeysAwaited: scopeKeysAwaited, keyEpochsAwaited: [],
+            recordsUnlisted: recordsUnlisted, scopeKeysAwaited: scopeKeysAwaited, keyEpochsAwaited: [],
             accountGone: isAccountGone, divergent: [], appRecordOwed: nil
         )
     }

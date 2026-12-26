@@ -93,7 +93,7 @@ extension WalletReceiveReport {
     /// Whether it got to the end of the feed with every record listed and all that Paykit kept sent, so what this wallet did before
     /// shows. That needs none of the keys it may await, which can take days.
     var showsWhatWasDone: Bool {
-        !more && !stopped && !accountGone && recordsUnlisted == nil && certificateRefused == nil && !keepsBatches
+        !more && !stopped && !accountGone && recordsUnlisted == nil && !keepsBatches
     }
 
     /// Whether a message in the feed waits for something it needs, also where `PaykitFeedReadEnd` names something else that waits.
@@ -121,16 +121,14 @@ extension WalletReceiveReport {
 
 extension PaykitFeedReadEnd {
     init(_ report: WalletReceiveReport) {
-        // Entries a refused certificate or a missing key holds back aren't in the records either. A key can come with the next
-        // read.
-        let isHeldBack = report.certificateRefused != nil
         self = if report.accountGone {
             .accountGone
-        } else if report.stopped || (report.more && isHeldBack) {
+        } else if report.stopped {
             .stopped
         } else if report.more {
             .more
-        } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited || isHeldBack {
+        } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited {
+            // Entries that a missing key holds back aren't in the records either. The key can come with the next read.
             .incomplete
         } else {
             report.hasDeferred ? .deferred : .complete

@@ -835,7 +835,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             obligation: Data([9]), step: nil, restored: [], unknown: (0 ..< unknown).map { "u\($0)" }, orphaned: [],
             nextPossiblyDuplicate: true, pendingAtMethod: (0 ..< pendingAtMethod).map { "p\($0)" },
             otherAppFailed: (0 ..< otherAppFailed).map { "o\($0)" }, divergent: false, afterDistrust: false, earlyPin: false,
-            beforeLoss: nil, unverifiedHistory: false
+            beforeLoss: nil, unverifiedHistory: false, mayBeMoved: false, claimDeletedByAge: false
         )
     }
 
@@ -1634,7 +1634,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         WalletReceiveReport(
             generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, sendersAwaited: 0, events: events, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-            certificateRefused: nil, recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited, keyEpochsAwaited: [], accountGone: false,
+            recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited, keyEpochsAwaited: [], accountGone: false,
             divergent: [], appRecordOwed: nil
         )
     }
@@ -5594,13 +5594,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testOnlyAReadOfTheWholeFeedSaysThatNoRequestIsMissing() {
         func end(
-            stopped: Bool = false, more: Bool = false, unlisted: String? = nil, events: [WalletEvent] = [], refused: PaymentRefusal? = nil,
+            stopped: Bool = false, more: Bool = false, unlisted: String? = nil, events: [WalletEvent] = [],
             scopeKeysAwaited: Bool = false, keyEpochsAwaited: [UInt64] = [], accountGone: Bool = false
         ) -> PaykitFeedReadEnd {
             PaykitFeedReadEnd(WalletReceiveReport(
                 generation: 1, sequence: 1, stopped: stopped, more: more, heldCursor: nil, sendersAwaited: 0, events: events, applied: [],
                 heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-                certificateRefused: refused, recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited,
+                recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited,
                 keyEpochsAwaited: keyEpochsAwaited, accountGone: accountGone, divergent: [], appRecordOwed: nil
             ))
         }
@@ -5619,8 +5619,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(end(stopped: true), .stopped)
         XCTAssertEqual(end(unlisted: "listing"), .incomplete)
         XCTAssertEqual(end(events: [waiting]), .incomplete, "A request this wallet kept may still go out, or the record of one received")
-        XCTAssertEqual(end(refused: PaykitFakeRefusal(.notFound)), .incomplete)
-        XCTAssertEqual(end(more: true, refused: PaykitFakeRefusal(.notFound)), .stopped)
         XCTAssertEqual(end(scopeKeysAwaited: true), .incomplete, "Records wait for the keys")
         XCTAssertEqual(end(scopeKeysAwaited: true, keyEpochsAwaited: [2]), .incomplete)
         XCTAssertEqual(end(more: true, scopeKeysAwaited: true, keyEpochsAwaited: [2]), .more, "The keys may come with the next read")

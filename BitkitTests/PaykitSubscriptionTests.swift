@@ -53,7 +53,8 @@ final class PaykitSubscriptionTests: XCTestCase {
 
     private func record(_ period: BillingPeriod, paid: Bool, mayBePaid: Bool = false, beingPaidHere: Bool = false) -> PeriodView {
         PeriodView(
-            record: Data([9]), billingPeriod: period, details: [], paid: paid, mayBePaid: mayBePaid, beingPaidHere: beingPaidHere,
+            record: Data([9]), billingPeriod: period, details: [], paid: paid, recordUnread: false, mayBePaid: mayBePaid,
+            beingPaidHere: beingPaidHere,
             credited: false, receipt: nil, allowance: nil
         )
     }

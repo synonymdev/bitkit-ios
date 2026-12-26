@@ -167,7 +167,7 @@ extension PriorPaymentDoubt {
             obligation: Data([9]), step: 3, restored: [], unknown: [], orphaned: [], nextPossiblyDuplicate: false, pendingAtMethod: [],
             otherAppFailed: [], divergent: false, afterDistrust: false, earlyPin: false,
             beforeLoss: ProviderLossBoundary(generation: generation, declaredAtMs: 1, uncertainUntilMs: 2, payment: nil),
-            unverifiedHistory: false
+            unverifiedHistory: false, mayBeMoved: false, claimDeletedByAge: false
         )
     }
 }
@@ -382,7 +382,8 @@ extension PeriodView {
         receipt: Receipt?, allowance: Data? = nil
     ) {
         self.init(
-            record: record, billingPeriod: billingPeriod, details: details, paid: paid, mayBePaid: mayBePaid, beingPaidHere: false,
+            record: record, billingPeriod: billingPeriod, details: details, paid: paid, recordUnread: false, mayBePaid: mayBePaid,
+            beingPaidHere: false,
             credited: credited, receipt: receipt, allowance: allowance
         )
     }
@@ -397,7 +398,7 @@ extension AllowanceView {
     ) {
         self.init(
             record: record, counterparty: counterparty, allowanceId: allowanceId, role: role, proposedHere: proposedHere, terms: terms,
-            acceptanceCreatedAtMs: acceptanceCreatedAtMs, status: status, executorAppId: nil, consented: consented,
+            acceptanceCreatedAtMs: acceptanceCreatedAtMs, status: status, endNotRecorded: false, executorAppId: nil, consented: consented,
             confirmationNeeded: confirmationNeeded, hold: AllowanceHold(noPointer: .init()), resumeNeeded: resumeNeeded,
             totals: paidSats.map { AllowanceTotals(paid: PaykitBitcoin.amount(sats: $0), reserved: PaykitBitcoin.amount(sats: 0)) },
             blocked: false
