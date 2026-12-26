@@ -1811,16 +1811,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         // The list comes from before, or was asked for before and comes only once the decline went out.
         for isUnderWay in [false, true] {
             _ = try await host.subscriptions()
+            let reminders = scheduled.withLock { $0.count }
             try await host.decline(proposal.id)
-            let reads = await wallet.recurringReads
+            // They read the list too, which would answer the next who asks.
+            try await waitUntil { self.scheduled.withLock { $0.count } > reminders }
             if isUnderWay {
+                PaykitWalletReads.shared.expire()
                 await wallet.holdRecurring()
             }
+            let reads = await wallet.recurringReads
             let listing = Task { try await host.subscriptions().map(\.lifecycleState) }
             if isUnderWay {
-                while await wallet.recurringReads == reads {
-                    await Task.yield()
-                }
+                try await waitUntil { await wallet.recurringReads > reads }
             } else {
                 _ = try await listing.value
             }
@@ -2355,11 +2357,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
-        for _ in 0 ..< 300 where !condition() {
+    private func waitUntil(_ condition: () async -> Bool, line: UInt = #line) async throws {
+        for _ in 0 ..< 300 {
+            if await condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertTrue(condition(), line: line)
+        XCTFail("What was waited for never came", line: line)
     }
 
     // MARK: A request that ends while its payment is prepared
