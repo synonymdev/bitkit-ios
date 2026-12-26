@@ -5115,6 +5115,9 @@ final class PaykitWalletServiceTests: XCTestCase {
     /// As where the app leaves the screen just after the tap.
     @MainActor
     func testTryAgainWaitsForNoReadWhereTheFeedEndedBeforeIt() async throws {
+        // The server of an earlier test can have asked for a wait.
+        PaykitWalletService.feedReads.opened(identity: "identity")
+        PaykitWalletService.feedReads.closed()
         let wallet = FeedWallet()
         try await whileTheFeedRuns(wallet) {
             try await waitUntil { wallet.receives > 0 }

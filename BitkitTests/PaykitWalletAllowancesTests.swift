@@ -389,6 +389,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private func startAnew() {
         wallet = FakeWallet()
         try? FileManager.default.removeItem(at: stateFile.url)
+        savedBackup.withLock { $0 = nil }
     }
 
     private func host(identity: Data? = nil, isJustOpened: Bool = false) -> PaykitWalletAllowances {
@@ -1185,7 +1186,6 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         ]
         for (found, limits) in cases {
             startAnew()
-            savedBackup.withLock { $0 = nil }
             if found != .setElsewhere {
                 await wallet.failProposals(with: noAnswer)
                 _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
