@@ -33,13 +33,13 @@ final class PaykitAccountLoss: Sendable {
     private struct Current {
         var state = State.none
         var version = 0
-        /// The signer on this phone can't go on, while the wallet itself still reads and pays.
-        var isSignerStopped = false
+        /// What there is to start again for the signer on this phone alone, while the wallet itself still reads and pays.
+        var signer = State.none
         /// What stood before the start that runs.
         var before = State.none
 
         var offered: State {
-            state == .none && isSignerStopped ? .lost(nil) : state
+            state == .none ? signer : state
         }
     }
 
@@ -79,7 +79,7 @@ final class PaykitAccountLoss: Sendable {
         current.withLock { $0.state }
     }
 
-    /// As `state`, but also lost where only the signer on this phone stopped, which the same start ends.
+    /// As `state`, or else what stands for the signer on this phone where only that stopped, which the same start ends.
     var offered: State {
         current.withLock { $0.offered }
     }
@@ -109,7 +109,7 @@ final class PaykitAccountLoss: Sendable {
     func signerFound(isStopped: Bool, at version: Int) {
         change { current in
             guard current.version == version, !current.state.isRunning else { return }
-            current.isSignerStopped = isStopped && !PaykitWalletPause.shared.stands
+            current.signer = isStopped && !PaykitWalletPause.shared.stands ? .lost(nil) : .none
         }
     }
 
@@ -126,15 +126,18 @@ final class PaykitAccountLoss: Sendable {
         }
     }
 
-    /// The start begun at `version` ended with `state`, or with nothing lost where another phone took over meanwhile. False where the
-    /// identity left meanwhile, as nothing of the start counts any more then.
+    /// The start begun at `version` ended with `state`, for the signer alone where the account itself wasn't lost, or with nothing
+    /// lost where another phone took over meanwhile. False where the identity left meanwhile, as nothing of the start counts any
+    /// more then.
     @discardableResult
     func ended(_ state: State, at version: Int) -> Bool {
         change { current in
             guard current.version == version else { return false }
             current.version += 1
-            current.state = PaykitWalletPause.shared.stands ? .none : state
-            current.isSignerStopped = false
+            let state = PaykitWalletPause.shared.stands ? .none : state
+            let wasLost = current.before != .none
+            current.state = wasLost ? state : .none
+            current.signer = wasLost ? .none : state
             return true
         }
     }
@@ -148,7 +151,7 @@ final class PaykitAccountLoss: Sendable {
             current.state = current.before
             if PaykitWalletPause.shared.stands {
                 current.state = .none
-                current.isSignerStopped = false
+                current.signer = .none
             }
             return true
         }

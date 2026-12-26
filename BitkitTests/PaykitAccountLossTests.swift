@@ -226,8 +226,10 @@ final class PaykitAccountLossTests: XCTestCase {
 
         _ = try? await PaykitWalletService.startAccountAgain(accountLoss) { _ in throw WalletError.NotSigner }
         XCTAssertEqual(accountLoss.offered, .inRing(nil))
+        XCTAssertEqual(accountLoss.state, .none, "The wallet lost nothing and pays as before")
+        XCTAssertNil(accountLoss.begin())
 
-        accountLoss.found(.none, at: accountLoss.version)
+        accountLoss.signerFound(isStopped: false, at: accountLoss.version)
         XCTAssertEqual(accountLoss.offered, .none)
     }
 
