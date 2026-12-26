@@ -1107,6 +1107,32 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(ToastWindowManager.shared.currentToast)
     }
 
+    /// The way to pay it can take long to find, and the user can close Send before that.
+    func testARequestOpenedByHandCountsAsShownOnceSendShowsItAlsoBeforeItCanBePaid() async throws {
+        let shown = PaykitShownRequests.keychain
+        try? Keychain.delete(key: .paykitShownPaymentRequests)
+        addTeardownBlock { try? Keychain.delete(key: .paykitShownPaymentRequests) }
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let request = oneTimeRequest()
+        for (name, openingId) in [("by itself", nil), ("by hand", UUID())] {
+            let (_, sheets, prompt, window, _) = makeHost()
+            defer { close(sheets, window) }
+            prompt.isSendMounted = false
+            let preparation = PaymentRequestPreparation(request: request, identity: identity, openingId: openingId)
+            sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(shown.load(identity), [], "\(name): Send never came up, so it still opens later")
+
+            prompt.isSendMounted = true
+            if openingId == nil {
+                try await Task.sleep(for: .milliseconds(500))
+                XCTAssertEqual(shown.load(identity), [], "It opens again later when it can't be paid yet")
+            } else {
+                await eventually("the request counts as shown") { shown.load(identity) == [request.id] }
+            }
+        }
+    }
+
     private final class Clock {
         let start = Date()
         var elapsed: TimeInterval = 0
