@@ -529,6 +529,22 @@ final class UsdtWalletManagerTests: XCTestCase {
         try await assertLooksUpOpenAttempts { await manager.refresh() }
     }
 
+    func testAServerThatLimitsTheRequestsForAProofIsAskedAgainOnlyAfterAMinute() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
+                                        loadCredentials: { ("mnemonic", nil) })
+        for (seconds, requests) in [(0, 1), (59, 1), (1, 2)] {
+            clock.addTimeInterval(TimeInterval(seconds))
+            do {
+                _ = try await manager.paymentProof(quoteId: "sent", binding: PaykitUsdt.binding(payer: "payer", payee: "payee"))
+                XCTFail("The server limits the requests")
+            } catch UsdtError.RateLimited {}
+            XCTAssertEqual(wallet.proofRequests, requests)
+        }
+    }
+
     func testReceiptCelebratedBeforeARelaunchDoesNotCelebrateAgain() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -900,6 +916,7 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var refreshedTransfers: [UsdtTransfer]?
     var syncResults: [Bool] = []
     var syncCalls = 0
+    var proofRequests = 0
 
     override func history() throws -> [UsdtTransfer] {
         transfers
@@ -916,6 +933,13 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     override func syncHistory() async throws -> Bool {
         defer { syncCalls += 1 }
         return syncResults.indices.contains(syncCalls) ? syncResults[syncCalls] : true
+    }
+
+    override func createPaymentProof(
+        transferId _: String, binding _: UsdtPaymentProofBinding, mnemonic _: String, passphrase _: String?
+    ) async throws -> UsdtPaymentProof? {
+        proofRequests += 1
+        throw UsdtError.RateLimited
     }
 
     override func restoreBackup(snapshot _: String) async throws {}

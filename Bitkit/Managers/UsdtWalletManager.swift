@@ -437,10 +437,12 @@ final class UsdtWalletManager {
     func paymentProof(quoteId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
         try beginOperation()
         defer { finishOperation() }
-        let core = try await wallet()
-        let credentials = try await loadCredentials()
-        return try await BackgroundTime.during("usdt createPaymentProof") {
-            try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+        return try await withRateLimit {
+            let core = try await wallet()
+            let credentials = try await loadCredentials()
+            return try await BackgroundTime.during("usdt createPaymentProof") {
+                try await core.createPaymentProof(transferId: quoteId, binding: binding, mnemonic: credentials.0, passphrase: credentials.1)
+            }
         }
     }
 
