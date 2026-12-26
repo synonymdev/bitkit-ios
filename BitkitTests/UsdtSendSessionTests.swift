@@ -44,6 +44,44 @@ final class UsdtSendSessionTests: XCTestCase {
         XCTAssertGreaterThan(wallet.checks, 3, "It asks again while there is time")
     }
 
+    /// Closing the Paykit wallet ends the look-ups and waits for them, and a server can take long to answer.
+    func testACancelledLookupEndsAtOnceAndAWipeStillWaitsForItsRequest() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        for asksForProof in [false, true] {
+            let wallet = SendingUsdtWallet(noPointer: .init())
+            wallet.holdsRequests = true
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let manager = UsdtWalletManager(
+                storageDirectory: directory, rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                loadCredentials: { ("mnemonic", nil) }
+            )
+            let rail = PaykitUsdtLiveRail(manager: { manager })
+            var (hasEnded, isWiped) = (false, false)
+            let lookup = Task {
+                if asksForProof {
+                    let proof = try? await rail.proof(transferId: "quote", binding: PaykitUsdt.binding(payer: "payer", payee: "payee"))
+                    XCTAssertNil(proof)
+                } else {
+                    _ = try? await rail.transfer(id: "quote")
+                }
+                hasEnded = true
+            }
+            await eventually("the server is asked") { wallet.requests == 1 }
+
+            lookup.cancel()
+            await eventually("the look-up ended", timeout: .seconds(2)) { hasEnded }
+            let wipe = Task {
+                try await manager.wipe()
+                isWiped = true
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertFalse(isWiped, "Its request still runs")
+
+            wallet.holdsRequests = false
+            try await wipe.value
+        }
+    }
+
     func testAUsdtBalanceSendCanBeTriedAgainOnlyAfterItSurelyFailed() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let wallet = SendingUsdtWallet(noPointer: .init())
@@ -433,6 +471,8 @@ private final class SendingUsdtWallet: UsdtWallet, @unchecked Sendable {
     private var holds = false
     private var error: UsdtError?
     private var asked = 0
+    private var requested = 0
+    private var holdsAll = false
 
     var storesFailedSend = false
     var isHistoryReadable = true
@@ -475,8 +515,33 @@ private final class SendingUsdtWallet: UsdtWallet, @unchecked Sendable {
         lock.withLock { asked }
     }
 
+    /// The requests for a transfer and for a proof that began, which don't end while `holdsRequests` is set, not even when cancelled.
+    var requests: Int {
+        lock.withLock { requested }
+    }
+
+    var holdsRequests: Bool {
+        get { lock.withLock { holdsAll } }
+        set { lock.withLock { holdsAll = newValue } }
+    }
+
+    private func request() async {
+        lock.withLock { requested += 1 }
+        while holdsRequests {
+            await Task.detached { try? await Task.sleep(for: .milliseconds(10)) }.value
+        }
+    }
+
+    override func createPaymentProof(
+        transferId _: String, binding _: UsdtPaymentProofBinding, mnemonic _: String, passphrase _: String?
+    ) async throws -> UsdtPaymentProof? {
+        await request()
+        return UsdtPaymentProof(chainId: "42161", transactionHash: "0x", receiptLogIndex: "1", signature: "0x")
+    }
+
     override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
         lock.withLock { asked += 1 }
+        await request()
         return UsdtTransfer(
             sender: nil, id: id, txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: "recipient",
             destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: nil, isIncoming: false, status: .pending, timestamp: 1

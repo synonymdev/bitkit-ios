@@ -44,6 +44,10 @@ final class SubmissionMark: @unchecked Sendable {
 final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     static let shared = PaykitUsdtLiveRail()
 
+    /// Far more than one takes. A wait with it ends at once when its task is cancelled, as the Paykit wallet waits for its lookups when
+    /// it closes. The request itself runs out, and `UsdtWalletManager` counts it until then.
+    private static let longestRequest: Duration = .seconds(120)
+
     private let manager: @MainActor () -> UsdtWalletManager?
     private let lock = NSLock()
     private var balance: UInt64?
@@ -154,12 +158,13 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
     func transfer(id: String) async throws -> UsdtTransfer? {
         let wallet = try await wallet()
         // Once, as an open payment is looked up again and again.
-        await wallet.waitForTransfer(id, upTo: .zero)
+        _ = await withDeadline(Self.longestRequest) { await wallet.waitForTransfer(id, upTo: .zero) }
         return try await wallet.storedTransfer(id)
     }
 
     func proof(transferId: String, binding: UsdtPaymentProofBinding) async throws -> UsdtPaymentProof? {
-        try await wallet().paymentProof(quoteId: transferId, binding: binding)
+        let wallet = try await wallet()
+        return await withDeadline(Self.longestRequest) { try? await wallet.paymentProof(quoteId: transferId, binding: binding) } ?? nil
     }
 
     func verify(binding: UsdtPaymentProofBinding, proof: UsdtPaymentProof) async throws -> UsdtVerifiedPayment? {
