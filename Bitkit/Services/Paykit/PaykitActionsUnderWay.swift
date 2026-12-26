@@ -49,7 +49,7 @@ final class PaykitActionsUnderWay {
 
     /// Makes `call`, once the user confirmed it with Face ID or the PIN, unless an action on the same subject is under way. One that
     /// failed is over at once and can be made again. One that went through is over when `isListed` says that the list shows it, and
-    /// else once the feed was read to its end: Paykit may have kept it.
+    /// else once the feed was read to its end: Paykit may have kept it. Nobody hears why one failed that a sign-out ended before.
     func run<T>(
         _ action: Action, on subject: Subject, _ call: () async throws -> T, isListed: (T) async -> Bool = { _ in true }
     ) async throws -> T {
@@ -60,8 +60,7 @@ final class PaykitActionsUnderWay {
         do {
             answer = try await call()
         } catch {
-            end(started, on: subject)
-            throw error
+            throw end(started, on: subject) ? error : CancellationError()
         }
         guard underWay[subject]?.id == started.id else { return answer }
         underWay[subject]?.sentAt = .now

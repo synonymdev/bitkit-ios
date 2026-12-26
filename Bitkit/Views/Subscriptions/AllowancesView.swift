@@ -118,8 +118,9 @@ final class PaykitAllowancesModel {
         }
     }
 
-    /// The user's yes to what they saw as `paused`.
+    /// The user's yes to what they saw as `paused`. After a sign-out nobody hears why it failed.
     func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
+        let identity = PaykitWalletService.openWalletIdentity
         isResuming = true
         let limit = Task {
             try? await Task.sleep(for: answerLimit)
@@ -136,7 +137,7 @@ final class PaykitAllowancesModel {
         } catch {
             // Part of it may have gone through, such as one Allowance of several resumed.
             await load()
-            throw error
+            throw PaykitWalletService.openWalletIdentity == identity ? error : CancellationError()
         }
         await load()
     }
