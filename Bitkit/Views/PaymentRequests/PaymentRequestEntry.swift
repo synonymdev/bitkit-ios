@@ -145,7 +145,7 @@ enum PaymentRequestEntry: Identifiable {
         case let .incoming(request, needsCheck):
             t(needsCheck ? "wallet__payment_request_needs_check" : PaymentRequestDisplay.statusKey(request.status))
         case let .sent(request):
-            usdtReceiptText ?? t(PaymentRequestDisplay.statusKey(request.shownStatus()))
+            usdtReceiptText ?? t(PaymentRequestDisplay.statusKey(request))
         case let .legacy(payment):
             t(payment.kind == .pending ? "wallet__payment_request_status_pending" : "wallet__payment_request_status_paid")
         }
@@ -163,7 +163,7 @@ enum PaymentRequestEntry: Identifiable {
         switch request.shownStatus() {
         case .sending: return t("wallet__payment_request_sending").localizedLowercase
         case .requested, .accepted, .proofReceived: return t("wallet__payment_request_status_pending").localizedLowercase
-        case .failed: return t("wallet__payment_request_status_unavailable").localizedLowercase
+        case .failed: return t(PaymentRequestDisplay.statusKey(request)).localizedLowercase
         case .declined, .cancelled, .expired, .paid: return nil
         }
     }
@@ -240,6 +240,10 @@ enum PaymentRequestDisplay {
         case .expired: "wallet__payment_request_status_expired"
         case .blocked, .unavailable: "wallet__payment_request_status_unavailable"
         }
+    }
+
+    static func statusKey(_ request: PaykitSentRequest) -> String {
+        request.wasNeverSent ? "settings__support__title_unsuccess" : statusKey(request.shownStatus())
     }
 
     static func statusKey(_ status: PaykitSentRequest.Status) -> String {

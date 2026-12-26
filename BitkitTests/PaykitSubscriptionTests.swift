@@ -53,7 +53,8 @@ final class PaykitSubscriptionTests: XCTestCase {
 
     private func record(_ period: BillingPeriod, paid: Bool, mayBePaid: Bool = false, beingPaidHere: Bool = false) -> PeriodView {
         PeriodView(
-            record: Data([9]), billingPeriod: period, details: [], paid: paid, mayBePaid: mayBePaid, beingPaidHere: beingPaidHere,
+            record: Data([9]), billingPeriod: period, details: [], paid: paid, recordUnread: false, mayBePaid: mayBePaid,
+            beingPaidHere: beingPaidHere,
             credited: false, receipt: nil, allowance: nil
         )
     }
@@ -78,11 +79,12 @@ final class PaykitSubscriptionTests: XCTestCase {
         paid: [BillingPeriod] = [],
         submitted: [BillingPeriod] = [],
         expiresAt: String? = nil,
+        requestHash: Data? = nil,
         msgId: String? = nil
     ) throws -> PaykitSubscription {
         var order = try PaykitSentRequest(
             id: UUID(), payer: "pubkypayer", sats: 1200, note: "Gym", createdAt: date(january), expiresAt: expiresAt.map(date),
-            invoice: nil, address: nil, status: status
+            invoice: nil, address: nil, requestHash: requestHash, status: status
         )
         order.frequency = .monthly
         order.msgId = msgId
@@ -527,6 +529,17 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertTrue(sections.created.isEmpty)
     }
 
+    func testACreatedProposalThatWasNeverSentIsListedAsExpired() throws {
+        let now = try date("2027-01-15T08:00:00Z")
+        let neverSent = try created(.failed)
+        let undelivered = try created(.failed, requestHash: Data([5]))
+
+        let sections = subscriptionSections(subscriptions: [neverSent, undelivered], now: now)
+
+        XCTAssertEqual(sections.expired, [neverSent])
+        XCTAssertEqual(sections.created, [undelivered], "The payer may have it")
+    }
+
     func testExpiredCreatorSubscriptionsKeepPaidHistoryAccessible() throws {
         let now = try date("2027-02-15T08:00:00Z")
         for hasPayments in [false, true] {
@@ -543,6 +556,8 @@ final class PaykitSubscriptionTests: XCTestCase {
         let now = try date("2027-01-15T08:00:00Z")
 
         XCTAssertTrue(try created(.requested, expiresAt: february).canCancel(at: now))
+        XCTAssertTrue(try created(.failed, requestHash: Data([5])).canCancel(at: now), "The payer may have it")
+        XCTAssertFalse(try created(.failed).canCancel(at: now), "It never went out")
         XCTAssertFalse(try paid(.subscribed, recurrence: recurrence(endsAt: june)).canCancel(at: now), "It ends by itself")
     }
 
@@ -662,7 +677,6 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertEqual(try created(.sending).rowSubtitle(at: now), t("wallet__payment_request_sending"))
         XCTAssertEqual(try created(.sending, msgId: "m1").rowSubtitle(at: now), t("subscriptions__proposal_queued_status"))
         XCTAssertEqual(try created(.requested).rowSubtitle(at: now), t("subscriptions__proposal_sent_status"))
-        XCTAssertEqual(try created(.failed).rowSubtitle(at: now), t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.failed)))
         XCTAssertFalse(try created(.requested).wasAccepted)
         XCTAssertTrue(try created(.requested).canCancel(at: now))
 
@@ -670,6 +684,21 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertTrue(accepted.wasAccepted)
         XCTAssertEqual(accepted.rowSubtitle(at: now), t("subscriptions__created_summary_single_payment", variables: ["count": "1"]))
         XCTAssertFalse(try created(.declined).isCreatedVisible(at: now))
+    }
+
+    func testOnlyACreatedProposalWithoutARecordSaysThatItFailedToSend() throws {
+        let now = try date("2027-01-15T08:00:00Z")
+        for (requestHash, key) in [
+            (nil, "settings__support__title_unsuccess"),
+            // Its delivery failed, but it may have reached the payer.
+            (Data([5]), "wallet__payment_request_status_unavailable"),
+        ] as [(Data?, String)] {
+            let failed = try created(.failed, requestHash: requestHash)
+            XCTAssertEqual(failed.rowSubtitle(at: now), t(key))
+            XCTAssertEqual(failed.statusLabel(at: now), t(key))
+        }
+        XCTAssertEqual(try created(.sending).statusLabel(at: now), t("subscriptions__pending"))
+        XCTAssertEqual(try created(.requested).statusLabel(at: now), t("subscriptions__pending"))
     }
 
     func testTheNoteInTheMetadataNamesASubscriptionAndItsPaymentsNeverAShopsLabel() throws {

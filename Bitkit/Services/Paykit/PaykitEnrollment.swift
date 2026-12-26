@@ -18,6 +18,8 @@ protocol PaykitEnrollmentSteps {
     ) async throws -> SelfEnrollmentApproval
     /// Carries on as the signer `signerId` names, and answers with the ID to keep from then on.
     func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner
+    /// Finds, without changing anything, the loss by which the account starts again where the signer on this phone can't go on.
+    func surveyAccountStart(identitySecret: Data, signerId: Data, dispatchOrigin: String) async throws -> AccountStart
     /// Starts the identity's account again at the server that lost it, and carries on as the signer `signerId` names.
     func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner
     func accept(reference: Data, identity: Data, claim: Data) async throws
@@ -83,6 +85,10 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
 
     func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner {
         try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
+    }
+
+    func surveyAccountStart(identitySecret: Data, signerId: Data, dispatchOrigin: String) async throws -> AccountStart {
+        try await host.surveyAccountStart(identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin)
     }
 
     func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
@@ -277,12 +283,26 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
 
     /// Starts the account again and keeps the ID it signs by from now on, also for a restore that isn't finished. Without the ID it
     /// signed by before, Paykit would take signing over from another installation.
+    ///
+    /// Where the signer on this phone can't go on, that call starts nothing, and the account starts by the loss Paykit finds then. That
+    /// one isn't kept, as Paykit finishes a start that had begun without it, too.
     func startAccountAgain(identitySecret: Data, dispatchOrigin: String, loss: AccountLoss?) async throws {
         let state = try savedState()
         guard let signerId = try state?.restoredSignerId ?? signerIds.load() else { throw WalletError.SignerRestoreRequired }
-        let signer = try await steps.startAccountAgain(
-            identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss
-        )
+        func start(_ loss: AccountLoss?) async throws -> LocalSigner {
+            try await steps.startAccountAgain(
+                identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss
+            )
+        }
+        let signer: LocalSigner
+        do {
+            signer = try await start(loss)
+        } catch where PaykitWalletService.isSignerStopped(error) {
+            let found = try await steps.surveyAccountStart(
+                identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin
+            )
+            signer = try await start(found.loss)
+        }
         Self.logLosses(of: signer)
         try signerIds.save(signer.signerId)
         if var state, state.restoredSignerId != nil {

@@ -42,6 +42,8 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
     func resumePayments() async throws -> [PaymentOutcome]
     func reconcile() async throws -> WalletReconciliation
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
+    /// As `messageDelivery`, once Paykit tried a message that it just kept, which it does right after the call that sends it.
+    func messageDeliveryAfterTry(msgId: String) async throws -> MessageDelivery?
     /// Reads the feed once.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
@@ -93,7 +95,7 @@ extension WalletReceiveReport {
     /// Whether it got to the end of the feed with every record listed and all that Paykit kept sent, so what this wallet did before
     /// shows. That needs none of the keys it may await, which can take days.
     var showsWhatWasDone: Bool {
-        !more && !stopped && !accountGone && recordsUnlisted == nil && certificateRefused == nil && !keepsBatches
+        !more && !stopped && !accountGone && recordsUnlisted == nil && !keepsBatches
     }
 
     /// Whether a message in the feed waits for something it needs, also where `PaykitFeedReadEnd` names something else that waits.
@@ -121,16 +123,14 @@ extension WalletReceiveReport {
 
 extension PaykitFeedReadEnd {
     init(_ report: WalletReceiveReport) {
-        // Entries a refused certificate or a missing key holds back aren't in the records either. A key can come with the next
-        // read.
-        let isHeldBack = report.certificateRefused != nil
         self = if report.accountGone {
             .accountGone
-        } else if report.stopped || (report.more && isHeldBack) {
+        } else if report.stopped {
             .stopped
         } else if report.more {
             .more
-        } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited || isHeldBack {
+        } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited {
+            // Entries that a missing key holds back aren't in the records either. The key can come with the next read.
             .incomplete
         } else {
             report.hasDeferred ? .deferred : .complete
@@ -1733,7 +1733,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             amount: amount,
             destination: endpoints.map { .endpoints(endpoints: $0) } ?? .any,
             paymentReference: PaykitPaymentReference.make(note: order.note, orderId: order.id),
-            proposalExpiresAtMs: order.expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) },
+            proposalExpiresAtMs: order.proposalExpiresAtMs,
             paymentDeadlineMs: order.paymentDeadlineMs,
             acceptedEndpointIdentifiers: acceptedEndpointIdentifiers,
             conversion: conversion,
@@ -1743,7 +1743,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             metadataJson: order.metadataJson,
             inviteCode: nil
         )
-        return try await orderWork { try await sendNow(order, as: send, from: wallet, draft: draft) }
+        let sent = try await orderWork { try await sendNow(order, as: send, from: wallet, draft: draft) }
+        return await tried(sent, wallet)
     }
 
     private func sendNow(
@@ -1807,6 +1808,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         notifyChanged()
         return order
+    }
+
+    /// `order` as it stands once Paykit tried its request, which it does right after the call that keeps it. The payer's server can
+    /// take long to answer: the screen that sent it goes on before that, see `PaykitRequestSend`, and no other send waits for it.
+    private func tried(_ order: PaykitSentRequest, _ wallet: PaykitRequestsWallet) async -> PaykitSentRequest {
+        guard order.status == .sending, let msgId = order.msgId else { return order }
+        do {
+            guard let delivery = try await wallet.messageDeliveryAfterTry(msgId: msgId), Self.status(sending: delivery) != .sending else {
+                return order
+            }
+        } catch {
+            Logger.debug("The first try of a Paykit request not followed: \(PaykitWalletService.describe(error))", context: Self.context)
+            return order
+        }
+        await followDeliveries(wallet)
+        return (try? lock.withLock { try orders.load() })?.first { $0.id == order.id } ?? order
     }
 
     /// What became of `order`, whose send ended in `error` without saying whether the request went out. Asking again would
@@ -1963,19 +1980,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private func cancelSentRequestNow(_ id: UUID) async throws {
         let wallet = try await openWallet()
-        var undecided: Set<UUID> = []
         if try order(id)?.record == nil {
-            undecided = try await decideUnclearSends(wallet)
+            try await decideUnclearSends(wallet)
             try await followOrders(wallet)
         }
-        var end = RequestEnd.sent
-        if let record = try order(id)?.record {
-            // A record that isn't found doesn't say that it had ended: the payer can still have the request.
-            end = try await ending(endedCodes: [Self.cancelledCode]) { try await wallet.cancelSentRequest(record: record, reason: nil) }
-        } else if !undecided.contains(id) {
-            // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
-            throw PaykitRequestsError.unknownRequest
-        }
+        // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
+        guard let record = try order(id)?.record else { throw PaykitRequestsError.unknownRequest }
+        // A record that isn't found doesn't say that it had ended: the payer can still have the request.
+        let end = try await ending(endedCodes: [Self.cancelledCode]) { try await wallet.cancelSentRequest(record: record, reason: nil) }
         try setCancelled(id, isKept: end == .kept)
         notifyChanged()
         if end == .before {
@@ -2508,12 +2520,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Decides the `unclearSends` by a read of the feed. Returns those left sending because the wallet holds records it can't open.
-    @discardableResult
-    private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws -> Set<UUID> {
+    /// Decides the `unclearSends` by a read of the feed.
+    private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws {
         let unclear = try unclearSends()
-        guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return [] }
-        return try decideUnclearSends(unclear, by: activity)
+        guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return }
+        try decideUnclearSends(unclear, by: activity)
     }
 
     /// The requests whose send ended without an answer, also when the app was closed during it.
@@ -2524,10 +2535,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// One with a record was sent, and one without never was. `activity` is of a feed read after those sends ended, so none is
-    /// judged by an older read. Returns those left sending because the wallet holds records it can't open.
-    @discardableResult
-    private func decideUnclearSends(_ unclear: [UUID], by activity: Activity) throws -> Set<UUID> {
-        var undecided: Set<UUID> = []
+    /// judged by an older read. They stay sending while the wallet holds records it can't open.
+    private func decideUnclearSends(_ unclear: [UUID], by activity: Activity) throws {
         try mutateOrders { orders in
             for index in orders.indices where unclear.contains(orders[index].id) && orders[index].isSendUnclear {
                 // The record found could be the one of a send still under way, so that one takes it first.
@@ -2537,12 +2546,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     orders[index].link(record)
                 } else if activity.isWhole {
                     orders[index].status = .failed
-                } else {
-                    undecided.insert(orders[index].id)
                 }
             }
         }
-        return undecided
     }
 
     /// Paykit finished reconciling the wallet, which can lift `maybe_credited`: each credit is asked about once more.

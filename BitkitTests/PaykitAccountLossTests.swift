@@ -186,6 +186,66 @@ final class PaykitAccountLossTests: XCTestCase {
         }
     }
 
+    func testAStartEndsAStopOfTheSignerWithoutALoss() async throws {
+        let accountLoss = accountLoss()
+        accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+        accountLoss.found(.none, at: accountLoss.version)
+        XCTAssertEqual(accountLoss.offered, .lost(nil), "The wallet's reads say nothing of the signer")
+
+        do {
+            try await PaykitWalletService
+                .startAccountAgain(accountLoss) { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "away")) }
+            XCTFail("The user has to hear of it")
+        } catch is WalletError {}
+        XCTAssertEqual(accountLoss.offered, .lost(nil))
+        XCTAssertEqual(accountLoss.state, .none, "The wallet lost nothing")
+
+        let isMade = try await PaykitWalletService.startAccountAgain(accountLoss) { loss in
+            XCTAssertNil(loss)
+            XCTAssertEqual(accountLoss.offered, .running(nil))
+        }
+        XCTAssertTrue(isMade)
+        XCTAssertEqual(accountLoss.offered, .none)
+    }
+
+    func testAStoppedSignerHidesNoLossOfTheWallet() async throws {
+        let accountLoss = accountLoss(.lost(loss))
+        accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+        XCTAssertEqual(accountLoss.offered, .lost(loss))
+
+        _ = try? await PaykitWalletService.startAccountAgain(accountLoss) { _ in throw WalletError.Closed }
+        XCTAssertEqual(accountLoss.state, .lost(loss))
+
+        try await PaykitWalletService.startAccountAgain(accountLoss) { XCTAssertEqual($0, self.loss) }
+        XCTAssertEqual(accountLoss.offered, .none)
+    }
+
+    func testASignerThatStoppedAndSignsElsewhereByNowIsOfferedNoStart() async {
+        let accountLoss = accountLoss()
+        accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+
+        _ = try? await PaykitWalletService.startAccountAgain(accountLoss) { _ in throw WalletError.NotSigner }
+        XCTAssertEqual(accountLoss.offered, .inRing(nil))
+
+        accountLoss.found(.none, at: accountLoss.version)
+        XCTAssertEqual(accountLoss.offered, .none)
+    }
+
+    func testAStopFromBeforeAStartOrOfAnotherIdentityCountsNoMore() async throws {
+        let accountLoss = accountLoss()
+        let earlier = accountLoss.version
+        accountLoss.signerFound(isStopped: true, at: earlier)
+        try await PaykitWalletService.startAccountAgain(accountLoss) { _ in
+            accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+        }
+        accountLoss.signerFound(isStopped: true, at: earlier)
+        XCTAssertEqual(accountLoss.offered, .none, "A call that began before the start ended")
+
+        accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+        accountLoss.reset()
+        XCTAssertEqual(accountLoss.offered, .none, "The identity left")
+    }
+
     func testAStartThatASignOutOrWipeCutShortTellsNoError() async throws {
         for (isLeaving, isReset) in [(true, false), (false, true)] {
             let accountLoss = accountLoss(.lost(loss))

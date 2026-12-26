@@ -603,7 +603,23 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     // MARK: Paying
 
+    /// Marks the attempt from the start, before it is saved, so no lookup answers meanwhile that Paykit never asked to pay it.
     func pay(payment: MethodPayment) async throws -> MethodOutcome {
+        if let outcome = try await whilePaying(payment.attemptId, { try await payNew(payment) }) {
+            return outcome
+        }
+        // That call sent nothing, so its own mark mustn't keep an attempt that never sent open.
+        return await lookUpAfterPay(payment.attemptId)
+    }
+
+    private func whilePaying(_ attemptId: String, _ pay: () async throws -> MethodOutcome?) async throws -> MethodOutcome? {
+        beginPaying(attemptId)
+        defer { endPaying(attemptId) }
+        return try await pay()
+    }
+
+    /// Nil, sending nothing, for an attempt that was saved before: its record answers.
+    private func payNew(_ payment: MethodPayment) async throws -> MethodOutcome? {
         // Nothing new is paid, nor journaled, while the node is off. An attempt journaled before may have gone out.
         guard rails.isNodeRunning() else {
             throw try isJournaled(payment.attemptId) ? MethodError.Unknown(reason: Self.nodeIsOff) : .NotSubmitted(reason: Self.nodeIsOff)
@@ -649,20 +665,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.tags = plan?.tags
         fresh.signedTransaction = plan?.signedTransaction
         fresh.isOnchainSendAsked = rail == .onchain ? false : nil
-        beginPaying(payment.attemptId)
-        var isMarkedPaying = true
-        defer {
-            if isMarkedPaying {
-                endPaying(payment.attemptId)
-            }
-        }
         let begun = try begin(fresh, paysPlan: plan != nil)
-        guard begun.isNew else {
-            // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
-            endPaying(payment.attemptId)
-            isMarkedPaying = false
-            return await lookUpAfterPay(payment.attemptId)
-        }
+        guard begun.isNew else { return nil }
         // Only the user, or an allowance the user set, chooses a payment, so one nobody chose is not made.
         guard let plan else { return try markFailed(begun.attempt, reason: Self.needsTheUser) }
         let bolt11 = payment.endpoint == PaykitBitcoin.lightningLnurl ? plan.lnurlInvoice : payment.payload
@@ -832,7 +836,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return paid.map(Self.paidOutcome) ?? .pending
     }
 
-    private func payUsdt(_ payment: MethodPayment) async throws -> MethodOutcome {
+    private func payUsdt(_ payment: MethodPayment) async throws -> MethodOutcome? {
         guard let units = PaykitUsdt.units(payment.amount) else { throw MethodError.NotSubmitted(reason: "unsupported amount") }
         // Without the two identities no proof could be signed for a payment already sent.
         guard let payer = PaykitUsdt.pubkyId(payment.payer), let payee = PaykitUsdt.pubkyId(payment.payee) else {
@@ -842,7 +846,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // A retry of one already journaled may have sent while USDT was on, so its record answers it.
         guard usdt.isTurnedOn() else {
             guard try isJournaled(payment.attemptId) else { throw MethodError.NotSubmitted(reason: "usdt is off") }
-            return await lookUpAfterPay(payment.attemptId)
+            return nil
         }
         let plan = rails.stagedPlan()
         var fresh = PaykitMethodAttempt(
@@ -853,20 +857,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         if plan?.usdtUnits == units {
             fresh.paysFor = plan?.paysFor
         }
-        beginPaying(payment.attemptId)
-        var isMarkedPaying = true
-        defer {
-            if isMarkedPaying {
-                endPaying(payment.attemptId)
-            }
-        }
         let begun = try begin(fresh, paysPlan: plan?.usdtUnits == units)
-        guard begun.isNew else {
-            // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
-            endPaying(payment.attemptId)
-            isMarkedPaying = false
-            return await lookUpAfterPay(payment.attemptId)
-        }
+        guard begun.isNew else { return nil }
         return try await whilePayable(plan?.usdtUnits == units ? plan?.request : nil) {
             try await sendUsdt(begun.attempt, units: units, plan: plan)
         }
@@ -1042,7 +1034,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         ((try? journal.attempts()) ?? []).filter { $0.state == .submitting && isIncluded($0) }.map(\.attemptId)
     }
 
-    /// The attempt's outcome, or nil when the journal has none. Every lookup marks the attempt's `pay` calls first, then
+    /// The attempt's outcome. Nil lets Paykit have it paid again, so that is the answer only when the journal has no such attempt and
+    /// no `pay` of it runs or ran since the lookup began. Every lookup marks the attempt's `pay` calls first, then
     /// reads the attempt, then asks its rail, so a `pay` that saved, sent and ended after the read still changes the mark
     /// the lookup compares before it concludes Failed or NeverSent. `ownPays` counts the caller's own running `pay`.
     private func lookUp(_ attemptId: String, ownPays: Int = 0) async throws -> MethodOutcome? {
@@ -1053,8 +1046,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         } catch {
             throw MethodError.Unknown(reason: "journal unavailable")
         }
-        guard let attempt else { return nil }
         await afterLookupRead?()
+        guard let attempt else {
+            guard let mark, payingMark(attemptId, ownPays: ownPays) == mark else { return .pending }
+            return nil
+        }
         return try await outcome(of: attempt, since: mark) ?? .pending
     }
 

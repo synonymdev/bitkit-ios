@@ -476,11 +476,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func acceptNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
-        if allowance.isAllower {
-            try await automaticPayments.leaveOpenRequests()
-            _ = try await sending { try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true) }
-        } else {
-            _ = try await sending { try await wallet.acceptAllowance(record: allowance.record) }
+        do {
+            if allowance.isAllower {
+                try await automaticPayments.leaveOpenRequests()
+                _ = try await sending { try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true) }
+            } else {
+                _ = try await sending { try await wallet.acceptAllowance(record: allowance.record) }
+            }
+        } catch let WalletError.NotSent(failure) where failure.code() == "already_accepted" {
+            // An acceptance that landed earlier.
         }
         if allowance.isAllower {
             await automaticPayments.payWaiting()

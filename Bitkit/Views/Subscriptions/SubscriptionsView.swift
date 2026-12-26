@@ -732,6 +732,8 @@ struct SubscriptionSheet: View {
     @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     let config: SubscriptionSheetItem
+    /// How long it shows that Paykit still has to answer.
+    private let answerLimit: Duration
     private let askAboutNotifications: () -> Void
 
     @State private var route: SubscriptionSheetItem.Route
@@ -750,9 +752,11 @@ struct SubscriptionSheet: View {
 
     init(
         config: SubscriptionSheetItem,
+        answerLimit: Duration = PaykitRequestSend.answerLimit,
         askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() }
     ) {
         self.config = config
+        self.answerLimit = answerLimit
         self.askAboutNotifications = askAboutNotifications
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
@@ -853,9 +857,27 @@ struct SubscriptionSheet: View {
             }
             close(reason: "What it asks for went through")
         }
+        .task(id: awaited) {
+            guard awaited != nil else { return }
+            try? await Task.sleep(for: answerLimit)
+            // The answer can have come just now.
+            guard !Task.isCancelled, awaited != nil else { return }
+            // As when the user closes it: Paykit's call goes on, and the list shows what it is about as it is.
+            close(reason: "Paykit takes long to answer")
+        }
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
+    }
+
+    /// What its button shows as under way, also from a sheet closed since then. Not a new Allowance, which no list would show.
+    private var awaited: PaykitActionsUnderWay.Subject? {
+        let subject: PaykitActionsUnderWay.Subject? = switch route {
+        case let .review(subscription), let .cancel(subscription): .subscription(subscription.id)
+        case let .allowanceReview(entry), let .allowanceDetail(entry): .allowance(entry.record)
+        case .create, .createAmount, .createRecipient, .proposalSent, .success, .details, .allowanceContact, .allowanceSet: nil
+        }
+        return subject.flatMap { model.underWay.action(on: $0) == nil ? nil : $0 }
     }
 
     /// Whether this sheet is still up. One that the user drags down can come back, so it has to show what was done meanwhile.
@@ -1209,9 +1231,18 @@ private struct SubscriptionProviderCard: View {
 }
 
 extension PaykitSubscription {
+    /// What a proposal the user created says once its sending failed.
+    private var failureText: String? {
+        switch deliveryStatus {
+        case .neverSent: t("settings__support__title_unsuccess")
+        case .failed: t("wallet__payment_request_status_unavailable")
+        case .sent, .queued, .sending, nil: nil
+        }
+    }
+
     func statusLabel(at now: Date) -> String {
-        if isProposalVisible(at: now) {
-            return t("subscriptions__pending")
+        if isProposalVisible(at: now) || deliveryStatus == .neverSent {
+            return failureText ?? t("subscriptions__pending")
         }
         if isUnavailable, !isExpired(at: now) {
             return t("wallet__payment_request_status_unavailable")
@@ -1229,13 +1260,13 @@ extension PaykitSubscription {
 
     func rowSubtitle(at now: Date) -> String {
         if isCreatedByUser {
-            if isProposalVisible(at: now) {
-                return switch deliveryStatus {
-                case .sent: t("subscriptions__proposal_sent_status")
-                case .failed: t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.failed))
-                case .queued: t("subscriptions__proposal_queued_status")
-                case .sending, nil: t(PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.sending))
+            if isProposalVisible(at: now) || deliveryStatus == .neverSent {
+                let key = switch deliveryStatus {
+                case .sent: "subscriptions__proposal_sent_status"
+                case .queued: "subscriptions__proposal_queued_status"
+                default: PaymentRequestDisplay.statusKey(PaykitSentRequest.Status.sending)
                 }
+                return failureText ?? t(key)
             }
             if isActive(at: now) {
                 let key = paidPeriods.count == 1

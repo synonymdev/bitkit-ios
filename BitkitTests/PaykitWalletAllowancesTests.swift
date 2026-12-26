@@ -134,6 +134,25 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             changeError = error
         }
 
+        private var holdsChanges = false
+        private(set) var heldChanges: [CheckedContinuation<Void, Never>] = []
+
+        /// Accepting to pay, declining, ending and confirming wait until they are released, as while the server doesn't answer.
+        func holdChanges() {
+            holdsChanges = true
+        }
+
+        /// The one held first goes on, and then the records are `views`.
+        func releaseChange(views: [AllowanceView]) {
+            self.views = views
+            heldChanges.removeFirst().resume()
+        }
+
+        private func changeHeld() async {
+            guard holdsChanges else { return }
+            await withCheckedContinuation { heldChanges.append($0) }
+        }
+
         private var whileEnding: (@Sendable () async -> Void)?
 
         /// Runs once Paykit is asked to end an Allowance, before it has.
@@ -143,6 +162,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func acceptExecutableAllowance(record: Data, userConfirmed: Bool) async throws -> String {
             calls.append("acceptExecutable \(record.hex) \(userConfirmed)")
+            await changeHeld()
             if let changeError {
                 throw changeError
             }
@@ -184,6 +204,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func rejectAllowance(record: Data) async throws -> String {
             calls.append("reject \(record.hex)")
+            await changeHeld()
             if let changeError {
                 throw changeError
             }
@@ -192,6 +213,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func endAllowance(record: Data) async throws -> String {
             calls.append("end \(record.hex)")
+            await changeHeld()
             await whileEnding?()
             if let changeError {
                 throw changeError
@@ -210,6 +232,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         func confirmAllowanceExecutor(hold: AllowanceHold, userConfirmed: Bool) async throws {
             confirmedHolds.append(hold)
             calls.append("confirm \(userConfirmed)")
+            await changeHeld()
             if let error = confirmError {
                 confirmError = nil
                 throw error
@@ -1108,6 +1131,91 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(calls, ["accept 02", "acceptExecutable 01 true", "end 03"])
         underWay.feedWasRead(since: .now)
         try await model.reject(asked)
+    }
+
+    /// The sheet it was given in is long closed then: the list hears of it and shows it. Until then the row stays as it was, but an
+    /// end shows from the start, as nothing more is paid under the Allowance.
+    @MainActor
+    func testALateAnswerShowsInTheListByItself() async throws {
+        let ask = try view(1, status: .proposed, proposedHere: false)
+        let cases: [(
+            name: String,
+            before: AllowanceView,
+            answer: (PaykitAllowancesModel, PaykitAllowance) async throws -> Void,
+            meanwhile: PaykitAllowance.Status,
+            after: AllowanceStatus
+        )]
+            = try [
+                ("accept", ask, { try await $0.accept($1) }, .awaitingMyAnswer, .accepted),
+                ("decline", ask, { try await $0.reject($1) }, .awaitingMyAnswer, .rejected),
+                ("end", view(1), { try await $0.end($1) }, .ended, .ended),
+            ]
+        for (name, before, answer, meanwhile, after) in cases {
+            wallet = FakeWallet()
+            await wallet.set(views: [before])
+            await wallet.holdChanges()
+            let (host, underWay) = (host(), PaykitActionsUnderWay())
+            let list = PaykitAllowancesModel(host: host, underWay: underWay)
+            await list.load()
+            let shown = try XCTUnwrap(list.entry(id: Data([1])))
+            let answering = Task { @MainActor in try await answer(PaykitAllowancesModel(host: host, underWay: underWay), shown) }
+            try await waitUntil { await wallet.heldChanges.count == 1 }
+            await list.load()
+            XCTAssertEqual(list.entries.map { $0.status(at: Self.now) }, [meanwhile], name)
+            XCTAssertNotNil(underWay.action(on: .allowance(shown.record)), name)
+
+            let told = expectation(forNotification: PaykitWalletAllowances.changedNotification, object: nil)
+            told.assertForOverFulfill = false
+            try await wallet.releaseChange(views: [view(1, status: after, proposedHere: before.proposedHere)])
+            await fulfillment(of: [told], timeout: 5)
+            await list.load()
+
+            XCTAssertNotEqual(list.entries, [shown], name)
+            XCTAssertEqual(list.entry(id: Data([1]))?.status(at: Self.now), after == .accepted ? .active : after == .ended ? .ended : .declined, name)
+            try await answering.value
+            XCTAssertNil(underWay.action(on: .allowance(shown.record)), name)
+            let calls = await wallet.calls
+            XCTAssertEqual(calls.count, 1, name)
+        }
+    }
+
+    /// The answer to the first tap can be lost, and its sheet is closed by then. The row still asks until a read of the feed.
+    @MainActor
+    func testASecondTapOnAnAllowanceThatWasAcceptedIsNoErrorAndTheNextReadShowsIt() async throws {
+        for role in [AllowanceRole.allower, .allowee] {
+            wallet = FakeWallet()
+            try await wallet.set(views: [view(1, role: role, status: .proposed, proposedHere: false)])
+            let (host, underWay) = (host(), PaykitActionsUnderWay())
+            let list = PaykitAllowancesModel(host: host, underWay: underWay)
+            await list.load()
+            let shown = try XCTUnwrap(list.entry(id: Data([1])))
+            let lost = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+            await wallet.failChanges(with: lost)
+            await wallet.failAccepts(with: lost)
+            do {
+                try await list.accept(shown)
+                XCTFail("Nothing says that it went through")
+            } catch is WalletError {}
+            await list.load()
+            XCTAssertEqual(list.entries, [shown], "\(role)")
+
+            let accepted = WalletError.NotSent(failure: PaykitFakeFailure(code: "already_accepted"))
+            await wallet.failChanges(with: accepted)
+            await wallet.failAccepts(with: accepted)
+            try await list.accept(shown)
+            XCTAssertEqual(underWay.action(on: .allowance(shown.record)), .accept, "\(role): until the list shows it")
+
+            try await wallet.set(views: [view(1, role: role, proposedHere: false)])
+            let told = expectation(forNotification: PaykitWalletAllowances.changedNotification, object: nil)
+            told.assertForOverFulfill = false
+            try await host.afterReceive(XCTUnwrap(wallet))
+            await fulfillment(of: [told], timeout: 5)
+            await list.load()
+            underWay.feedWasRead(since: .now)
+
+            XCTAssertEqual(list.entry(id: Data([1]))?.status(at: Self.now), .active, "\(role)")
+            XCTAssertNil(underWay.action(on: .allowance(shown.record)), "\(role)")
+        }
     }
 
     @MainActor
@@ -2195,6 +2303,51 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(calls, ["resume true", "confirm true"], "The offered one, then the one held only for a yes; not the third")
     }
 
+    /// The user declined or withdrew it, but an earlier acceptance counted. Paykit asks for a new yes and has nothing of it here to
+    /// go on from, as it was never granted. A restored one comes with that.
+    func testAnAllowanceTheUserDeclinedThatCountsAsAcceptedIsOfferedNoResume() async throws {
+        try await wallet.set(views: [view(1, proposedHere: false, confirmationNeeded: true)])
+        await wallet.set(resumes: [Data([1]): .notOffered(reason: .noExecutorState)])
+        let host = host()
+        await host.afterReceive(wallet)
+
+        let paused = try await host.pausedPayments()
+        XCTAssertEqual(paused?.pause, .unavailable)
+        XCTAssertEqual(paused?.pause.canResume, false)
+        XCTAssertEqual(paused?.offers.map(\.record), [])
+        let resumed = await wallet.resumed
+        XCTAssertEqual(resumed, [], "Only the user's yes would let it pay")
+
+        let allowances = try await host.allowances()
+        let declined = try XCTUnwrap(allowances.first)
+        XCTAssertTrue(declined.canEnd)
+        try await host.end(declined)
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["end 01"])
+    }
+
+    func testResumingTheRestoredAllowancesLeavesOutOneTheUserDeclined() async throws {
+        let (declined, held) = try (view(1, proposedHere: false, confirmationNeeded: true), view(2, confirmationNeeded: true))
+        var restored = try view(3, confirmationNeeded: true)
+        restored.resumeNeeded = true
+        let token = AllowanceResumeToken(noPointer: .init())
+        await wallet.set(views: [declined, held, restored])
+        await wallet.set(resumes: [Data([1]): .notOffered(reason: .noExecutorState), Data([3]): resumeOffer(3, token: token)])
+        let host = host()
+        let shown = try await host.pausedPayments()
+        let paused = try XCTUnwrap(shown)
+        XCTAssertEqual(paused.pause, .walletRestored(mayHaveEnded: true))
+        XCTAssertEqual(paused.offers.map(\.record), [Data([2]), Data([3])])
+
+        try await host.resumeAutomaticPayments(paused)
+
+        let (tokens, holds) = await (wallet.confirmedTokens, wallet.confirmedHolds)
+        XCTAssertEqual(tokens.count, 1)
+        XCTAssertTrue(tokens.first === token)
+        XCTAssertEqual(holds.count, 1)
+        XCTAssertTrue(holds.first === held.hold)
+    }
+
     func testResumingConfirmsOnlyWhatTheUserSaw() async throws {
         let (seen, newer) = (AllowanceResumeToken(noPointer: .init()), AllowanceResumeToken(noPointer: .init()))
         let (restored, held) = try (view(1, confirmationNeeded: true), view(2, confirmationNeeded: true))
@@ -2403,6 +2556,37 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["confirm true", "confirm true"])
+    }
+
+    /// It can't be asked for twice, but its button doesn't show it for as long as Paykit takes.
+    @MainActor
+    func testAResumeThatTakesLongStopsShowingItAndStaysUnderWay() async throws {
+        let paused = try view(1, confirmationNeeded: true)
+        await wallet.set(views: [paused])
+        await wallet.holdChanges()
+        let model = PaykitAllowancesModel(host: host(), answerLimit: .milliseconds(100))
+        await model.load()
+        let shown = try XCTUnwrap(model.paused)
+
+        for error in [WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")), nil] {
+            await wallet.failConfirms(with: error)
+            let resuming = Task { @MainActor in try await model.resumeAutomaticPayments(shown) }
+            try await waitUntil { await wallet.heldChanges.count == 1 }
+            XCTAssertTrue(model.isResuming)
+            XCTAssertFalse(model.isResumingLong, "Its button shows it first")
+            try await waitUntil { model.isResumingLong }
+            XCTAssertTrue(model.isResuming)
+            XCTAssertNotNil(model.paused)
+
+            try await wallet.releaseChange(views: [error == nil ? view(1) : paused])
+            let result = await resuming.result
+            XCTAssertEqual((try? result.get()) != nil, error == nil)
+            XCTAssertFalse(model.isResuming)
+            XCTAssertFalse(model.isResumingLong, "It can be asked for again")
+            XCTAssertEqual(model.paused == nil, error == nil)
+        }
+        let holds = await wallet.confirmedHolds
+        XCTAssertEqual(holds.count, 2, "Once for each tap")
     }
 
     @MainActor

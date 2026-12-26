@@ -435,7 +435,8 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         var request = recurring(1)
         let due = payments(1)[0]
         request.periods = try [PeriodView(
-            record: Data([9]), billingPeriod: XCTUnwrap(due.period), details: [], paid: false, mayBePaid: true, beingPaidHere: true,
+            record: Data([9]), billingPeriod: XCTUnwrap(due.period), details: [], paid: false, recordUnread: false, mayBePaid: true,
+            beingPaidHere: true,
             credited: false, receipt: nil, allowance: nil
         )]
         let periods = PaykitIncomingRequest.requests(request, payee: payee, payments: [], now: Date(paykitMs: startMs + 90_000_000))

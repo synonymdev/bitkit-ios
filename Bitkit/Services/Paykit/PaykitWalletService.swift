@@ -389,6 +389,12 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// Whether a signer call that ended in `failure` found that the signer on this phone can't go on until its account starts again.
+    static func isSignerStopped(_ failure: Error) -> Bool {
+        guard case let WalletError.Recovery(failure) = failure else { return false }
+        return failure.code() == "stopped"
+    }
+
     /// Opens the wallet if the sign-in didn't, and has what follows a read of the feed go by the last one again: only while the node
     /// runs can the payment method tell which payments arrived or are still open, and whether the public invoice was paid. None of
     /// that waits for the session.
@@ -798,9 +804,8 @@ final class PaykitWalletService: Sendable {
             try await start(begun.loss)
         } catch {
             Logger.warn("The Paykit account not started again: \(describe(error))", context: context)
-            guard lost.ended(isManagedElsewhere(error) ? .inRing(begun.loss) : .lost(begun.loss), at: begun.version),
-                  await !isLeaving()
-            else { return false }
+            let isCurrent = isManagedElsewhere(error) ? lost.ended(.inRing(begun.loss), at: begun.version) : lost.failed(at: begun.version)
+            guard isCurrent, await !isLeaving() else { return false }
             throw error
         }
         guard lost.ended(.none, at: begun.version) else { return false }
@@ -1483,12 +1488,16 @@ final class PaykitWalletService: Sendable {
                     identitySecret?.resetBytes(in: 0 ..< count)
                 }
             }
+            let version = PaykitAccountLoss.shared.version
             do {
                 identitySecret = try signerKeyHex(adopted: adopted)?.hexaData
                 try await signingWallet.run { [identitySecret] _ in
                     try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                 }
             } catch {
+                if isSignerStopped(error) {
+                    PaykitAccountLoss.shared.signerFound(isStopped: true, at: version)
+                }
                 Logger.warn("The signer of a restored Paykit wallet isn't back: \(describe(error))", context: context)
             }
         }
@@ -1533,6 +1542,7 @@ final class PaykitWalletService: Sendable {
                 let reads = lastReads.start()
                 let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
+                let wholeReads = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let notable = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
@@ -1545,6 +1555,11 @@ final class PaykitWalletService: Sendable {
                     await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
+                beside.addTask {
+                    for await _ in wholeReads.stream {
+                        await updateHistory(of: wallet)
+                    }
+                }
                 await followFeed(wallet, attempt: attempt, passes: passes, resumes: resumes) { read in
                     if let read {
                         lastReads.ended(read)
@@ -1554,6 +1569,7 @@ final class PaykitWalletService: Sendable {
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
                         if read.isWhole {
                             firstRead.continuation.finish()
+                            wholeReads.continuation.yield()
                         }
                         if let number = read.wholeRead {
                             resumes.feedWasRead(number)
@@ -1614,6 +1630,33 @@ final class PaykitWalletService: Sendable {
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
             guard !Task.isCancelled else { return }
+        }
+    }
+
+    /// Has Paykit read what the homeserver holds of payments that ended long ago, so that it knows what was paid already. Nobody waits
+    /// for that, and each call does only a small part: the rest goes on once no payment screen is open, after a later read of the feed.
+    private static func updateHistory(of wallet: NativeWallet) async {
+        var isUpdated = false
+        while true {
+            await PaykitScreenReads.shared.areDone()
+            guard !Task.isCancelled, !PaykitWalletPause.shared.stands, !PaykitStoreBackups.shared.isPayScreenOpen else { break }
+            // The close of the wallet doesn't wait for a homeserver that doesn't answer.
+            let goesOn = await withDeadline(.seconds(60)) {
+                do {
+                    return try await wallet.updateHistory()
+                } catch {
+                    if !Task.isCancelled {
+                        Logger.warn("The history of the payments not updated: \(describe(error))", context: context)
+                    }
+                    return false
+                }
+            }
+            guard goesOn == true else { break }
+            isUpdated = true
+        }
+        if isUpdated {
+            PaykitWalletReads.shared.expire()
+            PaykitWalletRequests.shared.notifyChanged()
         }
     }
 
@@ -1863,23 +1906,25 @@ final class PaykitWalletService: Sendable {
                 var earlyRead: Task<Void, Error>?
                 defer { earlyRead?.cancel() }
                 if step != .readAgain {
-                    if reconciledGeneration != report.generation {
-                        let finish = await finishReconciliation(wallet, at: report.generation)
-                        guard !Task.isCancelled else { return }
+                    // Also once it is over: a payment record whose key comes later is reconciled only then.
+                    let isOver = reconciledGeneration == report.generation
+                    let finish = await finishReconciliation(wallet, at: report.generation, isOver: isOver)
+                    guard !Task.isCancelled else { return }
+                    if !isOver || finish?.hadNothing != true {
                         // It only queues what it has for contacts, also when it isn't over yet.
                         passes.askAfterRead()
-                        switch finish {
-                        case .done:
-                            reconciledGeneration = report.generation
-                        case .later:
-                            // Only the wallet's next reads are missing, and it pays nothing until then.
-                            earlyRead = Task { [pause = reconciliationPauses.next()] in
-                                try await Task.sleep(for: pause)
-                                feedWaker.wake()
-                            }
-                        case nil:
-                            break
+                    }
+                    switch finish {
+                    case .done:
+                        reconciledGeneration = report.generation
+                    case .later:
+                        // Only the wallet's next reads are missing, and it pays nothing until then.
+                        earlyRead = Task { [pause = reconciliationPauses.next()] in
+                            try await Task.sleep(for: pause)
+                            feedWaker.wake()
                         }
+                    case nil:
+                        break
                     }
                     await PaykitWalletRequests.shared.showRead(of: wallet)
                     guard !Task.isCancelled else { return }
@@ -1973,11 +2018,15 @@ final class PaykitWalletService: Sendable {
         return failure.code() == "dispatch_not_found"
     }
 
-    /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise. Nil when it
-    /// failed.
-    private static func finishReconciliation(_ wallet: NativeWallet, at generation: UInt64) async -> ReconciliationFinish? {
+    /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise. Once that
+    /// `isOver`, an answer with nothing in it changes nothing here. Nil when it failed.
+    private static func finishReconciliation(_ wallet: NativeWallet, at generation: UInt64, isOver: Bool) async -> ReconciliationFinish? {
         do {
-            let finish = try await PaykitWalletReads.shared.changing { try await wallet.finishReconciliation() }
+            let finish = try await wallet.finishReconciliation()
+            if isOver, finish.hadNothing {
+                return finish
+            }
+            PaykitWalletReads.shared.expire()
             if case .done = finish {
                 PaykitWalletRequests.shared.walletReconciled()
             }
@@ -1992,6 +2041,7 @@ final class PaykitWalletService: Sendable {
             }
             return finish
         } catch {
+            PaykitWalletReads.shared.expire()
             Logger.warn("Paykit reconciliation not finished: \(describe(error))", context: context)
             return nil
         }
@@ -2247,6 +2297,7 @@ final class PaykitWalletService: Sendable {
         case .settlementMarksChanged: "settlement_marks_changed"
         case .settlementCreditedTwice: "settlement_credited_twice"
         case .settlementCreditedElsewhere: "settlement_credited_elsewhere"
+        case .duplicatePaymentProof: "duplicate_payment_proof"
         case .droppedMessagesLost: "dropped_messages_lost"
         case .floorRaiseWaiting: "floor_raise_waiting"
         case .stopNotRecorded: "stop_not_recorded"
@@ -2265,6 +2316,7 @@ final class PaykitWalletService: Sendable {
         case .tag: "tag"
         case .requestedProof: "requested_proof"
         case .creditedElsewhere: "credited_elsewhere"
+        case .duplicateProof: "duplicate_proof"
         case .other: "other"
         }
     }
@@ -2554,5 +2606,15 @@ final class PaykitFeedWaker<T: Sendable>: @unchecked Sendable {
             }
             continuation?.resume(with: result)
         }
+    }
+}
+
+private extension ReconciliationFinish {
+    /// Whether it is over without anything reconciled.
+    var hadNothing: Bool {
+        if case .done(report: nil) = self {
+            return true
+        }
+        return false
     }
 }

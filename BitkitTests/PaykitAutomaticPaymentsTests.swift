@@ -955,7 +955,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let unwritten = WalletReceiveReport(
             generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, sendersAwaited: 0, events: [waiting], applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
             divergent: [], appRecordOwed: nil
         )
         let ends: [(name: String, end: PaykitFeedReadEnd, keepsBatches: Bool)] = [
@@ -3113,18 +3113,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(handedBack.withLock { $0 }, 0, "None opens for the user")
     }
 
-    func testARequestOfAContactWhoseAppsCantBeConfirmedIsTheUsers() async throws {
-        payer.answer(.success(.refused(code: "identity_unconfirmed")))
-        let service = try await service(paying: [allowance()])
-        let request = try request()
+    /// The contact's apps can't be confirmed, or the request is priced only with exchange rates, which no Allowance pays.
+    func testARequestThatNoAllowanceCanPayIsTheUsers() async throws {
+        for code in ["identity_unconfirmed", "unsupported_endpoint"] {
+            payer = Payer(store: store)
+            payer.answer(.success(.refused(code: code)))
+            let service = try await service(paying: [allowance()])
+            let request = try request()
 
-        for _ in 0 ..< 2 {
-            await read([request], by: service)
-            let covered = await service.covered(among: [request])
-            XCTAssertEqual(covered, .init())
+            for _ in 0 ..< 2 {
+                await read([request], by: service)
+                let covered = await service.covered(among: [request])
+                XCTAssertEqual(covered, .init(), code)
+            }
+
+            XCTAssertEqual(payer.payments.count, 1, code)
         }
-
-        XCTAssertEqual(payer.payments.count, 1)
     }
 
     /// Another app of the user's may have paid it, and Paykit leaves it to them.

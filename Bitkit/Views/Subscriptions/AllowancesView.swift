@@ -7,8 +7,10 @@ final class PaykitAllowancesModel {
     private(set) var entries: [PaykitAllowance]
     /// The automatic payments that are paused, or nil while they run.
     private(set) var paused: PaykitPausedPayments?
-    /// Automatic payments are being resumed.
+    /// Automatic payments are being resumed, which can't be asked for again meanwhile.
     private(set) var isResuming = false
+    /// Paykit takes long to answer that, so its button no longer shows it.
+    private(set) var isResumingLong = false
     /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
     var hasLoaded: Bool {
         listRead != .unread && !walletStarts.isOpening
@@ -21,14 +23,17 @@ final class PaykitAllowancesModel {
     let underWay: PaykitActionsUnderWay
     private let host: PaykitWalletAllowances
     private let walletStarts: PaykitWalletStarts
+    private let answerLimit: Duration
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
     @ObservationIgnored private var latestLoad: Task<Void, Never>?
 
     init(
-        host: PaykitWalletAllowances = .shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil
+        host: PaykitWalletAllowances = .shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil,
+        answerLimit: Duration = PaykitRequestSend.answerLimit
     ) {
         self.host = host
+        self.answerLimit = answerLimit
         // Paykit answers one call after the other, so the first load can take as long as a call that waits for its server.
         entries = host.lastRead
         self.underWay = underWay ?? .shared
@@ -116,7 +121,16 @@ final class PaykitAllowancesModel {
     /// The user's yes to what they saw as `paused`.
     func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
         isResuming = true
-        defer { isResuming = false }
+        let limit = Task {
+            try? await Task.sleep(for: answerLimit)
+            guard !Task.isCancelled else { return }
+            isResumingLong = true
+        }
+        defer {
+            limit.cancel()
+            isResuming = false
+            isResumingLong = false
+        }
         do {
             try await host.resumeAutomaticPayments(paused)
         } catch {
@@ -233,7 +247,8 @@ private struct AllowancesPausedNotice: View {
                     title: t("subscriptions__allowances_paused_resume"),
                     variant: .secondary,
                     size: .small,
-                    isLoading: model.isResuming
+                    isDisabled: model.isResumingLong,
+                    isLoading: model.isResuming && !model.isResumingLong
                 ) {
                     await resume()
                 }

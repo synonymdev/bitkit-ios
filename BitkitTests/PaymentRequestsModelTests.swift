@@ -315,9 +315,18 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(sent(0, status: .paid)).paymentDirection, .outgoing)
     }
 
-    func testARowSaysOfASentRequestThatItDidntGoOut() {
-        let failed = PaymentRequestEntry.sent(sent(0, status: .failed))
-        XCTAssertEqual(failed.amountStatus, t("wallet__payment_request_status_unavailable").localizedLowercase)
+    func testARowSaysOnlyOfASentRequestWithoutARecordThatItFailedToSend() {
+        for (requestHash, key) in [
+            (nil, "settings__support__title_unsuccess"),
+            // Its delivery failed, but it may have reached the payer.
+            (Data([5]), "wallet__payment_request_status_unavailable"),
+        ] as [(Data?, String)] {
+            var request = sent(0, status: .failed)
+            request.requestHash = requestHash
+            let failed = PaymentRequestEntry.sent(request)
+            XCTAssertEqual(failed.amountStatus, t(key).localizedLowercase)
+            XCTAssertEqual(failed.statusText, t(key))
+        }
         for status in [.declined, .cancelled, .expired, .paid] as [PaykitSentRequest.Status] {
             XCTAssertNil(PaymentRequestEntry.sent(sent(0, status: status)).amountStatus, "\(status)")
         }
