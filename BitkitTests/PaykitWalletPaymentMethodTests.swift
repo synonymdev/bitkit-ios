@@ -2910,11 +2910,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
-    func testTheContactOfAReceivedUsdtPaymentIsKeptForThePayeeAlsoOnceAnotherProfileIsSignedIn() async throws {
-        let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let contacts = PaykitUsdtContacts(defaults: defaults, identity: { Data(repeating: 4, count: 32) })
+    /// The check of a payment can end after its wallet closed.
+    func testTheContactOfAReceivedUsdtPaymentIsKeptOnlyWhileTheProfilePaidIsOnThisPhone() async throws {
         let usdt = FakeUsdt()
         usdt.verifiedPayment = try await UsdtVerifiedPayment(
             paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: usdt.ownAddress(), amount: 1_000_000, timestamp: 1700
@@ -2924,11 +2921,21 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             proofJson: PaykitUsdt.Proof.fake(hash: txid).json
         )
         proof.paidFor = .unrequested
+        let payer = try PaykitWalletContacts.publicKey(PaykitTestIdentity.payer)
+        let kept = [PaykitTestIdentity.payee.hex: ["0xab:17": payer]]
 
-        let paidAt = try await PaykitWalletService.paymentMethod(usdt: usdt, usdtContacts: contacts, isWalletOpen: { true }).verify(proof: proof)
+        for (enrolled, expected) in [(PaykitTestIdentity.payee, kept), (Data(repeating: 4, count: 32), [:]), (nil, [:])] {
+            let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let contacts = PaykitUsdtContacts(defaults: defaults, identity: { enrolled })
 
-        XCTAssertEqual(paidAt, 1_700_000)
-        XCTAssertEqual(contacts.all(), try [PaykitTestIdentity.payee.hex: ["0xab:17": PaykitWalletContacts.publicKey(PaykitTestIdentity.payer)]])
+            let method = PaykitWalletService.paymentMethod(usdt: usdt, usdtContacts: contacts, isWalletOpen: { false })
+            let paidAt = try await method.verify(proof: proof)
+
+            XCTAssertEqual(paidAt, 1_700_000)
+            XCTAssertEqual(contacts.all(), expected, "\(enrolled?.hex ?? "wiped")")
+        }
     }
 
     func testVerifyTellsWhatThePaymentItConfirmsIsKnownByAndNothingWhileItConfirmsNone() async throws {
