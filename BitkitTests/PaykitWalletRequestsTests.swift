@@ -7903,6 +7903,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var record = Self.record(of: (sent.peer, sent.draft), hash: hash, label: label, status: status, attemptId: attemptId)
         record.conversion = sent.draft.conversion
         record.createdAtMs = startMs
+        record.paymentDeadlineMs = sent.draft.paymentDeadlineMs
         return record
     }
 
@@ -8169,7 +8170,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
         unknownAsset.amount = Amount(asset: "doge", value: "1")
         var withoutRate = own
         withoutRate.conversion = nil
-        for record in [shop, withoutHash, withoutAddress, unknownAsset, withoutRate] {
+        var withDamagedRate = own
+        withDamagedRate.conversion = .fixed(rates: [ConversionRate(asset: PaykitBitcoin.asset, value: "-")])
+        var withoutEndpoints = own
+        withoutEndpoints.destination = .endpoints(endpoints: [])
+        var withDeadline = own
+        withDeadline.paymentDeadlineMs = expiresAtMs
+        var bitcoinWithDeadline = own
+        bitcoinWithDeadline.amount = PaykitBitcoin.amount(sats: 5500)
+        bitcoinWithDeadline.destination = .endpoints(endpoints: Self.ownEndpoints)
+        bitcoinWithDeadline.proposalExpiresAtMs = expiresAtMs
+        bitcoinWithDeadline.paymentDeadlineMs = expiresAtMs + 86_400_000
+        for record in [
+            shop, withoutHash, withoutAddress, unknownAsset, withoutRate, withDamagedRate, withoutEndpoints, withDeadline, bitcoinWithDeadline,
+        ] {
             try orders.save([])
             await wallet.set(activity: [[record]])
             host.noteRead(wallet, end: .complete)
@@ -8215,6 +8229,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         for (expiry, isIts) in [(expiresAtMs, true), (expiresAtMs - 1, true), (expiresAtMs + 60000, false), (nil, false)] as [(UInt64?, Bool)] {
             var record = try await recordOfLastSent()
             record.proposalExpiresAtMs = expiry
+            record.paymentDeadlineMs = expiry.map { $0 + 86_400_000 }
             await wallet.set(activity: [[record]])
             try orders.save([unclear])
             host.noteRead(wallet, end: .complete)

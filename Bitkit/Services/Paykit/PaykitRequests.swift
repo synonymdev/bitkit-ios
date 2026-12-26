@@ -290,7 +290,8 @@ extension PaykitSentRequest {
     }
 
     /// The one-time request this wallet sent as Paykit's `record` has it, for a wallet that has no order of it, as after a
-    /// restore. Nil for one Bitkit doesn't make: without its own endpoints, or for a price it can't show.
+    /// restore. Nil for one Bitkit doesn't make: without its own endpoints, for a price it can't show, or with a payment deadline
+    /// that Bitkit wouldn't give it, by which Paykit then judges its payments.
     init?(oneTime record: PayeeRequest) {
         guard !record.recurring, record.label == nil, let requestHash = record.requestHash, case let .endpoints(endpoints) = record.destination,
               let price = record.amount.flatMap(PaykitAmount.init), price.asset != .usdt,
@@ -301,7 +302,9 @@ extension PaykitSentRequest {
             rates = fixed
         }
         let offer = PaykitRequestOffer(price: price, sats: Self.sats(of: record) ?? 0, endpoints: endpoints, rates: rates)
-        guard offer.hasEveryRate else { return nil }
+        let deadline = price.asset == .usd ? record.proposalExpiresAtMs.map(Self.paymentDeadlineMs) : nil
+        let takesBitcoin = endpoints.contains { PaykitRequestPricing.asset(ofEndpoint: $0.identifier) == .btc }
+        guard !endpoints.isEmpty, offer.hasEveryRate, offer.sats > 0 || !takesBitcoin, record.paymentDeadlineMs == deadline else { return nil }
         self.init(
             id: UUID(), payer: payer, sats: offer.sats,
             note: PaykitPaymentReference.note(
