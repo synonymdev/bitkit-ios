@@ -326,6 +326,7 @@ struct AppScene: View {
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
             }
+            .onReceive(ToastWindowManager.shared.becameFree) { showPendingSubscriptionsEndedToast() }
             .onReceive(settings.settingsPublisher) { _ in hwWalletManager.reconcileForSettingsChange() }
             .onChange(of: migrations.isShowingMigrationLoading) { _, isLoading in
                 if !isLoading {
@@ -1815,7 +1816,7 @@ struct AppScene: View {
         contactsManager.legacyPaykitImport.showDueNotice(for: session.publicKey) {
             app.toast(
                 type: .info, title: t("subscriptions__title"), description: t("subscriptions__ended_by_update"), autoHide: false,
-                accessibilityIdentifier: "SubscriptionsEndedToast", interruptible: false
+                accessibilityIdentifier: LegacyPaykitImport.noticeIdentifier, interruptible: false
             )
         }
     }
