@@ -2,6 +2,7 @@
 import BitkitCore
 import BreezSdkSpark
 import Paykit
+import SwiftUI
 import XCTest
 
 final class PaykitRouteTests: XCTestCase {
@@ -908,6 +909,125 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertEqual(app.paykitRoute?.serviceLeg, leg, "A late answer changes nothing")
     }
 
+    @MainActor
+    func testAnAmountEditedDuringItsQuoteSaysNothingOnceTheRoutersTimeIsUp() async {
+        let (app, route) = spendingAmount()
+        let screen = showAmount(app)
+        let router = HeldRouter()
+        let first = Task {
+            await screen.continuing.run {
+                _ = try? await screen.continuing.quote { await self.continueAmount(app, route, within: 3, router: router.route) }
+            }
+        }
+        await waitUntil("the router is asked") { router.asks == 1 }
+
+        screen.edit(2000)
+        await first.value
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast, "Nobody continued with 2,000 sats")
+        XCTAssertEqual(app.paykitRoute, route)
+        router.answer(.success(.none(reason: "")))
+    }
+
+    @MainActor
+    func testContinueWorksAgainRightAfterTheAmountIsEdited() async {
+        let (app, route) = spendingAmount()
+        let screen = showAmount(app)
+        let router = HeldRouter()
+        let first = Task {
+            await screen.continuing.run {
+                _ = try? await screen.continuing.quote { await self.continueAmount(app, route, within: 60, router: router.route) }
+            }
+        }
+        await waitUntil("the router is asked") { router.asks == 1 }
+
+        screen.edit(2000)
+        await waitUntil("Continue is free") { !screen.continuing.isRunning }
+        let leg = sparkLeg(amountSats: 2000, feeSats: 30)
+        var outcome: PaykitRouteOutcome?
+        await screen.continuing.run {
+            outcome = try? await screen.continuing.quote {
+                await self.continueAmount(app, route, amountSats: 2000, within: 60) { _, _, _, _, _ in .service(leg: leg) }
+            }
+        }
+        XCTAssertEqual(outcome, .leg)
+
+        router.answer(.success(.service(leg: sparkLeg(amountSats: 20000, feeSats: 300))))
+        await first.value
+        XCTAssertEqual(app.paykitRoute?.serviceLeg, leg, "The answer for the amount before changes nothing")
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+    }
+
+    @MainActor
+    func testTheSameAmountReportedAgainKeepsItsQuote() async throws {
+        let (app, route) = spendingAmount()
+        let screen = showAmount(app)
+        let router = HeldRouter()
+        var outcome: PaykitRouteOutcome?
+        let first = Task {
+            await screen.continuing.run {
+                outcome = try? await screen.continuing.quote { await self.continueAmount(app, route, within: 60, router: router.route) }
+            }
+        }
+        await waitUntil("the router is asked") { router.asks == 1 }
+
+        screen.edit(20000)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(screen.continuing.isRunning)
+
+        router.answer(.success(.service(leg: sparkLeg(amountSats: 20000, feeSats: 300))))
+        await first.value
+        XCTAssertEqual(outcome, .leg)
+    }
+
+    @MainActor
+    private struct AmountScreen {
+        let continuing = SendAmountContinue()
+        let amount = AmountInputViewModel()
+        let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
+
+        func edit(_ sats: UInt64) {
+            amount.updateFromSats(sats, currency: currency)
+        }
+    }
+
+    /// Shows Amount with 20,000 sats. A test can't tap its Continue, so it runs `continuing` itself.
+    @MainActor
+    private func showAmount(_ app: AppViewModel) -> AmountScreen {
+        let screen = AmountScreen()
+        screen.amount.isSeeded = true
+        screen.edit(20000)
+        let view = SendAmountView(
+            navigationPath: .constant([]), hwSend: HwSendCoordinator(retainedSends: .inMemory()), amountViewModel: screen.amount,
+            continuing: screen.continuing
+        )
+        .environment(HwWalletManager())
+        .environment(UsdtWalletManager())
+        .environmentObject(app)
+        .environmentObject(ContactsManager())
+        .environmentObject(screen.currency)
+        .environmentObject(SettingsViewModel.shared)
+        .environmentObject(WalletViewModel())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        window.rootViewController?.view.layoutIfNeeded()
+        addTeardownBlock { @MainActor in
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        return screen
+    }
+
+    @MainActor
+    private func waitUntil(_ name: String, line: UInt = #line, _ isDone: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !isDone(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(isDone(), name, line: line)
+    }
+
     /// An amount being paid to an on-chain contact from Spending, which only the router can price.
     @MainActor
     private func spendingAmount() -> (app: AppViewModel, route: PaykitRouteUi) {
@@ -927,13 +1047,14 @@ final class PaykitRouteTests: XCTestCase {
         app.selectedWalletToPayFrom = .lightning
     }
 
-    /// Continue on 20,000 sats, whose router has `seconds` for its answer.
+    /// Continue on `amountSats`, whose router has `seconds` for its answer.
     @MainActor
     private func continueAmount(
-        _ app: AppViewModel, _ route: PaykitRouteUi, within seconds: TimeInterval, router: @escaping PaykitRouteService.Router
+        _ app: AppViewModel, _ route: PaykitRouteUi, amountSats: UInt64 = 20000, within seconds: TimeInterval,
+        router: @escaping PaykitRouteService.Router
     ) async -> PaykitRouteOutcome {
         await app.routeContactPayment(
-            route, amountSats: 20000, source: .spending, lightningSpendableSats: 50000, onchainSpendableSats: 0, request: nil,
+            route, amountSats: amountSats, source: .spending, lightningSpendableSats: 50000, onchainSpendableSats: 0, request: nil,
             deadline: Date().addingTimeInterval(seconds), router: router
         )
     }
