@@ -3801,9 +3801,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(answerWait: .milliseconds(200), destinations: destinations)
         let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         let model = PaymentRequestsModel(host: host, checks: checks, isWalletPaused: { false })
-        await model.load()
         let id = PaykitIncomingRequest.ID(request: request.id)
-        XCTAssertNil(model.obstacle(toPaying: id))
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        await eventually("the list offers Pay") { model.active.map(\.canPay) == [true] }
+        await model.load()
         let isAnswered = await holdReads()
         defer { isAnswered.withLock { $0 = true } }
         // The wallet lists nothing while it reads.
@@ -3812,15 +3814,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 try? await Task.sleep(for: .milliseconds(10))
             }
         })
-        let following = Task { await model.follow() }
-        defer { following.cancel() }
+        PaykitWalletReads.shared.expire()
+        let listReads = await wallet.requestReads
 
         async let payment = host.pay(request.id, plan: lightningPlan)
-        while model.incoming.first?.status != .beingPaid {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await eventually("the request shows as being paid") { model.incoming.map(\.status) == [.beingPaid] }
+        await eventually("the list is read again") { await wallet.requestReads > listReads }
         let result = try await payment.result
         XCTAssertEqual(result, unanswered)
+        await eventually("the list offers Pay again") { model.active.map(\.canPay) == [true] }
+        XCTAssertFalse(isAnswered.withLock { $0 }, "It doesn't wait for the wallet's lists")
         XCTAssertNil(model.obstacle(toPaying: id))
         do {
             _ = try await host.destinations(of: request.id, held: nil, hasRates: false)
@@ -3833,6 +3836,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let paid = try await host.pay(request.id, plan: lightningPlan).result
         XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")))
         XCTAssertEqual(model.obstacle(toPaying: id), .beingPaid, "Paykit was told to pay this time")
+    }
+
+    func testARequestWhosePaymentWasNeverMadeIsWhatItWasBefore() throws {
+        let cases: [(OneTimeRequestStatus, PaykitIncomingRequest.Status)] = [(.open, .payable), (.held, .held)]
+        for (listed, status) in cases {
+            let request = PaykitIncomingRequest(oneTime(payee: requestId.payee, status: listed), payee: "pubkypayee")
+            let expiry = try XCTUnwrap(request.expiresAt)
+            let before = expiry.addingTimeInterval(-1)
+            let ids: Set = [request.id]
+            XCTAssertEqual(request.shown(beingPaid: [], at: before).status, status)
+
+            let paying = request.shown(beingPaid: ids, at: before)
+
+            XCTAssertEqual(paying.status, .beingPaid)
+            XCTAssertEqual(paying.shown(beingPaid: [], at: before).status, .beingPaid, "It may have been paid")
+            XCTAssertEqual(paying.shown(beingPaid: [], neverMade: ids, at: before).status, status)
+            XCTAssertEqual(paying.shown(beingPaid: [], neverMade: ids, at: expiry).status, .expired)
+            XCTAssertEqual(paying.shown(beingPaid: ids, neverMade: ids, at: expiry).status, .beingPaid, "Another try is under way")
+        }
     }
 
     /// What the read brings is then written before another identity takes over.
