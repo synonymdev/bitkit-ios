@@ -242,6 +242,20 @@ final class PaykitAccountLossTests: XCTestCase {
         }
     }
 
+    /// The wallet has the loss in its store, and reads that when it opens.
+    func testALossIsNotShownWhileAnotherPhoneGoesOn() {
+        defer { PaykitWalletPause.shared.set(false) }
+        for before in [PaykitAccountLoss.State.none, .inRing(loss)] {
+            PaykitWalletPause.shared.set(false)
+            let accountLoss = accountLoss(before)
+            for isPaused in [true, false] {
+                PaykitWalletPause.shared.set(isPaused)
+                accountLoss.found(.lost(loss), at: accountLoss.version)
+                XCTAssertEqual(accountLoss.offered, isPaused ? .none : .lost(loss), "paused: \(isPaused), before: \(before)")
+            }
+        }
+    }
+
     func testAStartThatFailsOnceAnotherPhoneTookOverIsOfferedNoMoreUntilThisOneIsTakenBack() async throws {
         defer { PaykitWalletPause.shared.set(false) }
         let failures: [WalletError] = [.RetryLater(failure: PaykitFakeFailure(code: "away")), .NotSigner]
