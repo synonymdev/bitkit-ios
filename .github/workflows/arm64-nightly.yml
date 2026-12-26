@@ -114,6 +114,7 @@ jobs:
       - name: Prepare hosted E2E helpers and WebDriverAgent
         run: |
           git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
+          git apply --whitespace=error .ci/.github/ios-nightly/reliability.patch
           npm ci
           ./node_modules/.bin/appium driver run xcuitest download-wda -- \
             --outdir="$RUNNER_TEMP/wda" --kind=sim --platform=ios

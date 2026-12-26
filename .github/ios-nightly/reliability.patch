@@ -1,0 +1,193 @@
+diff --git a/test/helpers/usdt.ts b/test/helpers/usdt.ts
+index 15b3fa4..73c8766 100644
+--- a/test/helpers/usdt.ts
++++ b/test/helpers/usdt.ts
+@@ -12,5 +12,6 @@ async function localUsdtRpc<T>(
+   endpoint: string | undefined,
+   method: string,
+-  params: unknown[]
++  params: unknown[],
++  timeout = 60_000
+ ): Promise<T> {
+   if (!endpoint) throw new Error('Start scripts/usdt-fixture up and load its env output first');
+@@ -23,5 +24,5 @@ async function localUsdtRpc<T>(
+     headers: { 'content-type': 'application/json' },
+     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+-    signal: AbortSignal.timeout(60_000),
++    signal: AbortSignal.timeout(timeout),
+   });
+   if (!response.ok) throw new Error(`USDT fixture HTTP ${response.status}`);
+@@ -35,4 +36,36 @@ export function usdtFixture<T>(method: string, params: unknown[] = []): Promise<
+ }
+
++export async function checkUsdtServices(stage: string, fundingTx?: string) {
++  const checks: Record<string, () => Promise<boolean>> = {
++    fixture: async () => {
++      const status = await localUsdtRpc<UsdtFixtureStatus>(process.env.USDT_FIXTURE_URL, 'status', [], 8000);
++      return status.chainId === 42161 && status.mode === 'healthy';
++    },
++    anvil: async () =>
++      (await localUsdtRpc('http://127.0.0.1:23450', 'eth_chainId', [], 8000)) === '0xa4b1',
++    alto: async () => {
++      const entries = await localUsdtRpc<string[]>('http://127.0.0.1:23451', 'eth_supportedEntryPoints', [], 8000);
++      return entries.some((entry) => entry.toLowerCase() === '0x4337084d9e255ff0702461cf8895ce9e3b5ff108');
++    },
++    gateway: async () =>
++      (await fetch('http://127.0.0.1:23453/healthz', { signal: AbortSignal.timeout(8000) })).ok,
++    rpc: async () => {
++      const url = process.env.USDT_RPC_URL;
++      if (!fundingTx) return (await localUsdtRpc(url, 'eth_chainId', [], 8000)) === '0xa4b1';
++      const receipt = await localUsdtRpc<{ status: string; transactionHash: string } | null>(
++        url, 'eth_getTransactionReceipt', [fundingTx], 8000
++      );
++      return receipt?.status === '0x1' && receipt.transactionHash.toLowerCase() === fundingTx.toLowerCase();
++    },
++  };
++  const results = await Promise.all(Object.entries(checks).map(async ([name, probe]) => {
++    const start = Date.now();
++    const ok = await probe().catch(() => false);
++    console.info(`[usdt-health] ${new Date().toISOString()} ${stage} ${name} ok=${ok} ${Date.now() - start}ms`);
++    return ok;
++  }));
++  return results.every(Boolean);
++}
++
+ /** Call before wallet setup; never reset the chain in the middle of a recovery journey. */
+ export async function prepareUsdtFixture() {
+diff --git a/test/specs/usdt.e2e.ts b/test/specs/usdt.e2e.ts
+index db19c1f..dac7ed3 100644
+--- a/test/specs/usdt.e2e.ts
++++ b/test/specs/usdt.e2e.ts
+@@ -1,3 +1,4 @@
+ import { randomBytes } from 'node:crypto';
++import { writeFileSync } from 'node:fs';
+
+ import {
+@@ -8,10 +9,10 @@ import {
+   enterAmount,
+   getTextUnder,
+-  typeText,
+ } from '../helpers/actions';
+-import { tapAndExpect, tapStationaryAndExpect } from '../helpers/outcome';
++import { dismissKeyboardAndExpect, tapAndExpect, tapStationaryAndExpect, typeAndExpect } from '../helpers/outcome';
+ import { launchFreshApp, reinstallApp } from '../helpers/setup';
+ import { ciIt } from '../helpers/suite';
+ import {
++  checkUsdtServices,
+   fundUsdt,
+   prepareUsdtFixture,
+@@ -66,5 +67,33 @@ async function fundWallet(amount: string, atomicAmount: bigint) {
+   expect(await usdtBalance(address)).toBe(atomicAmount);
+   await expectUsdtBalance(atomicAmount);
+-  return address;
++  return { address, txid };
++}
++
++async function requireHealthyUsdt(stage: string, txid?: string) {
++  await browser.waitUntil(() => checkUsdtServices(stage, txid), {
++    timeout: 30_000, interval: 2000, timeoutMsg: `USDT services unavailable: ${stage}`,
++  });
++}
++
++async function continueRecipient(recipient: string) {
++  await typeAndExpect('UsdtRecipient', recipient);
++  await dismissKeyboardAndExpect();
++  for (let attempt = 0; attempt < 2; attempt++) {
++    expect(await elementById('UsdtRecipient').getAttribute('value')).toBe(recipient);
++    if (attempt) console.info('[navigation-retry] UsdtRecipientContinue');
++    try {
++      await tapAndExpect(
++        { id: 'UsdtRecipientContinue' },
++        { anyVisible: [{ id: 'UsdtAmount' }, { id: 'UsdtReview' }, { id: 'UsdtError' }] }
++      );
++    } catch (error) {
++      if (attempt || !(await elementById('UsdtRecipient').isDisplayed()) ||
++          await elementById('UsdtError').isDisplayed() || await elementById('UsdtAmount').isDisplayed() ||
++          await elementById('UsdtReview').isDisplayed()) throw error;
++      continue;
++    }
++    if (await elementById('UsdtError').isDisplayed()) throw new Error('USDT recipient rejected');
++    return;
++  }
+ }
+
+@@ -72,4 +101,5 @@ describeUsdt('USDT on the local Arbitrum fork', () => {
+   before(async () => {
+     await prepareUsdtFixture();
++    await requireHealthyUsdt('startup');
+   });
+
+@@ -90,5 +120,5 @@ describeUsdt('USDT on the local Arbitrum fork', () => {
+     const sendAmount = 25;
+     const sendAtomicAmount = BigInt(sendAmount) * 1_000_000n;
+-    const sender = await fundWallet('100', startingBalance);
++    const { address: sender, txid } = await fundWallet('100', startingBalance);
+     const recipient = `0x${randomBytes(20).toString('hex')}`;
+     const recipientBefore = await usdtBalance(recipient);
+@@ -101,9 +131,5 @@ describeUsdt('USDT on the local Arbitrum fork', () => {
+     );
+     await tapAndExpect({ id: 'UsdtManual' }, { anyVisible: [{ id: 'UsdtRecipient' }] });
+-    await typeText('UsdtRecipient', recipient);
+-    await tapAndExpect(
+-      { id: 'UsdtRecipientContinue' },
+-      { anyVisible: [{ id: 'UsdtAmount' }, { id: 'UsdtReview' }] }
+-    );
++    await continueRecipient(recipient);
+     await enterAmount(sendAmount);
+     await tapAndExpect(
+@@ -111,7 +137,27 @@ describeUsdt('USDT on the local Arbitrum fork', () => {
+       { anyVisible: [{ id: 'UsdtConfirm' }], timeout: 90_000 }
+     );
++    await requireHealthyUsdt('before-confirm', txid);
+     const fromBlock = await usdtForkBlock();
+-    await dragOnElement('GRAB', 'right', 0.95);
+-    await elementById('UsdtSendSuccess').waitForDisplayed({ timeout: 120_000 });
++    writeFileSync('artifacts/usdt-confirm-started', new Date().toISOString(), { flag: 'wx' });
++    try {
++      await dragOnElement('GRAB', 'right', 0.95);
++      let failed = false;
++      await browser.waitUntil(async () => {
++        failed = await elementById('UsdtError').isDisplayed();
++        return failed || await elementById('UsdtSendSuccess').isDisplayed();
++      }, { timeout: 120_000, interval: 500, timeoutMsg: 'USDT confirmation timed out' });
++      if (failed) throw new Error('UsdtError after confirmation');
++    } catch (error) {
++      await checkUsdtServices('confirmation-failed', txid);
++      try {
++        const fee = await settledUsdtFee(sender, recipient, sendAtomicAmount, fromBlock);
++        const credited = await usdtBalance(recipient) === recipientBefore + sendAtomicAmount;
++        const debited = await usdtBalance(sender) === startingBalance - sendAtomicAmount - fee;
++        console.info(`[usdt-reconcile] transfer found; credited=${credited} debited=${debited} positiveFee=${fee > 0n}`);
++      } catch {
++        console.warn('[usdt-reconcile] settlement unverified');
++      }
++      throw error;
++    }
+
+     expect((await usdtBalance(recipient)) - recipientBefore).toBe(sendAtomicAmount);
+diff --git a/wdio.conf.ts b/wdio.conf.ts
+index b85e558..a168bcc 100644
+--- a/wdio.conf.ts
++++ b/wdio.conf.ts
+@@ -117,8 +117,13 @@ export const config: WebdriverIO.Config = {
+           'appium:skipLogCapture': true,
+           'appium:reduceMotion': true,
++          'appium:reduceTransparency': true,
++          'appium:autoFillPasswords': false,
+           'appium:connectHardwareKeyboard': false,
+           'appium:forceSimulatorSoftwareKeyboardPresence': true,
+           'appium:disableAutomaticScreenshots': true,
+-          'appium:settings': { waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3 },
++          'appium:settings': {
++            waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3,
++            keyboardAutocorrection: false, keyboardPrediction: false,
++          },
+           ...(process.env.IOS_WDA_LOCAL_PORT
+             ? { 'appium:wdaLocalPort': Number(process.env.IOS_WDA_LOCAL_PORT) }
+@@ -196,5 +201,5 @@ export const config: WebdriverIO.Config = {
+   //
+   // On iOS CI, allow time for simulator setup and app installation before the WDA launch wait.
+-  connectionRetryTimeout: isIosCI ? 600_000 : 360_000,
++  connectionRetryTimeout: isIosCI || process.env.GITHUB_ACTIONS === 'true' ? 600_000 : 360_000,
+   //
+   // Default request retries count
