@@ -614,15 +614,17 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             automaticPayments: idlePayments(), isEnabled: { true }, tell: { _ in }, storeChanged: {},
             isAway: { isAway.withLock { $0 } }
         ))
-        await model.load()
         let starts = PaykitWalletStarts.shared
         PaykitWalletStarts.setUnreached(true)
         defer { PaykitWalletStarts.setUnreached(false) }
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = UIHostingController(rootView: AllowancesTab(model: model) { _ in }
+        window.rootViewController = UIHostingController(rootView: SubscriptionsView(tab: .allowances, allowances: model)
+            .environment(PaymentRequestsModel())
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
             .environmentObject(AppViewModel())
+            .environmentObject(NavigationViewModel())
+            .environmentObject(SheetViewModel())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ContactsManager())
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
@@ -633,8 +635,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let (unreached, listed) = ("check your connection and try again", "monthly limit")
         try await assertReview(window, shows: [unreached], hides: [listed, "spending limits"], "closed")
 
+        // The screen has read it then, so only the notification has it read again.
         isOpen.withLock { $0 = true }
-        await model.load()
+        NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         PaykitWalletStarts.setUnreached(false)
         try await assertReview(window, shows: [listed], hides: [unreached], "open")
 

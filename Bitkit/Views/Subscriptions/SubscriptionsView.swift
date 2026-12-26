@@ -128,7 +128,7 @@ final class SubscriptionsModel {
 }
 
 struct SubscriptionsView: View {
-    private enum Tab: String, CustomStringConvertible {
+    enum Tab: String, CustomStringConvertible {
         case overview
         case allowances
         case payments
@@ -152,12 +152,14 @@ struct SubscriptionsView: View {
     @State private var selectedTab = Tab.overview
     @State private var now = Date()
     @State private var model = SubscriptionsModel()
-    @State private var allowances = PaykitAllowancesModel()
+    @State private var allowances: PaykitAllowancesModel
     private let showPayments: Bool
 
-    init(showPayments: Bool = false) {
+    /// `tab` and `allowances` are for tests.
+    init(showPayments: Bool = false, tab: Tab? = nil, allowances: PaykitAllowancesModel? = nil) {
         self.showPayments = showPayments
-        _selectedTab = State(initialValue: showPayments ? .payments : .overview)
+        _selectedTab = State(initialValue: tab ?? (showPayments ? .payments : .overview))
+        _allowances = State(initialValue: allowances ?? PaykitAllowancesModel())
     }
 
     private var subscriptions: [PaykitSubscription] {

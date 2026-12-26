@@ -977,14 +977,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         for (name, screen) in screens {
             let window = show(screen)
             defer { close(window) }
-            // The spinner fades in, which takes a runner that stands still longer.
-            var pixels = 0
-            for _ in 0 ..< 60 {
-                pixels = try brightPixels(atTheCenterOf: window)
-                guard pixels <= 50 else { break }
-                try await Task.sleep(for: .milliseconds(50))
-            }
-            XCTAssertGreaterThan(pixels, 50, "Blank: \(name)")
+            try await assertSpinner(window, name)
             XCTAssertFalse(model.hasLoaded)
         }
 
@@ -1003,8 +996,11 @@ final class PaymentRequestsModelTests: XCTestCase {
         defer { close(window) }
         try await assert(window, shows: unreached, hides: "coffee")
 
+        let reads = host.reads
         let following = Task { await model.follow() }
         defer { following.cancel() }
+        try await waits { host.reads > reads }
+        // From here on only the notification has it read again.
         host.failure = nil
         host.incoming = [received(1)]
         host.legacy = [
@@ -1073,23 +1069,6 @@ final class PaymentRequestsModelTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
-    }
-
-    private func brightPixels(atTheCenterOf window: UIWindow) throws -> Int {
-        let view = try XCTUnwrap(window.rootViewController?.view)
-        let image = UIGraphicsImageRenderer(bounds: view.bounds.insetBy(dx: 150, dy: 250)).image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
-        }
-        let center = try XCTUnwrap(image.cgImage)
-        var pixels = [UInt8](repeating: 0, count: center.width * center.height)
-        try pixels.withUnsafeMutableBytes { buffer in
-            let context = try XCTUnwrap(CGContext(
-                data: buffer.baseAddress, width: center.width, height: center.height,
-                bitsPerComponent: 8, bytesPerRow: center.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0
-            ))
-            context.draw(center, in: CGRect(x: 0, y: 0, width: center.width, height: center.height))
-        }
-        return pixels.filter { $0 > 64 }.count
     }
 
     func testARequestThatIsOpeningToBePaidIsNotDismissedUntilThatOpeningEnds() async throws {

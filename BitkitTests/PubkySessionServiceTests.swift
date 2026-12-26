@@ -1054,6 +1054,47 @@ final class PubkySessionServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testTryAgainOpensTheWalletOfAProfileThatCouldntBeSignedIn() async throws {
+        final class Profile: PubkyProfileManager {
+            let service: PubkySessionService
+
+            init(_ service: PubkySessionService) {
+                self.service = service
+                super.init()
+            }
+
+            override func restoreSessionIfNeeded(
+                hasStoredIdentity _: () throws -> Bool, initializeSession _: @escaping @Sendable () async throws -> SessionInitializationResult
+            ) async {
+                await super.restoreSessionIfNeeded(
+                    hasStoredIdentity: { true }, initializeSession: { [service] in try await service.restorePersistedSession() }
+                )
+            }
+
+            override func loadProfile() async {}
+        }
+        let (isOnline, starts) = (OSAllocatedUnfairLock(initialState: false), Count())
+        let service = PubkySessionService(backend: .stub(
+            importSession: { secret, _ in
+                guard isOnline.withLock({ $0 }) else { throw PubkyError.Transport(reason: "offline") }
+                return Self.grantSession(secret: secret)
+            },
+            startPaykitWallet: { starts.add() }
+        ))
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let profile = Profile(service)
+        await profile.initialize { try await service.restorePersistedSession() }
+        XCTAssertTrue(profile.isProfileSignInDeferred)
+        XCTAssertEqual(starts.value, 0)
+
+        isOnline.withLock { $0 = true }
+        await profile.openUnreachedWallet { XCTFail("Without the sign-in this may not open it") }
+
+        XCTAssertFalse(profile.isProfileSignInDeferred)
+        XCTAssertEqual(starts.value, 1)
+    }
+
+    @MainActor
     func testSignInStartsThePaykitWalletWhetherOrNotTheNodeRuns() async throws {
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer { PubkyProfileManager.startPaykitWallet = savedStart }
