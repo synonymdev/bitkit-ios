@@ -101,7 +101,7 @@ extension PaymentRefusal {
         guard case let .mayBePaid(doubt?) = kind(), let loss = doubt.beforeLoss else { return nil }
         let isOnly = doubt.restored.isEmpty && doubt.unknown.isEmpty && doubt.orphaned.isEmpty && doubt.pendingAtMethod.isEmpty
             && doubt.otherAppFailed.isEmpty && !doubt.nextPossiblyDuplicate && !doubt.divergent && !doubt.afterDistrust
-            && !doubt.earlyPin && !doubt.unverifiedHistory
+            && !doubt.earlyPin && !doubt.unverifiedHistory && !doubt.mayBeMoved && !doubt.claimDeletedByAge
         return isOnly ? loss : nil
     }
 }

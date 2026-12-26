@@ -3000,7 +3000,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("orphaned", { $0.orphaned = ["a"] }), ("pending", { $0.pendingAtMethod = ["a"] }),
             ("another app's", { $0.otherAppFailed = ["a"] }), ("duplicate", { $0.nextPossiblyDuplicate = true }),
             ("divergent", { $0.divergent = true }), ("distrust", { $0.afterDistrust = true }), ("pinned", { $0.earlyPin = true }),
-            ("unverified", { $0.unverifiedHistory = true }),
+            ("unverified", { $0.unverifiedHistory = true }), ("moved", { $0.mayBeMoved = true }),
+            ("claim deleted", { $0.claimDeletedByAge = true }),
         ]
         for (name, change) in changes {
             var doubt = PriorPaymentDoubt.sinceLoss()
