@@ -424,6 +424,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             return
         }
         if let serverWait {
+            // Also after a sign-out or a refusal that came as the app left the screen, which told nobody.
+            isUnreached = true
             throw serverWait.failure
         }
         let identity = operations.identity()

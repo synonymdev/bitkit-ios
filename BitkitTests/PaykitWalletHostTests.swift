@@ -3763,7 +3763,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
     }
 
     func testTheWaitAServerAsksForIsKeptForTheIdentityItAsked() async throws {
-        let (recorder, tapped) = (Recorder(), Recorder())
+        let (recorder, tapped, unreached) = (Recorder(), Recorder(), Recorder())
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in
                 let identity = recorder.identity
@@ -3776,7 +3776,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             close: { _ in },
             identity: { recorder.identity },
             feed: { _, _ in },
-            removeStore: {}
+            removeStore: {},
+            unreached: { unreached.record("\($0)") }
         ))
         await lifecycle.start()
         Task {
@@ -3792,6 +3793,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let answer = await lifecycle.start()
         XCTAssertNotNil(answer)
         XCTAssertEqual(recorder.events, ["a"], "Signed in again")
+        XCTAssertEqual(unreached.events, ["true", "false", "true"], "The screens are told again")
 
         await lifecycle.shutdown(identityLeaves: true)
         recorder.identity = "b"
@@ -3802,7 +3804,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
     }
 
     func testTheWaitAServerAsksForIsKeptWhenTheAppLeftTheScreenMeanwhile() async {
-        let openings = Recorder()
+        let (openings, unreached) = (Recorder(), Recorder())
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { attempt in
                 let wallet = openings.opening(attempt)
@@ -3815,7 +3817,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             },
             close: { _ in },
             feed: { _, _ in },
-            removeStore: {}
+            removeStore: {},
+            unreached: { unreached.record("\($0)") }
         ))
         let start = Task { await lifecycle.start() }
         await waitUntil { openings.events == ["wallet1"] }
@@ -3826,6 +3829,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let answer = await start.value
         XCTAssertNotNil(answer)
         XCTAssertEqual(openings.events, ["wallet1"])
+        XCTAssertEqual(unreached.events, ["true"], "The screens are told")
         await lifecycle.shutdown()
     }
 
