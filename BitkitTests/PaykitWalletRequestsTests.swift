@@ -1753,6 +1753,41 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertShown(.payable, .proposed, "what Paykit says")
     }
 
+    func testADeclineThatWentOutCountsUntilPaykitCanReadTheRecordOfItsRequestAgain() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let request = try oneTime(payee: key(5).bytes)
+        let proposal = try recurring(status: .open, payee: key(4).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [proposal])
+        await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        let host = host()
+        func assertShown(_ status: PaykitIncomingRequest.Status, _ subscription: PaykitSubscriptionState, _ name: String) async throws {
+            let shown = try await host.incomingRequests()
+            XCTAssertEqual(shown.map(\.status), [status], name)
+            let listed = try await host.subscriptions()
+            XCTAssertEqual(listed.map(\.lifecycleState), [subscription], name)
+        }
+        try await assertShown(.payable, .proposed, "open")
+        try await host.decline(request.id)
+        try await host.decline(proposal.id)
+
+        await wallet.set(requests: [])
+        await wallet.set(recurring: [])
+        await wallet.set(requestsLeftOut: 1)
+        for _ in 0 ..< 2 {
+            _ = await host.reading(wallet) { report(scopeKeysAwaited: true) }
+            try await assertShown(.declined, .rejected, "What was last read is from before")
+        }
+
+        // The server refused it, as the records say. That holds also once they can't be read again.
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [proposal])
+        try await assertShown(.payable, .proposed, "read again")
+        await wallet.set(requests: [])
+        await wallet.set(recurring: [])
+        try await assertShown(.payable, .proposed, "as last read")
+    }
+
     /// Paykit drops what it kept once the server refuses it for good, and the payer can then still accept or go on.
     func testASentSubscriptionWhoseCancelPaykitKeptIsCanceledUntilNothingWaitsAndThenAsItsRecordSays() async throws {
         let kept = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1])))

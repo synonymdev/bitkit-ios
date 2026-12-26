@@ -328,6 +328,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Requests the user ended whose end Paykit kept: their records call them open until a read that began after it showed what this
     /// wallet did.
     private var keptEnds: Set<RequestId> = []
+    /// Those whose end went out or was refused by now, until Paykit lists their records again.
+    private var sentEnds: Set<RequestId> = []
     /// Orders whose cancel Paykit kept, until such a read.
     private var keptCancels: Set<UUID> = []
     /// What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept.
@@ -478,8 +480,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         async let recurring = recurringRequests(wallet)
         let list = try await reads.requests(of: wallet)
         let requests = lock.withLock {
-            lastRequests.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject)
-                .map { keptEnds.contains($0.id) ? $0.ended : $0 }
+            let ended = shownEnded(listed: list.entries.map(\.id))
+            return lastRequests.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject)
+                .map { ended.contains($0.id) ? $0.ended : $0 }
         }
         let isHidden = try await hiddenPeers
         let covered = await coverage(requests)
@@ -617,9 +620,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> [RecurringRequest] {
         let list = try await reads.recurringRequests(of: wallet)
         return lock.withLock {
-            lastSubscriptions.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject)
-                .map { keptEnds.contains($0.id) ? $0.ended : $0 }
+            let ended = shownEnded(listed: list.entries.map(\.id))
+            return lastSubscriptions.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject)
+                .map { ended.contains($0.id) ? $0.ended : $0 }
         }
+    }
+
+    /// The requests that show as ended whatever is known of their records: Paykit still keeps the end, or can't read the record since
+    /// that went out, so that it stays as it was before. `listed` are the ones just read. Runs under the lock.
+    private func shownEnded(listed: [RequestId]) -> Set<RequestId> {
+        sentEnds.subtract(listed)
+        return keptEnds.union(sentEnds)
     }
 
     /// The payments the user's subscriptions ask for, the one due longest first as in 3.2. One the user dismissed stays away
@@ -1859,6 +1870,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if report.showsWhatWasDone {
             lock.withLock {
                 keptEnds.subtract(ended)
+                sentEnds.formUnion(ended)
                 keptCancels.subtract(cancelled)
                 (readWallet, readStart) = (wallet as AnyObject, start)
             }
@@ -2148,6 +2160,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             paidRequests = []
             failedAttempts = []
             keptEnds = []
+            sentEnds = []
             keptCancels = []
             receiptsAskedAt = [:]
             verifiedPayments = [:]
