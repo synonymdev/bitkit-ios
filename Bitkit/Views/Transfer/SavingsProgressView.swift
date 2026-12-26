@@ -140,45 +140,63 @@ struct SavingsProgressContentView: View {
     }
 }
 
-struct SavingsProgressView: View {
-    @EnvironmentObject var app: AppViewModel
-    @EnvironmentObject var navigation: NavigationViewModel
-    @EnvironmentObject var transfer: TransferViewModel
-    @State private var progressState: SavingsProgressState = .inProgress
+/// What one progress screen shows. Two of them can be in the stack, so each knows whether it is the one in front: only
+/// that one takes the transfer's result.
+struct SavingsProgressScreenModel {
+    private(set) var state: SavingsProgressState = .inProgress
+    private var isInFront = false
 
-    var body: some View {
-        SavingsProgressContentView(progressState: progressState)
-            .onAppear {
-                // Disable screen timeout while the transfer runs
-                UIApplication.shared.isIdleTimerDisabled = transfer.isSavingsTransferRunning
-                if transfer.savingsProgress == nil, progressState == .inProgress {
-                    // Another progress screen showed the result meanwhile.
-                    navigation.reset()
-                }
-                showResult()
-            }
-            .onChange(of: transfer.savingsProgress) {
-                showResult()
-            }
-            .onChange(of: app.showDrawer) {
-                // The transfer may have ended under the menu.
-                showResult()
-            }
-            .onDisappear {
-                // Ensure we re-enable screen timeout when view disappears
-                UIApplication.shared.isIdleTimerDisabled = false
-            }
+    /// Returns false when nothing is left to show, as another progress screen showed the result meanwhile.
+    @MainActor
+    mutating func appear(for transfer: TransferViewModel) -> Bool {
+        isInFront = true
+        let hasSomethingToShow = transfer.savingsProgress != nil || state != .inProgress
+        showResult(of: transfer)
+        return hasSomethingToShow
+    }
+
+    mutating func disappear() {
+        isInFront = false
     }
 
     /// Shows the transfer's result once it ended, also when it ended while no progress screen was visible.
-    private func showResult() {
-        if !transfer.isSavingsTransferRunning {
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
-        guard let outcome = transfer.takeSavingsResult() else { return }
-        withAnimation {
-            progressState = SavingsProgressState(outcome)
-        }
+    @MainActor
+    mutating func showResult(of transfer: TransferViewModel) {
+        guard isInFront, let outcome = transfer.takeSavingsResult() else { return }
+        state = SavingsProgressState(outcome)
+    }
+}
+
+struct SavingsProgressView: View {
+    /// The menu and the navigation decide `canShowSavingsResult`, so the view must update with both.
+    @EnvironmentObject var app: AppViewModel
+    @EnvironmentObject var navigation: NavigationViewModel
+    @EnvironmentObject var transfer: TransferViewModel
+    @State private var screen = SavingsProgressScreenModel()
+
+    var body: some View {
+        SavingsProgressContentView(progressState: screen.state)
+            .onAppear {
+                // Disable screen timeout while the transfer runs
+                UIApplication.shared.isIdleTimerDisabled = transfer.isSavingsTransferRunning
+                let hasSomethingToShow = withAnimation { screen.appear(for: transfer) }
+                if !hasSomethingToShow {
+                    navigation.reset()
+                }
+            }
+            .onChange(of: transfer.canShowSavingsResult) {
+                withAnimation { screen.showResult(of: transfer) }
+            }
+            .onChange(of: transfer.isSavingsTransferRunning) { _, isRunning in
+                if !isRunning {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                }
+            }
+            .onDisappear {
+                screen.disappear()
+                // Ensure we re-enable screen timeout when view disappears
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
     }
 }
 

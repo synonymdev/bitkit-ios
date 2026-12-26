@@ -314,10 +314,17 @@ class TransferViewModel: ObservableObject {
         return messages.isEmpty ? nil : messages.joined(separator: " ")
     }
 
+    /// Whether a result waits and the user sees the progress screen. Turns true as the transfer ends in view, and as the
+    /// menu closes over one that ended under it.
+    var canShowSavingsResult: Bool {
+        guard case .ended = savingsProgress else { return false }
+        return isSavingsProgressVisible()
+    }
+
     /// The transfer's result for the progress screen to show, once: afterwards Transfer to Savings opens for another one.
     /// A screen that is being left or covered gets nil, so the result stays for the next visit.
     func takeSavingsResult() -> SavingsTransferOutcome? {
-        guard case let .ended(outcome) = savingsProgress, isSavingsProgressVisible() else { return nil }
+        guard canShowSavingsResult, case let .ended(outcome) = savingsProgress else { return nil }
         savingsProgress = nil
         return outcome
     }

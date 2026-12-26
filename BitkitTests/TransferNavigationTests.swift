@@ -110,6 +110,53 @@ final class TransferNavigationTests: XCTestCase {
         }
     }
 
+    func testAResultThatCameUnderTheMenuShowsAsTheMenuCloses() async throws {
+        let (transfer, navigation) = (TransferViewModel(), NavigationViewModel())
+        var showsMenu = false
+        transfer.isSavingsProgressVisible = { navigation.isSavingsProgressVisible(isMenuOpen: showsMenu) }
+        var screen = SavingsProgressScreenModel()
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+        navigation.navigate(.savingsProgress)
+        XCTAssertTrue(screen.appear(for: transfer))
+        XCTAssertFalse(transfer.canShowSavingsResult, "Nothing ended yet")
+
+        showsMenu = true
+        try await waitUntilEnded(transfer)
+        XCTAssertFalse(transfer.canShowSavingsResult)
+        screen.showResult(of: transfer)
+        XCTAssertEqual(screen.state, .inProgress)
+
+        // The screen shows the result as this turns true.
+        showsMenu = false
+        XCTAssertTrue(transfer.canShowSavingsResult)
+        screen.showResult(of: transfer)
+        XCTAssertEqual(screen.state, .success)
+        XCTAssertFalse(transfer.canShowSavingsResult)
+    }
+
+    func testOnlyTheProgressScreenInFrontTakesTheResult() async throws {
+        let (transfer, navigation) = (TransferViewModel(), NavigationViewModel())
+        transfer.isSavingsProgressVisible = { navigation.isSavingsProgressVisible(isMenuOpen: false) }
+        var (covered, front) = (SavingsProgressScreenModel(), SavingsProgressScreenModel())
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+        navigation.navigate(.savingsProgress)
+        XCTAssertTrue(covered.appear(for: transfer))
+        navigation.navigate(.settings)
+        covered.disappear()
+        navigation.navigate(.savingsProgress)
+        XCTAssertTrue(front.appear(for: transfer))
+        try await waitUntilEnded(transfer)
+
+        // SwiftUI may tell both screens, the covered one first.
+        covered.showResult(of: transfer)
+        front.showResult(of: transfer)
+
+        XCTAssertEqual(covered.state, .inProgress)
+        XCTAssertEqual(front.state, .success)
+        front.disappear()
+        XCTAssertFalse(covered.appear(for: transfer), "The covered screen has nothing left to show, so it closes")
+    }
+
     func testASuccessWhileProgressIsLeftIsKeptForTheNextVisit() async throws {
         let (transfer, navigation) = (TransferViewModel(), NavigationViewModel())
         transfer.isSavingsProgressVisible = { navigation.isSavingsProgressVisible(isMenuOpen: false) }
