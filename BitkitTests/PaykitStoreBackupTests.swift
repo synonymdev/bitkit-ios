@@ -69,7 +69,7 @@ final class PaykitStoreBackupTests: XCTestCase {
         let stores = #""createdAt":1,"stores":{"\#(identity.hex)":{"appId":"c1","generation":1,"sequence":1,"data":"a"}}"#
         XCTAssertNotNil(try PaykitStoreBackup(stored: Data("{\"version\":2,\(stores)}".utf8)).store(of: identity))
         for unreadable in [
-            "", "no json", "{}", #"{"version":2}"#, #"{"version":2,"createdAt":1,"stores":{"ab":{"appId":"c1"}}}"#,
+            "", "no json", "{}", #"{"version":2}"#, #"{"version":2,"createdAt":1,"stores":{"\#(identity.hex)":{"appId":"c1"}}}"#,
             "{\(stores)}", "{\"version\":0,\(stores)}", "{\"version\":\"2\",\(stores)}",
         ] {
             let backup = try PaykitStoreBackup(stored: Data(unreadable.utf8))
@@ -109,6 +109,23 @@ final class PaykitStoreBackupTests: XCTestCase {
         XCTAssertNil(read.store(of: identity))
         XCTAssertEqual(read.store(of: other), store(1, 3))
         XCTAssertEqual(read.createdAt, backup.createdAt)
+    }
+
+    func testACopyThatDoesntSayWhenItWasMadeKeepsItsStores() throws {
+        let other = Data(repeating: 0xCD, count: 32)
+        var backup = PaykitStoreBackup()
+        try backup.set(store(2, 57), of: identity)
+        try backup.set(store(1, 3), of: other)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup.encoded()) as? [String: Any])
+        json["createdAt"] = nil
+
+        var read = try PaykitStoreBackup(stored: JSONSerialization.data(withJSONObject: json))
+
+        XCTAssertEqual(read.store(of: identity), store(2, 57))
+        XCTAssertEqual(read.store(of: other), store(1, 3))
+        XCTAssertEqual(read.createdAt, 0)
+        try read.set(store(2, 58), of: identity)
+        XCTAssertEqual(try PaykitStoreBackup(stored: read.encoded()).store(of: other), store(1, 3), "The next backup of one keeps the other's")
     }
 
     func testAnOlderStateOfTheSameAppNeverReplacesANewerOne() throws {
