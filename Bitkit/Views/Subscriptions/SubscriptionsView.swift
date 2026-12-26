@@ -732,6 +732,8 @@ struct SubscriptionSheet: View {
     @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     let config: SubscriptionSheetItem
+    /// How long it shows that Paykit still has to answer.
+    private let answerLimit: Duration
     private let askAboutNotifications: () -> Void
 
     @State private var route: SubscriptionSheetItem.Route
@@ -750,9 +752,11 @@ struct SubscriptionSheet: View {
 
     init(
         config: SubscriptionSheetItem,
+        answerLimit: Duration = PaykitRequestSend.answerLimit,
         askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() }
     ) {
         self.config = config
+        self.answerLimit = answerLimit
         self.askAboutNotifications = askAboutNotifications
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
@@ -853,9 +857,27 @@ struct SubscriptionSheet: View {
             }
             close(reason: "What it asks for went through")
         }
+        .task(id: awaited) {
+            guard awaited != nil else { return }
+            try? await Task.sleep(for: answerLimit)
+            // The answer can have come just now.
+            guard !Task.isCancelled, awaited != nil else { return }
+            // As when the user closes it: Paykit's call goes on, and the list shows what it is about as it is.
+            close(reason: "Paykit takes long to answer")
+        }
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
+    }
+
+    /// What its button shows as under way, also from a sheet closed since then. Not a new Allowance, which no list would show.
+    private var awaited: PaykitActionsUnderWay.Subject? {
+        let subject: PaykitActionsUnderWay.Subject? = switch route {
+        case let .review(subscription), let .cancel(subscription): .subscription(subscription.id)
+        case let .allowanceReview(entry), let .allowanceDetail(entry): .allowance(entry.record)
+        case .create, .createAmount, .createRecipient, .proposalSent, .success, .details, .allowanceContact, .allowanceSet: nil
+        }
+        return subject.flatMap { model.underWay.action(on: $0) == nil ? nil : $0 }
     }
 
     /// Whether this sheet is still up. One that the user drags down can come back, so it has to show what was done meanwhile.

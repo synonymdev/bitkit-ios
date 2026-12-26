@@ -190,12 +190,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     func testASheetClosesOnceWhatItShowsWentThroughAndNoOtherSheetDoes() async throws {
         let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
-        var created = PaykitSentRequest(
-            id: UUID(), payer: "a", sats: 1, note: "Gym", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
-        )
-        created.frequency = .monthly
-        let subscription = try XCTUnwrap(PaykitSubscription(created))
-        let allowance = try allowance()
+        let (subscription, allowance) = try (createdSubscription(), allowance())
         let (contactSubject, asked) = (Subject.contact(contact.publicKey), Subject.allowance(allowance.record))
         let shown: [(SubscriptionSheetItem.Route, PaykitActionsUnderWay.Action, Subject, others: [PaykitActionsUnderWay.Action])] = [
             (.allowanceSet(contact), .propose, contactSubject, []),
@@ -218,6 +213,86 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             try await PaykitActionsUnderWay.shared.run(action, on: subject) {}
             try await waitUntil { !sheets.isAnySheetOpen }
         }
+    }
+
+    /// Its call goes on as after a sheet that the user closed, so nothing is done twice, and the list shows how it ended.
+    func testASheetClosesWhenPaykitTakesLongToAnswer() async throws {
+        // Without a wallet the list says that a proposal is gone, unless one still opens.
+        PaykitWalletStarts.shared.begin()
+        defer { PaykitWalletStarts.shared.end() }
+        let (underWay, call) = (PaykitActionsUnderWay.shared, call)
+        let (proposal, subscription, allowance) = try (proposal(), createdSubscription(), allowance())
+        let shown: [(SubscriptionSheetItem.Route, PaykitActionsUnderWay.Action, Subject)] = [
+            (.review(proposal), .accept, .subscription(proposal.id)),
+            (.cancel(subscription), .end, .subscription(subscription.id)),
+            (.allowanceReview(allowance), .accept, .allowance(allowance.record)),
+            (.allowanceReview(allowance), .decline, .allowance(allowance.record)),
+            (.allowanceDetail(allowance), .end, .allowance(allowance.record)),
+        ]
+        for (index, (route, action, subject)) in shown.enumerated() {
+            let (sheets, window) = try showSheet(route, answerLimit: .milliseconds(200))
+            defer { hide(window) }
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertTrue(sheets.isAnySheetOpen, "\(action): nothing is under way yet")
+
+            let answering = Task { try await underWay.run(action, on: subject) { try await call.make() } }
+            await call.waitForCall(index + 1)
+            try await waitUntil { !sheets.isAnySheetOpen }
+
+            XCTAssertEqual(underWay.action(on: subject), action, "It can't be made a second time")
+            // One opened again shows that it is under way, and goes too.
+            let (again, secondWindow) = try showSheet(route, answerLimit: .milliseconds(200))
+            defer { hide(secondWindow) }
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(again.isAnySheetOpen, "\(action)")
+            try await waitUntil { !again.isAnySheetOpen }
+
+            let fails = !index.isMultiple(of: 2)
+            call.answer(fails ? .failure(Refused()) : .success(()))
+            do {
+                try await answering.value
+                XCTAssertFalse(fails)
+            } catch {
+                // As the sheet does, though it closed.
+                SubscriptionSheet.report(error, app: AppViewModel()) { _ in }
+                XCTAssertEqual(ToastWindowManager.shared.currentToast?.type, .error, "\(action): the user hears of it")
+                ToastWindowManager.shared.hideToast()
+            }
+            XCTAssertNil(underWay.action(on: subject), "\(action)")
+        }
+    }
+
+    /// Nothing would show it: it is in no list yet.
+    func testTheSheetOfANewAllowanceStaysWhilePaykitTakesLong() async throws {
+        let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
+        let (underWay, call) = (PaykitActionsUnderWay.shared, call)
+        let (sheets, window) = try showSheet(.allowanceSet(contact), answerLimit: .milliseconds(50))
+        defer { hide(window) }
+
+        let saving = Task { try await underWay.run(.propose, on: .contact(contact.publicKey)) { try await call.make() } }
+        await call.waitForCall()
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertTrue(sheets.isAnySheetOpen)
+        call.answer()
+        try await saving.value
+        try await waitUntil { !sheets.isAnySheetOpen }
+    }
+
+    func testASheetStaysWhenTheAnswerComesInTimeAndTheUserCanTryAgain() async throws {
+        let allowance = try allowance()
+        let (sheets, window) = try showSheet(.allowanceReview(allowance), answerLimit: .milliseconds(300))
+        defer { hide(window) }
+
+        for _ in 0 ..< 2 {
+            try? await PaykitActionsUnderWay.shared.run(.accept, on: .allowance(allowance.record)) {
+                try await Task.sleep(for: .milliseconds(200))
+                throw Refused()
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+
+        XCTAssertTrue(sheets.isAnySheetOpen, "Each try has the time for itself")
     }
 
     func testOnlyAnOpenSheetAsksAboutNotifications() async throws {
@@ -282,10 +357,28 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         )))
     }
 
+    private func createdSubscription() throws -> PaykitSubscription {
+        var created = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1, note: "Gym", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )
+        created.frequency = .monthly
+        return try XCTUnwrap(PaykitSubscription(created))
+    }
+
+    private func proposal() throws -> PaykitSubscription {
+        let startMs = Date().addingTimeInterval(60 * 60).paykitMs
+        return try XCTUnwrap(PaykitSubscription(RecurringRequest(
+            id: RequestId(payee: PaykitTestIdentity.payee, requestHash: Data(repeating: 1, count: 32)), record: Data([1]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: nil, acceptanceCreatedAtMs: nil,
+            status: .open, recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
+        ), payee: "pubkypayee"))
+    }
+
     private func showSheet(
-        _ route: SubscriptionSheetItem.Route, askAboutNotifications: @escaping () -> Void = {}
+        _ route: SubscriptionSheetItem.Route, answerLimit: Duration = PaykitRequestSend.answerLimit,
+        askAboutNotifications: @escaping () -> Void = {}
     ) throws -> (SheetViewModel, UIWindow) {
-        let (sheets, sheet) = try sheet(route, askAboutNotifications: askAboutNotifications)
+        let (sheets, sheet) = try sheet(route, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = sheet
         window.makeKeyAndVisible()
@@ -294,11 +387,13 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     }
 
     private func sheet(
-        _ route: SubscriptionSheetItem.Route, askAboutNotifications: @escaping () -> Void
+        _ route: SubscriptionSheetItem.Route, answerLimit: Duration = PaykitRequestSend.answerLimit,
+        askAboutNotifications: @escaping () -> Void
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
-        let sheet = try SubscriptionSheet(config: XCTUnwrap(sheets.subscriptionSheetItem), askAboutNotifications: askAboutNotifications)
+        let config = try XCTUnwrap(sheets.subscriptionSheetItem)
+        let sheet = SubscriptionSheet(config: config, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications)
             .environmentObject(AppViewModel())
             .environmentObject(sheets)
             .environmentObject(ContactsManager())
