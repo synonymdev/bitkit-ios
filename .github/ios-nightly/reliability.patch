@@ -90,7 +90,7 @@ index db19c1f..dac7ed3 100644
 +}
 +
 +async function continueRecipient(recipient: string) {
-+  await typeAndExpect('UsdtRecipient', recipient);
++  await typeAndExpect('UsdtRecipient', recipient, { all: [{ keyboardShown: true }] });
 +  await dismissKeyboardAndExpect();
 +  for (let attempt = 0; attempt < 2; attempt++) {
 +    expect(await elementById('UsdtRecipient').getAttribute('value')).toBe(recipient);
