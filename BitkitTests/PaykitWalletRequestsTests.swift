@@ -2359,7 +2359,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
     @MainActor
     private func waitUntil(_ condition: () async -> Bool, line: UInt = #line) async throws {
         for _ in 0 ..< 300 {
-            if await condition() { return }
+            if await condition() {
+                return
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("What was waited for never came", line: line)
