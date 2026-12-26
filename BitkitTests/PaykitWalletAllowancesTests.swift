@@ -1576,6 +1576,42 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// Paykit lists it only once its server took it.
+    @MainActor
+    func testNoAllowanceIsSetBesideOneThatPaykitStillKeeps() async throws {
+        let contact = try counterparty().publicKey
+        await wallet.set(readEnds: [.incomplete])
+        func propose(by model: PaykitAllowancesModel) async throws {
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+        }
+        let model = PaykitAllowancesModel(host: host(), underWay: PaykitActionsUnderWay())
+        try await propose(by: model)
+        // Its sheet closes like that of one that went out.
+        model.shows(Data([1]), for: contact)
+
+        do {
+            try await propose(by: model)
+            XCTFail("The first one is still under way")
+        } catch is CancellationError {}
+
+        let underWay = PaykitActionsUnderWay()
+        var found: [Data] = []
+        let finding = underWay.foundEarlier.sink { found.append($0.allowance.record) }
+        defer { finding.cancel() }
+        let restarted = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: underWay)
+        do {
+            try await propose(by: restarted)
+            XCTFail("Nothing says yet whether there is one")
+        } catch PaykitAllowanceError.unavailable {}
+
+        await wallet.set(readEnds: [.complete])
+        try await wallet.set(viewsAfterCatchUp: [view(1, status: .proposed)])
+        try await propose(by: restarted)
+        XCTAssertEqual(found, [Data([1])], "It shows once it went out")
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1, "Two would pay up to twice the limits")
+    }
+
     /// What Paykit may still keep could go out beside it.
     @MainActor
     func testNoAllowanceIsSetWhileTheFeedCantBeReadToItsEnd() async throws {
