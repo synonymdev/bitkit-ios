@@ -24,8 +24,8 @@ class TransferViewModel: ObservableObject {
     private let sheetViewModel: SheetViewModel
     private let onBalanceRefresh: (() async -> Void)?
 
-    /// Whether the progress screen is open, and shows that the closes are retried.
-    var isSavingsProgressOpen = false
+    /// Whether the user sees the progress screen now, so it shows the result; the app reads it from the navigation.
+    var isSavingsProgressVisible: @MainActor () -> Bool = { true }
     /// Told once, as the transfer ends, with why it failed.
     var onSavingsFailure: ((String) -> Void)?
 
@@ -269,8 +269,6 @@ class TransferViewModel: ObservableObject {
               !withdrawsSpark || (isSparkWithdrawalPriced(withdrawsSpark: true) && !isRecheckingSparkFee)
         else { return false }
         savingsProgress = .running
-        // Progress opens next, and shows how the transfer ends.
-        isSavingsProgressOpen = true
         channelsToClose = channels
         self.withdrawsSpark = withdrawsSpark
         // Spark withdraws at the fee shown now, even if the screen prices it again before the withdrawal runs.
@@ -307,9 +305,9 @@ class TransferViewModel: ObservableObject {
         }
     }
 
-    /// Why Spark's balance didn't move, and that the closes are retried unless the open progress screen says so.
+    /// Why Spark's balance didn't move, and that the closes are retried unless the visible progress screen says so.
     private func failureMessage(for outcome: SavingsTransferOutcome) -> String? {
-        let interrupted = outcome == .channelsInterrupted && !isSavingsProgressOpen
+        let interrupted = outcome == .channelsInterrupted && !isSavingsProgressVisible()
             ? DisplayAutoSize.stripAccentTags(from: t("lightning__savings_interrupted__text"))
             : nil
         let messages = [interrupted, sparkWithdrawError].compactMap { $0 }
@@ -317,8 +315,9 @@ class TransferViewModel: ObservableObject {
     }
 
     /// The transfer's result for the progress screen to show, once: afterwards Transfer to Savings opens for another one.
+    /// A screen that is being left or covered gets nil, so the result stays for the next visit.
     func takeSavingsResult() -> SavingsTransferOutcome? {
-        guard case let .ended(outcome) = savingsProgress else { return nil }
+        guard case let .ended(outcome) = savingsProgress, isSavingsProgressVisible() else { return nil }
         savingsProgress = nil
         return outcome
     }

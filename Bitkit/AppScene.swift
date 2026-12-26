@@ -552,6 +552,7 @@ struct AppScene: View {
             sheetViewModel: sheetViewModel,
             onBalanceRefresh: { await walletVm.updateBalanceState() }
         )
+        transferVm.isSavingsProgressVisible = { navigationViewModel.isSavingsProgressVisible(isMenuOpen: appVm.showDrawer) }
         transferVm.onSavingsFailure = { appVm.toast(type: .error, title: t("lightning__savings_spark_failed__toast"), description: $0) }
         _transfer = StateObject(wrappedValue: transferVm)
         _widgets = StateObject(wrappedValue: WidgetsViewModel())

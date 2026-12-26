@@ -217,6 +217,12 @@ class NavigationViewModel: ObservableObject {
         path.last
     }
 
+    /// Whether the user sees the savings transfer's progress. Leaving changes `path` before the screen slides out, so a
+    /// leaving screen is not visible, and neither is one under the side menu.
+    func isSavingsProgressVisible(isMenuOpen: Bool) -> Bool {
+        currentRoute == .savingsProgress && !isMenuOpen
+    }
+
     var canGoBack: Bool {
         return !path.isEmpty
     }

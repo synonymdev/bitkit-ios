@@ -141,6 +141,7 @@ struct SavingsProgressContentView: View {
 }
 
 struct SavingsProgressView: View {
+    @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var transfer: TransferViewModel
     @State private var progressState: SavingsProgressState = .inProgress
@@ -148,7 +149,6 @@ struct SavingsProgressView: View {
     var body: some View {
         SavingsProgressContentView(progressState: progressState)
             .onAppear {
-                transfer.isSavingsProgressOpen = true
                 // Disable screen timeout while the transfer runs
                 UIApplication.shared.isIdleTimerDisabled = transfer.isSavingsTransferRunning
                 if transfer.savingsProgress == nil, progressState == .inProgress {
@@ -160,17 +160,22 @@ struct SavingsProgressView: View {
             .onChange(of: transfer.savingsProgress) {
                 showResult()
             }
+            .onChange(of: app.showDrawer) {
+                // The transfer may have ended under the menu.
+                showResult()
+            }
             .onDisappear {
-                transfer.isSavingsProgressOpen = false
                 // Ensure we re-enable screen timeout when view disappears
                 UIApplication.shared.isIdleTimerDisabled = false
             }
     }
 
-    /// Shows the transfer's result once it ended, also when it ended while no progress screen was open.
+    /// Shows the transfer's result once it ended, also when it ended while no progress screen was visible.
     private func showResult() {
-        guard transfer.isSavingsProgressOpen, let outcome = transfer.takeSavingsResult() else { return }
-        UIApplication.shared.isIdleTimerDisabled = false
+        if !transfer.isSavingsTransferRunning {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        guard let outcome = transfer.takeSavingsResult() else { return }
         withAnimation {
             progressState = SavingsProgressState(outcome)
         }

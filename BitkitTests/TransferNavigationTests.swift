@@ -77,6 +77,72 @@ final class TransferNavigationTests: XCTestCase {
         XCTAssertEqual(navigation.path, [.savingsConfirm])
     }
 
+    func testAFailureWhileProgressIsLeftOrCoveredIsToldAndItsResultKept() async throws {
+        // The progress screen still exists in each case: it slides out, or stays under the menu.
+        let cases: [(name: String, isMenuOpen: Bool, hide: (NavigationViewModel) -> Void)] = [
+            ("left for home", false, { $0.reset() }),
+            ("left through the menu", true, { $0.path = [.settings] }),
+            ("under the menu", true, { _ in }),
+            ("under another screen", false, { $0.navigate(.settings) }),
+        ]
+        for (name, isMenuOpen, hide) in cases {
+            let (transfer, navigation) = (TransferViewModel(), NavigationViewModel())
+            var showsMenu = false
+            var messages: [String] = []
+            transfer.isSavingsProgressVisible = { navigation.isSavingsProgressVisible(isMenuOpen: showsMenu) }
+            transfer.onSavingsFailure = { messages.append($0) }
+
+            // No node runs in the tests, so the close fails.
+            XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [.mock(isChannelReady: true)], withdrawsSpark: false))
+            navigation.navigate(.savingsProgress)
+            showsMenu = isMenuOpen
+            hide(navigation)
+            try await waitUntilEnded(transfer)
+
+            XCTAssertEqual(messages.count, 1, name)
+            XCTAssertNil(transfer.takeSavingsResult(), "\(name): the hidden screen took the result")
+            showsMenu = false
+            navigation.reset()
+            navigation.navigateToTransferSavings(isSparkOnly: false, transfer: transfer)
+            XCTAssertEqual(navigation.path, [.savingsProgress], name)
+            XCTAssertEqual(transfer.takeSavingsResult(), .channelsInterrupted, name)
+            XCTAssertNil(transfer.takeSavingsResult(), "\(name): the result shows twice")
+        }
+    }
+
+    func testASuccessWhileProgressIsLeftIsKeptForTheNextVisit() async throws {
+        let (transfer, navigation) = (TransferViewModel(), NavigationViewModel())
+        transfer.isSavingsProgressVisible = { navigation.isSavingsProgressVisible(isMenuOpen: false) }
+        transfer.onSavingsFailure = { XCTFail("A success was told as a failure: \($0)") }
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [], withdrawsSpark: false))
+        navigation.navigate(.savingsProgress)
+        navigation.reset()
+        try await waitUntilEnded(transfer)
+
+        XCTAssertNil(transfer.takeSavingsResult())
+        navigation.navigateToTransferSavings(isSparkOnly: true, transfer: transfer)
+        XCTAssertEqual(navigation.path, [.savingsProgress])
+        XCTAssertEqual(transfer.takeSavingsResult(), .success)
+    }
+
+    func testAFailureOnVisibleProgressIsShownWithoutAToast() async throws {
+        let (transfer, navigation) = (TransferViewModel(), NavigationViewModel())
+        transfer.isSavingsProgressVisible = { navigation.isSavingsProgressVisible(isMenuOpen: false) }
+        transfer.onSavingsFailure = { XCTFail("Told twice: \($0)") }
+        XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [.mock(isChannelReady: true)], withdrawsSpark: false))
+        navigation.navigate(.savingsProgress)
+        try await waitUntilEnded(transfer)
+
+        XCTAssertEqual(transfer.takeSavingsResult(), .channelsInterrupted)
+    }
+
+    private func waitUntilEnded(_ transfer: TransferViewModel, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0 ..< 250 where transfer.isSavingsTransferRunning {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(transfer.isSavingsTransferRunning, "The transfer did not end", file: file, line: line)
+    }
+
     func testSparkOnlyNeedsARunningNodeWithNoOpenChannelAndASparkBalance() {
         let pending = ChannelDetails.mock(isChannelReady: false)
         let open = ChannelDetails.mock(isChannelReady: true)

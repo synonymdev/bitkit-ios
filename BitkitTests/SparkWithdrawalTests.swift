@@ -260,8 +260,9 @@ final class SparkWithdrawalTests: XCTestCase {
         for isOpen in [true, false] {
             messages = []
             try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
-            transfer.isSavingsProgressOpen = isOpen
+            transfer.isSavingsProgressVisible = { isOpen }
             await waitUntilEnded(transfer)
+            transfer.isSavingsProgressVisible = { true }
             XCTAssertEqual(transfer.takeSavingsResult(), .sparkFailed(channelsMoved: false), "The result is kept for the next visit")
             XCTAssertEqual(messages, [transfer.sparkWithdrawError])
         }
@@ -276,8 +277,9 @@ final class SparkWithdrawalTests: XCTestCase {
         for isOpen in [true, false] {
             // No node runs in the tests, so the close fails.
             XCTAssertTrue(transfer.onTransferToSavingsConfirm(channels: [.mock(isChannelReady: true)], withdrawsSpark: false))
-            transfer.isSavingsProgressOpen = isOpen
+            transfer.isSavingsProgressVisible = { isOpen }
             await waitUntilEnded(transfer)
+            transfer.isSavingsProgressVisible = { true }
             XCTAssertEqual(transfer.takeSavingsResult(), .channelsInterrupted)
             XCTAssertEqual(messages.count, isOpen ? 0 : 1)
         }
