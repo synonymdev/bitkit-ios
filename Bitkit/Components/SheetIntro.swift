@@ -13,6 +13,8 @@ struct SheetIntro: View {
     let cancelTestID: String?
     let continueTestID: String?
     let showBackButton: Bool
+    /// Whether what the user chose to go on with still runs.
+    let isContinuing: Bool
     let onCancel: (() -> Void)?
     let onContinue: () -> Void
     private var baseTestID: String {
@@ -32,6 +34,7 @@ struct SheetIntro: View {
         cancelTestID: String? = nil,
         continueTestID: String? = nil,
         showBackButton: Bool = false,
+        isContinuing: Bool = false,
         onCancel: (() -> Void)? = nil,
         onContinue: @escaping () -> Void
     ) {
@@ -47,6 +50,7 @@ struct SheetIntro: View {
         self.cancelTestID = cancelTestID
         self.continueTestID = continueTestID
         self.showBackButton = showBackButton
+        self.isContinuing = isContinuing
         self.onCancel = onCancel
         self.onContinue = onContinue
     }
@@ -97,13 +101,13 @@ struct SheetIntro: View {
                 }
                 .accessibilityIdentifier(cancelTestID ?? "\(baseTestID)Cancel")
 
-                CustomButton(title: continueText) {
+                CustomButton(title: continueText, isLoading: isContinuing) {
                     onContinue()
                 }
                 .accessibilityIdentifier(continueButtonTestID)
             }
         } else {
-            CustomButton(title: continueText) {
+            CustomButton(title: continueText, isLoading: isContinuing) {
                 onContinue()
             }
             .accessibilityIdentifier(continueButtonTestID)

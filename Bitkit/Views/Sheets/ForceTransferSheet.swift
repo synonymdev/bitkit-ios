@@ -12,7 +12,12 @@ struct ForceTransferSheet: View {
 
     let config: ForceTransferSheetItem
 
-    @State private var isLoading = false
+    @State private var isLoading: Bool
+
+    init(config: ForceTransferSheetItem, isLoading: Bool = false) {
+        self.config = config
+        _isLoading = State(initialValue: isLoading)
+    }
 
     var body: some View {
         Sheet(id: .forceTransfer, data: config) {
@@ -26,6 +31,7 @@ struct ForceTransferSheet: View {
                 accentColor: .yellowAccent,
                 accentFont: Fonts.bold,
                 testID: "ForceTransferSheet",
+                isContinuing: isLoading,
                 onCancel: onCancel,
                 onContinue: onForceTransfer
             )
