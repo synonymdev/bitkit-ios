@@ -26,13 +26,15 @@ final class PaykitActionsUnderWay {
         let action: Action
         /// When its call went through. From then on it only waits for the list to show it.
         var sentAt: ContinuousClock.Instant?
+        /// The Allowance it set, if any.
+        var record: Data?
         /// Whether something that Paykit had kept was refused since this began.
         var mayBeRefused = false
     }
 
-    /// Tells of an action that went through, so that a sheet about the same closes: as its call did, and as it is over, for a sheet
-    /// opened in between.
-    let wentThrough = PassthroughSubject<(action: Action, subject: Subject), Never>()
+    /// Tells of an action that went through, with the record of a new Allowance, so that a sheet about the same closes: as its call did,
+    /// and as it is over, for a sheet opened in between.
+    let wentThrough = PassthroughSubject<(action: Action, subject: Subject, record: Data?), Never>()
 
     /// Tells of the Allowance a contact had already, so that the sheet for a new one shows it instead.
     let foundEarlier = PassthroughSubject<(contact: String, allowance: PaykitAllowance), Never>()
@@ -52,9 +54,11 @@ final class PaykitActionsUnderWay {
 
     /// Makes `call`, once the user confirmed it with Face ID or the PIN, unless an action on the same subject is under way. One that
     /// failed is over at once and can be made again. One that went through is over when `isListed` says that the list shows it, and
-    /// else once the feed was read to its end: Paykit may have kept it. Nobody hears why one failed that a sign-out ended before.
+    /// else once the feed was read to its end: Paykit may have kept it. `record` is for `wentThrough`. Nobody hears why one failed that a
+    /// sign-out ended before.
     func run<T>(
-        _ action: Action, on subject: Subject, _ call: () async throws -> T, isListed: (T) async -> Bool = { _ in true }
+        _ action: Action, on subject: Subject, _ call: () async throws -> T, record: (T) -> Data? = { _ in nil },
+        isListed: (T) async -> Bool = { _ in true }
     ) async throws -> T {
         guard underWay[subject] == nil else { throw CancellationError() }
         let started = UnderWay(action: action)
@@ -66,8 +70,10 @@ final class PaykitActionsUnderWay {
             throw end(started, on: subject) ? error : CancellationError()
         }
         guard underWay[subject]?.id == started.id else { return answer }
+        let record = record(answer)
         underWay[subject]?.sentAt = .now
-        wentThrough.send((action, subject))
+        underWay[subject]?.record = record
+        wentThrough.send((action, subject, record))
         guard await isListed(answer) else {
             // The read that the call had asked for can have begun before `sentAt`, and the next one comes up to a minute later.
             if underWay[subject]?.id == started.id {
@@ -76,7 +82,7 @@ final class PaykitActionsUnderWay {
             return answer
         }
         if end(started, on: subject) {
-            wentThrough.send((action, subject))
+            wentThrough.send((action, subject, record))
         }
         return answer
     }
@@ -89,7 +95,7 @@ final class PaykitActionsUnderWay {
             guard let sentAt = sent.sentAt, sentAt <= start else { continue }
             end(sent, on: subject)
             if !sent.mayBeRefused || sent.action == .propose {
-                wentThrough.send((sent.action, subject))
+                wentThrough.send((sent.action, subject, sent.record))
             }
         }
     }

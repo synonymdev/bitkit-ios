@@ -743,6 +743,7 @@ struct SubscriptionSheet: View {
     /// How long it shows that Paykit still has to answer.
     private let answerLimit: Duration
     private let askAboutNotifications: () -> Void
+    private let isInBackground: () -> Bool
 
     @State private var route: SubscriptionSheetItem.Route
     @State private var previousRoute: SubscriptionSheetItem.Route?
@@ -762,11 +763,13 @@ struct SubscriptionSheet: View {
         config: SubscriptionSheetItem,
         allowances: PaykitAllowancesModel? = nil,
         answerLimit: Duration = PaykitRequestSend.answerLimit,
-        askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() }
+        askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() },
+        isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }
     ) {
         self.config = config
         self.answerLimit = answerLimit
         self.askAboutNotifications = askAboutNotifications
+        self.isInBackground = isInBackground
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
         let allowances = allowances ?? PaykitAllowancesModel()
@@ -862,19 +865,21 @@ struct SubscriptionSheet: View {
         }
         .onReceive(model.underWay.wentThrough) { done in
             // Its own acceptance goes on to say so.
-            guard asks(route, for: done), !isAccepting, !isAnswered else { return }
+            guard asks(route, for: (done.action, done.subject)), !isAccepting, !isAnswered else { return }
             isAnswered = true
-            if isOpen, case .allowance = done.subject, done.action == .accept {
+            if isOpen, case (.accept, .allowance) = (done.action, done.subject) {
                 askAboutNotifications()
+            }
+            if isSeen, case let .contact(contact) = done.subject, let record = done.record {
+                allowances.shows(record, for: contact)
             }
             close(reason: "What it asks for went through")
         }
         .onReceive(allowances.underWay.foundEarlier) { contact, allowance in
             guard case let .allowanceSet(chosen) = route, chosen.publicKey == contact, isPresented else { return }
             route = .allowanceDetail(allowance)
-            // In a sheet that slides out the user doesn't get to see it, so the next try shows it.
-            if isOpen {
-                allowances.showsEarlier(for: contact)
+            if isSeen {
+                allowances.shows(allowance.record, for: contact)
             }
         }
         .task(id: awaited) {
@@ -908,6 +913,12 @@ struct SubscriptionSheet: View {
     /// Whether the user is still in this sheet, which can be sliding out.
     private var isOpen: Bool {
         dismissalProbe.canOpenPayment(in: sheets, presentationID: config.presentationID)
+    }
+
+    /// Whether the user gets to see what it shows, else the next try to set an Allowance shows that one: not in a sheet that slides out,
+    /// under the PIN screen or in the background.
+    private var isSeen: Bool {
+        isOpen && !app.isLocked && !isInBackground()
     }
 
     /// Whether `done` is what `route` asks the user for, also while they read its details.

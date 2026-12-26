@@ -351,10 +351,15 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private let failedCalls = OSAllocatedUnfairLock(initialState: [Bool]())
     private let identity = Data(repeating: 4, count: 32)
     private let savedBackup = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    private let savesBackup = OSAllocatedUnfairLock(initialState: true)
     /// What the app keeps for the wallet backup, across launches.
     private var walletBackup: PaykitWalletBackupStore {
         PaykitWalletBackupStore(
-            load: { [savedBackup] in savedBackup.withLock { $0 } }, save: { [savedBackup] data in savedBackup.withLock { $0 = data } }
+            load: { [savedBackup] in savedBackup.withLock { $0 } },
+            save: { [savedBackup, savesBackup] data in
+                guard savesBackup.withLock({ $0 }) else { throw URLError(.cannotWriteToFile) }
+                savedBackup.withLock { $0 = data }
+            }
         )
     }
 
@@ -371,6 +376,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     override func tearDown() {
         try? FileManager.default.removeItem(at: stateFile.url.deletingLastPathComponent())
         super.tearDown()
+    }
+
+    /// The next case has a wallet of its own, for which nothing is kept yet.
+    private func startAnew() {
+        wallet = FakeWallet()
+        try? FileManager.default.removeItem(at: stateFile.url)
     }
 
     private func host(identity: Data? = nil, isJustOpened: Bool = false) -> PaykitWalletAllowances {
@@ -500,6 +511,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let kept = try walletBackup.current().allowanceLimits(of: identity)
         XCTAssertEqual(kept, ["01": Self.limits], "Written before a wipe clears them, and not into the next wallet's backup")
+        XCTAssertEqual(try stateFile.load().openTries?.values.map(\.record), [Data([1])], "Before it goes with the store")
         _ = try await proposing.value
     }
 
@@ -843,7 +855,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         for error in [
             WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), .Storage(failure: .Unavailable),
         ] {
-            wallet = FakeWallet()
+            startAnew()
             let (seen, first) = try (view(5), view(1, status: .proposed))
             await wallet.set(views: [seen])
             await wallet.failProposals(with: error)
@@ -876,7 +888,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertEqual(closed, 0, "The limits just picked aren't set: \(error)")
             XCTAssertEqual(found, [first.record, first.record], "\(error)")
 
-            host.showsEarlier(for: contact)
+            host.shows(first.record, for: contact)
             try await tryAgain()
             let proposals = await wallet.proposals.count
             XCTAssertEqual(proposals, 2, "The user saw the first one and wants another: \(error)")
@@ -895,8 +907,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.set(viewsAfterCatchUp: [other])
         let host = host()
 
-        let record = try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
-        XCTAssertEqual(record, Data([1]))
+        do {
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("Nothing says that this one was set")
+        } catch WalletError.Storage {}
         do {
             try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
             XCTFail("There is one already")
@@ -907,11 +921,240 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(limits, [nil])
     }
 
+    private let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+
+    /// The one the contact has already, which a new one with the terms `sats` isn't set beside.
+    private func earlier(than sats: (perPayment: UInt64, monthly: UInt64), besides seen: [Data] = []) async throws -> PaykitAllowance? {
+        do {
+            // As after a new start of the app.
+            try await host().propose(
+                to: counterparty().publicKey, terms: PaykitWalletAllowances.terms(perPaymentSats: sats.perPayment, monthlySats: sats.monthly),
+                limits: PaykitAllowanceLimits(perPaymentUsd: 1, monthlyUsd: 10), besides: seen
+            )
+            return nil
+        } catch let PaykitAllowanceError.alreadySet(allowance) {
+            return allowance
+        }
+    }
+
+    /// The user gets to see `allowance` instead of a new one.
+    private func show(_ allowance: AllowanceView) throws {
+        try host().shows(allowance.record, for: counterparty().publicKey)
+    }
+
+    func testATryIsLookedForAlsoAfterTheAppEndedUntilTheUserIsShownWhatCameOfIt() async throws {
+        enum End { case withoutAnAnswer, beforeItShowed, duringTheCall }
+        let contact = try counterparty().publicKey
+        let first = try view(1, status: .proposed)
+        for end in [End.withoutAnAnswer, .beforeItShowed, .duringTheCall] {
+            wallet = FakeWallet()
+            // As an earlier version wrote it.
+            try FileManager.default.createDirectory(at: stateFile.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(#"{"unannouncedOffers":[]}"#.utf8).write(to: stateFile.url)
+            switch end {
+            case .withoutAnAnswer: await wallet.failProposals(with: noAnswer)
+            case .beforeItShowed: break
+            case .duringTheCall: await wallet.set(proposalDelay: .seconds(3600))
+            }
+            let ended = host()
+            let saving = Task { try await ended.propose(to: contact, terms: Self.terms, limits: Self.limits) }
+            defer { saving.cancel() }
+            try await waitUntil { await wallet.proposals.count == 1 }
+            if end != .duringTheCall {
+                _ = await saving.result
+            }
+            // Also before its dollar limits were kept.
+            savedBackup.withLock { $0 = nil }
+            await wallet.set(proposalDelay: .zero)
+            await wallet.failProposals(with: nil)
+            await wallet.set(views: [first])
+
+            for _ in 0 ..< 2 {
+                let found = try await earlier(than: (1000, 10000), besides: [first.record])
+                XCTAssertEqual(found?.record, first.record, "\(end)")
+                XCTAssertEqual(found?.limits, Self.limits, "\(end)")
+            }
+            try show(first)
+            let found = try await earlier(than: (1000, 10000), besides: [first.record])
+            XCTAssertNil(found, "The user saw the first one and wants another: \(end)")
+        }
+    }
+
+    func testATrysOwnAllowanceIsLookedForAlsoWhereTheContactSetOneMeanwhile() async throws {
+        let contact = try counterparty().publicKey
+        let (theirs, own) = try (view(2, proposedHere: false), view(1, status: .proposed))
+        await wallet.failProposals(with: noAnswer)
+        _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+        await wallet.failProposals(with: nil)
+
+        await wallet.set(views: [theirs])
+        var found = try await earlier(than: (1000, 10000))
+        XCTAssertEqual(found?.record, theirs.record)
+        XCTAssertNil(found?.limits, "The contact picked them")
+
+        await wallet.set(views: [theirs, own])
+        found = try await earlier(than: (1000, 10000))
+        XCTAssertEqual(found?.record, own.record, "First the one of the try")
+        XCTAssertEqual(found?.limits, Self.limits)
+
+        // The user is shown the contact's one first where the other one comes later.
+        try show(theirs)
+        found = try await earlier(than: (1000, 10000), besides: [theirs.record, own.record])
+        XCTAssertEqual(found?.record, own.record, "They didn't see it yet")
+        try show(own)
+        found = try await earlier(than: (1000, 10000), besides: [theirs.record, own.record])
+        XCTAssertNil(found)
+    }
+
+    /// The word that the first one was shown comes only once the user set another one with the same limits.
+    func testWordThatAnAllowanceWasShownEndsNoNewerTry() async throws {
+        let contact = try counterparty().publicKey
+        let (first, second) = try (view(1, status: .proposed), view(2, status: .proposed))
+        for isAnswered in [true, false] {
+            startAnew()
+            try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+            await wallet.failProposals(with: isAnswered ? nil : noAnswer)
+            _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits, besides: [first.record])
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 2)
+
+            try show(first)
+
+            await wallet.failProposals(with: nil)
+            await wallet.set(views: [first, second])
+            let found = try await earlier(than: (1000, 10000), besides: [first.record, second.record])
+            XCTAssertEqual(found?.record, second.record, "answered: \(isAnswered)")
+        }
+    }
+
+    /// The file can stay for the next identity, as beside a store that has its app too.
+    func testATryIsOnlyThatOfTheIdentityThatMadeIt() async throws {
+        let contact = try counterparty().publicKey
+        let first = try view(1, status: .proposed)
+        await wallet.failProposals(with: noAnswer)
+        _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+        await wallet.failProposals(with: nil)
+        await wallet.set(views: [first])
+
+        let next = host(identity: Data(repeating: 5, count: 32))
+        next.shows(first.record, for: contact)
+        try await next.propose(to: contact, terms: Self.terms, limits: Self.limits, besides: [first.record])
+        next.shows(Data([2]), for: contact)
+
+        let found = try await earlier(than: (1000, 10000), besides: [first.record])
+        XCTAssertEqual(found?.record, first.record)
+        XCTAssertEqual(found?.limits, Self.limits)
+    }
+
+    func testTheDollarsPickedAreKeptUntilTheWalletBackupHasThem() async throws {
+        let contact = try counterparty().publicKey
+        let first = try view(1, status: .proposed)
+        savesBackup.withLock { $0 = false }
+        try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+        await wallet.set(views: [first])
+
+        try show(first)
+        savesBackup.withLock { $0 = true }
+        XCTAssertEqual(try walletBackup.current().allowanceLimits(of: identity), [:])
+
+        let found = try await earlier(than: (1000, 10000), besides: [first.record])
+        XCTAssertEqual(found?.limits, Self.limits)
+        XCTAssertEqual(try walletBackup.current().allowanceLimits(of: identity)["01"], Self.limits)
+        try show(first)
+        let another = try await earlier(than: (1000, 10000), besides: [first.record])
+        XCTAssertNil(another, "The user saw it")
+    }
+
+    func testNoAllowanceIsSentThatTheNextTryWouldntLookFor() async throws {
+        let contact = try counterparty().publicKey
+        let folder = stateFile.url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stops: [(name: String, stop: () throws -> Void, end: () throws -> Void)] = [
+            (
+                "can't be read", { [stateFile] in try Data("unreadable".utf8).write(to: stateFile.url) },
+                { [stateFile] in try stateFile.save(PaykitAllowanceState()) }
+            ),
+            (
+                "can't be written", { try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path) },
+                { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            ),
+        ]
+        for (name, stop, end) in stops {
+            try stop()
+            do {
+                try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+                XCTFail(name)
+            } catch {
+                XCTAssertFalse(error is WalletError, "\(name): \(error)")
+            }
+            try end()
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 0, name)
+        }
+
+        try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1)
+    }
+
+    func testATryThatWasntSentLeavesOnlyAnEarlierOneThatMayHaveBeen() async throws {
+        let contact = try counterparty().publicKey
+        let first = try view(1, status: .proposed)
+        let notSent = WalletError.NotSent(failure: PaykitFakeFailure(code: "offline"))
+        for isAfterOneThatMayHaveBeen in [false, true] {
+            startAnew()
+            if isAfterOneThatMayHaveBeen {
+                await wallet.failProposals(with: noAnswer)
+                _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+            }
+            await wallet.failProposals(with: notSent)
+            do {
+                _ = try await earlier(than: (1000, 10000))
+                XCTFail("It wasn't sent")
+            } catch WalletError.NotSent {}
+            await wallet.failProposals(with: nil)
+            await wallet.set(views: [first])
+
+            let found = try await earlier(than: (1000, 10000), besides: [first.record])
+            XCTAssertEqual(found?.record, isAfterOneThatMayHaveBeen ? first.record : nil)
+            XCTAssertEqual(found?.limits, isAfterOneThatMayHaveBeen ? Self.limits : nil)
+        }
+    }
+
+    func testTheDollarsPickedAreKeptOnlyForTheAllowanceOfThatTry() async throws {
+        let contact = try counterparty().publicKey
+        let own = PaykitAllowanceLimits(perPaymentUsd: 2, monthlyUsd: 20)
+        enum Found { case setElsewhere, ofTheContact, withItsOwn, ofTheTry }
+        let cases: [(Found, PaykitAllowanceLimits?)] = [
+            (.setElsewhere, nil), (.ofTheContact, nil), (.withItsOwn, own), (.ofTheTry, Self.limits),
+        ]
+        for (found, limits) in cases {
+            startAnew()
+            savedBackup.withLock { $0 = nil }
+            if found != .setElsewhere {
+                await wallet.failProposals(with: noAnswer)
+                _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+                await wallet.failProposals(with: nil)
+            }
+            if found == .withItsOwn {
+                try walletBackup.update { $0.setAllowanceLimits(own, record: Data([1]).hex, of: identity) }
+            }
+            try await wallet.set(views: [view(1, proposedHere: found != .ofTheContact)])
+
+            for _ in 0 ..< 2 {
+                let listed = try await earlier(than: (5000, 50000))
+                XCTAssertEqual(listed?.record, Data([1]), "\(found)")
+                XCTAssertEqual(listed?.limits, limits, "\(found)")
+            }
+            XCTAssertEqual(try walletBackup.current().allowanceLimits(of: identity)["01"], limits, "\(found)")
+        }
+    }
+
     func testATryAfterOneThatMayHaveBeenSentFindsThatOneHoweverTheKeyOfTheContactIsWritten() async throws {
         let contact = try counterparty().publicKey
         let withoutPrefix = String(contact.dropFirst("pubky".count))
         let first = try view(1, status: .proposed)
-        await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        await wallet.failProposals(with: noAnswer)
         let host = host()
         func propose(to key: String, besides seen: [Data]) async throws {
             try await host.propose(to: key, terms: Self.terms, limits: Self.limits, besides: seen)
@@ -931,7 +1174,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         await wallet.failProposals(with: nil)
-        host.showsEarlier(for: withoutPrefix)
+        host.shows(first.record, for: withoutPrefix)
         try await propose(to: contact, besides: [first.record])
         let proposals = await wallet.proposals.count
         XCTAssertEqual(proposals, 2, "The user saw the first one and wants another")
@@ -989,7 +1232,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let key = try counterparty().publicKey
         let contact = PubkyContact(publicKey: key, profile: .placeholder(publicKey: key))
         for isSwipedDown in [false, true] {
-            wallet = FakeWallet()
+            startAnew()
             await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
             let host = host()
             let model = PaykitAllowancesModel(host: host)
@@ -1065,7 +1308,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertEqual(proposals, count, "The user can set another one only beside one they saw")
             XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
             // As the sheet does.
-            host.showsEarlier(for: contact)
+            try show(view(UInt8(count), status: .proposed))
             try await waitUntil { model.entry(id: Data([UInt8(count)])) != nil }
         }
     }
