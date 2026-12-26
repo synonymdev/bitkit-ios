@@ -319,8 +319,8 @@ actor PaykitContactLists {
 
     // MARK: - Events
 
-    /// After each complete read of the feed, which left nothing that Paykit kept unsent. `changes` is `contactChanges` from before
-    /// it. Doesn't wait for the lists, so the feed goes on.
+    /// After each read to the end of the feed that left nothing Paykit kept unsent, also while keys of others are awaited. `changes`
+    /// is `contactChanges` from before it. Doesn't wait for the lists, so the feed goes on.
     func afterReceive(_ wallet: PaykitListsWallet, asOf changes: Int? = nil) {
         // The feed of a closing wallet is cancelled before its lists are withdrawn.
         guard !Task.isCancelled else { return }
