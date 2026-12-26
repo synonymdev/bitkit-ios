@@ -739,19 +739,35 @@ struct PaykitPaymentOutcomes {
     let apply: (PaymentOutcome) async throws -> Void
     let acknowledge: (PaymentOutcome) async throws -> Void
 
+    /// One that can't be handled keeps none of the others back. Paykit names it again, as it isn't acknowledged, and the first error
+    /// is thrown in the end.
     func handle(_ outcomes: [PaymentOutcome]) async throws {
         var ranks = try ledger.load()
+        var firstError: Error?
         for outcome in outcomes {
-            let attemptId = PaykitOutcomeRank.attemptId(outcome)
-            let rank = PaykitOutcomeRank(outcome)
-            if let seen = ranks[attemptId], seen >= rank {
-                try await acknowledge(outcome)
-                continue
+            do {
+                try await handle(outcome, &ranks)
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                firstError = firstError ?? error
             }
-            try await apply(outcome)
-            ranks[attemptId] = max(rank, ranks[attemptId] ?? .open)
-            try ledger.save(ranks)
-            try await acknowledge(outcome)
         }
+        if let firstError {
+            throw firstError
+        }
+    }
+
+    private func handle(_ outcome: PaymentOutcome, _ ranks: inout [String: PaykitOutcomeRank]) async throws {
+        let attemptId = PaykitOutcomeRank.attemptId(outcome)
+        let rank = PaykitOutcomeRank(outcome)
+        if ranks[attemptId].map({ $0 < rank }) ?? true {
+            try await apply(outcome)
+            // Only once it is saved, as the next one's save would otherwise keep it too.
+            let kept = ranks.merging([attemptId: rank]) { $1 }
+            try ledger.save(kept)
+            ranks = kept
+        }
+        try await acknowledge(outcome)
     }
 }
