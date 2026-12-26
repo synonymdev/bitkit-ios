@@ -76,6 +76,8 @@ final class JadeManager {
     private let now: () -> Date
     private let network: () -> Network
 
+    /// How long a teardown waits for bitkit-core. Replaced only by tests.
+    @ObservationIgnored var coreDisconnectLimit: Duration = .seconds(10)
     @ObservationIgnored private var isSetup = false
     @ObservationIgnored private var connectingPath: String?
     @ObservationIgnored private var connectEpoch: UInt64 = 0
@@ -742,11 +744,17 @@ final class JadeManager {
         let previous = sessionTeardownTask
         let service = service
         let transport = transport
+        let limit = coreDisconnectLimit
         let teardown = Task {
             await previous?.value
             async let linkReleased: Void = LinkRelease.release(link, on: transport)
-            async let coreReleased: Void = core(service)
-            _ = await (linkReleased, coreReleased)
+            // bitkit-core can hang here behind a request of the device. It is waited for a limited time, so the
+            // teardowns and connects queued behind this one go on.
+            let coreReleased = Task { await core(service) }
+            if await coreReleased.value(within: limit) == nil {
+                Logger.warn("The Jade core session did not close in time", context: Self.logContext)
+            }
+            await linkReleased
         }
         sessionTeardownTask = teardown
         return teardown

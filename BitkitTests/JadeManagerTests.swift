@@ -611,6 +611,25 @@ final class JadeManagerTests: XCTestCase {
         XCTAssertTrue(log.contains("service.disconnect.done"))
     }
 
+    func testATeardownEndsWhenCoreDoesNotReturn() async throws {
+        let sut = try await connectedManager()
+        sut.coreDisconnectLimit = .milliseconds(100)
+        let coreGate = service.gate(.disconnect)
+        var ended = false
+
+        Task {
+            await sut.disconnectStaleSession(deviceId: JadeFixtures.deviceId)
+            ended = true
+        }
+        let finished = await waitUntil(timeout: 5) { ended }
+
+        XCTAssertTrue(finished, "the teardown waits for bitkit-core without a limit")
+        XCTAssertFalse(log.contains("service.disconnect.done"))
+        XCTAssertTrue(log.contains("transport.disconnect.done:\(JadeFixtures.blePath)"))
+        XCTAssertNil(sut.connected)
+        coreGate.open()
+    }
+
     func testATeardownReachesCoreWithoutWaitingForTheLinkToClose() async throws {
         let sut = try await connectedManager()
         let linkGate = transport.gateDisconnects()
