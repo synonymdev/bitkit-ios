@@ -98,7 +98,7 @@ final class PaykitAllowancesModel {
         try await change(.propose, on: .contact(publicKey)) {
             try await host.propose(to: publicKey, terms: terms, limits: limits, besides: seen)
         } isListed: { record in
-            record.map { entry(id: $0) != nil } ?? false
+            entry(id: record) != nil
         }
     }
 

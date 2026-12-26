@@ -241,7 +241,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// Asks for a backup of Paykit's store and for a pass over what waits to be sent, for what this wallet did itself: its feed
     /// doesn't always tell.
     private let storeChanged: @Sendable () -> Void
-    /// As `storeChanged` when the call can have left a message all the same. `isRepeated` when the feed makes it again.
+    /// As `storeChanged` when the call can have left a message all the same. `isRepeated` when the feed makes it again, or the
+    /// user does, so that the feed needn't be read at once.
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     /// Has the requests show what a read of the feed brought, which can end a payment being prepared.
     private let showRead: @Sendable (PaykitAllowancesWallet) async -> Void
@@ -345,20 +346,20 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         return (views, list.leftOut == 0)
     }
 
-    /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
-    /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
-    /// None is sent beside one for the contact that isn't among the `seen` records, those the user saw listed.
-    /// Returns its record, or nil for one that may have been sent.
+    /// The user confirmed the counterparty, the limits and that this wallet pays under them. None is sent beside one for the
+    /// contact that isn't among the `seen` records, those the user saw listed: two would pay up to twice the limits. So the
+    /// user can try again after an error that leaves open whether this one was sent. Returns the record of the new one, or
+    /// of that other one.
     @discardableResult
     func propose(
         to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data] = []
-    ) async throws -> Data? {
+    ) async throws -> Data {
         try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits, besides: seen) }
     }
 
     private func proposeNow(
         to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data]
-    ) async throws -> Data? {
+    ) async throws -> Data {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
         let identity = identity()
@@ -372,11 +373,16 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         } catch where Self.mayGoOut(error) {
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
             lock.withLock { mayHaveSentAt = .now }
-            _ = try? await wallet.catchUp()
-            await showRead(wallet)
+            defer { notifyChanged() }
+            // A read now would wait as long for the server again, so the next try makes it.
+            guard !PaykitWalletService.hadNoAnswer(error) else {
+                callFailed(error, true)
+                throw error
+            }
+            let unseen = try? await unseenAllowance(for: publicKey, besides: seen, wallet)
             storeChanged()
-            notifyChanged()
-            return nil
+            guard let unseen else { throw error }
+            return unseen
         }
         storeChanged()
         do {
