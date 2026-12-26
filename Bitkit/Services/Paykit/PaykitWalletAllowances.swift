@@ -159,6 +159,11 @@ extension AllowanceView {
         status == .accepted && role == .allower && terms.flatMap(PaykitAllowance.bitkitLimits) != nil
     }
 
+    /// Whether an end still has something to end. Paykit takes none once it is over.
+    var isOpen: Bool {
+        [.proposed, .accepted, .awaitingConflictCheck].contains(status)
+    }
+
     /// Whether the app `appId` pays under it, as each does before its first grant. A wallet that was restored or installed
     /// anew is another app to Paykit than the one that set the Allowance.
     func isExecuted(by appId: Data) -> Bool {
@@ -327,10 +332,16 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         return (allowances, isWhole)
     }
 
-    /// The Allowances as the screens show them.
+    /// The Allowances as the screens show them. One the user ended reads as Paykit lists one whose end waits to be sent.
     private func listedAllowances(_ wallet: PaykitAllowancesWallet) async throws -> (views: [AllowanceView], isWhole: Bool) {
         let list = try await wallet.allowances()
-        let views = lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
+        let ending = automaticPayments.endingAllowances
+        let views = lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }.map { view in
+            guard view.isOpen, ending.contains(view.record.hex) else { return view }
+            var ended = view
+            ended.status = .ended
+            return ended
+        }
         return (views, list.leftOut == 0)
     }
 
@@ -492,10 +503,46 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     private func endNow(_ allowance: PaykitAllowance) async throws {
-        let wallet = try await openWallet()
-        _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
+        automaticPayments.noteEnd(of: allowance.record)
+        do {
+            let wallet = try await openWallet()
+            _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
+        } catch {
+            if !Self.mayStillEnd(error) {
+                automaticPayments.noteEndFailed(of: allowance.record)
+            }
+            notifyChanged()
+            throw error
+        }
         await automaticPayments.payWaiting()
         notifyChanged()
+    }
+
+    /// Whether an Allowance whose end failed stays ended: Paykit can have it, or the app closed the wallet before it did, which
+    /// nobody is told.
+    private static func mayStillEnd(_ error: Error) -> Bool {
+        if case WalletError.Closed = error {
+            return true
+        }
+        return error is CancellationError || mayGoOut(error)
+    }
+
+    /// Ends each of `allowances` that the user ended before Paykit had it, as when the app closed first, or that the contact accepted
+    /// meanwhile. Each goes again after the next read, until Paykit lists it as over.
+    private func endAgain(_ allowances: [AllowanceView], wallet: PaykitAllowancesWallet) async {
+        let ending = automaticPayments.endingAllowances
+        for allowance in allowances where ending.contains(allowance.record.hex) {
+            guard !Task.isCancelled else { return }
+            guard allowance.isOpen else {
+                automaticPayments.noteEnded(allowance.record)
+                continue
+            }
+            do {
+                _ = try await sending(isRepeated: true) { try await wallet.endAllowance(record: allowance.record) }
+            } catch {
+                Logger.warn("Allowance not ended: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
     }
 
     /// Why automatic payments are paused, or nil when none are. While one Allowance can be resumed that is what counts, since
@@ -557,6 +604,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 try await automaticPayments.leaveOpenRequests(resuming: record)
                 // A feed read since can have ended it.
                 let isPaused = try await wallet.allowances().entries.contains { $0.record == record && Self.isPaused($0) }
+                    && !automaticPayments.isEnding(record.hex)
                 let isResumed = try await isPaused ? confirm(offer, of: record, wallet: wallet) : false
                 if isResumed {
                     automaticPayments.clearNotResumed(record)
@@ -621,10 +669,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     // MARK: Feed
 
-    /// After each `receive`: resumes the executor of each accepted Allowance this wallet pays under, until it answers, and
-    /// accepts the Allowances contacts offer this wallet. One refused for good stops; any other failure goes again after the
-    /// next `receive`. `isComplete` for one that left nothing to list. `generation` is that of an account that started again, once
-    /// it is reconciled there.
+    /// After each `receive`: ends the Allowances the user ended once more where Paykit doesn't have that yet, resumes the executor of
+    /// each other accepted Allowance this wallet pays under, until it answers, and accepts the Allowances contacts offer this wallet.
+    /// One refused for good stops; any other failure goes again after the next `receive`. `isComplete` for one that left nothing to
+    /// list. `generation` is that of an account that started again, once it is reconciled there.
     func afterReceive(_ wallet: PaykitAllowancesWallet, isComplete: Bool = true, reconciledAt generation: UInt64? = nil) async {
         let allowances: [AllowanceView]
         let appId: Data
@@ -635,9 +683,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("Allowances not read: \(PaykitWalletService.describe(error))", context: Self.context)
             return
         }
+        await endAgain(allowances, wallet: wallet)
+        let ending = automaticPayments.endingAllowances
         let unresumed = allowances.filter {
             (Self.needsResume($0) || mayHaveStopped($0, at: generation)) && $0.isExecuted(by: appId)
-                && !automaticPayments.isNotResumed($0.record)
+                && !automaticPayments.isNotResumed($0.record) && !ending.contains($0.record.hex)
         }
         for allowance in unresumed {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
