@@ -271,6 +271,34 @@ final class BackupForegroundRecoveryTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    /// Paykit reads its feed without the node, so its records can change before the observers run, also when the app is closed
+    /// before they do.
+    func testAPaykitRecordChangedBeforeObservationIsUploadedOnceItStarts() async throws {
+        let fixture = try Fixture(categories: [])
+        defer { fixture.removeDefaults() }
+        let closed = fixture.service(uploadBackup: { _, _ in XCTFail("Nothing uploads before observation") })
+        PaykitWalletBackupStore.recordsChanged()
+        XCTAssertTrue(closed.getBackupStatus(category: .wallet).isRequired)
+
+        let uploads = UploadRecorder()
+        let uploaded = expectation(description: "The wallet backup has the record")
+        let service = fixture.service(uploadBackup: { key, _ in await uploads.record(key) }, waitForBackupDelay: {})
+        let subscription = service.backupStatusesPublisher
+            .filter { $0[.wallet].map { !$0.isRequired && !$0.running } == true }
+            .first()
+            .sink { _ in uploaded.fulfill() }
+        defer { subscription.cancel() }
+        await service.startObservingBackups()?.value
+        await fulfillment(of: [uploaded], timeout: 2)
+        await service.stopObservingBackups()
+
+        await service.startObservingBackups()?.value
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired, "Another start uploads nothing again")
+        await service.stopObservingBackups()
+        let recorded = await uploads.counts
+        XCTAssertEqual(recorded, [BackupCategory.wallet.rawValue: 1])
+    }
+
     func testRepeatedObservationStartsPreserveWalletChangeListener() async throws {
         let fixture = try Fixture(categories: [])
         defer { fixture.removeDefaults() }
