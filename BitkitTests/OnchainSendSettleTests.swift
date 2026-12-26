@@ -12,6 +12,7 @@ final class OnchainSendSettleTests: XCTestCase {
     private let parent = String(repeating: "ef", count: 32)
     private let address = "bcrt1qrecipient"
     private let walletId = OnchainSendAttemptService.walletId(index: 0)
+    private let payer = "pubky\(String(repeating: "z", count: 52))"
 
     enum Kind: CaseIterable {
         case ordinary, max, request, requestWithoutPayer, sparkDeposit, blocktank
@@ -31,7 +32,7 @@ final class OnchainSendSettleTests: XCTestCase {
         attempt.followupContext = OnchainSendFollowupContext(feeSats: 500, feeRate: 2, tags: [], contact: nil, createdAt: 1)
         attempt.sparkFunding = kind == .sparkDeposit ? true : nil
         attempt.recoveryContext = OnchainSendRecoveryContext(
-            inputs: [OnchainOutpoint(txid: parent, vout: 0)], satsPerVbyte: 2, paymentIdentity: kind == .request ? "payer" : nil,
+            inputs: [OnchainOutpoint(txid: parent, vout: 0)], satsPerVbyte: 2, paymentIdentity: kind == .request ? payer : nil,
             candidateTxids: candidates, candidateFeeRates: [candidates[0]: 2], candidateFeeSats: [candidates[0]: 500]
         )
         return attempt
@@ -301,7 +302,7 @@ final class OnchainSendSettleTests: XCTestCase {
         _ = try await service.settle(using: wallet)
         let saved = try XCTUnwrap(store.snapshot().first)
         XCTAssertTrue(saved.paidShort)
-        let proofTxid = try await service.acceptedTransactionId(for: XCTUnwrap(saved.requestId), paymentIdentity: "payer")
+        let proofTxid = try await service.acceptedTransactionId(for: XCTUnwrap(saved.requestId), paymentIdentity: payer)
         XCTAssertNil(proofTxid, "No proof of payment may be written for less than the request asked")
         let owed = try await service.acceptedRequestAttempt()
         XCTAssertNil(owed)
@@ -390,7 +391,7 @@ final class OnchainSendSettleTests: XCTestCase {
         _ = try await service.settle(using: wallet)
         let saved = try XCTUnwrap(store.snapshot().first)
         XCTAssertFalse(saved.paidShort)
-        let proofTxid = try await service.acceptedTransactionId(for: XCTUnwrap(saved.requestId), paymentIdentity: "payer")
+        let proofTxid = try await service.acceptedTransactionId(for: XCTUnwrap(saved.requestId), paymentIdentity: payer)
         XCTAssertEqual(proofTxid, third)
     }
 

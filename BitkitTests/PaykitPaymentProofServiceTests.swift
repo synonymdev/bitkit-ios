@@ -2563,7 +2563,7 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
             )])
             let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
             let id = try await attempts.admit(
-                walletId: "node-0", requestId: request.id, orderId: nil,
+                walletId: OnchainSendAttemptService.walletId(index: 0), requestId: request.id, orderId: nil,
                 address: onchainAddress, amountSats: request.amount.atomic, isMaxAmount: false
             )
             try await attempts.record(observed ? .unknown(txid: txid) : .accepted(txid: txid), attemptId: id)
