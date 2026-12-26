@@ -472,7 +472,8 @@ final class UsdtWalletManager {
         return try await wallet().verifyPaymentProof(binding: binding, proof: proof)
     }
 
-    func waitForTransfer(_ id: String) async {
+    /// Asks for the transfer until it isn't pending anymore, for as long as `limit` says, and once in any case.
+    func waitForTransfer(_ id: String, upTo limit: Duration = .seconds(5)) async {
         guard isConfigured, !wiping, !refreshing, !Task.isCancelled, now() >= rateLimitedUntil else { return }
         refreshing = true
         defer { refreshing = false }
@@ -481,8 +482,8 @@ final class UsdtWalletManager {
             defer { finishOperation() }
             let wallet = try await wallet()
             let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: .seconds(5))
-            while clock.now < deadline {
+            let deadline = clock.now.advanced(by: limit)
+            while true {
                 try Task.checkCancellation()
                 let transfer = try await Task
                     .detached { try await BackgroundTime.during("usdt checkRecentExecution") { try await wallet.checkRecentExecution(id: id) } }.value
@@ -491,9 +492,7 @@ final class UsdtWalletManager {
                 transfers.removeAll { $0.id == transfer.id }
                 transfers.insert(transfer, at: 0)
                 errorMessage = nil
-                if transfer.status != .pending {
-                    return
-                }
+                guard transfer.status == .pending, clock.now < deadline else { return }
                 try await Task.sleep(for: .seconds(1))
             }
         } catch is CancellationError {

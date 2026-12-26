@@ -28,6 +28,19 @@ final class UsdtSendSessionTests: XCTestCase {
         XCTAssertEqual(wallet.sentQuoteIds, ["first", "another-opening"], "The same amount to the same person is a new payment")
     }
 
+    /// The servers limit the requests, so who asks again and again waits no longer for each answer.
+    func testAPendingTransferIsAskedForOnceOrForAsLongAsWanted() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SendingUsdtWallet(noPointer: .init())
+        let manager = manager(for: wallet)
+
+        await manager.waitForTransfer("quote", upTo: .zero)
+        XCTAssertEqual(wallet.checks, 1)
+
+        await manager.waitForTransfer("quote", upTo: .milliseconds(1500))
+        XCTAssertGreaterThan(wallet.checks, 2, "It asks again while there is time")
+    }
+
     func testAUsdtBalanceSendCanBeTriedAgainOnlyAfterItSurelyFailed() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let wallet = SendingUsdtWallet(noPointer: .init())
@@ -416,6 +429,7 @@ private final class SendingUsdtWallet: UsdtWallet, @unchecked Sendable {
     private var quotes: [String] = []
     private var holds = false
     private var error: UsdtError?
+    private var asked = 0
 
     var storesFailedSend = false
     var isHistoryReadable = true
@@ -451,6 +465,19 @@ private final class SendingUsdtWallet: UsdtWallet, @unchecked Sendable {
         lock.withLock { quotes.append("\(recipient) \(amount)") }
         return UsdtQuote(bridgeProvider: nil, id: recipient, recipient: recipient, destination: destination, amount: amount,
                          receivedAmount: amount, maximumFee: 20, expiresAt: .max)
+    }
+
+    /// How often it was asked for a transfer, which it never confirms.
+    var checks: Int {
+        lock.withLock { asked }
+    }
+
+    override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
+        lock.withLock { asked += 1 }
+        return UsdtTransfer(
+            sender: nil, id: id, txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: "recipient",
+            destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: nil, isIncoming: false, status: .pending, timestamp: 1
+        )
     }
 
     override func history() throws -> [UsdtTransfer] {

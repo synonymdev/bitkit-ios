@@ -153,7 +153,8 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
 
     func transfer(id: String) async throws -> UsdtTransfer? {
         let wallet = try await wallet()
-        await wallet.waitForTransfer(id)
+        // Once, as an open payment is looked up again and again.
+        await wallet.waitForTransfer(id, upTo: .zero)
         return try await wallet.storedTransfer(id)
     }
 
