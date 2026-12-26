@@ -4444,6 +4444,9 @@ final class PaykitWalletServiceTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
+        // The server of an earlier test can have asked for a wait.
+        PaykitWalletService.feedReads.opened(identity: "identity")
+        PaykitWalletService.feedReads.closed()
     }
 
     /// A start is busy: the scene redraws many times between the wallet's news and the main thread's next turn.
@@ -5115,9 +5118,6 @@ final class PaykitWalletServiceTests: XCTestCase {
     /// As where the app leaves the screen just after the tap.
     @MainActor
     func testTryAgainWaitsForNoReadWhereTheFeedEndedBeforeIt() async throws {
-        // The server of an earlier test can have asked for a wait.
-        PaykitWalletService.feedReads.opened(identity: "identity")
-        PaykitWalletService.feedReads.closed()
         let wallet = FeedWallet()
         try await whileTheFeedRuns(wallet) {
             try await waitUntil { wallet.receives > 0 }
