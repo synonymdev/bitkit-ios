@@ -176,11 +176,7 @@ jobs:
         timeout-minutes: 10
         run: |
           defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
-          udid=$(xcrun simctl list devices available -j | jq -er \
-            --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
-            --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$udid" -b
+          python3 .ci/.github/ios-gate/boot-simulator.py
       - name: Install prebuilt WebDriverAgent
         timeout-minutes: 7
         run: |
