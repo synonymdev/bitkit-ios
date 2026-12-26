@@ -8,7 +8,9 @@ import Paykit
 /// and so are its own without a session or once the homeserver refuses it: Paykit learns from them that this app was removed.
 /// All else takes a session, and `restoredSessionSecret` may wait for one that is being restored.
 ///
-/// Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
+/// Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`. It asks again
+/// after `Unavailable`, as for a session that has to be opened again, but not after `Refused`: that is only for a path the user's
+/// approval doesn't cover, whose files Paykit decides without.
 /// It starts another write to a path once the call for the earlier one returned, so no call returns before its request is
 /// over: bitkit-core's requests run on when the app stops waiting, and the older write could land last.
 final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
@@ -51,7 +53,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
                     // Read publicly below.
                 }
             }
-            guard isPublic else { throw HomeserverError.Refused }
+            guard isPublic else { throw HomeserverError.Unavailable }
             return try await getPublicFile("pubky://\(publicKey)\(path)")
         } catch let error as HomeserverError {
             throw error
@@ -76,7 +78,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         } catch {
             // A refusal or a cancellation is the answer, whether or not the file is there.
             let failure = Self.writeError(error)
-            guard failure != .Refused, !(error is CancellationError), !Task.isCancelled else { throw failure }
+            guard failure == .Timeout, !(error is CancellationError), !Task.isCancelled else { throw failure }
             // bitkit-core fails a delete of a file that isn't there; Paykit asks that one to succeed.
             let remaining: Data?
             do {
@@ -100,7 +102,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     }
 
     private func ownSessionSecret(_ identity: Data) async throws -> String {
-        guard let secret = try await restoredSessionSecret(Self.publicKey(identity)) else { throw HomeserverError.Refused }
+        guard let secret = try await restoredSessionSecret(Self.publicKey(identity)) else { throw HomeserverError.Unavailable }
         return secret
     }
 
@@ -108,7 +110,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         do {
             return try pubkyPublicKeyFromBytes(bytes: identity)
         } catch {
-            throw HomeserverError.Refused
+            throw HomeserverError.Unavailable
         }
     }
 
@@ -124,16 +126,19 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         }
     }
 
+    /// bitkit-core names the homeserver's status only in the reason.
+    private static func refusal(_ reason: String) -> HomeserverError {
+        reason == "Pubky session rejected (HTTP 403)" ? .Refused : .Unavailable
+    }
+
     static func readError(_ error: Error) -> HomeserverError {
-        guard let error = error as? PubkyError else { return .Unavailable }
-        switch error {
-        case .Identity, .AuthFailed, .Refused:
-            return .Refused
-        case let .InvalidInput(reason):
-            // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
-            return reason.contains(" exceeds ") && reason.hasSuffix(" bytes") ? .TooLarge(limit: maxReadBytes) : .Refused
-        case .InvalidCapabilities, .NoActiveFlow, .ResolutionFailed, .FetchFailed, .ProfileNotFound, .ProfileParseFailed, .KeyError,
-             .WriteFailed, .SignupCodeRejected, .Transport, .ConcurrentUpdate:
+        switch error as? PubkyError {
+        case let .Identity(reason):
+            return refusal(reason)
+        // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
+        case let .InvalidInput(reason) where reason.contains(" exceeds ") && reason.hasSuffix(" bytes"):
+            return .TooLarge(limit: maxReadBytes)
+        default:
             return .Unavailable
         }
     }
@@ -142,8 +147,10 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     static func writeError(_ error: Error) -> HomeserverError {
         guard let error = error as? PubkyError else { return .Timeout }
         switch error {
-        case .Identity, .AuthFailed, .Refused:
-            return .Refused
+        case let .Identity(reason):
+            return refusal(reason)
+        case .AuthFailed, .Refused:
+            return .Unavailable
         case .InvalidCapabilities, .NoActiveFlow, .ResolutionFailed, .FetchFailed, .ProfileNotFound, .ProfileParseFailed, .KeyError,
              .WriteFailed, .InvalidInput, .SignupCodeRejected, .Transport, .ConcurrentUpdate:
             return .Timeout

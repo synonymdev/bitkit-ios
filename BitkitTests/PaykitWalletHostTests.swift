@@ -6444,8 +6444,10 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(stillThere, .Timeout, "A file still there failed to delete")
         let unreadable = await delete(failing: notFound) { throw PubkyError.Transport(reason: "") }
         XCTAssertEqual(unreadable, .Timeout, "A file that can't be read may still be there")
-        let refused = await delete(failing: PubkyError.Refused(reason: "")) { nil }
-        XCTAssertEqual(refused, .Refused, "A refusal is the answer even with the file gone")
+        for (refusal, expected) in Self.refusals {
+            let refused = await delete(failing: refusal) { nil }
+            XCTAssertEqual(refused, expected, "A refusal is the answer even with the file gone: \(refusal)")
+        }
         let cancelled = await delete(failing: CancellationError()) { nil }
         XCTAssertEqual(cancelled, .Timeout, "A cancelled delete is not a success")
     }
@@ -6472,8 +6474,16 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// As bitkit-core tells that the user's approval doesn't cover a path, and that the session has to be opened again.
+    private static let refusals: [(PubkyError, HomeserverError)] = [
+        (.Identity(reason: "Pubky session rejected (HTTP 403)"), .Refused),
+        (.Identity(reason: "Pubky session rejected (HTTP 401)"), .Unavailable),
+        (.Identity(reason: "renew Pubky grant session (HTTP 403)"), .Unavailable),
+        (.AuthFailed(reason: "restore Pubky session (HTTP 401)"), .Unavailable),
+    ]
+
     func testAPublicFileOfTheSignedInIdentityIsReadPubliclyOnceItsSessionIsRefused() async throws {
-        for refusal in [PubkyError.Identity(reason: "HTTP 403"), .AuthFailed(reason: "HTTP 401")] {
+        for (refusal, _) in Self.refusals {
             let read = await readOwnFile("/pub/pubky-dispatch/v1/identity.json", failing: refusal)
 
             XCTAssertEqual(try read.result.get(), Data("public".utf8), "\(refusal)")
@@ -6481,11 +6491,12 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Paykit asks again after all but a path that the user's approval doesn't cover.
     func testAPrivateFileIsNeverReadPublicly() async {
-        for refusal in [PubkyError.Identity(reason: "HTTP 403"), .AuthFailed(reason: "HTTP 401")] {
+        for (refusal, expected) in Self.refusals {
             let read = await readOwnFile("/priv/paykit/file", failing: refusal)
 
-            XCTAssertEqual(read.failure, .Refused, "\(refusal)")
+            XCTAssertEqual(read.failure, expected, "\(refusal)")
             XCTAssertEqual(read.publicReads, [], "\(refusal)")
         }
     }
@@ -6494,7 +6505,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let failures: [(Error, HomeserverError)] = [
             (PubkyError.Transport(reason: ""), .Unavailable),
             (PubkyError.FetchFailed(reason: "HTTP 500"), .Unavailable),
-            (PubkyError.InvalidInput(reason: "bad path"), .Refused),
+            (PubkyError.InvalidInput(reason: "bad path"), .Unavailable),
             (CancellationError(), .Unavailable),
         ]
         for (failure, expected) in failures {
@@ -6574,7 +6585,7 @@ final class PaykitWalletServiceTests: XCTestCase {
                 try await call()
                 XCTFail("It has no session")
             } catch let error as HomeserverError {
-                XCTAssertEqual(error, .Refused)
+                XCTAssertEqual(error, .Unavailable)
             }
         }
     }
@@ -6582,11 +6593,12 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testHomeserverWritesThatMayHaveAppliedAreTimeouts() {
         guard case .Timeout = PaykitHomeserver.writeError(PubkyError.Transport(reason: "")) else { return XCTFail("Transport write") }
         guard case .Timeout = PaykitHomeserver.writeError(CancellationError()) else { return XCTFail("unexpected write error") }
-        guard case .Refused = PaykitHomeserver.writeError(PubkyError.Refused(reason: "")) else { return XCTFail("Refused write") }
+        for (refusal, expected) in Self.refusals {
+            XCTAssertEqual(PaykitHomeserver.writeError(refusal), expected, "\(refusal)")
+        }
         guard case .Unavailable = PaykitHomeserver.readError(PubkyError.Transport(reason: "")) else { return XCTFail("Transport read") }
         let overLimit = PubkyError.InvalidInput(reason: "fetch Pubky file: response exceeds 5242880 bytes")
         guard case .TooLarge = PaykitHomeserver.readError(overLimit) else { return XCTFail("over-limit read") }
-        guard case .Refused = PaykitHomeserver.readError(PubkyError.InvalidInput(reason: "bad path")) else { return XCTFail("invalid read") }
     }
 }
 
