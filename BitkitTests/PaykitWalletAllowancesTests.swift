@@ -246,8 +246,15 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             return resumeOutcome
         }
 
+        private var whileResuming: (@Sendable () -> Void)?
+
+        func set(whileResuming change: (@Sendable () -> Void)?) {
+            whileResuming = change
+        }
+
         func resumeAllowanceExecutor(record: Data) async throws {
             resumed.append(record)
+            whileResuming?()
             if cancelsOnResume {
                 withUnsafeCurrentTask { $0?.cancel() }
             }
@@ -1931,17 +1938,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
     func testNoAllowanceResumesWhileWhichOnesTheUserEndedCantBeRead() async throws {
         let file = try automaticFile()
-        let app = try await app([view(1)], file: file)
+        let app = try await app([view(1), view(2)], file: file)
+        app.automatic.noteEnd(of: Data([1]))
+        let kept = try Data(contentsOf: file.url)
         try Data("not a state".utf8).write(to: file.url)
 
         await app.host.afterReceive(wallet)
         var resumed = await wallet.resumed
         XCTAssertEqual(resumed, [])
 
-        try FileManager.default.removeItem(at: file.url)
+        try kept.write(to: file.url)
         await app.host.afterReceive(wallet)
         resumed = await wallet.resumed
-        XCTAssertEqual(resumed, [Data([1])])
+        XCTAssertEqual(resumed, [Data([2])])
+    }
+
+    func testAnAllowanceTheUserEndsWhileAnotherOneIsResumedIsNotResumed() async throws {
+        let app = try await app([view(1), view(2), view(3)], file: automaticFile())
+        await wallet.set(whileResuming: { app.automatic.noteEnd(of: Data([2])) })
+
+        await app.host.afterReceive(wallet)
+
+        let resumed = await wallet.resumed
+        XCTAssertEqual(resumed, [Data([1]), Data([3])])
     }
 
     func testAnAllowanceStartsAnewOnceItIsResumed() async throws {
