@@ -19,7 +19,6 @@ class WalletViewModel: ObservableObject {
     /// Last reported channel limit, seeded from the legacy Spending limit before the first separate snapshot.
     @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
-    @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
 
     // Receive flow
     @AppStorage("onchainAddress") var onchainAddress = ""
@@ -1084,22 +1083,6 @@ class WalletViewModel: ObservableObject {
         )
     }
 
-    private func maxChannelFundableAmount(fundableBalance: UInt64) async -> UInt64 {
-        guard fundableBalance > 0 else { return 0 }
-
-        do {
-            guard let feeEstimates = await feeEstimatesManager.getEstimates(refresh: false) else {
-                return fundableBalance
-            }
-            let feeRate = TransactionSpeed.normal.getFeeRate(from: feeEstimates)
-            let fee = try await onchainBackend.sendAllFee(address: onchainAddress, satsPerVByte: UInt64(feeRate))
-            return fundableBalance >= fee ? fundableBalance - fee : 0
-        } catch {
-            Logger.debug("Could not calculate channel funding fee", context: "WalletViewModel")
-            return fundableBalance
-        }
-    }
-
     /// Calculates the maximum sendable amount for onchain transactions
     /// - Parameters:
     ///   - address: The destination address
@@ -1716,15 +1699,6 @@ class WalletViewModel: ObservableObject {
             // A payment goes over one rail, so the larger of the two balances caps it.
             maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
-
-            // Update channel fundable balance (excludes Legacy UTXOs and accounts for funding tx fee)
-            let (selectedType, monitoredTypes) = LightningService.addressTypeStateFromUserDefaults()
-            if let fundableBalance = try? await lightningService.getChannelFundableBalance(
-                selectedType: selectedType,
-                monitoredTypes: monitoredTypes
-            ) {
-                channelFundableBalanceSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
-            }
 
             // Get force close timelock from active transfers
             let activeTransfers = try? transferService.getActiveTransfers()

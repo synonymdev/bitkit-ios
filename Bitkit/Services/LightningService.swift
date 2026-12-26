@@ -2929,39 +2929,6 @@ extension LightningService {
         }
     }
 
-    /// Sum of spendable on-chain balance for non-legacy address types (selected + monitored), for channel funding.
-    /// - Parameters:
-    ///   - selectedType: Current primary address type.
-    ///   - monitoredTypes: Address types currently monitored (from settings).
-    func getChannelFundableBalance(selectedType: AddressType, monitoredTypes: [AddressType]) async throws -> UInt64 {
-        guard let node else {
-            throw AppError(serviceError: .nodeNotSetup)
-        }
-
-        var typesToSum = Set<AddressType>()
-        if selectedType != .legacy {
-            typesToSum.insert(selectedType)
-        }
-        for type in monitoredTypes where type != .legacy {
-            typesToSum.insert(type)
-        }
-
-        var totalFundable: UInt64 = 0
-
-        for addressType in typesToSum {
-            do {
-                let balance = try await ServiceQueue.background(.ldk) {
-                    try node.getBalanceForAddressType(addressType: addressType.ldk)
-                }
-                totalFundable += balance.spendableSats
-            } catch {
-                Logger.warn("Failed to get balance for \(addressType) when calculating channel fundable balance: \(error)")
-            }
-        }
-
-        return totalFundable
-    }
-
     /// Builds the node config. LSP peers are not trusted for zero-conf channels or to broadcast our force
     /// closes: Blocktank no longer serves channels, so our node must broadcast and fee-bump its own closes.
     static func nodeConfig(walletIndex: Int) -> Config {

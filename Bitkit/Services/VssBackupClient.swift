@@ -481,21 +481,6 @@ class VssBackupClient {
         }
     }
 
-    /// Deletes a single LDK key by key and namespace.
-    func deleteObjectLdk(key: String, namespace: LdkNamespace) async throws -> Bool {
-        try await coordinator.withClient(domain: .ldk, setup: { [self] in try await setupLdk() }) {
-            Logger.debug("VSS 'deleteObjectLdk' call for '\(key)'", context: "VssBackupClient")
-            do {
-                let wasDeleted = try await vssLdkDelete(key: key, namespace: namespace)
-                Logger.debug("VSS 'deleteObjectLdk' success for '\(key)': \(wasDeleted)", context: "VssBackupClient")
-                return wasDeleted
-            } catch {
-                Logger.debug("VSS 'deleteObjectLdk' error for '\(key)': \(error)", context: "VssBackupClient")
-                throw error
-            }
-        }
-    }
-
     /// Deletes `keys` of ldk-node's default namespace in order, and nothing else. A caller that gave up cancels this, so
     /// each delete is preceded by a cancellation check.
     static func deleteLdkDefaultKeys(_ keys: [String], delete: (String, LdkNamespace) async throws -> Bool) async throws {
