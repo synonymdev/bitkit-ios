@@ -8,9 +8,7 @@ struct SavingsConfirmView: View {
     @EnvironmentObject var transfer: TransferViewModel
     @EnvironmentObject var wallet: WalletViewModel
 
-    @State private var hideSwipeButton = false
-    /// What was shown when the swipe was accepted, so a quote that lands before progress opens changes nothing.
-    @State private var acceptedState: SavingsConfirmState?
+    @State private var swipe = SavingsConfirmSwipe()
 
     private var readyChannels: [ChannelDetails] {
         wallet.channels?.filter(\.isChannelReady) ?? []
@@ -21,7 +19,11 @@ struct SavingsConfirmView: View {
     }
 
     private var state: SavingsConfirmState {
-        acceptedState ?? transfer.savingsConfirmState(readyChannelIds: readyChannels.map(\.channelId), sparkSats: sparkSats)
+        swipe.shown(transfer.savingsConfirmState(
+            readyChannelIds: readyChannels.map(\.channelId),
+            channelsSats: readyChannels.reduce(0) { $0 + $1.balanceOnCloseSats },
+            sparkSats: sparkSats
+        ))
     }
 
     /// Spark is priced while it holds a balance, also once too small to move, so a receive can bring it back in.
@@ -31,10 +33,6 @@ struct SavingsConfirmView: View {
 
     private func channels(in selection: SavingsSelection) -> [ChannelDetails] {
         readyChannels.filter { selection.channelIds.contains($0.channelId) }
-    }
-
-    private var headlineSats: UInt64 {
-        channels(in: state.selection).reduce(0) { $0 + $1.balanceOnCloseSats } + state.movedSparkSats
     }
 
     var body: some View {
@@ -52,7 +50,7 @@ struct SavingsConfirmView: View {
                             .padding(.top, 32)
                             .padding(.bottom, 16)
 
-                        MoneyText(sats: Int(headlineSats), size: .display, symbol: true)
+                        MoneyText(sats: Int(state.headlineSats), size: .display, symbol: true)
 
                         sparkSection
 
@@ -62,37 +60,27 @@ struct SavingsConfirmView: View {
                 }
             }
 
-            if !hideSwipeButton {
-                let shown = state
-                SwipeButton(
-                    title: t("lightning__transfer__swipe"),
-                    accentColor: .brandAccent,
-                    isLoading: shown.isSwipeLoading
-                ) {
+            let shown = state
+            SwipeButton(
+                title: t("lightning__transfer__swipe"),
+                accentColor: .brandAccent,
+                isLoading: shown.isSwipeLoading
+            ) {
+                try await swipe.accept(shown) {
                     try await confirmSwipe(shown.selection)
-                    acceptedState = shown
-                    do {
-                        try await Task.sleep(nanoseconds: 300_000_000)
-
-                        navigation.navigate(.savingsProgress)
-
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                            hideSwipeButton = true
-                        }
-                    } catch {
-                        acceptedState = nil
-                        app.toast(error)
-                        throw error
-                    }
+                } openProgress: {
+                    navigation.navigate(.savingsProgress)
                 }
-                .disabled(!shown.canSwipe)
-                .id(shown.swipeId)
             }
+            .disabled(!shown.canSwipe)
+            .id(shown.swipeId)
+            .id(swipe.visit)
         }
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
+        .onAppear { swipe.appear() }
         .task {
             // Pull the latest node balances so a just-received payment is reflected.
             await wallet.syncStateAsync()

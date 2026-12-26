@@ -95,9 +95,10 @@ class TransferViewModel: ObservableObject {
     }
 
     /// What the confirm screen shows, and whether it can be swiped, as Spark is priced now.
-    func savingsConfirmState(readyChannelIds: [String], sparkSats: UInt64) -> SavingsConfirmState {
+    func savingsConfirmState(readyChannelIds: [String], channelsSats: UInt64, sparkSats: UInt64) -> SavingsConfirmState {
         SavingsConfirmState(
             selection: savingsSelection(readyChannelIds: readyChannelIds, sparkSats: sparkSats),
+            channelsSats: channelsSats,
             sparkSats: sparkSats,
             sparkFeeSats: sparkWithdrawFeeSats,
             isPricingSpark: isPricingSparkWithdrawal,
@@ -530,14 +531,53 @@ struct SavingsSelection: Equatable {
     }
 }
 
-/// One moment of the Transfer to Savings confirm screen, kept as it was once its swipe is accepted.
+/// The confirm screen's swipe. Once it is accepted the screen keeps what it showed, so a quote or a balance that lands
+/// before progress opens changes nothing.
+@MainActor
+@Observable
+final class SavingsConfirmSwipe {
+    private(set) var acceptedState: SavingsConfirmState?
+    /// Counts returns to the screen, so each gets a swipe button that starts over.
+    private(set) var visit = 0
+
+    func shown(_ current: SavingsConfirmState) -> SavingsConfirmState {
+        acceptedState ?? current
+    }
+
+    /// Commits the transfer `shown`, then opens its progress. A refused commit leaves the screen live.
+    func accept(_ shown: SavingsConfirmState, commit: () async throws -> Void, openProgress: () -> Void) async throws {
+        try await commit()
+        acceptedState = shown
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+        } catch {
+            acceptedState = nil
+            throw error
+        }
+        openProgress()
+    }
+
+    /// The screen appears, for the first time or again after its progress was open.
+    func appear() {
+        guard acceptedState != nil else { return }
+        acceptedState = nil
+        visit += 1
+    }
+}
+
+/// One moment of the Transfer to Savings confirm screen.
 struct SavingsConfirmState: Equatable {
     let selection: SavingsSelection
+    let channelsSats: UInt64
     let sparkSats: UInt64
     let sparkFeeSats: UInt64?
     let isPricingSpark: Bool
     let hasSparkQuoteFailed: Bool
     let isSparkTooSmall: Bool
+
+    var headlineSats: UInt64 {
+        channelsSats + movedSparkSats
+    }
 
     var movedSparkSats: UInt64 {
         selection.withdrawsSpark ? sparkSats : 0

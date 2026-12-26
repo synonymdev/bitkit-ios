@@ -170,12 +170,12 @@ final class SparkWithdrawalTests: XCTestCase {
         transfer.loadSparkWithdrawFee(balanceSats: 5000, savingsAddress: "bcrt1q-savings")
         XCTAssertTrue(transfer.isPricingSparkWithdrawal)
 
-        let shown = transfer.savingsConfirmState(readyChannelIds: ["channel"], sparkSats: 5000)
+        let shown = transfer.savingsConfirmState(readyChannelIds: ["channel"], channelsSats: 40000, sparkSats: 5000)
         let pending = shown.selection
         XCTAssertEqual(pending, SavingsSelection(channelIds: ["channel"], withdrawsSpark: false))
         XCTAssertTrue(shown.canSwipe, "The channels waited for Spark")
         XCTAssertFalse(shown.isSwipeLoading, "The swipe spins for Spark's quote")
-        XCTAssertEqual(shown.movedSparkSats, 0)
+        XCTAssertEqual(shown.headlineSats, 40000)
         XCTAssertFalse(shown.showsSparkFee)
         XCTAssertEqual(shown.sparkStaysKey, "lightning__savings_confirm__spark_pending")
         let withdrawn = WithdrawnFee()
@@ -187,8 +187,8 @@ final class SparkWithdrawalTests: XCTestCase {
         await waitUntilPriced(transfer)
         _ = try await transfer.closeSelectedChannels()
         XCTAssertNil(withdrawn.feeSats, "A quote that arrived after the swipe moved Spark's balance")
-        let priced = transfer.savingsConfirmState(readyChannelIds: ["channel"], sparkSats: 5000)
-        XCTAssertEqual(priced.movedSparkSats, 5000)
+        let priced = transfer.savingsConfirmState(readyChannelIds: ["channel"], channelsSats: 40000, sparkSats: 5000)
+        XCTAssertEqual(priced.headlineSats, 45000)
         XCTAssertTrue(priced.showsSparkFee)
         XCTAssertNil(priced.sparkStaysKey)
         XCTAssertNotEqual(priced.swipeId, shown.swipeId, "A drag that began before Spark joined would approve its fee")
@@ -204,14 +204,14 @@ final class SparkWithdrawalTests: XCTestCase {
         }
         transfer.loadSparkWithdrawFee(balanceSats: 5000, savingsAddress: "bcrt1q-savings")
 
-        let pending = transfer.savingsConfirmState(readyChannelIds: [], sparkSats: 5000)
+        let pending = transfer.savingsConfirmState(readyChannelIds: [], channelsSats: 0, sparkSats: 5000)
         XCTAssertFalse(pending.canSwipe)
         XCTAssertTrue(pending.isSwipeLoading)
         XCTAssertTrue(pending.showsSparkFee)
 
         await gate.open()
         await waitUntilPriced(transfer)
-        let priced = transfer.savingsConfirmState(readyChannelIds: [], sparkSats: 5000)
+        let priced = transfer.savingsConfirmState(readyChannelIds: [], channelsSats: 0, sparkSats: 5000)
         XCTAssertTrue(priced.canSwipe)
         XCTAssertFalse(priced.isSwipeLoading)
     }

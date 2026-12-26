@@ -46,4 +46,69 @@ final class SavingsSelectionTests: XCTestCase {
         XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: [], sparkSats: 0, isSparkPriced: false).isEmpty)
         XCTAssertTrue(SavingsSelection.resolve(readyChannelIds: [], sparkSats: 5000, isSparkTooSmall: true, isSparkPriced: false).isEmpty)
     }
+
+    // MARK: - An accepted swipe
+
+    private func confirmState(channelsSats: UInt64, sparkFeeSats: UInt64?) -> SavingsConfirmState {
+        SavingsConfirmState(
+            selection: SavingsSelection(channelIds: ["a"], withdrawsSpark: sparkFeeSats != nil),
+            channelsSats: channelsSats,
+            sparkSats: 5000,
+            sparkFeeSats: sparkFeeSats,
+            isPricingSpark: sparkFeeSats == nil,
+            hasSparkQuoteFailed: false,
+            isSparkTooSmall: false
+        )
+    }
+
+    @MainActor
+    func testAnAcceptedSwipeKeepsWhatItShowedUntilTheScreenAppearsAgain() async throws {
+        let swipe = SavingsConfirmSwipe()
+        let approved = confirmState(channelsSats: 40000, sparkFeeSats: nil)
+        let later = confirmState(channelsSats: 41000, sparkFeeSats: 1250)
+        XCTAssertEqual(swipe.shown(later), later)
+        swipe.appear()
+        let firstVisit = swipe.visit
+
+        var shownAsProgressOpens: SavingsConfirmState?
+        try await swipe.accept(approved, commit: {}, openProgress: { shownAsProgressOpens = swipe.shown(later) })
+
+        XCTAssertEqual(shownAsProgressOpens, approved, "The accepted screen changed before progress opened")
+        XCTAssertEqual(swipe.shown(later).headlineSats, 40000)
+
+        swipe.appear()
+        XCTAssertEqual(swipe.shown(later), later, "The screen stayed frozen on return")
+        XCTAssertNotEqual(swipe.visit, firstVisit, "The used swipe button stayed on return")
+    }
+
+    @MainActor
+    func testARefusedSwipeLeavesTheScreenLiveAndOpensNoProgress() async {
+        let swipe = SavingsConfirmSwipe()
+        let approved = confirmState(channelsSats: 40000, sparkFeeSats: 1250)
+        let later = confirmState(channelsSats: 40000, sparkFeeSats: nil)
+
+        do {
+            try await swipe.accept(approved, commit: { throw SavingsCommitRefused() }, openProgress: { XCTFail("Progress opened") })
+            XCTFail("The refused swipe was accepted")
+        } catch {
+            XCTAssertTrue(error is SavingsCommitRefused)
+        }
+
+        XCTAssertNil(swipe.acceptedState)
+        XCTAssertEqual(swipe.shown(later), later)
+    }
+
+    @MainActor
+    func testASwipeCancelledBeforeProgressOpensLeavesTheScreenLive() async {
+        let swipe = SavingsConfirmSwipe()
+        let approved = confirmState(channelsSats: 40000, sparkFeeSats: 1250)
+
+        let accepting = Task {
+            try await swipe.accept(approved, commit: {}, openProgress: { XCTFail("Progress opened") })
+        }
+        accepting.cancel()
+        _ = await accepting.result
+
+        XCTAssertNil(swipe.acceptedState)
+    }
 }
