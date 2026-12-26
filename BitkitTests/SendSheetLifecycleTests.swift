@@ -1114,19 +1114,31 @@ final class SendSheetLifecycleTests: XCTestCase {
         addTeardownBlock { try? Keychain.delete(key: .paykitShownPaymentRequests) }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let request = oneTimeRequest()
-        for (name, openingId) in [("by itself", nil), ("by hand", UUID())] {
+        let startMs = Date().paykitMs
+        let subscription = try XCTUnwrap(PaykitSubscription(RecurringRequest(
+            id: request.id.request, record: Data([3]), amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym",
+            proposalExpiresAtMs: nil, acceptanceCreatedAtMs: nil, status: .open,
+            recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
+        ), payee: "payee"))
+        let firstPayment = SubscriptionFirstPayment(subscription, request: request.id)
+        let openings: [(name: String, UUID?, SubscriptionFirstPayment?)] = [
+            ("by itself", nil, nil), ("the first payment of a subscription", UUID(), firstPayment), ("by hand", UUID(), nil),
+        ]
+        for (name, openingId, firstPayment) in openings {
             let (_, sheets, prompt, window, _) = makeHost()
             defer { close(sheets, window) }
             prompt.isSendMounted = false
-            let preparation = PaymentRequestPreparation(request: request, identity: identity, openingId: openingId)
+            let preparation = PaymentRequestPreparation(
+                request: request, identity: identity, openingId: openingId, firstPayment: firstPayment
+            )
             sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
             try await Task.sleep(for: .milliseconds(500))
             XCTAssertEqual(shown.load(identity), [], "\(name): Send never came up, so it still opens later")
 
             prompt.isSendMounted = true
-            if openingId == nil {
+            if openingId == nil || firstPayment != nil {
                 try await Task.sleep(for: .milliseconds(500))
-                XCTAssertEqual(shown.load(identity), [], "It opens again later when it can't be paid yet")
+                XCTAssertEqual(shown.load(identity), [], "\(name): it opens again later when it can't be paid yet")
             } else {
                 await eventually("the request counts as shown") { shown.load(identity) == [request.id] }
             }
