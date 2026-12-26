@@ -2716,6 +2716,40 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// Paykit keeps the end before it sends it, so its list says what came of a call that failed.
+    func testAnEndThatFailedAfterPaykitKeptItIsNoErrorToTheUser() async throws {
+        let errors: [Error] = [
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), CancellationError(),
+        ]
+        for (payer, role, executor, isUsable) in [
+            ("another app", AllowanceRole.allower, Data([8]), true), ("this wallet", .allower, Data([7]), false),
+            ("the contact", .allowee, Data([9]), false),
+        ] {
+            for error in errors {
+                await wallet.reset()
+                var view = try view(1, role: role)
+                view.executorAppId = executor
+                view.acceptanceCreatedAtMs = 1
+                let app = try await app([view], file: automaticFile())
+                let listed = try await app.host.allowances()
+                var kept = ended(view)
+                kept.endNotRecorded = true
+                await wallet.failChanges(with: error)
+                await wallet.setWhileEnding { [wallet, kept] in await wallet?.set(views: [kept]) }
+
+                try await app.host.end(XCTUnwrap(listed.first))
+
+                let shown = try await app.host.allowances()
+                XCTAssertEqual(shown.map(\.canEnd), [isUsable], "\(payer): \(error)")
+                await app.host.afterReceive(wallet)
+                let calls = await wallet.calls
+                XCTAssertEqual(calls, ["end 01"], "\(payer): \(error): Paykit goes on with it by itself")
+                XCTAssertEqual(app.automatic.endingAllowances, [], "\(payer): \(error)")
+            }
+        }
+    }
+
     /// Paykit keeps an end that got no answer and records it later, without an error.
     func testAnAllowanceWhoseEndPaykitOnlyKeptStaysAsItWasWhereAnotherAppPays() async throws {
         for (payer, role, executor, isShownEnded) in [
