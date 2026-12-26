@@ -229,8 +229,12 @@ final class PaykitAccountLossTests: XCTestCase {
         XCTAssertEqual(accountLoss.state, .none, "The wallet lost nothing and pays as before")
         XCTAssertNil(accountLoss.begin())
 
+        accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+        XCTAssertEqual(accountLoss.offered, .inRing(nil), "It is still stopped")
+        accountLoss.signerIsElsewhere(at: accountLoss.version)
+        XCTAssertEqual(accountLoss.offered, .inRing(nil), "Nothing says that Ring started it again")
         accountLoss.signerFound(isStopped: false, at: accountLoss.version)
-        XCTAssertEqual(accountLoss.offered, .none)
+        XCTAssertEqual(accountLoss.offered, .none, "It signs again")
     }
 
     /// That one starts the account again where it has to.
@@ -241,6 +245,27 @@ final class PaykitAccountLossTests: XCTestCase {
             PaykitWalletPause.shared.set(isPaused)
             accountLoss.signerFound(isStopped: true, at: accountLoss.version)
             XCTAssertEqual(accountLoss.offered, isPaused ? .none : .lost(nil), "paused: \(isPaused)")
+        }
+    }
+
+    /// The refusal of any call can tell that the other one took over, before the feed notes it.
+    func testNothingIsOfferedFromTheMomentAnotherPhoneTookOver() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        for state in [PaykitAccountLoss.State.lost(loss), .inRing(loss)] {
+            let accountLoss = accountLoss(state)
+            let told = expectation(description: "The screens look again: \(state)")
+            told.assertForOverFulfill = false
+            let telling = PaykitAccountLoss.changedPublisher.sink { told.fulfill() }
+            defer { telling.cancel() }
+
+            PaykitWalletPause.shared.set(true)
+            XCTAssertEqual(accountLoss.offered, .none, "\(state)")
+            XCTAssertFalse(accountLoss.asksUser, "\(state)")
+            XCTAssertNil(accountLoss.begin(), "\(state)")
+            await fulfillment(of: [told], timeout: 5)
+
+            PaykitWalletPause.shared.set(false)
+            XCTAssertEqual(accountLoss.offered, state)
         }
     }
 
