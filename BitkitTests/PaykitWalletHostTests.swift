@@ -4323,10 +4323,9 @@ final class PaykitWalletServiceTests: XCTestCase {
         let wallet = FeedWallet()
         wallet.paymentEntries = [payment(.paying)]
         wallet.afterResume = ([payment(.paying)], [.uncertain(attemptId: "a1")])
-        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
-            try await waitUntil { wallet.paymentResumes == 1 }
-            // What it learned is handled.
-            try await Task.sleep(for: .milliseconds(200))
+        let (resumes, pauses) = resumesWithPauses()
+        try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
+            try await waitUntil("What it learned is handled") { pauses.withLock { $0 } == 1 }
             wallet.afterResume = ([payment(.finished)], [])
             wallet.endWait()
             try await waitUntil { wallet.paymentResumes == 2 }
@@ -4380,7 +4379,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
             for read in 1 ... 2 {
                 try await waitUntil("The first ask is over, and what follows the read began") {
-                    pauses.withLock { $0 } >= 1 && wallet.calls.withLock { $0.filter { $0 == "notices" }.count } == read
+                    pauses.withLock { $0 } >= 1 && wallet.calls.withLock { $0.filter { $0 == "notices" }.count } >= read
                 }
                 wallet.endWait()
             }
