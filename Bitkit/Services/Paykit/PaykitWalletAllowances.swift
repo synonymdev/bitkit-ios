@@ -335,10 +335,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let allowances = views.compactMap { listed in
             let isExecutor = listed.isExecuted(by: appId)
             var view = listed
-            // One the user ended reads as Paykit lists one whose end waits to be sent. Another app can pay under its own until Paykit
-            // has the end, so that one reads as it is.
-            if listed.isOpen, ending.contains(listed.record.hex), isExecutor || listed.role != .allower {
-                view.status = .ended
+            // One the user ended reads as over before Paykit recorded its end, unless another app pays under it: that one can until then.
+            if isExecutor || listed.role != .allower {
+                if listed.isOpen, ending.contains(listed.record.hex) {
+                    view.status = .ended
+                }
+            } else if listed.endNotRecorded, listed.acceptanceCreatedAtMs != nil {
+                view.status = .accepted
             }
             return PaykitAllowance(
                 view, limits: limits[view.record.hex], isExecutor: isExecutor, canResume: !automaticPayments.isNotResumed(view.record)
@@ -594,7 +597,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     private func endNow(_ allowance: PaykitAllowance) async throws {
-        let wasEnding = automaticPayments.endingAllowances.contains(allowance.record.hex)
+        let wasEnding = automaticPayments.isEnding(allowance.record.hex)
         automaticPayments.noteEnd(of: allowance.record)
         do {
             let wallet = try await openWallet()
