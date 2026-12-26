@@ -25,6 +25,10 @@ actor OnchainWalletService: OnchainBackend {
     /// The stop gap of a full scan in bitkit-core when none is given.
     static let defaultStopGap: UInt32 = 20
 
+    /// The highest index `revealReceiveAddresses` takes. bitkit-core derives every revealed address again at each open
+    /// (about 10 s for 100,000), so an index beyond what a wallet can have reached would slow every later open.
+    static let maxRevealIndex: UInt32 = 100_000
+
     /// The highest index a derivation path has. A floor above it was not written by this app.
     static let maxIndex = UInt32(Int32.max)
 
@@ -246,11 +250,12 @@ actor OnchainWalletService: OnchainBackend {
 
     /// The addresses up to `toIndex` count as handed out. This works while a scan is owed, for the import of indexes
     /// another wallet handed out: it returns no address. On a wallet that requires a gap the account owes a scan
-    /// afterwards, because the addresses it now has may have been paid. The caller checks that the index is one a
-    /// wallet can have reached: every later open derives the addresses up to it.
+    /// afterwards, because the addresses it now has may have been paid. An index above `maxRevealIndex` is refused
+    /// with `OnchainRevealLimitError`.
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws {
         try await storeTurn.withTurn {
             let open = try requireOpen()
+            guard toIndex <= Self.maxRevealIndex else { throw OnchainRevealLimitError() }
             // Before the wallet has the addresses, so that a death in between costs a scan and not an address. A scan
             // that runs now does not count for the account either, see `scan`.
             opened?.reveals[account, default: 0] += 1
@@ -722,7 +727,7 @@ struct OnchainWalletNotOpen: Error {}
 /// scan.
 struct OnchainWalletScanOwed: Error, Equatable {}
 
-/// The wallet did not get closer to the index.
+/// The index is further than `revealReceiveAddresses` takes, or the wallet did not get closer to it.
 struct OnchainRevealLimitError: Error, Equatable {}
 
 struct OnchainSendAllQuote: Equatable, Sendable {

@@ -1622,6 +1622,23 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(address.index, 25001)
     }
 
+    func testARevealPastTheLimitIsRefusedAndChangesNothing() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0, requiredGap: 20)
+        try await service.sync()
+
+        do {
+            try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 100_001)
+            XCTFail("no error")
+        } catch {
+            XCTAssertTrue(error is OnchainRevealLimitError, "\(error)")
+        }
+
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("reveal") })
+        XCTAssertEqual(try record().floors, [:])
+        _ = try await service.newAddress(account: nil)
+    }
+
     func testEveryOpenRevealsTheLoadedAccountsToTheirFloors() async throws {
         let watchOnly = OnchainAccount(addressType: .nativeSegwit, accountIndex: 2)
         settings.addAccount(index: 2)
