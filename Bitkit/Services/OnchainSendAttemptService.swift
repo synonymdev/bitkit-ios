@@ -1186,7 +1186,13 @@ actor OnchainSendAttemptService {
                 attempt.recoveryContext?.candidateFeeSats = fees
             }
         }
-        guard context != attempt.followupContext || attempt.recoveryContext != original.recoveryContext else { return attempt }
+        guard context != attempt.followupContext else {
+            // Only the kept fee is new: a store that cannot take it does not hold the activity back
+            if attempt.recoveryContext != original.recoveryContext, (try? store.save([attempt])) != nil {
+                knownAttempt = attempt
+            }
+            return attempt
+        }
         attempt.followupContext = context
         try store.save([attempt])
         knownAttempt = attempt
