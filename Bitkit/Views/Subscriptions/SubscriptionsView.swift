@@ -857,6 +857,11 @@ struct SubscriptionSheet: View {
             }
             close(reason: "What it asks for went through")
         }
+        .onReceive(model.underWay.foundEarlier) { contact, allowance in
+            guard case let .allowanceSet(chosen) = route, chosen.publicKey == contact, isPresented else { return }
+            route = .allowanceDetail(allowance)
+            allowances.showsEarlier(for: contact)
+        }
         .task(id: awaited) {
             guard awaited != nil else { return }
             try? await Task.sleep(for: answerLimit)

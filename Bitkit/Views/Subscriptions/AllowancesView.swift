@@ -93,13 +93,22 @@ final class PaykitAllowancesModel {
         hasEntries && entry(id: proposal.id)?.isAnswerable != true
     }
 
-    /// `seen` are the records the user saw listed before they set it.
+    /// `seen` are the records the user saw listed before they set it. Where the contact has another one already, its sheet shows that.
     func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits, besides seen: [Data] = []) async throws {
-        try await change(.propose, on: .contact(publicKey)) {
-            try await host.propose(to: publicKey, terms: terms, limits: limits, besides: seen)
-        } isListed: { record in
-            entry(id: record) != nil
+        do {
+            try await change(.propose, on: .contact(publicKey)) {
+                try await host.propose(to: publicKey, terms: terms, limits: limits, besides: seen)
+            } isListed: { record in
+                entry(id: record) != nil
+            }
+        } catch let PaykitAllowanceError.alreadySet(allowance) {
+            underWay.foundEarlier.send((publicKey, allowance))
         }
+    }
+
+    /// The user gets to see the one that was there already.
+    func showsEarlier(for publicKey: String) {
+        host.showsEarlier(for: publicKey)
     }
 
     func accept(_ allowance: PaykitAllowance) async throws {
