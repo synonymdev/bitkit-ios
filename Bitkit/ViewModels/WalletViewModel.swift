@@ -1573,29 +1573,35 @@ class WalletViewModel: ObservableObject {
     var onchainEventEffects: OnchainEventEffects {
         OnchainEventEffects(
             listed: { [weak self] _, _, _, outputAddresses in
-                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainListed(outputAddresses: outputAddresses) }
+                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainChange(receivedAddresses: outputAddresses) }
             },
             unlisted: { [weak self] _ in
-                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainUnlisted() }
+                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainChange(receivedAddresses: nil) }
             }
         )
     }
 
-    private func refreshAfterOnchainListed(outputAddresses: [String]) {
+    /// Private Paykit follows once the new state is published. `receivedAddresses` is nil for a transaction the wallet
+    /// lost or that left its block.
+    private func refreshAfterOnchainChange(receivedAddresses: [String]?) {
         Task {
             await self.refreshAndSyncState()
             if self.isPaykitUIActive {
-                await PrivatePaykitService.shared.handleOnchainActivity(receivedAddresses: outputAddresses, wallet: self)
+                await self.updatePrivatePaykit(receivedAddresses: receivedAddresses)
             }
         }
     }
 
-    private func refreshAfterOnchainUnlisted() {
-        Task {
-            await self.refreshAndSyncState()
-            if self.isPaykitUIActive {
-                await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
-            }
+    /// Replaces private Paykit's part of an on-chain change in tests, which have no contacts with reserved addresses.
+    var privatePaykitOnchainActivityForTesting: (@MainActor (_ receivedAddresses: [String]?) async -> Void)?
+
+    private func updatePrivatePaykit(receivedAddresses: [String]?) async {
+        if let operation = privatePaykitOnchainActivityForTesting {
+            await operation(receivedAddresses)
+        } else if let receivedAddresses {
+            await PrivatePaykitService.shared.handleOnchainActivity(receivedAddresses: receivedAddresses, wallet: self)
+        } else {
+            await PrivatePaykitService.shared.handleOnchainActivity(wallet: self)
         }
     }
 

@@ -243,6 +243,9 @@ final class LdkOnchainEventAdapterTests: XCTestCase {
             let reader = FakeOnchainReader()
             reader.set(total: 1000, spendable: 900)
             let wallet = WalletViewModel.reading(from: reader)
+            // Both are kept in the preferences, where the first pass left what the second one waits for
+            wallet.totalOnchainSats = 0
+            wallet.spendableOnchainBalanceSats = 0
             reader.set(total: 7000, spendable: 6000)
 
             if unlists {
