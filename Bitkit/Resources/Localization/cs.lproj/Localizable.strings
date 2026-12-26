@@ -653,7 +653,7 @@
 "other__connection_back_msg" = "Bitkit se úspěšně připojil k internetu.";
 "other__contact_restart__nav_title" = "Znovu spustit platby kontaktům";
 "other__contact_restart__title" = "Platby kontaktům\n<accent>zastaveny</accent>";
-"other__contact_restart__text" = "Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Spusťte platby znovu, abyste mohli opět platit kontaktům a dostávat žádosti. Automatické platby zůstanou vypnuté, dokud je neobnovíte.";
+"other__contact_restart__text" = "Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Spusťte platby znovu, abyste mohli opět platit kontaktům a dostávat žádosti. Automatické platby zůstanou vypnuté, dokud je neobnovíte. Některé obchody bude možná nutné znovu připojit.";
 "other__contact_restart__text_ring" = "Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Váš pubky spravuje Pubky Ring: otevřete ho tam a klepněte na „Set up again“.";
 "other__contact_restart__continue" = "Znovu spustit";
 "other__contact_restart__open_ring" = "Otevřít Pubky Ring";

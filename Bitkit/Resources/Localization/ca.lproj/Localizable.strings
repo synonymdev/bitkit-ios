@@ -624,7 +624,7 @@
 "other__connection_back_msg" = "Bitkit s\'ha reconnectat amb èxit a Internet.";
 "other__contact_restart__nav_title" = "Reinicia els pagaments a contactes";
 "other__contact_restart__title" = "Pagaments a contactes\n<accent>aturats</accent>";
-"other__contact_restart__text" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis.";
+"other__contact_restart__text" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis. Pot ser que calgui tornar a connectar algunes botigues.";
 "other__contact_restart__text_ring" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre'l allà i toca «Set up again».";
 "other__contact_restart__continue" = "Reinicia";
 "other__contact_restart__open_ring" = "Obre Pubky Ring";
