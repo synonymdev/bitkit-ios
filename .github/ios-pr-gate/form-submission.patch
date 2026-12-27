@@ -1,0 +1,95 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -427,9 +427,11 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome, { stationary = false } = {}) {
+       if (driver.isIOS && 'id' in target && (stationary || [
+         'AddressContinue', 'DialogConfirm', 'HardwareWalletFoundConnect', 'HardwareWalletPairedFinish',
+-        'SendTagsSubmit', 'UsdtRecipientContinue',
++        'ReceiveTagsSubmit', 'SendTagsSubmit', 'UsdtRecipientContinue',
+       ].includes(target.id))) {
+-        const canDismissKeyboard = !stationary && !['HardwareWalletFoundConnect', 'SendTagsSubmit'].includes(target.id);
++        const canDismissKeyboard = !stationary &&
++          !['HardwareWalletFoundConnect', 'ReceiveTagsSubmit', 'SendTagsSubmit'].includes(target.id);
++        let center: { x: number; y: number } | undefined;
+         let triedDismissal = false;
+         let previous = '';
+         let ready: { click(): Promise<void> } | undefined;
+         await browser.waitUntil(
+@@ -450,4 +452,7 @@
+             if (previous !== last) return false;
++            if (target.id === 'ReceiveTagsSubmit' || target.id === 'HardwareWalletPairedFinish') {
++              center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
++            }
+             ready = button;
+             return true;
+           },
+@@ -457,3 +462,4 @@
+         if (!ready) throw new Error(`${target.id} was not ready`);
+-        await ready.click();
++        if (center) await driver.execute('mobile: tap', center);
++        else await ready.click();
+         return;
+@@ -540,3 +546,5 @@ export async function typeAndExpect(
+ ) {
+-  await actAndExpect(
++  const paste = driver.isIOS && id === 'RecipientInput' &&
++    outcome.appeared?.some(target => 'id' in target && target.id === 'ExpiredLightningToast');
++  const submit = () => actAndExpect(
+     `type id:${id}`,
+@@ -580,10 +588,23 @@
+       }
+       // setValue clears again internally; that would invalidate the verified clear.
+-      if (verifyClear) await elementById(id).addValue(text);
++      if (paste) {
++        const input = elementById(id);
++        await driver.execute('mobile: touchAndHold', { elementId: await input.elementId, duration: 0.8 });
++        const item = $('-ios predicate string:label == "Paste" AND visible == 1');
++        await item.waitForDisplayed({ timeout: 5000 });
++        await item.click();
++      } else if (verifyClear) await elementById(id).addValue(text);
+       else await elementById(id).setValue(text);
+     },
+     { ...outcome, all: [{ inputValue: { id, value: text } }, ...(outcome.all ?? [])] }
+   );
++  if (!paste) return submit();
++  await driver.execute('mobile: setPasteboard', { content: text, encoding: 'utf8' });
++  try {
++    await submit();
++  } finally {
++    await driver.execute('mobile: setPasteboard', { content: '', encoding: 'utf8' });
++  }
+ }
+
+ async function iosKeyboardVisible() {
+diff --git a/test/helpers/hardware-wallet.ts b/test/helpers/hardware-wallet.ts
+--- a/test/helpers/hardware-wallet.ts
++++ b/test/helpers/hardware-wallet.ts
+@@ -1,3 +1,3 @@
+-import { actAndExpect, tapAndExpect, typeAndExpect } from './outcome';
++import { actAndExpect, dismissKeyboardAndExpect, tapAndExpect, typeAndExpect } from './outcome';
+ import { addGateSendTag, enterGateAddress, confirmGateAction } from './gate-actions';
+ import { execFileSync, spawn } from 'node:child_process';
+@@ -132,3 +132,6 @@
+-  await typeAndExpect('HardwareWalletLabelInput', label, {}, { verifyClear: true });
++  await typeAndExpect('HardwareWalletLabelInput', label, { all: [{ keyboardShown: true }] }, { verifyClear: true });
++  await dismissKeyboardAndExpect();
++  const input = elementById('HardwareWalletLabelInput');
++  expect(await input.getAttribute('value')).toBe(label);
+   await tapAndExpect(
+     { id: 'HardwareWalletPairedFinish' },
+diff --git a/test/specs/lightning.e2e.ts b/test/specs/lightning.e2e.ts
+--- a/test/specs/lightning.e2e.ts
++++ b/test/specs/lightning.e2e.ts
+@@ -127,4 +127,10 @@
+     await tapAndExpect({ id: 'TagsAdd' }, { anyVisible: [{ id: 'TagInputReceive' }] });
+-    await typeAndExpect('TagInputReceive', 'rtag', {}, { verifyClear: true });
+-    await tapAndExpect({ id: 'ReceiveTagsSubmit' }, { anyVisible: [{ id: 'ShowQrReceive' }] });
++    await typeAndExpect('TagInputReceive', 'rtag', { all: [{ keyboardShown: true }] }, { verifyClear: true });
++    await tapAndExpect(
++      { id: 'ReceiveTagsSubmit' },
++      {
++        anyVisible: [{ id: 'ShowQrReceive' }],
++        all: [{ hidden: { id: 'TagInputReceive' } }, { hidden: { id: 'ReceiveTagsSubmit' } }],
++      }
++    );
+     await tapAndExpect({ id: 'ShowQrReceive' }, { anyVisible: [{ id: 'QRCode' }] });
