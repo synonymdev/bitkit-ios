@@ -154,7 +154,6 @@ final class LegacyPaykitImport {
 
     /// An empty list of payments says that there were none only once this is `over`. It is told to ask again when the wait ends.
     func progress() -> Progress {
-        endOfWait?.cancel()
         guard let publicKey = openIdentity().flatMap(PubkyPublicKeyFormat.normalized), !blocksIn.contains(publicKey), !finished.contains(publicKey),
               let identity = try? PaykitWalletContacts.peer(publicKey)
         else { return .over }
@@ -165,6 +164,7 @@ final class LegacyPaykitImport {
             // Damaged, no later try reads it. The keychain can be read again soon.
             return error is Swift.DecodingError ? .over : .unreached
         }
+        endOfWait?.cancel()
         if backup.isLegacyImportDone(of: identity) {
             blocksIn.insert(publicKey)
             return .over
