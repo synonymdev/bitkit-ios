@@ -4885,6 +4885,69 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Has Paykit tell nothing of a contact until the flag is set, whoever stops waiting.
+    private func holdContact(_ destinations: FakeDestinations) async -> OSAllocatedUnfairLock<Bool> {
+        let isAnswered = OSAllocatedUnfairLock(initialState: false)
+        await destinations.set(beforeContact: {
+            for _ in 0 ..< 1000 where !isAnswered.withLock({ $0 }) {
+                await Task { try? await Task.sleep(for: .milliseconds(10)) }.value
+            }
+        })
+        return isAnswered
+    }
+
+    func testAContactIsGivenUpOnWithoutAnAnswerAndALateOneOpensNothing() async throws {
+        let contact = try key(1)
+        let destinations = try FakeDestinations([destination("btc-regtest-p2wpkh")], plans: XCTUnwrap(plans))
+        let goesOn = OSAllocatedUnfairLock(initialState: false)
+        let host = host(
+            lastStoreWrite: { goesOn.withLock { $0 } ? .now : nil }, answerWait: .milliseconds(50), destinations: destinations,
+            canPayWithoutRequest: true
+        )
+        let isAnswered = await holdContact(destinations)
+        let unanswered = PaykitContactPayment.failure(messageKey: "wallet__payment_request_identity_unconfirmed")
+
+        for _ in 1 ... 2 {
+            let payment = try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: true, host: host)
+            XCTAssertEqual(payment, unanswered)
+        }
+        var asks = await destinations.contactAsks
+        XCTAssertEqual(asks, 1, "The second one waited for its turn")
+
+        // Paykit goes on, and writes that down.
+        goesOn.withLock { $0 = true }
+        async let next = PaykitContactPayment.resolve(contact.publicKey, includesUsdt: false, host: host)
+        try await Task.sleep(for: .milliseconds(200))
+        isAnswered.withLock { $0 = true }
+        guard case .open = try await next else { return XCTFail("The contact can be paid") }
+        asks = await destinations.contactAsks
+        XCTAssertEqual(asks, 2, "Nobody waited for the second one any more")
+    }
+
+    func testAContactSavedSinceTheReviewIsNotPaidWithoutAnAnswer() async throws {
+        let contact = try key(1)
+        let destinations = try FakeDestinations([destination("btc-regtest-p2wpkh")], plans: XCTUnwrap(plans))
+        let host = host(
+            answerWait: .milliseconds(50), destinations: destinations, canPayWithoutRequest: true, contacts: [contact.publicKey]
+        )
+        let reviewed = try await host.destinations(
+            ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: true
+        )
+        let isAnswered = await holdContact(destinations)
+        defer { isAnswered.withLock { $0 = true } }
+
+        do {
+            _ = try await host.payContact(
+                contact.publicKey, plan: PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: reviewed[0])
+            )
+            XCTFail("Nothing tells how the contact is paid")
+        } catch {
+            XCTAssertEqual(error as? PaykitSendRefused, .noAnswer)
+        }
+        let paid = await destinations.paid
+        XCTAssertEqual(paid.count, 0)
+    }
+
     func testAContactsListIsToldToWhoeverWaitsForItUntilTheWaitIsOver() async throws {
         let (contact, other) = try (key(1), key(2))
         let host = host()

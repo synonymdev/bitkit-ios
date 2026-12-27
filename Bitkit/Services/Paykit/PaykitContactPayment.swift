@@ -146,6 +146,9 @@ enum PaykitContactPayment: Equatable {
                 // One read that failed leaves open whether the contact shared details.
                 let sharedNone = ["waiting_for_list", "no_destination", "no_private_lists"].contains(code(error))
                 refusal = sharedNone ? refusal ?? error : error
+            } catch let refused as PaykitSendRefused where refused == .noAnswer && !destinations.isEmpty {
+                // What there is can be paid.
+                break
             }
         }
         if destinations.isEmpty, let refusal {

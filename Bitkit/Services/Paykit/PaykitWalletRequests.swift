@@ -1332,7 +1332,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let payee = try Self.peer(publicKey)
         let earlierPayments = lock.withLock { contactPayments[payee, default: 0] }
         let payer = try await openContactPay()
-        var destinations = try await destinations(PaykitPreview(judgesAmount: isEntered), isPublic: isPublic) {
+        var destinations = try await destinations(PaykitPreview(judgesAmount: isEntered), isPublic: isPublic, endsWhenSilent: true) {
             try await payer.contactDestinationPreview(payee: payee, amount: amount, options: $0)
         }
         for index in destinations.indices {
@@ -1545,10 +1545,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return false
     }
 
-    /// Nil once the read went on for too long without any sign of an answer.
     private func readForUser(_ wallet: PaykitRequestsWallet) async throws -> Result<Void, Error>? {
-        let (answers, answer) = AsyncStream.makeStream(of: Result<Void, Error>?.self)
-        let read = Task { await answer.yield(joinReadToPay(wallet).result) }
+        try await endUnlessSilent(joinReadToPay(wallet))
+    }
+
+    /// How `call` ends, or nil once it went on for too long without any sign of an answer, which is a write to the store. It goes on then.
+    private func endUnlessSilent<T>(_ call: Task<T, Error>) async throws -> Result<T, Error>? {
+        let (answers, answer) = AsyncStream.makeStream(of: Result<T, Error>?.self)
+        let waiting = Task { await answer.yield(call.result) }
         let silence = Task {
             var start = ContinuousClock.now
             while true {
@@ -1562,7 +1566,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             answer.yield(nil)
         }
         defer {
-            read.cancel()
+            waiting.cancel()
             silence.cancel()
         }
         let end = await answers.first { _ in true } ?? nil
@@ -1616,18 +1620,28 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Every way to pay whose review shows all that Paykit wants the user to have seen, the wallet's first choice first. That it
     /// goes to a blocked payee is never shown, so such a payment has none. Only with `isReviewed`, as the review says so, has one
-    /// any that may be paid already since the server lost the account.
+    /// any that may be paid already since the server lost the account. With `endsWhenSilent` it throws `noAnswer` once Paykit goes on for
+    /// too long without any sign of an answer, and a late one is dropped.
     private func destinations(
-        _ preview: PaykitPreview, isPublic: Bool = false, held: PaymentRefusal? = nil, isReviewed: Bool = false,
-        _ ask: (PaymentOptions) async throws -> [ShownDestination]
+        _ preview: PaykitPreview, isPublic: Bool = false, held: PaymentRefusal? = nil, isReviewed: Bool = false, endsWhenSilent: Bool = false,
+        _ ask: @escaping (PaymentOptions) async throws -> [ShownDestination]
     ) async throws -> [PaykitDestination] {
         func ways(_ confirmed: [PaymentRefusal]) async throws -> [ShownDestination] {
-            try await plans.previewing(preview) {
-                try await ask(PaymentOptions(
-                    endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
-                    confirmedRefusals: confirmed
-                ))
+            let options = PaymentOptions(
+                endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
+                confirmedRefusals: confirmed
+            )
+            guard endsWhenSilent else {
+                return try await plans.previewing(preview) { try await ask(options) }
             }
+            // Its turn lasts until Paykit answers, also when nobody waits for that any more. One that still waits for its turn then
+            // isn't asked.
+            let call = Task { [plans] in
+                try await plans.previewing(preview) { try await ask(options) }
+            }
+            defer { call.cancel() }
+            guard let end = try await endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
+            return try end.get()
         }
         var confirmed = held.map { [$0] } ?? []
         let shown: [ShownDestination]

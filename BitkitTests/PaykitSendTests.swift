@@ -1363,6 +1363,23 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false])
     }
 
+    /// Paykit isn't asked for the next currency then, as that would take as long again.
+    func testAContactWithoutAnAnswerForOneCurrencyIsPaidInTheOther() async throws {
+        let shown = destinations[0]
+        for answersBitcoin in [true, false] {
+            host.contactAsks = []
+            host.contactAnswer = { amount, _ in
+                guard answersBitcoin, amount.asset == PaykitBitcoin.asset else { throw PaykitSendRefused.noAnswer }
+                return [shown]
+            }
+
+            let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: true, host: host)
+
+            XCTAssertEqual(payment, answersBitcoin ? .open([shown]) : .failure(messageKey: "wallet__payment_request_identity_unconfirmed"))
+            XCTAssertEqual(host.contactAsks.count, answersBitcoin ? 2 : 1)
+        }
+    }
+
     func testAPubkyThatIsNotSavedIsPaidAtItsPublicDetails() async throws {
         let shown = destinations[0]
         for code in ["waiting_for_list", "no_destination"] {
