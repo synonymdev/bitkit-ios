@@ -75,6 +75,12 @@ final class OnchainShownAddressesTests: XCTestCase {
         XCTAssertEqual(take("2", 700), 300)
     }
 
+    func testAPaymentAnnouncedWithoutTheScreenLeavesWhatTheScreenTold() {
+        XCTAssertEqual(shown.tell(address: "a", sats: 300, listed: []), 300)
+        XCTAssertEqual(take("1", 700, isSeen: true), 0)
+        XCTAssertEqual(take("2", 300), 300)
+    }
+
     func testAnotherAddressTakesNothing() {
         XCTAssertEqual(take("1", 700), 0)
         XCTAssertEqual(shown.tell(address: "a", sats: 1000, listed: []), 1000)
