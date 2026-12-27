@@ -53,15 +53,19 @@ final class SharedPubkyKeychainTests: XCTestCase {
         ]
         for (name, remove) in removals {
             let key = OSAllocatedUnfairLock<String?>(initialState: secretKeyHex)
+            let removing = DispatchSemaphore(value: 0)
             let removed = DispatchSemaphore(value: 0)
 
             try SharedPubkyKeychain.publishOwn {
                 let read = key.withLock { $0 }
                 DispatchQueue.global().async {
                     key.withLock { $0 = nil }
+                    removing.signal()
                     remove()
                     removed.signal()
                 }
+                // Only once the removal runs does its wait show that it is held back.
+                XCTAssertEqual(removing.wait(timeout: .now() + 10), .success, name)
                 XCTAssertEqual(removed.wait(timeout: .now() + 0.2), .timedOut, name)
                 return read
             }
