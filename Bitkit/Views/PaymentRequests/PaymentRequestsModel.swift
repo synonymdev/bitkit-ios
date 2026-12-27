@@ -391,8 +391,7 @@ final class PaymentRequestsModel {
             if let refusal = list.refusal {
                 throw refusal
             }
-            let legacy = await host.legacyPayments()
-            lists.legacy.take(legacy ?? [], of: load)
+            let legacyProgress = await takeLegacyPayments(progress, of: load)
             let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
             try await lists.isHistoryLoading.take(isEmpty ? host.isHistoryLoading() : false, of: load)
             if let subscriptions = await subscriptions {
@@ -401,7 +400,7 @@ final class PaymentRequestsModel {
             update()
             if lists.readAt.take(started, of: load) {
                 listRead = isInPart ? .readInPart : .read
-                legacyImport = Self.progress(progress, with: legacy)
+                legacyImport = legacyProgress
             }
             isRead = true
         } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
@@ -417,23 +416,28 @@ final class PaymentRequestsModel {
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
-            // The payments of Bitkit 3.2 don't need what failed. None can mean that they couldn't be read either, so those shown stay.
-            let legacy = await host.legacyPayments()
+            // The payments of Bitkit 3.2 don't need what failed.
+            let legacyProgress = await takeLegacyPayments(progress, of: load)
             guard load == loads else { return false }
-            if legacy != [] {
-                lists.legacy.take(legacy ?? [], of: load)
-            }
             listRead = PaykitListRead(failure: error)
-            legacyImport = Self.progress(progress, with: legacy)
+            legacyImport = legacyProgress
         }
         scheduleNextExpiration()
         scheduleNextRenewal(afterFailure: !isRead)
         return isRead
     }
 
-    /// Payments that are in can still be hidden, for which `legacy` is nil.
-    private static func progress(_ progress: LegacyPaykitImport.Progress, with legacy: [LegacyPaykitPayment]?) -> LegacyPaykitImport.Progress {
-        legacy == nil && progress == .over ? .due : progress
+    /// Shows the payments of Bitkit 3.2, or leaves those shown if they can't be read. Answers how far their import is: the `progress`
+    /// before them, unless some that are in are still hidden.
+    private func takeLegacyPayments(_ progress: LegacyPaykitImport.Progress, of load: Int) async -> LegacyPaykitImport.Progress {
+        do {
+            let legacy = try await host.legacyPayments()
+            lists.legacy.take(legacy ?? [], of: load)
+            return legacy == nil && progress == .over ? .due : progress
+        } catch {
+            Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
+            return progress
+        }
     }
 
     /// One that isn't complete shows until the first that is. After that the last complete one stays, as no Billing Period falls due in

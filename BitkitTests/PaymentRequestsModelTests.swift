@@ -77,8 +77,13 @@ final class PaymentRequestsModelTests: XCTestCase {
             isLoadingHistory
         }
 
-        func legacyPayments() async -> [LegacyPaykitPayment]? {
-            legacy
+        var legacyFailure: Error?
+
+        func legacyPayments() async throws -> [LegacyPaykitPayment]? {
+            if let legacyFailure {
+                throw legacyFailure
+            }
+            return legacy
         }
 
         func endSubscription(_: RequestId) async throws {}
@@ -271,14 +276,27 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.legacyImport, .over)
         XCTAssertEqual(model.history.map(\.id), [.legacy("paid")])
 
-        host.legacy = []
-        await model.load()
-        XCTAssertEqual(model.history.map(\.id), [.legacy("paid")], "They can't be read now either")
+        host.legacyFailure = host.failure
+        for failure in [host.failure, nil] {
+            host.failure = failure
+            await model.load()
+            XCTAssertEqual(model.history.map(\.id), [.legacy("paid")], "They can't be read now")
+        }
 
+        (host.failure, host.legacyFailure) = (host.legacyFailure, nil)
+        let paid = host.legacy
         host.legacy = nil
         await model.load()
         XCTAssertEqual(model.legacyImport, .due, "They are hidden")
         XCTAssertTrue(model.history.isEmpty)
+
+        host.legacy = paid
+        await model.load()
+        XCTAssertEqual(model.history.map(\.id), [.legacy("paid")])
+        host.legacy = []
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .over)
+        XCTAssertTrue(model.history.isEmpty, "The user blocked the contact")
     }
 
     /// Until the first read of the feed nobody knows whom the user blocked.

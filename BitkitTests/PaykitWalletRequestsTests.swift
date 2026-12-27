@@ -1255,16 +1255,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(openIdentity: identity.publicKey)
         await wallet.set(blocked: [blocked.bytes])
 
-        var shown = await host.legacyPayments()
+        var shown = try await host.legacyPayments()
         XCTAssertEqual(shown?.map(\.id), ["shown"])
 
         await wallet.set(blocked: [])
-        shown = await host.legacyPayments()
+        shown = try await host.legacyPayments()
         XCTAssertEqual(shown.map { Set($0.map(\.id)) }, ["shown", "blocked"], "Unblocked, they show again")
 
         for host in [self.host(walletAvailable: false, openIdentity: identity.publicKey), self.host()] {
-            shown = await host.legacyPayments()
-            XCTAssertEqual(shown, [], "Without an open wallet there is no history")
+            do {
+                shown = try await host.legacyPayments()
+                XCTFail("Without an open wallet they can't be read")
+            } catch PaykitRequestsError.walletUnavailable {}
         }
     }
 
