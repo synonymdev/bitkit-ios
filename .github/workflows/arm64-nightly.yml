@@ -113,7 +113,7 @@ jobs:
           cache-dependency-path: gate.noindex/package-lock.json
       - name: Prepare hosted E2E helpers and WebDriverAgent
         run: |
-          git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
+          git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics,gesture-readiness}.patch
           git apply --whitespace=error .ci/.github/ios-nightly/reliability.patch
           git apply --whitespace=error .ci/.github/ios-nightly/session.patch
           npm ci

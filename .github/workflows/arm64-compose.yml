@@ -171,7 +171,7 @@ jobs:
           persist-credentials: false
       - name: Apply hosted iOS gate performance and synchronization changes
         run: |
-          git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics}.patch
+          git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization,navigation,diagnostics,gesture-readiness}.patch
           git apply --whitespace=error .ci/.github/ios-gate/stability.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/send-tag.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/amount-warning.patch

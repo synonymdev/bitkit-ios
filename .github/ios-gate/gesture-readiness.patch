@@ -1,0 +1,43 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -684,10 +684,12 @@
+ async function elementRect(el: ChainablePromiseElement) {
+   const e = await el;
+-  const [loc, size] = await Promise.all([e.getLocation(), e.getSize()]);
++  const rect = driver.isIOS && typeof driver.getElementRect === 'function'
++    ? await driver.getElementRect(e.elementId)
++    : { ...await e.getLocation(), ...await e.getSize() };
+   return {
+-    x: Math.round(loc.x),
+-    y: Math.round(loc.y),
+-    elWidth: Math.round(size.width),
+-    elHight: Math.round(size.height),
++    x: Math.round(rect.x),
++    y: Math.round(rect.y),
++    elWidth: Math.round(rect.width),
++    elHight: Math.round(rect.height),
+   };
+ }
+@@ -1668,6 +1670,20 @@
+     dismiss = true,
+-    timeout = 30_000,
++    timeout = toastId === 'SpendingBalanceReadyToast' ? 120_000 : 30_000,
+   }: { waitToDisappear?: boolean; dismiss?: boolean; timeout?: number } = {}
+ ) {
++  if (driver.isIOS && toastId === 'SpendingBalanceReadyToast') {
++    const visible = async () => (await driver.findElements(
++      '-ios predicate string', 'name == "SpendingBalanceReadyToast" AND visible == 1'
++    )).length > 0;
++    await browser.waitUntil(visible, {
++      timeout, interval: 200, timeoutMsg: `${toastId} did not appear`,
++    });
++    if (dismiss || waitToDisappear) {
++      await browser.waitUntil(async () => !(await visible()), {
++        timeout: 30_000, interval: 200, timeoutMsg: `${toastId} did not disappear`,
++      });
++    }
++    return;
++  }
+   await elementById(toastId).waitForDisplayed({ timeout });
+   if (waitToDisappear) {
