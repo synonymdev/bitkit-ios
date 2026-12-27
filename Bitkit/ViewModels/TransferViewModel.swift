@@ -43,6 +43,8 @@ class TransferViewModel: ObservableObject {
     /// The wallet's channels, nil while they aren't known; tests replace it.
     var openChannels: @MainActor () -> [ChannelDetails]? = { LightningService.shared.channels }
 
+    /// The run of the confirmed Transfer to Savings, once it began.
+    private var savingsClose: Task<[ChannelDetails], Error>?
     /// Whether the committed transfer withdraws Spark's balance to savings.
     private var withdrawsSpark = false
     /// Prices Spark's withdrawal for the confirm screen; tests replace it.
@@ -417,6 +419,7 @@ class TransferViewModel: ObservableObject {
         guard !withdrawsSpark || (isSparkWithdrawalPriced(withdrawsSpark: true) && !isRecheckingSparkFee) else { return false }
         selectAllForSavings()
         channelsToClose = channels
+        savingsClose = nil
         self.withdrawsSpark = withdrawsSpark
         // Spark withdraws at the fee shown now, even if the screen prices it again before the withdrawal runs.
         confirmedSparkFeeSats = withdrawsSpark ? approvedSparkFeeSats ?? sparkWithdrawFeeSats : nil
@@ -428,11 +431,24 @@ class TransferViewModel: ObservableObject {
         !channelsToClose.isEmpty
     }
 
-    /// Withdraws Spark's balance when selected, then closes the selected channels. A failed withdrawal doesn't stop
-    /// the closes; it is kept in `sparkWithdrawError` for the progress screen.
+    /// Withdraws Spark's balance when selected, then closes the selected channels and retries those that failed. A failed
+    /// withdrawal doesn't stop the closes; it is kept in `sparkWithdrawError` for the progress screen. All of it happens once
+    /// for a confirmed transfer: a later call, as when the screen comes back, returns what the first one did.
     func closeSelectedChannels() async throws -> [ChannelDetails] {
-        await withdrawSelectedSpark()
-        return try await closeChannels(channels: channelsToClose)
+        if let savingsClose {
+            return try await savingsClose.value
+        }
+        let channels = channelsToClose
+        let run = Task {
+            await withdrawSelectedSpark()
+            let failed = try await closeChannels(channels: channels)
+            if !failed.isEmpty {
+                startCoopCloseRetries(channels: failed)
+            }
+            return failed
+        }
+        savingsClose = run
+        return try await run.value
     }
 
     private func withdrawSelectedSpark() async {
@@ -613,18 +629,18 @@ class TransferViewModel: ObservableObject {
         sheetViewModel.forceTransferChannels?.contains { $0.channelId == channel.channelId } == true
     }
 
-    /// Opens the Force Transfer prompt for those of `channels` that aren't closed, once no other one is open. It opens only if
+    /// Opens the Force Transfer prompt for those of `channels` that aren't closed, once no sheet is open. It opens only if
     /// `isCurrent` still holds then.
     func offerForceTransfer(channels: [ChannelDetails], isCurrent: @escaping () -> Bool = { true }) async {
-        while sheetViewModel.forceTransferChannels != nil {
-            _ = await sheetViewModel.$activeSheetConfiguration.values.first { $0?.id != .forceTransfer }
+        while sheetViewModel.activeSheetConfiguration != nil || sheetViewModel.isReplacingSheet {
+            _ = await sheetViewModel.$activeSheetConfiguration.values.first { $0 == nil }
             // It animates out first.
             try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
             guard !Task.isCancelled else { return }
         }
         let channels = channels.filter { isOpen($0) }
-        guard !channels.isEmpty else { return }
-        sheetViewModel.showSheet(.forceTransfer, data: channels, isCurrent: isCurrent)
+        guard !channels.isEmpty, isCurrent() else { return }
+        sheetViewModel.showSheet(.forceTransfer, data: channels)
     }
 
     /// Makes the transfer that `prompt` asks about, and then closes that prompt alone: another one can be open by then.
