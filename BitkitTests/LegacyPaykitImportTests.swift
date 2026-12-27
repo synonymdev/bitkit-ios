@@ -915,6 +915,131 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(fetches.count, 5, "A failed run waits before the next one")
     }
 
+    /// An empty list says that nothing was paid only once it is over, and waits for no payments that can't come.
+    func testItTellsWhetherPaymentsCanStillCome() async throws {
+        let news = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        var legacyImport = start()
+        XCTAssertEqual(legacyImport.progress(), .due)
+        await assertRunFails(legacyImport)
+        XCTAssertEqual(legacyImport.progress(), .unreached)
+        await fulfillment(of: [news], timeout: 1)
+
+        now += 61
+        state = .success(current)
+        duringFetch = { XCTAssertEqual(legacyImport.progress(), .unreached, "While it is tried again") }
+        try await run(legacyImport)
+        XCTAssertEqual(legacyImport.progress(), .over)
+        XCTAssertEqual(start().progress(), .over, "Once done, a later start waits for nothing")
+        duringFetch = nil
+
+        openIdentity = nil
+        saved.withLock { $0 = nil }
+        XCTAssertEqual(start().progress(), .over, "Without a wallet nothing comes")
+        openIdentity = "pubky\(Self.owner)"
+
+        for (error, backup, progress) in [
+            (LegacyPaykitBackupError.InvalidBackup as Error, Result.success(LegacyPaykitWalletBackup()), .over),
+            (LegacyPaykitImport.KeyNotHeld(), .success(LegacyPaykitWalletBackup()), .over),
+            (LegacyPaykitBackupError.InvalidBackup, .failure(Dropped()), .unreached),
+            (LegacyPaykitBackupError.StateUnavailable, .success(LegacyPaykitWalletBackup(paykitSdkBackupState: "damaged")), .unreached),
+        ] as [(Error, Result<LegacyPaykitWalletBackup, Error>, LegacyPaykitImport.Progress)] {
+            saved.withLock { $0 = nil }
+            (state, walletBackup) = (.failure(error), backup)
+            legacyImport = start()
+            await assertRunFails(legacyImport)
+            XCTAssertEqual(legacyImport.progress(), progress, "\(error), \(backup)")
+        }
+
+        now += 24 * 3600
+        XCTAssertEqual(legacyImport.progress(), .over, "It is waited for no longer than a day")
+
+        saved.withLock { $0 = nil }
+        (state, walletBackup) = (.success(nil), .success(LegacyPaykitWalletBackup(paykitSdkBackupState: "damaged")))
+        legacyImport = start()
+        await assertRunFails(legacyImport)
+        XCTAssertEqual(legacyImport.progress(), .over, "The backup's copy stays damaged")
+    }
+
+    func testItIsWaitedForNoLongerThanADayWhateverKeepsThePaymentsOut() async throws {
+        state = .success(current)
+        deletionsError = Dropped()
+        let legacyImport = start()
+        for _ in 1 ... 2 {
+            await assertRunFails(legacyImport)
+            XCTAssertEqual(legacyImport.progress(), .unreached)
+            now += 12 * 3600
+        }
+        XCTAssertEqual(legacyImport.progress(), .over)
+        let news = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        await assertRunFails(legacyImport)
+        await fulfillment(of: [news], timeout: 1)
+        XCTAssertEqual(legacyImport.progress(), .over)
+
+        deletionsError = nil
+        now += 61
+        try await run(legacyImport)
+        XCTAssertTrue(try isDone, "It is still tried")
+    }
+
+    /// The backup's copy can name someone the user added back since, so it blocks nobody.
+    func testWithoutTheKeyFromRingNoOtherPaymentsComeThanTheBackups() async throws {
+        (state, walletBackup, copy) = (.failure(LegacyPaykitImport.KeyNotHeld()), backupWithCopy(), .success(uploaded))
+        let legacyImport = start()
+        let isIn = try await run(legacyImport)
+        XCTAssertFalse(isIn, "The Shop's sellers wait")
+        XCTAssertEqual(legacyImport.progress(), .over)
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [])
+
+        now += 61
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        try await run(legacyImport)
+        XCTAssertEqual(legacyImport.progress(), .over)
+    }
+
+    func testWhatItSavedThatCantBeReadNowSaysNothingOfThePayments() async throws {
+        try await run(start())
+        let legacyImport = start()
+        isLocked.withLock { $0 = true }
+        XCTAssertEqual(legacyImport.progress(), .unreached)
+        isLocked.withLock { $0 = false }
+        XCTAssertEqual(legacyImport.progress(), .over)
+
+        saved.withLock { $0 = Data("damaged".utf8) }
+        XCTAssertEqual(start().progress(), .over, "No later try reads it")
+    }
+
+    func testWithoutAConnectionItSaysSoUntilItRan() async throws {
+        let legacyImport = start()
+        legacyImport.waitForConnection()
+        XCTAssertEqual(legacyImport.progress(), .unreached)
+
+        try await run(legacyImport)
+        XCTAssertEqual(legacyImport.progress(), .over)
+        legacyImport.waitForConnection()
+        XCTAssertEqual(legacyImport.progress(), .over)
+    }
+
+    func testATapOnTryAgainStartsTheNextTryWithoutAWait() async throws {
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let legacyImport = start()
+        await assertRunFails(legacyImport)
+        state = .success(current)
+        try await run(legacyImport)
+        XCTAssertEqual(fetches.count, 1, "A failed run waits before the next one")
+
+        let ended = expectation(description: "The run it started ended")
+        legacyImport.retryNow {
+            Task {
+                _ = try? await self.run(legacyImport)
+                ended.fulfill()
+            }
+        }
+        await fulfillment(of: [ended], timeout: 2)
+        XCTAssertEqual(fetches.count, 2)
+        XCTAssertEqual(legacyImport.progress(), .over)
+    }
+
     func testNoOldDataIsDoneOnlyWhenNothingTellsOf32() async throws {
         try await run(start())
         XCTAssertTrue(try isDone)

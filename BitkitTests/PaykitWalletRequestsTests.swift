@@ -741,6 +741,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return try Key(publicKey: publicKey, bytes: BitkitCore.pubkyPublicKeyToBytes(value: publicKey))
     }
 
+    /// Whose wallet is open. An open one always has an identity.
+    private static let owner = try? PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "09", count: 32))
+
     private var plans: PaykitPaymentPlans!
     private var orders: PaykitMemorySentRequests!
     private var journalStore: PaykitMemoryJournalStore!
@@ -802,7 +805,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         contacts: Set<String> = [],
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
-        openIdentity: String? = nil,
+        openIdentity: String? = PaykitWalletRequestsTests.owner,
         shown: PaykitShownRequests = PaykitShownRequests(load: { _ in [] }, save: { _, _ in }),
         awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false },
         feedWasRead: @escaping @Sendable (PaykitRequestsWallet) async throws -> Void = { _ in },
@@ -1255,16 +1258,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(openIdentity: identity.publicKey)
         await wallet.set(blocked: [blocked.bytes])
 
-        var shown = await host.legacyPayments()
-        XCTAssertEqual(shown.map(\.id), ["shown"])
+        var shown = try await host.legacyPayments()
+        XCTAssertEqual(shown?.map(\.id), ["shown"])
 
         await wallet.set(blocked: [])
-        shown = await host.legacyPayments()
-        XCTAssertEqual(Set(shown.map(\.id)), ["shown", "blocked"], "Unblocked, they show again")
+        shown = try await host.legacyPayments()
+        XCTAssertEqual(shown.map { Set($0.map(\.id)) }, ["shown", "blocked"], "Unblocked, they show again")
 
-        for host in [self.host(walletAvailable: false, openIdentity: identity.publicKey), self.host()] {
-            shown = await host.legacyPayments()
-            XCTAssertEqual(shown, [], "Without an open wallet there is no history")
+        for host in [self.host(walletAvailable: false, openIdentity: identity.publicKey), self.host(openIdentity: nil)] {
+            do {
+                shown = try await host.legacyPayments()
+                XCTFail("Without an open wallet they can't be read")
+            } catch PaykitRequestsError.walletUnavailable {}
         }
     }
 
@@ -1284,7 +1289,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         var (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
         XCTAssertEqual(incoming.map(\.status), [.payable], "What can be paid shows at once")
-        XCTAssertTrue(sent.isEmpty && legacy.isEmpty)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertNil(legacy, "There are some")
         var isHidden = await host.hidesWhatWasDone()
         XCTAssertTrue(isHidden)
 
@@ -1292,7 +1298,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         isHidden = await host.hidesWhatWasDone()
         XCTAssertFalse(isHidden)
         (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
-        XCTAssertEqual([incoming.count, sent.count, legacy.count], [2, 1, 1])
+        XCTAssertEqual([incoming.count, sent.count, legacy?.count], [2, 1, 1])
     }
 
     func testABlockMadeInAnotherAppHidesTheContactAfterTheNextReceive() async throws {
@@ -10097,7 +10103,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             save: { ids, identity in shown.withLock { $0[identity] = ids } }
         )
 
-        await self.host().leaveInList(from: contact.publicKey, shown: shownRequests)
+        await self.host(openIdentity: nil).leaveInList(from: contact.publicKey, shown: shownRequests)
         XCTAssertEqual(shown.withLock { $0 }, [me.publicKey: [earlier]], "No wallet is open")
 
         let host = host(openIdentity: me.publicKey)

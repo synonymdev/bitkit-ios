@@ -512,8 +512,9 @@ protocol PaykitRequestsHost: Sendable {
     /// Proposes a subscription to `payer`, which pays each period from its private list, and keeps the order, unless `send` ended by
     /// then. A custom icon is uploaded as a public file first.
     func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String, as send: PaykitRequestSend) async throws -> PaykitSentRequest
-    /// The payments made and received on Bitkit 3.2, without those of a blocked contact; none while no wallet is open.
-    func legacyPayments() async -> [LegacyPaykitPayment]
+    /// The payments made and received on Bitkit 3.2, without those of a blocked contact. Nil while some stay hidden, as
+    /// `hidesWhatWasDone` says.
+    func legacyPayments() async throws -> [LegacyPaykitPayment]?
     /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
     /// Until the user entered the amount, `isEntered` is false and none is left out for the amounts it takes.
     func destinations(ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination]
@@ -623,7 +624,7 @@ extension PaykitRequestsHost {
         PaykitReviewedRequest(expiresAtMs: request.expiresAtMs)
     }
 
-    func legacyPayments() async -> [LegacyPaykitPayment] {
+    func legacyPayments() async throws -> [LegacyPaykitPayment]? {
         []
     }
 

@@ -49,7 +49,7 @@ final class WalletUnreachedTests: XCTestCase {
     }
 
     func testTheListsSayThatTheWalletCouldntOpenOnlyOnceItCouldnt() async throws {
-        profile.signIn()
+        await profile.initialize { .restored(publicKey: "pubky_test_identity") }
         for (name, screen, welcome) in await lists() {
             starts.begin()
             let window = show(screen)
@@ -92,6 +92,56 @@ final class WalletUnreachedTests: XCTestCase {
         defer { close(window) }
         profile.signIn()
         try await assert(window, "\(name) of a profile signed in", shows: welcome, hides: Self.unreached)
+    }
+
+    /// The first read of the new wallet can end before the old payments are in.
+    func testPaymentsSayThereAreNoneOnlyOnceTheImportFrom32IsOver() async throws {
+        let welcome = "payments to providers"
+        func payments(_ progress: LegacyPaykitImport.Progress, profile: ProfileManager) async -> UIWindow {
+            let model = PaymentRequestsModel(host: AnsweringHost(), legacyImport: { progress })
+            await model.load()
+            return show(PaymentRequestsScreen().environment(model), profile: profile)
+        }
+        await profile.initialize { .restored(publicKey: "pubky_test_identity") }
+        let deferred = ProfileManager()
+        await deferred.initialize { .restorationDeferred }
+        let failed = ProfileManager()
+        await failed.initialize { .restorationFailed }
+
+        for (name, profile) in [("while it runs", profile), ("before it is known who is signed in", ProfileManager())] {
+            let window = await payments(.due, profile: profile)
+            defer { close(window) }
+            try await assertSpinner(window, name)
+            let text = try renderedText(window)
+            XCTAssertFalse(text.contains(welcome) || text.contains(Self.unreached), "\(name): \(text)")
+        }
+
+        for (name, progress, profile, isUnreached) in [
+            ("it couldn't reach something", .unreached, profile, true), ("it waits for the sign-in", .due, deferred, true),
+            ("it is over", .over, profile, false), ("it was over before the sign-in", .over, ProfileManager(), false),
+            ("no sign-in comes", .due, failed, false),
+        ] as [(String, LegacyPaykitImport.Progress, ProfileManager, Bool)] {
+            let window = await payments(progress, profile: profile)
+            defer { close(window) }
+            try await assert(
+                window, name, shows: isUnreached ? Self.unreached : welcome, hides: isUnreached ? welcome : Self.unreached
+            )
+        }
+    }
+
+    /// The wallet of a new update opens only once the profile is signed in.
+    func testPaymentsLoadWhileTheAppStillSignsIn() async throws {
+        let model = PaymentRequestsModel()
+        await model.load()
+        let window = show(PaymentRequestsScreen().environment(model))
+        defer { close(window) }
+        try await assertSpinner(window, "before the sign-in ended")
+        let welcome = "payments to providers"
+        let text = try renderedText(window)
+        XCTAssertFalse(text.contains(welcome) || text.contains(Self.unreached), "before the sign-in ended: \(text)")
+
+        await profile.initialize { .noSession }
+        try await assert(window, "without a profile", shows: welcome, hides: Self.unreached)
     }
 
     func testOnlyASignInThatCouldntReachSomethingIsDeferred() async {

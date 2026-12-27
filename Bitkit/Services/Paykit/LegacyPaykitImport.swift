@@ -29,6 +29,24 @@ final class LegacyPaykitImport {
     private static let waitLimit: TimeInterval = 24 * 3600
     private static let reloadsEvery = 20
 
+    /// How far the import is for the identity whose wallet is open.
+    enum Progress {
+        /// It can still bring payments: it runs, or does so once the user is signed in.
+        case due
+        /// The last try couldn't reach what it needs. It stays so while that is tried again.
+        case unreached
+        /// Its payments are in, or no later try brings any.
+        case over
+    }
+
+    /// The key that reads the homeserver's state isn't on this device, as Pubky Ring doesn't share it.
+    struct KeyNotHeld: Error {}
+
+    /// No later try reads what 3.2 left either.
+    private struct Unreadable: Error {
+        let reason: Error
+    }
+
     /// Where the old data comes from, so a test can stand in for it.
     struct Source {
         /// The fields of 3.2 the wallet backup carries on.
@@ -42,7 +60,7 @@ final class LegacyPaykitImport {
 
         /// Fetches the homeserver's state, nil when there is none: whose it is, and the lowest key generation to accept.
         var fetchState: (String, UInt64) async throws -> LegacyPaykitBackup? = { publicKey, generation in
-            guard let secretKeyHex = PaykitWalletService.heldSecretKeyHex() else { throw LegacyPaykitBackupError.StateUnavailable }
+            guard let secretKeyHex = try PaykitWalletService.readSecretKeyHex() else { throw KeyNotHeld() }
             return try await fetchLegacyPaykitState(
                 expectedPublicKey: publicKey, secretKeyHex: secretKeyHex, minimumGeneration: generation
             )
@@ -77,6 +95,8 @@ final class LegacyPaykitImport {
         var isOutdated = false
         /// Surely all there is.
         var isAll = false
+        /// Ring doesn't share the key, so no later try brings other payments.
+        var lacksKey = false
     }
 
     private let host: any LegacyPaykitImportHost
@@ -92,6 +112,8 @@ final class LegacyPaykitImport {
     private var blocksIn: Set<String> = []
     private var finished: Set<String> = []
     private var retryAt: [String: Date] = [:]
+    /// What the last try that left the payments out says of the next one.
+    private var afterFailure: [String: Progress] = [:]
     /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
     private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
 
@@ -122,9 +144,55 @@ final class LegacyPaykitImport {
         blocksIn = []
         finished = []
         retryAt = [:]
+        afterFailure = [:]
         dueNotice = nil
         // Also one on screen, which would tell the next identity.
         ToastWindowManager.shared.removeToast(Self.noticeIdentifier)
+    }
+
+    /// An empty list of payments says that there were none only once this is `over`.
+    func progress() -> Progress {
+        guard let publicKey = openIdentity().flatMap(PubkyPublicKeyFormat.normalized), !blocksIn.contains(publicKey), !finished.contains(publicKey),
+              let identity = try? PaykitWalletContacts.peer(publicKey)
+        else { return .over }
+        let backup: PaykitWalletBackup
+        do {
+            backup = try saved.current()
+        } catch {
+            // Damaged, no later try reads it. The keychain can be read again soon.
+            return error is Swift.DecodingError ? .over : .unreached
+        }
+        if backup.isLegacyImportDone(of: identity) {
+            blocksIn.insert(publicKey)
+            return .over
+        }
+        return isWaitOver(for: identity, in: backup) ? .over : afterFailure[publicKey] ?? .due
+    }
+
+    /// The user asked to try again, so what `start` runs doesn't wait.
+    func retryNow(_ start: () -> Void) {
+        retryAt = [:]
+        start()
+    }
+
+    /// It can't run before there is a connection.
+    func waitForConnection() {
+        guard progress() == .due, let publicKey = openIdentity().flatMap(PubkyPublicKeyFormat.normalized) else { return }
+        noteFailure(.unreached, for: publicKey)
+    }
+
+    /// Has the lists of payments read again when what they say of the import changes.
+    private func noteFailure(_ progress: Progress, for publicKey: String) {
+        // The wait can have ended by now, also on a screen that is open since.
+        let isOver = openIdentity().flatMap(PubkyPublicKeyFormat.normalized) == publicKey && self.progress() == .over
+        let progress = isOver ? .over : progress
+        // Once nothing more can come, no later failure changes that.
+        guard afterFailure[publicKey] != .over, afterFailure.updateValue(progress, forKey: publicKey) != progress else { return }
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+    }
+
+    private func isWaitOver(for identity: Data, in backup: PaykitWalletBackup) -> Bool {
+        backup.legacyImportWaitingSince(of: identity).map { currentDate().timeIntervalSince($0) >= Self.waitLimit } ?? false
     }
 
     /// The names 3.2 had for `publicKey`'s contacts, by their public keys.
@@ -212,10 +280,17 @@ final class LegacyPaykitImport {
             } else {
                 retryAt[publicKey] = currentDate().addingTimeInterval(Self.retryDelay)
             }
+            if !blocksIn.contains(publicKey) {
+                noteFailure(.unreached, for: publicKey)
+            }
             return blocksIn.contains(publicKey)
         } catch {
             if isCurrent(), !Task.isCancelled {
+                if !blocksIn.contains(publicKey) {
+                    try? saved.update { $0.setLegacyImportWaiting(since: currentDate(), of: identity) }
+                }
                 retryAt[publicKey] = currentDate().addingTimeInterval(Self.retryDelay)
+                noteFailure(error is Unreadable ? .over : .unreached, for: publicKey)
             }
             throw error
         }
@@ -238,15 +313,13 @@ final class LegacyPaykitImport {
         let paymentState = backup?.paykitPaymentState ?? [:]
         let usdtPayments = Self.usdtContacts(in: paymentState, of: publicKey)
         usdtContacts.restore([identity.hex: usdtPayments])
-        let since = try saved.current().legacyImportWaitingSince(of: identity)
-        let isOver = since.map { currentDate().timeIntervalSince($0) >= Self.waitLimit } ?? false
+        let isOver = try isWaitOver(for: identity, in: saved.current())
         let old: Old
         do {
             old = try await read(publicKey, identity: identity, backup: backup, isOver: isOver)
         } catch {
             try check()
-            try saved.update { $0.setLegacyImportWaiting(since: currentDate(), of: identity) }
-            throw error
+            throw backup != nil && Self.isFinal(error) ? Unreadable(reason: error) : error
         }
         try check()
         let receipts = Self.sentReceipts(old.receipts, in: paymentState, of: publicKey)
@@ -290,6 +363,8 @@ final class LegacyPaykitImport {
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         if !old.isOutdated {
             blocksIn.insert(publicKey)
+        } else if old.lacksKey {
+            noteFailure(.over, for: publicKey)
         }
         if new.isEmpty, !toBlock.isEmpty {
             await contactsSaved()
@@ -416,8 +491,10 @@ final class LegacyPaykitImport {
             if isOver {
                 return await (try? copy(in: backup, of: publicKey)) ?? Old()
             }
-            guard var copy = try await copy(in: backup, of: publicKey) else { throw error }
+            // Whether a later try can read it is up to the homeserver then, not to a damaged copy.
+            guard var copy = try? await copy(in: backup, of: publicKey) else { throw error }
             copy.isOutdated = !Self.isUnreadable(error)
+            copy.lacksKey = error is KeyNotHeld
             return copy
         }
         if let state {
@@ -446,6 +523,11 @@ final class LegacyPaykitImport {
         case .InvalidBackup, .IdentityMismatch, .UnsupportedVersion: true
         case .StateUnavailable, nil: false
         }
+    }
+
+    /// A later try ends with `error` too.
+    private static func isFinal(_ error: Error) -> Bool {
+        error is KeyNotHeld || error is Swift.DecodingError || isUnreadable(error)
     }
 
     /// Nil when the wallet backup has no copy, or another identity's.
