@@ -334,6 +334,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var neverMade: Set<PaykitIncomingRequest.ID> = []
     /// The contacts, by identity, whose payment without a request has no answer yet. Paykit takes each one for a new payment.
     private var contactsBeingPaid: Set<Data> = []
+    /// How many payments without a request each contact, by identity, got since the app started.
+    private var contactPayments: [Data: Int] = [:]
     /// How many payments are under way whose own screen shows how they end.
     private var paymentsOnScreen = 0
     /// The latest payment's view of each request or Billing Period, gone once no payment of it is prepared any more.
@@ -1174,10 +1176,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool
     ) async throws -> [PaykitDestination] {
         let payee = try Self.peer(publicKey)
+        let earlierPayments = lock.withLock { contactPayments[payee, default: 0] }
         let payer = try await openContactPay()
-        return try await destinations(PaykitPreview(judgesAmount: isEntered), isPublic: isPublic) {
+        var destinations = try await destinations(PaykitPreview(judgesAmount: isEntered), isPublic: isPublic) {
             try await payer.contactDestinationPreview(payee: payee, amount: amount, options: $0)
         }
+        for index in destinations.indices {
+            destinations[index].earlierPayments = earlierPayments
+        }
+        return destinations
     }
 
     func isPaying(contact publicKey: String) -> Bool {
@@ -1191,8 +1198,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             throw PaykitSendRefused(reason: "earlier payment to this contact unanswered", message: t("usdt__error_pending"))
         }
         return try await untilPaid { [self] hasBegun in
-            defer { lock.withLock { _ = contactsBeingPaid.remove(payee) } }
-            return try await orderWork { try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun) }
+            var isPaid = false
+            defer {
+                lock.withLock {
+                    contactsBeingPaid.remove(payee)
+                    contactPayments[payee, default: 0] += isPaid ? 1 : 0
+                }
+            }
+            let payment = try await orderWork { try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun) }
+            isPaid = payment.result.mayHaveGoneOut
+            return payment
         }
     }
 
@@ -1202,6 +1217,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let payer = try await openContactPay()
         let wallet = try await openWallet()
         guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
+        // Reviewed before an earlier payment to the contact ended, so the user looks at it again.
+        guard destination.earlierPayments == lock.withLock({ contactPayments[payee, default: 0] }) else {
+            return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
+        }
         if destination.isPublic, try await isPaidPrivately(publicKey, amount: destination.amount) {
             return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
         }

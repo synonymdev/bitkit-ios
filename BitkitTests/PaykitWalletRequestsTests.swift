@@ -4030,8 +4030,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAContactsPaymentPaykitCantTellTheOutcomeOfIsNeverRefused() async throws {
         let contact = try key(1)
-        let shown = destination("btc-regtest-p2wpkh")
-        let destinations = FakeDestinations([shown], plans: plans)
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
         await destinations.set(begins: "a1")
         let host = host(destinations: destinations, canPayWithoutRequest: true)
         let errors: [WalletError] = [
@@ -4044,8 +4043,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             for answer in answers {
                 await destinations.set(answer: answer)
 
-                let plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: shown)
-                let result = try await host.payContact(contact.publicKey, plan: plan).result
+                let result = try await host.payContact(contact.publicKey, plan: reviewedPlan(contact, host)).result
 
                 XCTAssertEqual(result, .unknown, "\(answer)")
             }
