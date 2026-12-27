@@ -186,6 +186,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/simulator-readiness.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/recovery-sheet.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/gate-session.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/boost-funding.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -351,6 +352,10 @@ jobs:
             if [[ "$SHARD" == channels ]]; then
               python3 .ci/.github/ios-pr-gate/receipt-timeline.py "artifacts/attempt-$attempt" ||
                 echo "::warning::Could not summarize LNURL receipt history"
+            fi
+            if [[ -f artifacts/boost_2-send-pending ]]; then
+              echo "::error::Boost funding send started without confirmed UI success; refusing to repeat it"
+              exit 1
             fi
             if ! grep -q '🧪 Start:' "$log"; then
               echo "::error::No tests started; stopping after infrastructure failure"

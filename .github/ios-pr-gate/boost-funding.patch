@@ -1,0 +1,57 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -1626,7 +1626,7 @@ export async function receiveOnchainFunds({
+   // receive some first
+   const address = await getReceiveAddress();
+   await closeReceiveBeforePayment();
+-  await deposit(address, sats);
++  const fundingTxid = await deposit(address, sats);
+
+   const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
+
+@@ -1644,6 +1644,7 @@ export async function receiveOnchainFunds({
+   if (expectHighBalanceWarning) {
+     await acknowledgeHighBalanceWarning({ triggerTimedSheet: true });
+   }
++  return fundingTxid;
+ }
+
+ export type ToastId =
+diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
+index 4abe3b5..1ebddfc 100644
+--- a/test/specs/boost.e2e.ts
++++ b/test/specs/boost.e2e.ts
+@@ -1,5 +1,5 @@
+ import { execFileSync } from 'node:child_process';
+-import { readFileSync } from 'node:fs';
++import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+ import { waitAndExpect, tapAndExpect } from '../helpers/outcome';
+ import { enterGateAddress, confirmGateAction } from '../helpers/gate-actions';
+ import {
+@@ -148,7 +148,7 @@ describe('@boost @ios_gate - Boost', () => {
+
+   ciIt('@boost_2 - Can do RBF', async () => {
+     // fund the wallet (100 000)
+-    await receiveOnchainFunds();
++    const fundingTxid = await receiveOnchainFunds();
+
+     // Send 10 000
+     const coreAddress = await getExternalAddress();
+@@ -158,8 +158,15 @@ describe('@boost @ios_gate - Boost', () => {
+     await tap('N000');
+     await expectText('10 000');
+     await tapAndExpect({ id: 'ContinueAmount' }, { anyVisible: [{ id: 'GRAB' }] });
+-    await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }] });
++    await electrum.waitForSync();
++    execFileSync('python3', ['.ci/.github/ios-pr-gate/boost-ready.py', '--funding', fundingTxid], {
++      stdio: 'inherit',
++    });
++    const pending = 'artifacts/boost_2-send-pending';
++    writeFileSync(pending, new Date().toISOString(), { flag: 'wx' });
++    await confirmGateAction({ anyVisible: [{ id: 'SendSuccess' }], timeout: 210_000 });
+     await elementById('SendSuccess').waitForDisplayed();
++    unlinkSync(pending);
+     await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
+     const moneyText = await elementByIdWithin('TotalBalance-primary', 'MoneyText');
+     await expect(moneyText).not.toHaveText('100 000');
