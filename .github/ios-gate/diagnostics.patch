@@ -59,7 +59,7 @@ index 1419a59..6b46d97 100644
      output = Path(output)
      output.mkdir(parents=True, exist_ok=True)
      manifest = {"probes": [], "appLogs": []}
-@@ -24,6 +24,11 @@ def collect(output, udid, app_id, app_only=False, run=subprocess.run):
+@@ -24,6 +24,13 @@ def collect(output, udid, app_id, app_only=False, run=subprocess.run):
              return None
 
      if udid:
@@ -68,7 +68,10 @@ index 1419a59..6b46d97 100644
 +                "xcrun", "simctl", "spawn", udid, "log", "show", "--last", "10m",
 +                "--predicate", 'process == "Bitkit"', "--style", "compact", "--info",
 +            ], timeout=30)
-         group = probe("app-group-path.txt", ["xcrun", "simctl", "get_app_container", udid, app_id, "group.bitkit"])
+-        group = probe("app-group-path.txt", ["xcrun", "simctl", "get_app_container", udid, app_id, "group.bitkit"])
++        group = probe("app-group-path.txt", [
++            "xcrun", "simctl", "get_app_container", udid, app_id, "group.bitkit",
++        ], timeout=120 if app_only else 10)
          if group:
              logs = Path(group) / "logs"
 @@ -54,9 +59,6 @@ def collect(output, udid, app_id, app_only=False, run=subprocess.run):
@@ -117,5 +120,6 @@ index 1daccc8..ad9690b 100644
        ...(appOnly ? ['--app-only'] : []),
 +      ...(path.basename(dir) === 'failure' ? ['--failure'] : []),
      ],
-     { timeout: 100_000, stdio: 'pipe' }
+-    { timeout: 100_000, stdio: 'pipe' }
++    { timeout: appOnly ? 150_000 : 100_000, stdio: 'pipe' }
    );

@@ -393,12 +393,19 @@ index d746c46..7e646aa 100644
    const appId = getAppId();
    const appPath = getAppPath();
 
-@@ -77,9 +77,17 @@ export async function reinstallApp() {
+@@ -77,9 +77,24 @@ export async function reinstallApp() {
    await driver.removeApp(appId);
    resetBootedIOSKeychain();
    await installAppGrantingPermissions(appPath);
    grantIOSCameraPermission(appId);
 -  await driver.activateApp(appId);
++  if (driver.isIOS) {
++    await browser.waitUntil(async () => (await driver.execute<number>('mobile: queryAppState', { bundleId: appId })) > 0, {
++      timeout: 30_000,
++      interval: 500,
++      timeoutMsg: 'Simulator did not register the installed Bitkit app',
++    });
++  }
 +  if (driver.isIOS && localBoostFees) {
 +    await driver.execute('mobile: launchApp', {
 +      bundleId: appId,

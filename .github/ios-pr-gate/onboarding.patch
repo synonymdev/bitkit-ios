@@ -14,22 +14,6 @@ diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
 +  });
    await restoreBtn.click();
    await waitForSetupWalletScreenFinish();
-diff --git a/test/helpers/setup.ts b/test/helpers/setup.ts
-index 7e646aa..139595e 100644
---- a/test/helpers/setup.ts
-+++ b/test/helpers/setup.ts
-@@ -79,4 +79,11 @@ export async function reinstallApp({ localBoostFees = false } = {}) {
-   await installAppGrantingPermissions(appPath);
-   grantIOSCameraPermission(appId);
-+  if (driver.isIOS) {
-+    await browser.waitUntil(async () => (await driver.execute<number>('mobile: queryAppState', { bundleId: appId })) > 0, {
-+      timeout: 30_000,
-+      interval: 500,
-+      timeoutMsg: 'Simulator did not register the installed Bitkit app',
-+    });
-+  }
-   if (driver.isIOS && localBoostFees) {
-     await driver.execute('mobile: launchApp', {
 diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
 index a484fe5..3aa4bea 100644
 --- a/test/specs/send.e2e.ts
