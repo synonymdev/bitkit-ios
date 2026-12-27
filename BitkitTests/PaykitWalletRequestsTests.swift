@@ -1724,6 +1724,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(applied.map(\.isShown), [true, false])
     }
 
+    @MainActor
+    func testTheFeedTellsHowAnotherPaymentEndedWhileOneWaitsOnItsScreen() async throws {
+        let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        let other = PaymentOutcome.failed(attemptId: "a0", reason: "expired")
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: paid), publicFailures: []))
+        await wallet.set(payments: [paymentEntry("a0"), paymentEntry("a1")], outcomes: [other, paid])
+        await wallet.set(begins: "a1")
+        let host = host()
+
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(self.requestId, plan: self.lightningPlan) }
+        await eventually("Paykit pays") { await self.wallet.isPaying }
+        try await host.handleOutcomes(fromFeed: [other, paid], wallet: wallet)
+        let told = await effects.applied
+        XCTAssertEqual(told.map(\.outcome), [other])
+        await wallet.endPay()
+        _ = try await payment.value
+        await host.afterReceive(wallet)
+
+        let applied = await effects.applied
+        XCTAssertEqual(applied.map(\.outcome), [other, paid])
+        XCTAssertEqual(applied.map(\.isShown), [false, true])
+    }
+
     // Paykit can wait long for its server after the payment method made the payment.
 
     private var openAttempt: PaykitMethodAttempt {

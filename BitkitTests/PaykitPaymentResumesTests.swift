@@ -368,12 +368,44 @@ final class PaykitPaymentResumesTests: XCTestCase {
         XCTAssertEqual(clock.pauses, [.seconds(60)])
     }
 
-    /// Paykit takes one call after the other, so nothing asks while it is told to pay.
+    func testHowAnotherPaymentEndedIsAskedAtOnceDuringAPayment() async throws {
+        payments.entries = [payment(.paying), payment(.finished, "a2")]
+        try await whileOpen {
+            resumes.callBegan()
+            resumes.returned()
+            try await expect(1, "Nothing says that one ended")
+
+            resumes.ended(attempt(.paid))
+            try await expect(2)
+            // Paykit has this one as failed.
+            resumes.ended(attempt(.paid, "a2"))
+            try await expect(3)
+            resumes.callBegan()
+            resumes.callEnded(.undecided)
+            try await expect(4)
+
+            payments.entries = [payment(.paying, "a3")]
+            resumes.callBegan(attemptId: "a3")
+            resumes.ended(attempt(.paid, "a3"))
+            try await expect(4, "Its own call tells of it")
+            resumes.callBegan()
+            resumes.callBegan(attemptId: "a4")
+            payments.entries.append(payment(.finished, "a4", paidByMethod: true))
+            resumes.ended(attempt(.paid, "a4"))
+            resumes.callEnded(.decided, attemptId: "a4")
+            try await expect(4, "Paykit knows how it ended")
+            resumes.callEnded(.decided, attemptId: "a3")
+            try await expect(5)
+        }
+    }
+
+    /// Its own call tells how a payment ended.
     func testNothingAsksDuringAPayment() async throws {
         try await whileOpen {
             payments.entries = [payment(.paying)]
             resumes.callBegan()
             resumes.callBegan()
+            resumes.callBegan(attemptId: "a1")
             resumes.ended(attempt(.paid))
             resumes.returned()
             resumes.callEnded(.decided)
