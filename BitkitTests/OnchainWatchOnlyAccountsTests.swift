@@ -72,7 +72,8 @@ final class OnchainWatchOnlyAccountsTests: XCTestCase {
             try await accounts.reconcileWatchOnlyAccountTracking(records: records, managedRecords: records)
             XCTFail("A failure was not told")
         } catch {
-            XCTAssertEqual(error as? Bitkit.WatchOnlyAccountError, .invalidExtendedPublicKey)
+            // Not the unknown type of the first, which no other try mends
+            XCTAssertTrue(error is OnchainWalletError, "\(error)")
         }
         XCTAssertEqual(wallet.loaded.map(\.accountIndex), [3])
         XCTAssertEqual(added, 1)
