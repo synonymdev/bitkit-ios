@@ -750,8 +750,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         private(set) var unanswered: [PaykitIncomingRequest.ID?] = []
+        private var canWriteWarnings = true
+        private(set) var failedWarnings = 0
+
+        func set(canWriteWarnings: Bool) {
+            self.canWriteWarnings = canWriteWarnings
+        }
 
         func keepUnanswered(_: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) async throws {
+            guard canWriteWarnings else {
+                failedWarnings += 1
+                throw URLError(.cannotWriteToFile)
+            }
             unanswered.append(id)
         }
     }
@@ -828,6 +838,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         lastStoreWrite: @escaping @Sendable () -> ContinuousClock.Instant? = { nil },
         answerWait: Duration = .seconds(9),
         dispatchWait: PaykitDispatchWait = PaykitDispatchWait(),
+        warningPause: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .milliseconds(5)) },
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
         contacts: Set<String> = [],
@@ -882,6 +893,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             lastStoreWrite: lastStoreWrite,
             answerWait: answerWait,
             dispatchWait: dispatchWait,
+            warningPause: warningPause,
             now: now
         )
     }
@@ -3359,6 +3371,72 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertAClosedReviewKeepsItsContact(answeredBy: .error(error: unanswered), as: .unknown)
         let noted = await effects.unanswered
         XCTAssertEqual(noted, [nil], "The note is kept")
+    }
+
+    /// The screen that paid can be gone by then, and nothing else tells of the payment before.
+    @MainActor
+    func testAContactIsPaidAgainOnlyOnceTheNoteOfAnUnansweredPaymentIsKept() async throws {
+        let contact = try key(1)
+        for isWritable in [true, false] {
+            (ledger, effects, wallet) = (PaykitMemoryLedger(), FakeEffects(), FakeWallet(plans: plans, orders: orders))
+            let (effects, wallet) = try (XCTUnwrap(effects), XCTUnwrap(wallet))
+            let unanswered = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", refusal: nil))
+            let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+            await destinations.set(answer: .success(PaymentResult(decision: .error(error: unanswered), publicFailures: [])))
+            await destinations.set(begins: "a1")
+            journalStore = PaykitMemoryJournalStore([lightningAttempt("a1", paymentHash: "abcd")])
+            let host = host(destinations: destinations, canPayWithoutRequest: true)
+            let plan = try await reviewedPlan(contact, host)
+            await effects.set(canWriteWarnings: isWritable)
+            await wallet.holdPayments()
+            let other = Task { try await host.handleOutcomes([.failed(attemptId: "other", reason: "no route")], wallet: wallet) }
+            await eventually("another outcome is being handled") { await wallet.paymentsReads > 0 }
+
+            let answer = try await host.payContact(contact.publicKey, plan: plan).result
+
+            XCTAssertEqual(answer, .unknown)
+            if !isWritable {
+                await wallet.releasePayments()
+                await eventually("the note is tried again") { await effects.failedWarnings > 2 }
+            }
+            XCTAssertTrue(host.isPaying(contact: contact.publicKey), "writable: \(isWritable)")
+            do {
+                _ = try await host.payContact(contact.publicKey, plan: plan)
+                XCTFail("The contact was paid again, writable: \(isWritable)")
+            } catch {
+                XCTAssertEqual(sendFailureMessage(for: error), t("usdt__error_pending"))
+            }
+
+            await effects.set(canWriteWarnings: true)
+            await wallet.releasePayments()
+            try await other.value
+            await eventually("the contact can be paid again") { !host.isPaying(contact: contact.publicKey) }
+            let noted = await effects.unanswered
+            XCTAssertEqual(noted, [nil], "writable: \(isWritable)")
+            let next = try await reviewedPlan(contact, host)
+            XCTAssertEqual(next.destination?.earlierPayments, 1)
+        }
+    }
+
+    @MainActor
+    func testAContactIsPaidAgainOnceTheOutcomeOfAPaymentWhoseNoteCouldntBeKeptIsKnown() async throws {
+        let contact = try key(1)
+        let unanswered = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", refusal: nil))
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        await destinations.set(answer: .success(PaymentResult(decision: .error(error: unanswered), publicFailures: [])))
+        await destinations.set(begins: "a1")
+        journalStore = PaykitMemoryJournalStore([lightningAttempt("a1", paymentHash: "abcd")])
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let plan = try await reviewedPlan(contact, host)
+        await effects.set(canWriteWarnings: false)
+        _ = try await PaykitDispatchWait.$isShown.withValue({ false }) { try await host.payContact(contact.publicKey, plan: plan) }
+        XCTAssertTrue(host.isPaying(contact: contact.publicKey))
+
+        try await host.handleOutcomes([.failed(attemptId: "a1", reason: "no route")], wallet: wallet)
+
+        await eventually("the contact can be paid again") { !host.isPaying(contact: contact.publicKey) }
+        let noted = await effects.unanswered
+        XCTAssertEqual(noted, [], "What came of it is known")
     }
 
     /// A payment to a contact whose review closes before Paykit answers: it isn't answered, and the contact isn't paid again, until
