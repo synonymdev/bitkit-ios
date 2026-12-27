@@ -269,6 +269,9 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(AuthorizedAppsView.Content(WalletError.NotSigner).offersRing())
         XCTAssertEqual(PaykitWalletService.state(of: nil), .lost(nil))
         XCTAssertFalse(PaykitRingShopApproval().isLinked(pubky))
+
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        XCTAssertTrue(PubkyProfileManager.isManagedByRing(publicKey: pubky), "A pubky linked from Ring, as before")
     }
 
     // MARK: Helpers
