@@ -433,6 +433,10 @@ final class PaymentRequestsModel {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
             do {
+                if error is Swift.DecodingError {
+                    // No later load gets past the damaged file.
+                    _ = try? await lists.isHistoryLoading.take(incoming.isEmpty ? host.isHistoryLoading() : false, of: load)
+                }
                 // The payments of Bitkit 3.2 don't need what failed.
                 isRepeated = try await !takeLegacyPayments(of: load) || PaykitListRead.isRepeated(after: error)
                 guard load == loads else { return false }

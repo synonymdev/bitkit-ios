@@ -644,6 +644,20 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(host.reads, reads, "The next renewal is a day away")
     }
 
+    func testTheLoadingOfOlderPaymentsEndsAlsoWhileTheFileOfTheSentRequestsIsDamaged() async {
+        host.isLoadingHistory = true
+        await model.load()
+        XCTAssertTrue(model.isHistoryLoading)
+
+        host.sentFailure = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        await model.load()
+        XCTAssertTrue(model.isHistoryLoading, "They are still to come")
+
+        host.isLoadingHistory = false
+        await model.load()
+        XCTAssertFalse(model.isHistoryLoading)
+    }
+
     /// It lists nothing more here, so nothing is awaited.
     func testTheLoadingEndsInAWalletAnotherPhoneGoesOnWith() async {
         host.refusal = .walletPaused
