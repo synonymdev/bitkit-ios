@@ -3728,6 +3728,31 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(try file.load().hasMissedLook, true)
     }
 
+    func testALookDoesntCountWhenAllowancesAreSwitchedOffAtItsEnd() async throws {
+        for isOnAgain in [false, true] {
+            let service = service()
+            await wallet.set(isComplete: false)
+            await look(by: service)
+            await wallet.set(isComplete: true)
+            try await wallet.set(allowances: [allowance()])
+            await wallet.set(requests: [])
+            await wallet.setWhileAdmitting { [isEnabled] in
+                isEnabled.withLock { $0 = false }
+                guard isOnAgain else { return }
+                service.noteSwitch()
+                isEnabled.withLock { $0 = true }
+            }
+
+            await look(by: service)
+            XCTAssertEqual(try file.load().hasMissedLook, true, "on again: \(isOnAgain)")
+
+            isEnabled.withLock { $0 = true }
+            await look(by: service)
+            XCTAssertNil(try file.load().hasMissedLook, "on again: \(isOnAgain)")
+            startOver()
+        }
+    }
+
     func testAFileThatCanNeverBeReadHoldsNoReadUpWithoutAnAllowance() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
         file = PaykitStateFile(url: folder)

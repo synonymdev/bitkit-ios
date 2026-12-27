@@ -141,8 +141,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var isWhole = true
         /// As in `AllowanceList`.
         var hasAllThatOpen = true
-        /// Whether Allowances were on as these were looked at, else none of them pays.
-        var isEnabled = true
 
         /// Whether every Allowance that can pay is there, and it is known whether it may.
         var isComplete: Bool {
@@ -931,11 +929,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// Before each read of the feed, which `endRead` ends: it can judge a message that waited since the last one, and maybe no pass
-    /// has looked meanwhile. This look counts only if every Allowance could be looked at and no other read was under way as it began or
-    /// before its own ended. After one that didn't count, the next one that does has each new Allowance start anew, unless a pass did
-    /// before. That is also kept before the read goes on, as the app can close before the next look, and while nothing was looked at with
-    /// Allowances off or the wallet paused, as the read can bring an acceptance all the same. Throws, and the read isn't made,
-    /// when a look that didn't count can't be noted while something could be paid by itself.
+    /// has looked meanwhile. This look counts only if every Allowance could be looked at, with Allowances on all the time, and no other
+    /// read was under way as it began or before its own ended. After one that didn't count, the next one that does has each new Allowance
+    /// start anew, unless a pass did before. That is also kept before the read goes on, as the app can close before the next look, and
+    /// while nothing was looked at with Allowances off or the wallet paused, as the read can bring an acceptance all the same. Throws, and
+    /// the read isn't made, when a look that didn't count can't be noted while something could be paid by itself.
     func beginRead(of wallet: PaykitAutomaticPaymentsWallet) async throws {
         let (isAlone, missed) = lock.withLock {
             let isAlone = looks.readsUnderWay == 0
@@ -949,13 +947,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var isClosed = false
         do {
             if isEnabled(), !PaykitWalletPause.shared.stands {
+                let enabledAtMs = try lock.withLock { try file.load() }.enabledAtMs
                 let isStoredNoted = await noteStored(wallet)
                 let isMissedBefore = try lock.withLock { try file.load() }.hasMissedLook == true
                 let paying = try await payingAllowances(wallet)
                 _ = try await awaitingMessages(
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
-                isComplete = isStoredNoted && paying.isEnabled && paying.isComplete
+                let wasEnabledSince = try isEnabled() && lock.withLock { try file.load() }.enabledAtMs == enabledAtMs
+                isComplete = isStoredNoted && wasEnabledSince && paying.isComplete
             }
         } catch WalletError.Closed {
             // Nothing is written for a wallet that closed, as for a wipe.
@@ -1093,7 +1093,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func payingAllowances(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> Paying {
         var paying = Paying()
         let isEnabled = isEnabled()
-        paying.isEnabled = isEnabled
         let appId = try await wallet.appId()
         let list = try await Self.list(wallet)
         (paying.isWhole, paying.hasAllThatOpen) = (list.leftOut == 0, list.hasAllThatOpen)
