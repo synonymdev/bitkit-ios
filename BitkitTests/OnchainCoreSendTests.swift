@@ -1088,6 +1088,47 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertEqual(reopened.calls.filter { $0.hasPrefix("newAddress") }.count, 1)
     }
 
+    /// The address is asked of the wallet that is open by then, which is another one here.
+    func testACancelTakesNoAddressFromAWalletThatWasOpenedMeanwhile() async throws {
+        let release = FakePreparedSend()
+        release.coins = [OnchainOutPoint(txid: parent, vout: 0)]
+        release.fee = 900
+        let first = core.willOpen()
+        let other = core.willOpen()
+        let reopened = core.willOpen()
+        for wallet in [first, other, reopened] {
+            wallet.onPrepare = { _ in release }
+        }
+        _ = try await service.open(walletIndex: 0)
+        let cancelled = attempt()
+        let service = try XCTUnwrap(service)
+        var cancel: Task<Bitkit.PreparedOnchainSend, Error>?
+        service.beforeWalletStops {
+            guard cancel == nil else { return }
+            // Begins on the first wallet, then waits for the turn that opens the other one
+            cancel = Task { try await service.prepareCancel(cancelled) }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        core.storeExists = false
+        try settings.markCreated(walletIndex: 1)
+        _ = try await service.open(walletIndex: 1)
+        do {
+            _ = try await XCTUnwrap(cancel).value
+            XCTFail("built a cancel")
+        } catch {
+            XCTAssertTrue(error is OnchainWalletNotOpen, "\(error)")
+        }
+        XCTAssertEqual(other.calls.filter { $0.hasPrefix("newAddress") }.count, 1, "The other wallet was not asked")
+        XCTAssertEqual(first.prepares + other.prepares, [])
+
+        // The first wallet, opened again, pays to an address of its own
+        core.storeExists = true
+        _ = try await service.open(walletIndex: 0)
+        _ = try await service.prepareCancel(cancelled)
+        XCTAssertEqual(reopened.calls.filter { $0.hasPrefix("newAddress") }.count, 1)
+        XCTAssertEqual(reopened.prepares.count, 1)
+    }
+
     func testACancelDuringAScanSaysSoAndIsJudgedAfterIt() async throws {
         try settings.forgetCreation()
         let wallet = core.willOpen()
