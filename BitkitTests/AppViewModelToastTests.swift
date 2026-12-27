@@ -101,6 +101,45 @@ final class AppViewModelToastTests: XCTestCase {
         XCTAssertNil(toasts.currentToast)
     }
 
+    func testNoToastIsShownAtOnceWhileAnotherOneIsNext() async {
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        addTeardownBlock { @MainActor in toasts.hideToast() }
+        let next = Bitkit.Toast(type: .info, title: "Next")
+        await eventually("nothing keeps a toast from the screen") { toasts.canShowNow }
+        toasts.showToast(Bitkit.Toast(type: .warning, title: "Warning", interruptible: false))
+        toasts.showToast(next)
+
+        toasts.hideToast()
+
+        XCTAssertNil(toasts.currentToast)
+        XCTAssertFalse(toasts.canShowNow, "It would take the place of the next one, which nobody would see")
+        await eventually("the next one shows") { toasts.currentToast == next }
+        XCTAssertTrue(toasts.canShowNow)
+    }
+
+    func testAToastShownRightAfterAnotherOneIsHiddenCanBeSwiped() async throws {
+        let toasts = ToastWindowManager.shared
+        addTeardownBlock { @MainActor in toasts.hideToast() }
+        await eventually("a toast can show") { toasts.canShowNow }
+        toasts.showToast(Bitkit.Toast(type: .success, title: "Copied"))
+        toasts.hideToast()
+        toasts.showToast(Bitkit.Toast(type: .info, title: "Ended"))
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        let window = try XCTUnwrap(windows.compactMap { $0 as? PassThroughWindow }.first { !$0.isHidden })
+        toasts.updateToastFrame(globalFrame: CGRect(x: 16, y: 60, width: 300, height: 80))
+
+        var losesFrame = false
+        // Until the first one has faded out. The toast can tell its frame once more right after, as it settles.
+        let end = ContinuousClock.now + .seconds(ToastMotion.exitSettleTime + 0.1)
+        while !losesFrame, ContinuousClock.now < end {
+            await Task.yield()
+            losesFrame = window.toastFrame.isEmpty
+        }
+
+        XCTAssertFalse(losesFrame)
+    }
+
     func testDeleteProfileOnAPausedPhoneSaysWhyInsteadOfAsking() {
         let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), askForPause: {})
         addTeardownBlock { @MainActor in

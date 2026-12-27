@@ -48,7 +48,7 @@ class ToastWindowManager: ObservableObject {
     /// Whether a toast would be on screen at once. One that has to wait is lost when the app closes or a newer one comes.
     var canShowNow: Bool {
         ensureWindowExists()
-        return toastWindow != nil && currentToast?.interruptible != false
+        return toastWindow != nil && queuedToast == nil && currentToast?.interruptible != false
     }
 
     @Published var currentToast: Toast?
@@ -108,8 +108,10 @@ class ToastWindowManager: ObservableObject {
         // Clear frame after animation completes to avoid race conditions during animation
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(ToastMotion.exitSettleTime * 1_000_000_000))
-            self?.toastWindow?.toastFrame = .zero
-            self?.showQueuedToast()
+            // The frame is that of a toast shown meanwhile.
+            guard let self, currentToast == nil else { return }
+            toastWindow?.toastFrame = .zero
+            showQueuedToast()
         }
     }
 

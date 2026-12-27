@@ -132,7 +132,8 @@ final class PaykitAllowancesModel {
     }
 
     func end(_ allowance: PaykitAllowance) async throws {
-        try await change(.end, on: .allowance(allowance.record)) {
+        // Paykit can have kept the end. Another app pays under it until that is sent, so the user can end it once more.
+        try await change(.end, on: .allowance(allowance.record), busyUntilRead: !allowance.isPaidElsewhere) {
             try await host.end(allowance)
         } isListed: {
             hasEntries && entry(id: allowance.id)?.canEnd != true
@@ -169,11 +170,11 @@ final class PaykitAllowancesModel {
 
     /// Makes `call` and loads the list again, which says whether it shows that already.
     private func change<T>(
-        _ action: PaykitActionsUnderWay.Action, on subject: PaykitActionsUnderWay.Subject, _ call: () async throws -> T,
-        record: (T) -> Data? = { _ in nil }, isListed: (T) -> Bool
+        _ action: PaykitActionsUnderWay.Action, on subject: PaykitActionsUnderWay.Subject, busyUntilRead: Bool = true,
+        _ call: () async throws -> T, record: (T) -> Data? = { _ in nil }, isListed: (T) -> Bool
     ) async throws {
         do {
-            _ = try await underWay.run(action, on: subject, call, record: record) { answer in
+            _ = try await underWay.run(action, on: subject, busyUntilRead: busyUntilRead, call, record: record) { answer in
                 await load()
                 return isListed(answer)
             }

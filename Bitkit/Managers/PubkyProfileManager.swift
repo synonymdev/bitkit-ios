@@ -2067,19 +2067,23 @@ class PubkyProfileManager: ObservableObject {
         forgetSessionAccess: @escaping @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
         signOutRestored: @escaping @Sendable () async throws -> Void
     ) async throws {
+        let clearsWhenAsked = Self.identityClears
         _ = await withDeadline(deadline) { @MainActor [self] in
             while let initializationTask {
                 await initializationTask.value
             }
         }
         let isRestored = publicKey != nil
-        try await signOut(allowDuringProfileDeletion: allowDuringProfileDeletion, deadline: deadline, performSessionCleanup: {
-            try await Self.signOutCleanup(
-                isRestored: isRestored,
-                forgetSessionAccess: forgetSessionAccess,
-                signOutRestored: signOutRestored
-            )
-        })
+        try await signOut(
+            allowDuringProfileDeletion: allowDuringProfileDeletion, clearsWhenAsked: clearsWhenAsked, deadline: deadline,
+            performSessionCleanup: {
+                try await Self.signOutCleanup(
+                    isRestored: isRestored,
+                    forgetSessionAccess: forgetSessionAccess,
+                    signOutRestored: signOutRestored
+                )
+            }
+        )
     }
 
     /// An identity that never restored cannot end its session, so Disconnect only forgets it on this device.
@@ -2096,17 +2100,20 @@ class PubkyProfileManager: ObservableObject {
     }
 
     func signOut(performSessionCleanup: @escaping @Sendable () async throws -> Void) async throws {
-        try await signOut(allowDuringProfileDeletion: false, performSessionCleanup: performSessionCleanup)
+        try await signOut(
+            allowDuringProfileDeletion: false, clearsWhenAsked: Self.identityClears, performSessionCleanup: performSessionCleanup
+        )
     }
 
+    /// `clearsWhenAsked` are the `identityClears` as this was asked for, which can be before a wait for a restore.
     private func signOut(
         allowDuringProfileDeletion: Bool,
+        clearsWhenAsked: Int,
         deadline: ContinuousClock.Instant = PubkySessionService.signOutDeadline(),
         performSessionCleanup: @escaping @Sendable () async throws -> Void
     ) async throws {
         // Refused at once, as a session change would be, rather than queued behind the deletion's own sign-out.
         guard !Self.isProfileDeletionInFlight || allowDuringProfileDeletion else { throw PubkyServiceError.identityChanged }
-        let clearsWhenAsked = Self.identityClears
         let leaveTeardown = await Self.enterTeardown()
         defer { leaveTeardown() }
         let retainedProfile = hasReadOnlyProfileIdentity ? readOnlyProfile : nil
