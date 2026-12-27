@@ -174,8 +174,12 @@ final class UsdtSendFailureTests: XCTestCase {
             lock.isLocked = false
             if !endsWhileLocked {
                 XCTAssertEqual(submissions, 0)
-                // It is sent while the sheet is still built again, so the sheet's first tasks start before it and go on after it.
+                // It is sent while the sheet is built again, and how it ended is known only after the sheet shows it as sent.
+                let (answer, giveAnswer) = AsyncStream.makeStream(of: Void.self)
+                core.beforeAnswer = { for await _ in answer {} }
                 submission?.resume()
+                await eventually("the sheet shows it as sent") { submissions == 1 }
+                giveAnswer.finish()
             }
             await eventually("the sheet shows again") { usdt.isSendPresented }
 
@@ -306,6 +310,8 @@ private final class CountingUsdtWallet: UsdtWallet, @unchecked Sendable {
     private(set) var sends = 0
     /// Whether it knows the transfer of a quote, as confirmed.
     var knowsTransfer = false
+    /// Runs before it says what it knows of a transfer.
+    var beforeAnswer: (@Sendable () async -> Void)?
 
     override func history() throws -> [UsdtTransfer] {
         []
@@ -313,6 +319,7 @@ private final class CountingUsdtWallet: UsdtWallet, @unchecked Sendable {
 
     override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
         guard knowsTransfer else { return nil }
+        await beforeAnswer?()
         return UsdtTransfer(
             sender: nil, id: id, txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: "recipient",
             destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: nil, isIncoming: false, status: .confirmed, timestamp: 1
