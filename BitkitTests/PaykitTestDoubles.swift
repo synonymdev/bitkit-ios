@@ -496,12 +496,15 @@ extension PaykitUsdt.Proof {
 }
 
 extension PaykitLnurlPay {
-    /// Takes `limits` in millisats, or can't be read without any.
-    static func fake(limits: (min: UInt64, max: UInt64)?, invoice: @escaping @Sendable (UInt64, String?) throws -> String = { _, _ in
-        throw URLError(.badServerResponse)
-    }) -> PaykitLnurlPay {
+    /// Takes `limits` in millisats, or can't be read without any. Its service says so only after `delay`, whoever still waits.
+    static func fake(
+        limits: (min: UInt64, max: UInt64)?, delay: Duration = .zero, invoice: @escaping @Sendable (UInt64, String?) throws -> String = { _, _ in
+            throw URLError(.badServerResponse)
+        }
+    ) -> PaykitLnurlPay {
         PaykitLnurlPay(
             decode: { lnurl in
+                try await Task { try await Task.sleep(for: delay) }.value
                 guard let limits else { throw URLError(.badServerResponse) }
                 return .lnurlPay(data: LnurlPayData(
                     uri: lnurl, callback: "", minSendable: limits.min, maxSendable: limits.max, metadataStr: "", commentAllowed: 100,

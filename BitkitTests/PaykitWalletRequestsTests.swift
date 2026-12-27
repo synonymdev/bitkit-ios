@@ -4827,6 +4827,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAnLnurlThatGivesNoAnswerGivesWayToAnotherWayToPay() async throws {
+        let contact = try key(1)
+        let onchain = destination("btc-regtest-p2wpkh")
+        let shown = [destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz"), onchain]
+        var silent = PaykitLnurlPay.fake(limits: (1000, 9_000_000), delay: .seconds(10))
+        silent.detailsLimit = .milliseconds(50)
+        let host = host(destinations: FakeDestinations(shown, plans: plans), canPayWithoutRequest: true, lnurl: silent)
+
+        let contacts = try await host.destinations(ofContact: contact.publicKey, amount: onchain.amount, isEntered: true, isPublic: false)
+        let requests = try await host.destinations(of: requestId, held: nil, hasRates: false)
+
+        XCTAssertEqual(contacts, [onchain])
+        XCTAssertEqual(requests, [onchain])
+    }
+
+    func testAnInvoiceNobodyWaitsForAnyMoreIsntAskedFor() async throws {
+        let isAsked = OSAllocatedUnfairLock(initialState: false)
+        var slow = PaykitLnurlPay.fake(limits: (1, 9_000_000), delay: .milliseconds(300)) { _, _ in
+            isAsked.withLock { $0 = true }
+            return Self.invoice
+        }
+        slow.limit = .milliseconds(50)
+
+        do {
+            _ = try await slow.invoice(lnurl: "lnurl1xyz", amountMsats: 1_500_000, comment: nil)
+            XCTFail("Its time was over")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+        // Its service says what it takes only now.
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertFalse(isAsked.withLock { $0 })
+    }
+
     func testAContactsWaysToPayAreFoundWithoutJudgingAnAmountNobodyEntered() async throws {
         let contact = try key(1)
         let sat = PaykitBitcoin.amount(sats: 1)

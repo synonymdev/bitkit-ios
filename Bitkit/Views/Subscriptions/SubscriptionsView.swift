@@ -977,7 +977,10 @@ struct SubscriptionSheet: View {
     /// Says once that what the user asked for here isn't confirmed yet, unless they left.
     private func tellUnconfirmed(_ subject: PaykitActionsUnderWay.Subject) {
         guard isOpen, model.underWay.tellsUnconfirmed(subject) else { return }
-        app.toast(type: .info, title: t("subscriptions__pending"), description: t("subscriptions__unanswered_description"))
+        app.toast(
+            type: .info, title: t("subscriptions__pending"), description: t("subscriptions__unanswered_description"),
+            accessibilityIdentifier: "PaymentRequestUnconfirmedToast"
+        )
     }
 
     /// Whether this sheet is still up. One that the user drags down can come back, so it has to show what was done meanwhile.

@@ -136,14 +136,35 @@ private extension LnurlHelper {
 struct LnurlHelper {
     /// How long a service has to give its invoice.
     nonisolated static let invoiceLimit = Duration.seconds(15)
+    /// How long the service of an LNURL that a contact or a request lists has to say what it takes.
+    nonisolated static let detailsLimit = Duration.seconds(9)
 
-    /// The invoice `ask` gets from a service. One that comes after `limit` is dropped, so nothing is paid.
-    nonisolated static func invoice(within limit: Duration, _ ask: @escaping () async throws -> String) async throws -> String {
-        guard let answer = await withDeadline(limit, { await Task { try await ask() }.result }) else {
+    /// What `ask` gets from a service. An answer that comes after `limit` is dropped, so nothing is paid.
+    nonisolated static func answer<T>(within limit: Duration, _ ask: @escaping () async throws -> T) async throws -> T {
+        let answer = await withDeadline(limit) { () -> Result<T, Error> in
+            do {
+                return try await .success(ask())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let answer else {
             try Task.checkCancellation()
             throw URLError(.timedOut)
         }
         return try answer.get()
+    }
+
+    /// `value`, which a contact or a request lists, as `decode` reads it. For an LNURL that asks its service, and one that gives no
+    /// answer within `limit` leaves open where the payment can go.
+    nonisolated static func decodeListed(
+        _ value: String, within limit: Duration = detailsLimit, _ decode: @escaping (String) async throws -> BitkitCore.Scanner
+    ) async throws -> BitkitCore.Scanner {
+        do {
+            return try await answer(within: limit) { try await decode(value) }
+        } catch let error as URLError where error.code == .timedOut {
+            throw PaykitSendRefused.noAnswer
+        }
     }
 
     /// Fetches a Lightning invoice for an LNURL pay request
@@ -161,7 +182,7 @@ struct LnurlHelper {
         limit: Duration = invoiceLimit
     ) async throws -> String {
         do {
-            let invoice = try await invoice(within: limit) {
+            let invoice = try await answer(within: limit) {
                 try await getLnurlInvoiceForPayData(data: data, amountMsats: amountMsats, comment: comment)
             }
             Logger.debug("Fetched LNURL pay invoice")

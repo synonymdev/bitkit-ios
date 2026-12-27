@@ -313,7 +313,8 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             let toast = ToastWindowManager.shared.currentToast
             XCTAssertEqual(toast?.type, .info, "\(action)")
             XCTAssertEqual(toast?.description, t("subscriptions__unanswered_description"), "\(action)")
-            ToastWindowManager.shared.hideToast()
+            ToastWindowManager.shared.removePaymentToasts()
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(action): it goes with the identity")
             XCTAssertEqual(underWay.action(on: subject), action, "It can't be made a second time")
             // One opened again shows that it is under way, and goes too.
             let (again, secondWindow) = try showSheet(route, answerLimit: .milliseconds(200))

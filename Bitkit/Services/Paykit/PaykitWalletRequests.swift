@@ -1670,7 +1670,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return await withoutRefusingLnurls(destinations, judgesAmount: preview.judgesAmount)
     }
 
-    /// Leaves out an LNURL that can't be read or doesn't take the amount, while there is another way to pay.
+    /// Leaves out an LNURL that can't be read, also as its service gives no answer, or that doesn't take the amount, while there is
+    /// another way to pay.
     private func withoutRefusingLnurls(_ destinations: [PaykitDestination], judgesAmount: Bool) async -> [PaykitDestination] {
         guard destinations.count > 1 else { return destinations }
         var payable: [PaykitDestination] = []

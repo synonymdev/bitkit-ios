@@ -1520,8 +1520,8 @@ struct SendSheet: View {
             } else if !app.didRejectScannedPayment, let request = context.incomingPaymentRequest {
                 paymentRequests.obstacleClosingReview(of: request).toast(in: app)
             }
-        } else if error != nil {
-            PaymentNavigationHelper.tellContactNotOpened(.warning, t("slashtags__error_pay_not_opened_msg"), in: app)
+        } else if let error {
+            PaymentNavigationHelper.tellContactUnread(error, in: app)
         }
         sheets.hideSheet()
     }
