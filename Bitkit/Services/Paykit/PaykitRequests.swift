@@ -510,6 +510,8 @@ protocol PaykitRequestsHost: Sendable {
     func subscriptions() async throws -> [PaykitSubscription]
     /// The same for the screens, also while the wallet hasn't listed all.
     func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription>
+    /// Those the user pays alone, which don't need the saved requests the user sent.
+    func incomingSubscriptions() async throws -> [PaykitSubscription]
     /// The requests and Billing Periods a payment is under way for, from the user's tap until Paykit's own record shows how
     /// it ended.
     var requestsBeingPaid: Set<PaykitIncomingRequest.ID> { get }
@@ -591,6 +593,10 @@ extension PaykitRequestsHost {
 
     func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
         try await PaykitShownList(entries: subscriptions(), refusal: nil)
+    }
+
+    func incomingSubscriptions() async throws -> [PaykitSubscription] {
+        try await subscriptions().filter(\.isPayer)
     }
 
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {

@@ -1259,6 +1259,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAnAcceptedSubscriptionIsNoErrorWhileTheFileOfTheSentRequestsIsDamaged() async throws {
+        let payee = try key(3).bytes
+        await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: Date().paykitMs + dayMs)])
+        orders.set(loadError: Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged")))
+        let model = await SubscriptionsModel(host: host(), underWay: PaykitActionsUnderWay())
+        await model.load()
+        let listed = await model.subscriptions
+        let proposal = try XCTUnwrap(listed.first)
+
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: Date().paykitMs + dayMs)])
+        guard case .sent(nil) = try await model.accept(proposal) else { return XCTFail("It runs, and nothing is due yet") }
+        let accepted = await wallet.accepted.map(\.id)
+        XCTAssertEqual(accepted, [proposal.incomingRequest])
+    }
+
     func testAProposalExpiresOnlyByACompleteListReadSinceItsDeadline() async throws {
         let wallet = try XCTUnwrap(wallet)
         let deadline = Date(paykitMs: startMs + 1000)

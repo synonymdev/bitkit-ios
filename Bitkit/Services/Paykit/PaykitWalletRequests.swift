@@ -766,6 +766,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return PaykitShownList(entries: entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, refusal: refusal)
     }
 
+    func incomingSubscriptions() async throws -> [PaykitSubscription] {
+        try await paidSubscriptions().listed()
+    }
+
     private func paidSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
         let wallet = try await openWallet()
         async let blockedPeers = reads.blockedCounterparties(of: wallet)
