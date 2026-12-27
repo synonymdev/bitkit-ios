@@ -346,6 +346,12 @@ final class UsdtWalletUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.resetAuthorizationStatus(for: .camera)
+        // Exercise recipient entry with Dollars enabled, regardless of other Home prompts.
+        app.launchArguments += [
+            "-usdtPreference", "enabled",
+            "-backupIgnoreTimestamp", String(Date().timeIntervalSince1970),
+            "-hasSeenQuickpayIntro", "YES",
+        ]
         launchToUsdtWallet(app)
         app.buttons["UsdtSend"].tap()
         let cameraAlert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts
@@ -370,10 +376,13 @@ final class UsdtWalletUITests: XCTestCase {
         XCTAssertFalse(app.buttons["N1"].exists)
         recipient.tap()
         recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "bc1qnotanethereumaddress".count))
-        recipient
-            .typeText(
-                "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=0x0000000000000000000000000000000000000001&uint256=1.23e6"
-            )
+        let fixedRequest = "ethereum:0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9@42161/transfer?address=0x0000000000000000000000000000000000000001&uint256=1.23e6"
+        recipient.typeText(fixedRequest)
+        let keyboard = app.keyboards.firstMatch
+        let usesSoftwareKeyboard = keyboard.exists
+        recipient.typeText("\n")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(recipient.value as? String, fixedRequest)
         app.buttons["UsdtRecipientContinue"].tap()
         // A fixed URI opens review. Back is disabled while the quote is being prepared.
         let retryQuote = app.buttons.matching(NSPredicate(
@@ -400,8 +409,13 @@ final class UsdtWalletUITests: XCTestCase {
         XCTAssertTrue(back.isEnabled, app.debugDescription)
         back.tap()
         XCTAssertTrue(recipient.waitForExistence(timeout: 30))
-        recipient.tap()
-        recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
+        XCTAssertTrue(wait(for: recipient, toMatch: "hittable == true"))
+        if usesSoftwareKeyboard {
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        }
+        let previous = try XCTUnwrap(recipient.value as? String)
+        XCTAssertFalse(previous.isEmpty)
+        recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
         recipient.typeText("0x0000000000000000000000000000000000000002")
         app.buttons["UsdtRecipientContinue"].tap()
         XCTAssertTrue(app.buttons["N1"].waitForExistence(timeout: 5))
