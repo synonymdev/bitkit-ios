@@ -108,6 +108,40 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
     }
 
+    // MARK: - Prune after a restore
+
+    func testAPruneKeepsATypeWhoseBalanceItCannotReadAndSaysThatItIsNotDone() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nestedSegwit, .nativeSegwit, .taproot]
+        wallet.typeBalances = [.legacy: 0, .taproot: 500]
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nestedSegwit, .nativeSegwit, .taproot])
+        XCTAssertEqual(wallet.removedTypes, [.legacy])
+
+        wallet.typeBalances[.nestedSegwit] = 0
+        let isDoneNow = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertTrue(isDoneNow)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+        let isStillDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertTrue(isStillDone, "nothing to change")
+    }
+
+    func testAPruneThatAWipeCancelledChangesNothing() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+        wallet.typeBalances = [.legacy: 0]
+        let settings = settings
+        let prune = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        }
+        let isDone = await prune.value
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+        XCTAssertEqual(wallet.removedTypes, [])
+    }
+
     // MARK: - Required refund address type
 
     func testNativeSegwitIsAlwaysRequiredForRefundMonitoring() {

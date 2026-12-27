@@ -2220,11 +2220,28 @@ extension AppViewModel {
     }
 
     /// Invalidates captured retries and drains queued activity writes before databases/defaults are wiped.
+    /// Switches off the address types a restored wallet never used, some time after the sync. The request is kept until
+    /// that is done: an app that dies before, or a balance that cannot be read, leaves it to a later sync.
+    func startRestorePrune(
+        delay: Duration = .seconds(30),
+        prune: @escaping @MainActor () async -> Bool = { await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore() }
+    ) {
+        guard SettingsViewModel.shared.pendingRestoreAddressTypePrune, restorePruneTask == nil, !isResettingMigration else { return }
+        restorePruneTask = Task { @MainActor in
+            defer { restorePruneTask = nil }
+            guard await (try? Task.sleep(for: delay)) != nil, await prune() else { return }
+            SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
+        }
+    }
+
     func cancelMigrationSyncForWipe() async {
         isResettingMigration = true
         migrations.invalidatePendingRetries()
         postMigrationSyncTask?.cancel()
         await postMigrationSyncTask?.value
+        // The next wallet's address types are not this one's to judge
+        restorePruneTask?.cancel()
+        await restorePruneTask?.value
     }
 
     /// Keep the retiring app paused on success, but resume retained metadata if the wipe aborts.
@@ -2413,13 +2430,8 @@ extension AppViewModel {
             let allWalletsSyncedHeight = OnchainSyncTracker.isOnchain(syncType) ? onchainReader.allAccountsSyncedHeight : nil
 
             // After mnemonic restore, prune empty address types once sync has completed
-            if allWalletsSyncedHeight != nil, SettingsViewModel.shared.pendingRestoreAddressTypePrune {
-                SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
-                restorePruneTask = Task { @MainActor in
-                    // 30s delay after sync
-                    guard await (try? Task.sleep(nanoseconds: 30 * 1_000_000_000)) != nil else { return }
-                    await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore()
-                }
+            if allWalletsSyncedHeight != nil {
+                startRestorePrune()
             }
 
             // After a seed restore, the first on-chain sync has now discovered the historical txs.

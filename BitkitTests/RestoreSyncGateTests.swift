@@ -26,12 +26,60 @@ final class RestoreSyncGateTests: XCTestCase {
 
         sync(app, .onchainWallet, height: 100)
         sync(app, .lightningWallet, height: 100)
-        XCTAssertTrue(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
+        XCTAssertNil(app.restorePruneTask)
 
         sync(app, .additionalOnchainWallets, height: 98)
-        XCTAssertFalse(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
+        XCTAssertNotNil(app.restorePruneTask)
         // Never prune the host wallet's address types.
         app.restorePruneTask?.cancel()
+        XCTAssertTrue(SettingsViewModel.shared.pendingRestoreAddressTypePrune, "an app that dies in the wait has not pruned")
+    }
+
+    func testTheRequestToPruneIsKeptUntilThePruneLookedAtEveryType() async throws {
+        SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
+        let app = try makeApp()
+        let prune = FakePrune(results: [false, true])
+
+        app.startRestorePrune(delay: .zero, prune: prune.run)
+        await app.restorePruneTask?.value
+        XCTAssertTrue(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
+        XCTAssertNil(app.restorePruneTask)
+
+        app.startRestorePrune(delay: .zero, prune: prune.run)
+        await app.restorePruneTask?.value
+        XCTAssertFalse(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
+        XCTAssertEqual(prune.wasRequested, [true, true], "the request stands while the prune runs")
+
+        app.startRestorePrune(delay: .zero, prune: prune.run)
+        XCTAssertNil(app.restorePruneTask, "nothing is pruned without the request")
+    }
+
+    func testSyncsThatFollowDoNotStartASecondPrune() async throws {
+        SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
+        let app = try makeApp()
+        let prune = FakePrune(results: [false, false, false])
+        let first = Task { @MainActor in
+            for _ in 0 ..< 3 {
+                app.startRestorePrune(delay: .milliseconds(50), prune: prune.run)
+            }
+            await app.restorePruneTask?.value
+        }
+        await first.value
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(prune.wasRequested.count, 1)
+    }
+
+    func testAWipeEndsThePruneThatWaits() async throws {
+        SettingsViewModel.shared.pendingRestoreAddressTypePrune = true
+        let app = try makeApp()
+        let prune = FakePrune(results: [true, true])
+        app.startRestorePrune(delay: .seconds(60), prune: prune.run)
+        await app.cancelMigrationSyncForWipe()
+        XCTAssertNil(app.restorePruneTask)
+        app.startRestorePrune(delay: .zero, prune: prune.run)
+        XCTAssertNil(app.restorePruneTask, "a wipe is under way")
+        XCTAssertEqual(prune.wasRequested, [])
+        XCTAssertTrue(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
     }
 
     func testRestoreHoldWaitsForTheExtraWalletsPassAndRecordsTheirLowerHeight() async throws {
@@ -193,5 +241,21 @@ final class RestoreSyncGateTests: XCTestCase {
             Bitkit.LightningService.shared.recordOnchainSync(syncType, height: height, hasAdditionalWallets: true)
         }
         app.handleNodeEvent(.ldk(.syncCompleted(syncType: syncType, syncedBlockHeight: height)))
+    }
+}
+
+@MainActor
+private final class FakePrune {
+    private var results: [Bool]
+    /// Whether the request stood, for each run.
+    private(set) var wasRequested: [Bool] = []
+
+    init(results: [Bool]) {
+        self.results = results
+    }
+
+    func run() async -> Bool {
+        wasRequested.append(SettingsViewModel.shared.pendingRestoreAddressTypePrune)
+        return results.removeFirst()
     }
 }

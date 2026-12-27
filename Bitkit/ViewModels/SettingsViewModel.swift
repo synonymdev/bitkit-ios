@@ -562,7 +562,7 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     private static let pendingRestoreAddressTypePruneKey = "pendingRestoreAddressTypePrune"
 
-    /// Tracks whether to prune empty address types after restore (set when user taps Get Started; cleared when prune runs).
+    /// Tracks whether to prune empty address types after restore (set when user taps Get Started; cleared when the prune ended).
     var pendingRestoreAddressTypePrune: Bool {
         get { UserDefaults.standard.bool(forKey: Self.pendingRestoreAddressTypePruneKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.pendingRestoreAddressTypePruneKey) }
@@ -600,11 +600,15 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// After restore, disables monitoring for address types with zero balance.
     /// Keeps nativeSegwit as primary and monitored; only types with funds stay monitored.
-    func pruneEmptyAddressTypesAfterRestore() async {
-        guard !isChangingAddressType else { return }
+    /// Answers whether it looked at every type, so that it need not run again.
+    @discardableResult
+    func pruneEmptyAddressTypesAfterRestore(using backend: (any OnchainBackend)? = nil) async -> Bool {
+        guard !isChangingAddressType else { return false }
 
+        let onchainBackend = backend ?? onchainBackend
         var newMonitored = addressTypesToMonitor
         var changed = false
+        var didReadAll = true
 
         for type in addressTypesToMonitor {
             // Always keep nativeSegwit (primary, required for Lightning)
@@ -613,8 +617,8 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
 
             do {
-                let balance = try await getBalanceForAddressType(type)
-                if balance == 0 {
+                let balance = try await onchainBackend.balance(account: OnchainAccount(addressType: type))
+                if balance.totalSats == 0 {
                     newMonitored.removeAll { $0 == type }
                     changed = true
                     Logger.debug("Pruned empty address type from monitoring: \(type)", context: "SettingsViewModel")
@@ -622,6 +626,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             } catch {
                 Logger.warn("Could not check balance for \(type), keeping monitored: \(error)")
                 // Don't disable on error - fail safe
+                didReadAll = false
             }
         }
 
@@ -630,7 +635,8 @@ class SettingsViewModel: NSObject, ObservableObject {
             changed = true
         }
 
-        guard changed else { return }
+        guard !Task.isCancelled else { return false }
+        guard changed else { return didReadAll }
 
         let toRemove = addressTypesToMonitor.filter { !newMonitored.contains($0) }
         addressTypesToMonitor = newMonitored
@@ -650,6 +656,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         } catch {
             Logger.error("Failed to sync after prune: \(error)")
         }
+        return didReadAll
     }
 
     /// Native SegWit monitoring is required to detect delayed Blocktank refund payments.

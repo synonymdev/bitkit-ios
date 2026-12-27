@@ -1334,8 +1334,13 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
 
     let replacementsComeAsEvents = false
 
-    func balance(account _: OnchainAccount) async throws -> OnchainBalance {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// The balance of each address type. One that is missing cannot be read.
+    var typeBalances: [Bitkit.AddressType: UInt64] = [:]
+    private(set) var removedTypes: [Bitkit.AddressType] = []
+
+    func balance(account: OnchainAccount) async throws -> OnchainBalance {
+        guard let sats = typeBalances[account.addressType] else { throw OnchainSendAttemptError.retryUnavailable }
+        return OnchainBalance(totalSats: sats, spendableSats: sats)
     }
 
     func newAddress(account _: OnchainAccount?) async throws -> OnchainAddress {
@@ -1367,7 +1372,9 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
 
     func addMonitoredAddressType(_: Bitkit.AddressType) async throws {}
 
-    func removeMonitoredAddressType(_: Bitkit.AddressType) async throws {}
+    func removeMonitoredAddressType(_ type: Bitkit.AddressType) async throws {
+        removedTypes.append(type)
+    }
 
     func spendableOutputs() async throws -> [OnchainUtxo] {
         []
