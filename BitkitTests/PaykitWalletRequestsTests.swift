@@ -1271,6 +1271,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 XCTFail("Without an open wallet they can't be read")
             } catch PaykitRequestsError.walletUnavailable {}
         }
+
+        savedBackup.withLock { $0 = Data("damaged".utf8) }
+        shown = try await host.legacyPayments()
+        XCTAssertEqual(shown, [], "Damaged, they are never read")
     }
 
     func testANewAppListsNothingThatIsOverUntilItKnowsWhomTheUserBlocked() async throws {

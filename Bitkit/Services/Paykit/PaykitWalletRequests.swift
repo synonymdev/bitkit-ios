@@ -2040,7 +2040,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func legacyPayments() async throws -> [LegacyPaykitPayment]? {
         let wallet = try await openWallet()
         guard let identity else { throw PaykitRequestsError.walletUnavailable }
-        let payments = try walletBackup.current().legacyPayments(of: identity)
+        let payments: [LegacyPaykitPayment]
+        do {
+            payments = try walletBackup.current().legacyPayments(of: identity)
+        } catch is Swift.DecodingError {
+            // Damaged, so no later read finds any either.
+            return []
+        }
         guard try payments.isEmpty || !awaitsFirstRead() else { return nil }
         let isHidden = try await hiddenPeers(wallet)
         return payments.filter { payment in

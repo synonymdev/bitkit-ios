@@ -299,6 +299,24 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(model.history.isEmpty, "The user blocked the contact")
     }
 
+    /// "No payment history" would be wrong while nobody knows.
+    func testPaymentsOf32CountAsToComeUntilTheyWereRead() async {
+        host.legacyFailure = CocoaError(.fileReadUnknown)
+        for failure in [nil, CocoaError(.fileReadUnknown)] as [Error?] {
+            host.failure = failure
+            await model.load()
+            XCTAssertEqual(model.legacyImport, .due)
+        }
+
+        (host.failure, host.legacyFailure) = (nil, nil)
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .over)
+
+        host.legacyFailure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .over, "There were none")
+    }
+
     /// As by a sign-out, after which no other load may come.
     func testAWalletThatClosesWhileThePaymentsOf32AreReadEmptiesTheList() async {
         let old = [LegacyPaykitPayment(id: "paid", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]

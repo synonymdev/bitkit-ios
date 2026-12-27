@@ -14,7 +14,7 @@ final class PaymentRequestsModel {
     }
 
     var legacy: [LegacyPaykitPayment] {
-        lists.legacy.value
+        lists.legacy.value ?? []
     }
 
     /// The subscriptions as last read.
@@ -39,7 +39,8 @@ final class PaymentRequestsModel {
         var oneTime = Part<[PaykitIncomingRequest]>([])
         var periods = Part<[PaykitIncomingRequest]>([])
         var sent = Part<[PaykitSentRequest]>([])
-        var legacy = Part<[LegacyPaykitPayment]>([])
+        /// Nil until they were read, and while some stay hidden.
+        var legacy = Part<[LegacyPaykitPayment]?>(nil)
         var checked = Part<[PaykitPaymentCheck]?>([])
         /// As they were last read, which say when the next payment falls due.
         var subscriptions = Part<[PaykitSubscription]>([])
@@ -52,7 +53,7 @@ final class PaymentRequestsModel {
             oneTime.take([], of: load)
             periods.take([], of: load)
             sent.take([], of: load)
-            legacy.take([], of: load)
+            legacy.take(nil, of: load)
             checked.take([], of: load)
             subscriptions.take([], of: load)
             isHistoryLoading.take(false, of: load)
@@ -435,18 +436,16 @@ final class PaymentRequestsModel {
     }
 
     /// Shows the payments of Bitkit 3.2, or leaves those shown if they can't be read, and throws only without an open wallet. Answers
-    /// how far their import is: the `progress` before them, unless some that are in are still hidden.
+    /// how far their import is: the `progress` before them, unless some can be in that don't show yet.
     private func takeLegacyPayments(_ progress: LegacyPaykitImport.Progress, of load: Int) async throws -> LegacyPaykitImport.Progress {
         do {
-            let legacy = try await host.legacyPayments()
-            lists.legacy.take(legacy ?? [], of: load)
-            return legacy == nil && progress == .over ? .due : progress
+            try await lists.legacy.take(host.legacyPayments(), of: load)
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             throw PaykitRequestsError.walletUnavailable
         } catch {
             Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
-            return progress
         }
+        return lists.legacy.value == nil && progress == .over ? .due : progress
     }
 
     /// One that isn't complete shows until the first that is. After that the last complete one stays, as no Billing Period falls due in
