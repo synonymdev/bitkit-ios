@@ -650,9 +650,9 @@
 "other__connection_back_title" = "Internetverbindung wiederhergestellt";
 "other__connection_back_msg" = "Bitkit wurde erfolgreich mit dem Internet verbunden.";
 "other__contact_restart__nav_title" = "Contactbetalingen herstarten";
-"other__contact_restart__title" = "Contactbetalingen\n<accent>gestopt</accent>";
-"other__contact_restart__text" = "De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Herstart om weer contacten te betalen en verzoeken te ontvangen. Automatische betalingen blijven uit totdat u ze hervat. Sommige winkels moeten mogelijk opnieuw worden verbonden.";
-"other__contact_restart__text_ring" = "De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Set up again”.";
+"other__contact_restart__title" = "Contactbetalingen <accent>gestopt</accent>";
+"other__contact_restart__text" = "Uw geld, contacten en geschiedenis zijn veilig. Herstart de contactbetalingen om door te gaan. Automatische betalingen blijven uit totdat u ze hervat.";
+"other__contact_restart__text_ring" = "Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Set up again”.";
 "other__contact_restart__continue" = "Herstarten";
 "other__contact_restart__open_ring" = "Pubky Ring openen";
 "other__contact_restart__success" = "Contactbetalingen werken weer";
@@ -1811,6 +1811,7 @@
 "wallet__payment_request_sent_description" = "U hebt een betaalverzoek verzonden";
 "wallet__payment_request_queued_description" = "Uw betaalverzoek staat in de wachtrij en wordt automatisch verzonden";
 "wallet__payment_request_sending" = "Verzoek verzenden";
+"wallet__payment_request_sending_headline" = "Verzoek\n<accent>verzenden</accent>";
 "wallet__payment_request_waiting" = "Wachten op betaling";
 "wallet__payment_request_note" = "Notitie";
 "wallet__payment_request_for" = "Voor";
@@ -1850,7 +1851,7 @@
 "subscriptions__description_placeholder" = "Waar is dit abonnement voor?";
 "subscriptions__empty_description" = "U hebt momenteel geen actieve abonnementen bij aanbieders.";
 "subscriptions__empty_headline" = "Welkom bij\n<accent>abonnementen</accent>";
-"subscriptions__ended_by_update" = "Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in. Openstaande betaalverzoeken van eerder kunnen niet meer worden betaald.";
+"subscriptions__ended_by_update" = "Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in.";
 "subscriptions__every_days" = "Elke {count} dagen";
 "subscriptions__every_months" = "Elke {count} maanden";
 "subscriptions__every_weeks" = "Elke {count} weken";
@@ -1883,6 +1884,7 @@
 "subscriptions__proposal_queued_title" = "In de wacht";
 "subscriptions__proposal_queued_status" = "Voorstel in de wachtrij";
 "subscriptions__proposal_sent_description" = "U hebt een abonnementsvoorstel verzonden naar";
+"subscriptions__proposal_sending_headline" = "Voorstel\n<accent>verzenden</accent>";
 "subscriptions__proposal_sent_headline" = "Voorstel\n<accent>verzonden</accent>";
 "subscriptions__proposal_sent_status" = "Voorstel verzonden";
 "subscriptions__propose_subscription" = "Abonnement voorstellen";

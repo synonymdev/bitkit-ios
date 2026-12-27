@@ -457,7 +457,7 @@ struct SubscriptionProposalSentView: View {
             )
         case .sending, nil:
             .init(
-                title: "subscriptions__subscription", image: "hourglass", headline: "wallet__payment_request_sending", description: nil
+                title: "subscriptions__subscription", image: "hourglass", headline: "subscriptions__proposal_sending_headline", description: nil
             )
         }
     }

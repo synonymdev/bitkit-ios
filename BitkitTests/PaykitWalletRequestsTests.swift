@@ -7003,7 +7003,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             let saved = try await service.sentRequests().first { $0.id == shown.id }
             XCTAssertEqual(saved, shown)
-            XCTAssertEqual(content(of: shown).headline, "wallet__payment_request_sending", "proposal: \(proposals == 1)")
+            XCTAssertEqual(
+                content(of: shown).headline,
+                proposals == 1 ? "subscriptions__proposal_sending_headline" : "wallet__payment_request_sending_headline"
+            )
             XCTAssertNil(content(of: shown).description)
             let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil) { _ in
                 orders.saved.contains { $0.id == shown.id && $0.msgId != nil }
@@ -10736,6 +10739,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
             acceptedEndpointIdentifiers: sent.draft.acceptedEndpointIdentifiers, conversion: sent.draft.conversion,
             metadataJson: sent.draft.metadataJson, periods: []
         )
+    }
+
+    func testAPaidPeriodOfACreatedSubscriptionHasTheColorOfTheOneWayItsTermsAccept() async throws {
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data([5]))
+        )))
+        let host = host()
+        let order = try await host.sendSubscription(proposal(endpoints: PaykitBitcoin.onchainIdentifiers()), to: key(2).publicKey)
+        let drafts = await wallet.drafts
+        let sent = try XCTUnwrap(drafts.first)
+        var record = Self.record(ofSubscription: (sent.peer, sent.draft))
+        record.periods = [PeriodView(
+            record: Data([20]), billingPeriod: BillingPeriod(startsAt: 0, endsAt: 1), details: [], paid: true, credited: true, receipt: nil
+        )]
+        await wallet.set(activity: [[record], [record]])
+
+        await host.afterReceive(wallet)
+        let shown = try await host.subscriptions()
+
+        let subscription = try XCTUnwrap(shown.first)
+        XCTAssertEqual(subscription.onlyWay, .savings)
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentColors(onlyWay: subscription.onlyWay).icon, .brandAccent)
+        XCTAssertEqual(subscription.accepting([PaykitBitcoin.lightningBolt11, PaykitBitcoin.lightningLnurl]).onlyWay, .spending)
+        XCTAssertEqual(subscription.accepting([PaykitUsdt.identifier]).onlyWay, .usdt)
+        let both = subscription.accepting([PaykitBitcoin.lightningBolt11] + PaykitBitcoin.onchainIdentifiers())
+        XCTAssertNil(both.onlyWay)
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentColors(onlyWay: both.onlyWay).icon, .purpleAccent)
+        XCTAssertNil(subscription.accepting([]).onlyWay)
     }
 
     func testASubscriptionThisWalletAskedForIsListedAgainAfterARestore() async throws {
