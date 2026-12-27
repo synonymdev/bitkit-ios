@@ -295,6 +295,33 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         try await addressReceiptCrossingCleanup(ambiguous: false, wipe: true)
     }
 
+    func testAnAddressContactReadBeforeAWipeIsNotStored() async throws {
+        let admission = ProfileOperationAdmission(store: ProfileRemovalStore(url: database.appendingPathComponent("wipe.json")))
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        let captured = expectation(description: "Contact read before the wipe")
+        captured.assertForOverFulfill = false
+        let gate = ReceiptGate()
+        let activity = Bitkit.ActivityService()
+        activity.setPrivatePaykitContactResolvers(invoice: nil, onchainAddresses: { _, _ in
+            captured.fulfill()
+            await gate.wait()
+            return contact
+        }, receiptOperation: { try await admission.withReceiptAttribution($0) })
+        let txid = String(repeating: "9", count: 64)
+        let receiving = Task { try await self.receive(txid, at: ["bcrt1qreserved"], with: activity) }
+        await fulfillment(of: [captured], timeout: 5)
+        let wipe = try admission.reserve(kind: .walletWipe, id: UUID())
+        await gate.release()
+        try await receiving.value
+        var stored = try await activity.getOnchainActivityByTxId(txid: txid)
+        XCTAssertNil(try XCTUnwrap(stored).contact)
+
+        admission.release(wipe)
+        try await receive(txid, at: ["bcrt1qreserved"], with: activity)
+        stored = try await activity.getOnchainActivityByTxId(txid: txid)
+        XCTAssertEqual(stored?.contact, contact, "Without the wipe it is stored")
+    }
+
     private func addressReceiptCrossingCleanup(ambiguous: Bool, wipe: Bool) async throws {
         let directory = database.appendingPathComponent(UUID().uuidString)
         let addresses = try nativeAddresses(directory: directory.appendingPathComponent("original"))
