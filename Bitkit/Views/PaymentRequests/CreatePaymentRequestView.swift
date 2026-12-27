@@ -1051,7 +1051,7 @@ struct PaymentRequestSentView: View {
             Content(title: "wallet__payment_request", image: "hourglass", headline: "wallet__payment_request_sending", description: nil)
         case .sending:
             Content(
-                title: "subscriptions__proposal_queued_title", image: "check", headline: "wallet__payment_request_sent_headline",
+                title: "subscriptions__proposal_queued_title", image: "hourglass", headline: "wallet__payment_request_sent_headline",
                 description: "wallet__payment_request_queued_description"
             )
         case .failed:

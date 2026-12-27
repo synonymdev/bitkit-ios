@@ -1986,7 +1986,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         request.msgId = "m1"
         let queued = PaymentRequestSentView.content(for: request)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(queued.title) }, "Queued")
-        XCTAssertEqual(queued.image, "check")
+        XCTAssertEqual(queued.image, "hourglass")
         XCTAssertEqual(queued.description, "wallet__payment_request_queued_description")
 
         request.msgId = nil
