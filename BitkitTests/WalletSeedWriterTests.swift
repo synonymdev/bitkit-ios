@@ -196,6 +196,7 @@ final class WalletSeedWriterTests: XCTestCase {
         defaults.set("bitcoin:bc1qold", forKey: "bip21")
         defaults.set(7, forKey: "totalLightningSats")
         shown.setLastShown("bc1qold")
+        XCTAssertEqual(shown.tell(address: "bc1qtold", sats: 5, listed: []), 5)
         XCTAssertFalse(shown.shown().addresses.isEmpty)
 
         SavedOnchainDisplay.clear(defaults: defaults)

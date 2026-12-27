@@ -46,43 +46,65 @@ final class OnchainShownAddressesTests: XCTestCase {
         XCTAssertEqual(shown.shown().addresses, [])
     }
 
-    func testTheSavedTheLastShownAndTheToldAddressCount() {
+    private func paid(_ txid: String, _ sats: UInt64, isSeen: Bool = false) -> OnchainPaidActivity {
+        OnchainPaidActivity(txid: txid, sats: sats, isSeen: isSeen)
+    }
+
+    private func take(at address: String = "a", _ txid: String, _ sats: UInt64, isSeen: Bool = false) -> UInt64 {
+        shown.takeTold([address: paid(txid, sats, isSeen: isSeen)])
+    }
+
+    func testTheSavedTheLastShownAndTheToldAddressesCount() {
         defaults.set("saved", forKey: "onchainAddress")
         shown.setLastShown("last")
-        shown.setTold(address: "told", sats: 5)
-        XCTAssertEqual(shown.shown().addresses, ["saved", "last", "told"])
+        XCTAssertEqual(shown.tell(address: "told", sats: 5, listed: []), 5)
+        XCTAssertEqual(shown.tell(address: "told2", sats: 5, listed: []), 5)
+        XCTAssertEqual(shown.shown().addresses, ["saved", "last", "told", "told2"])
         // As a new start of the app
         XCTAssertEqual(OnchainShownAddresses(defaults: defaults).shown(), shown.shown())
     }
 
     func testEachTransactionTakesItsPartOnceAndNoneMoreThanWasLeft() {
-        shown.setTold(address: "a", sats: 1000)
-        XCTAssertEqual(shown.takeTold(address: "a", txid: "1", paidSats: 700), 700)
-        XCTAssertEqual(shown.takeTold(address: "a", txid: "2", paidSats: 700), 300)
-        XCTAssertEqual(shown.takeTold(address: "a", txid: "3", paidSats: 700), 0)
-        // Read again, also after a restart
-        let restarted = OnchainShownAddresses(defaults: defaults)
-        XCTAssertEqual(restarted.takeTold(address: "a", txid: "1", paidSats: 700), 700)
-        XCTAssertEqual(restarted.takeTold(address: "a", txid: "2", paidSats: 700), 300)
+        XCTAssertEqual(shown.tell(address: "a", sats: 1000, listed: []), 1000)
+        XCTAssertEqual(take("1", 700), 700)
+        XCTAssertEqual(take("2", 700), 300)
+        XCTAssertEqual(take("3", 700), 0)
+        // Read again, also after a restart and once it was announced
+        shown = OnchainShownAddresses(defaults: defaults)
+        XCTAssertEqual(take("1", 700, isSeen: true), 700)
+        XCTAssertEqual(take("2", 700), 300)
     }
 
     func testAnotherAddressTakesNothing() {
-        XCTAssertEqual(shown.takeTold(address: "a", txid: "1", paidSats: 700), 0)
-        shown.setTold(address: "a", sats: 1000)
-        XCTAssertEqual(shown.takeTold(address: "b", txid: "1", paidSats: 700), 0)
-        XCTAssertEqual(shown.shown().told, OnchainToldReceipt(address: "a", sats: 1000))
+        XCTAssertEqual(take("1", 700), 0)
+        XCTAssertEqual(shown.tell(address: "a", sats: 1000, listed: []), 1000)
+        XCTAssertEqual(take(at: "b", "1", 700), 0)
+        XCTAssertEqual(shown.shown().told, [OnchainToldReceipt(address: "a", sats: 1000)])
     }
 
-    func testWhatWasToldNeverGetsLessAndKeepsWhatWasTaken() {
-        shown.setTold(address: "a", sats: 1000)
-        XCTAssertEqual(shown.takeTold(address: "a", txid: "1", paidSats: 1000), 1000)
-        // The payment left the address again
-        shown.setTold(address: "a", sats: 10)
-        XCTAssertEqual(shown.shown().told, OnchainToldReceipt(address: "a", sats: 1000, taken: ["1": 1000]))
-        shown.setTold(address: "a", sats: 1500)
-        XCTAssertEqual(shown.takeTold(address: "a", txid: "2", paidSats: 800), 500)
-        // Another address starts anew
-        shown.setTold(address: "b", sats: 5)
-        XCTAssertEqual(shown.shown().told, OnchainToldReceipt(address: "b", sats: 5))
+    func testOnlyWhatNoPaymentOnRecordPaidAndWasNotToldIsNew() {
+        // The wallet listed all of it already
+        XCTAssertEqual(shown.tell(address: "a", sats: 700, listed: [paid("1", 700, isSeen: true)]), 0)
+        XCTAssertEqual(shown.shown().told, [])
+        XCTAssertEqual(shown.tell(address: "a", sats: 1000, listed: [paid("1", 700, isSeen: true)]), 300)
+        XCTAssertEqual(shown.tell(address: "a", sats: 1000, listed: [paid("1", 700, isSeen: true)]), 0)
+        // Less at the address tells nothing and forgets nothing
+        XCTAssertEqual(shown.tell(address: "a", sats: 10, listed: []), 0)
+        XCTAssertEqual(shown.tell(address: "a", sats: 1500, listed: [paid("1", 700, isSeen: true)]), 500)
+        // The announced one takes nothing of it, the next one all
+        XCTAssertEqual(take("1", 700, isSeen: true), 0)
+        XCTAssertEqual(take("2", 800), 800)
+    }
+
+    func testWhatWasToldIsKeptPerAddressUntilItsPaymentIsListed() {
+        XCTAssertEqual(shown.tell(address: "a", sats: 1000, listed: []), 1000)
+        XCTAssertEqual(shown.tell(address: "b", sats: 5, listed: []), 5)
+        XCTAssertEqual(shown.takeTold(["a": paid("1", 600), "b": paid("1", 5)]), 605)
+        XCTAssertEqual(take("2", 700), 400)
+        for number in 0 ..< OnchainShownAddresses.maxReceipts {
+            XCTAssertEqual(shown.tell(address: "more \(number)", sats: 1, listed: []), 1)
+        }
+        XCTAssertEqual(shown.shown().told.count, OnchainShownAddresses.maxReceipts)
+        XCTAssertFalse(shown.shown().addresses.contains("a"))
     }
 }

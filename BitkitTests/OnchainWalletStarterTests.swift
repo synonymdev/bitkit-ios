@@ -348,10 +348,18 @@ final class OnchainWalletStarterTests: XCTestCase {
         let starter = await startedStarter()
         await clock.advance(60)
         XCTAssertEqual(wallet.count("scan"), 0)
+        // Nor when a screen gives it free
+        starter.holdScan(.receive)
+        starter.releaseScan(.receive)
+        await clock.settle()
+        XCTAssertEqual(wallet.count("scan"), 0)
 
         starter.setInFront(false)
         wallet.syncError = nil
         await starter.sync()
+        await clock.settle()
+        starter.holdScan(.receive)
+        starter.releaseScan(.receive)
         await clock.settle()
         XCTAssertEqual(wallet.count("scan"), 0)
 

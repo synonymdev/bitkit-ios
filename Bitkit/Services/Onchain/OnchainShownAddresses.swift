@@ -1,12 +1,51 @@
 import Foundation
 
-/// A payment the receive screen told the user about from the money it saw at the address, before any event of it.
+/// A received payment on record that paid an address. `isSeen`: the user was told about it, or never will be.
+struct OnchainPaidActivity: Equatable, Sendable {
+    var txid: String
+    var sats: UInt64
+    var isSeen: Bool
+}
+
+/// What the receive screen told the user about money at an address that the wallet did not list yet.
 struct OnchainToldReceipt: Codable, Equatable {
     var address: String
-    /// All that was at the address when the user was told.
-    var sats: UInt64
-    /// What each transaction took off `sats`, by txid. A transaction whose event is read again gets the same part.
+    /// All that the screen told about `address`. What the wallet announced itself is not in it.
+    var sats: UInt64 = 0
+    /// What each payment the wallet listed took off `sats`, by txid, 0 for one that was known without the screen. The
+    /// first answer for a payment stays: an event that is read again takes nothing twice, and nothing of what the
+    /// screen told about another payment.
     var taken: [String: UInt64] = [:]
+
+    /// What the screen told that no listed payment has taken yet.
+    private var waiting: UInt64 {
+        let used = taken.values.reduce(0, +)
+        return sats - min(sats, used)
+    }
+
+    /// The part of `payment` the screen told.
+    mutating func take(_ payment: OnchainPaidActivity) -> UInt64 {
+        if let before = taken[payment.txid] {
+            return before
+        }
+        let part = payment.isSeen ? 0 : min(payment.sats, waiting)
+        taken[payment.txid] = part
+        return part
+    }
+
+    /// Tells all that is new of the `atAddress` sats, which is what no payment in `listed` paid and the screen did not
+    /// tell, and returns it. Nothing changes when nothing is new.
+    mutating func tell(_ atAddress: UInt64, listed: [OnchainPaidActivity]) -> UInt64 {
+        var settled = self
+        for payment in listed {
+            _ = settled.take(payment)
+        }
+        let known = listed.reduce(settled.waiting) { $0 + $1.sats }
+        guard atAddress > known else { return 0 }
+        settled.sats += atAddress - known
+        self = settled
+        return atAddress - known
+    }
 }
 
 /// The addresses the user may have given to a payer, as the event pump needs them.
@@ -15,10 +54,11 @@ struct OnchainShown: Equatable {
     var savedAddress: String?
     /// The one the receive screen showed last. The app may have saved another since.
     var lastShownAddress: String?
-    var told: OnchainToldReceipt?
+    /// By address, the last told one last.
+    var told: [OnchainToldReceipt] = []
 
     var addresses: Set<String> {
-        Set([savedAddress, lastShownAddress, told?.address].compactMap { $0 }.filter { !$0.isEmpty })
+        Set((told.map(\.address) + [savedAddress, lastShownAddress].compactMap { $0 }).filter { !$0.isEmpty })
     }
 }
 
@@ -29,7 +69,10 @@ final class OnchainShownAddresses: @unchecked Sendable {
 
     private static let savedAddressKey = "onchainAddress"
     private static let lastShownKey = "onchainLastShownAddress"
-    private static let toldKey = "onchainToldReceipt"
+    private static let toldKey = "onchainToldReceipts"
+
+    /// The app moves on to a new address after each payment, so an older receipt waits for nothing any more.
+    static let maxReceipts = 20
 
     private let defaults: UserDefaults
     /// Held for a read and the write that follows from it.
@@ -53,29 +96,35 @@ final class OnchainShownAddresses: @unchecked Sendable {
         lock.withLock { defaults.set(address, forKey: Self.lastShownKey) }
     }
 
-    /// `sats` is all that is at the address. Called before the user is told. What was told of an address never gets
-    /// less, and what transactions took off it stays.
-    func setTold(address: String, sats: UInt64) {
+    /// Stores that the user is told now about the `sats` at `address`, and returns the part that is new to them, see
+    /// `OnchainToldReceipt.tell`. Only for the pump, in its turn: `listed` must not change before this is stored.
+    func tell(address: String, sats: UInt64, listed: [OnchainPaidActivity]) -> UInt64 {
         lock.withLock {
-            var receipt = told().flatMap { $0.address == address ? $0 : nil } ?? OnchainToldReceipt(address: address, sats: 0)
-            receipt.sats = max(receipt.sats, sats)
-            save(receipt)
+            var receipts = told()
+            var receipt = receipts.first { $0.address == address } ?? OnchainToldReceipt(address: address)
+            let part = receipt.tell(sats, listed: listed)
+            guard part > 0 else { return 0 }
+            receipts.removeAll { $0.address == address }
+            // When it is not stored the payment is announced once the wallet lists it
+            return save((receipts + [receipt]).suffix(Self.maxReceipts)) ? part : 0
         }
     }
 
-    /// How much of what `txid` pays to `address` the user was told already. The same at every call for a transaction.
-    func takeTold(address: String, txid: String, paidSats: UInt64) -> UInt64 {
+    /// Takes a payment off what was told and returns how much of it was told. `paid` has what it pays to each address,
+    /// by address.
+    func takeTold(_ paid: [String: OnchainPaidActivity]) -> UInt64 {
         lock.withLock {
-            guard var receipt = told(), receipt.address == address else { return 0 }
-            if let before = receipt.taken[txid] {
-                return before
+            let before = told()
+            var receipts = before
+            var known: UInt64 = 0
+            for index in receipts.indices {
+                guard let payment = paid[receipts[index].address] else { continue }
+                known += receipts[index].take(payment)
             }
-            // No underflow: each part is at most what was left
-            let part = min(paidSats, receipt.sats - receipt.taken.values.reduce(0, +))
-            guard part > 0 else { return 0 }
-            receipt.taken[txid] = part
-            save(receipt)
-            return part
+            if receipts != before {
+                save(receipts)
+            }
+            return known
         }
     }
 
@@ -88,15 +137,18 @@ final class OnchainShownAddresses: @unchecked Sendable {
         }
     }
 
-    private func told() -> OnchainToldReceipt? {
-        defaults.data(forKey: Self.toldKey).flatMap { try? JSONDecoder().decode(OnchainToldReceipt.self, from: $0) }
+    private func told() -> [OnchainToldReceipt] {
+        defaults.data(forKey: Self.toldKey).flatMap { try? JSONDecoder().decode([OnchainToldReceipt].self, from: $0) } ?? []
     }
 
-    private func save(_ receipt: OnchainToldReceipt) {
+    @discardableResult
+    private func save(_ receipts: [OnchainToldReceipt]) -> Bool {
         do {
-            try defaults.set(JSONEncoder().encode(receipt), forKey: Self.toldKey)
+            try defaults.set(JSONEncoder().encode(receipts), forKey: Self.toldKey)
+            return true
         } catch {
             Logger.error("Failed to store what was told of a payment: \(error)", context: "OnchainShownAddresses")
+            return false
         }
     }
 }

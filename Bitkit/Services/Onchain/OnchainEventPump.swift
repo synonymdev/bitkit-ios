@@ -147,7 +147,11 @@ struct OnchainEventPumpEnvironment: Sendable {
     /// The addresses the user may have given to a payer.
     var shownAddresses: @Sendable () -> Set<String>
     /// See `OnchainShownAddresses.takeTold`.
-    var takeTold: @Sendable (_ address: String, _ txid: String, _ paidSats: UInt64) -> UInt64
+    var takeTold: @Sendable (_ paid: [String: OnchainPaidActivity]) -> UInt64
+    /// See `OnchainShownAddresses.tell`.
+    var tell: @Sendable (_ address: String, _ sats: UInt64, _ listed: [OnchainPaidActivity]) -> UInt64
+    /// The received payments on record that pay an address, with what each pays to it.
+    var paidTo: @Sendable (_ walletId: String, _ address: String) async throws -> [OnchainPaidActivity]
     var loadFailures: @Sendable (_ walletIndex: Int) -> OnchainEventFailures
     /// False when the record could not be written.
     var saveFailures: @Sendable (_ walletIndex: Int, OnchainEventFailures) -> Bool
@@ -182,7 +186,9 @@ struct OnchainEventPumpEnvironment: Sendable {
         unconfirmedActivities: { try await CoreService.shared.activity.unconfirmedOnchainActivities(walletId: $0) },
         markRemoved: { try await CoreService.shared.activity.markOnchainActivityRemoved($0) },
         shownAddresses: { OnchainShownAddresses.shared.shown().addresses },
-        takeTold: { OnchainShownAddresses.shared.takeTold(address: $0, txid: $1, paidSats: $2) },
+        takeTold: { OnchainShownAddresses.shared.takeTold($0) },
+        tell: { OnchainShownAddresses.shared.tell(address: $0, sats: $1, listed: $2) },
+        paidTo: { try await CoreService.shared.activity.onchainPayments(to: $1, walletId: $0) },
         loadFailures: { OnchainEventFailureFile.load(OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) },
         saveFailures: { OnchainEventFailureFile.save($1, to: OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) }
     )
@@ -236,6 +242,24 @@ actor OnchainEventPump {
         await turn.withTurn {
             _ = environment.saveFailures(walletIndex, OnchainEventFailures())
             counted = counted.filter { $0.key.walletIndex != walletIndex }
+        }
+    }
+
+    /// For the receive screen, which sees `sats` at `address` before the wallet lists the payment: returns the part the
+    /// user does not know of, 0 for none, and has stored that they are told about it. The caller shows it then, also
+    /// when it is cancelled meanwhile.
+    ///
+    /// It is decided and stored in the pump's turn, so a payment is told here or announced there and never both. When
+    /// the activities cannot be read nothing is told: the pump announces the payment once the wallet lists it.
+    func tellShown(address: String, sats: UInt64) async -> UInt64 {
+        guard sats > 0 else { return 0 }
+        return await turn.withTurn {
+            do {
+                return try await environment.tell(address, sats, environment.paidTo(environment.walletId(), address))
+            } catch {
+                Logger.error("Failed to read what was paid to the shown address: \(OnchainWalletService.redacted(error))", context: Self.context)
+                return 0
+            }
         }
     }
 
@@ -458,14 +482,14 @@ actor OnchainEventPump {
             if activity.contact == nil {
                 await environment.attributeContact(walletId, txid, transaction.address ?? activity.address, outputAddresses)
             }
-            // Also for a payment that is not announced: the rest would hide a later one to the same address
-            var alreadyTold: UInt64 = 0
-            var paysShown = false
+            // Also for a payment that is not announced: the rest would hide a later one to the same address. One that was
+            // announced before the screen told anything takes nothing
+            var paid: [String: OnchainPaidActivity] = [:]
             for address in Set(outputAddresses).intersection(batch.shown) {
-                paysShown = true
-                let paid = transaction.outputs.lazy.filter { $0.scriptpubkeyAddress == address }.reduce(UInt64(0)) { $0 + UInt64(max(0, $1.value)) }
-                alreadyTold += environment.takeTold(address, txid, paid)
+                let sats = transaction.outputs.lazy.filter { $0.scriptpubkeyAddress == address }.reduce(UInt64(0)) { $0 + UInt64(max(0, $1.value)) }
+                paid[address] = OnchainPaidActivity(txid: txid, sats: sats, isSeen: activity.seenAt != nil)
             }
+            let alreadyTold = paid.isEmpty ? 0 : environment.takeTold(paid)
             guard activity.seenAt == nil else { return }
             var replacesAnnounced = false
             for replacedTxid in activity.boostTxIds + (batch.replaces[txid] ?? []) where !replacesAnnounced {
@@ -476,7 +500,7 @@ actor OnchainEventPump {
             let receive = OnchainEventRules.Receive(
                 amountSats: transaction.amountSats, own: event.own, history: event.history, blockTime: blockTime,
                 activity: .init(isTransfer: activity.isTransfer, hasChannel: activity.channelId != nil, doesExist: activity.doesExist),
-                replacesAnnounced: replacesAnnounced, paysShownAddress: paysShown, alreadyTold: alreadyTold
+                replacesAnnounced: replacesAnnounced, paysShownAddress: !paid.isEmpty, alreadyTold: alreadyTold
             )
             guard OnchainEventRules.announces(receive, now: environment.now()) else {
                 if replacesAnnounced || receive.untoldSats == 0 {
@@ -603,6 +627,25 @@ extension ActivityService {
                 outputs: transaction?.outputs ?? []
             )])
             _ = try BitkitCore.deleteTransactionDetails(walletId: walletId, txId: event.txid)
+        }
+    }
+
+    /// See `OnchainEventPumpEnvironment.paidTo`. The stored outputs say what a payment pays to the address; without
+    /// them the activity does, which knows one address.
+    func onchainPayments(to address: String, walletId: String) async throws -> [OnchainPaidActivity] {
+        let received = try await get(filter: .onchain, walletId: walletId).compactMap { activity -> OnchainActivity? in
+            guard case let .onchain(payment) = activity, payment.txType == .received, payment.doesExist else { return nil }
+            return payment
+        }
+        guard !received.isEmpty else { return [] }
+        return try await ServiceQueue.background(.core) {
+            try received.compactMap { payment in
+                let outputs = try ActivityService.storedTransactionDetails(walletId: walletId, txId: payment.txId)?.outputs ?? []
+                let sats = outputs.isEmpty
+                    ? (payment.address == address ? payment.value : 0)
+                    : outputs.filter { $0.scriptpubkeyAddress == address }.reduce(UInt64(0)) { $0 + UInt64(max(0, $1.value)) }
+                return sats > 0 ? OnchainPaidActivity(txid: payment.txId, sats: sats, isSeen: payment.seenAt != nil) : nil
+            }
         }
     }
 

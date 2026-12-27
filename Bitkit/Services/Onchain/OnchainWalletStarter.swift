@@ -480,7 +480,7 @@ final class OnchainWalletStarter: ObservableObject {
     /// A try of the import that is still running ends first: an answer that comes a second late would otherwise wait for
     /// the whole scan. When it brought the indexes one more sync goes before the scan.
     private func startScanAfterImport(_ session: Int) async {
-        guard readiness.scanOwed, isInFront else { return }
+        guard readiness.scanOwed else { return }
         if await wallet.waitForRunningImport() {
             guard session == self.session else { return }
             let owedImport = readiness.importOwed

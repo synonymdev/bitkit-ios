@@ -1192,7 +1192,7 @@ final class OnchainEventPumpTests: XCTestCase {
 
     func testAPaymentThatWasToldIsOnlyMarkedAndWhatGoesBeyondItIsAnnounced() async throws {
         show(1)
-        activities.shown.setTold(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(activities.shown.tell(address: Self.address(1), sats: 50000, listed: []), 50000)
         wallet.addEvents([Self.received(1, history: true)])
         try await drain()
         XCTAssertTrue(activities.notices.isEmpty)
@@ -1204,20 +1204,20 @@ final class OnchainEventPumpTests: XCTestCase {
     }
 
     func testOnlyWhatGoesBeyondTheToldAmountIsAnnounced() async throws {
-        activities.shown.setTold(address: Self.address(1), sats: 30000)
+        XCTAssertEqual(activities.shown.tell(address: Self.address(1), sats: 30000, listed: []), 30000)
         wallet.addEvents([Self.received(1, history: true)])
         try await drain()
         XCTAssertEqual(activities.notices, [received(1, sats: 20000)])
     }
 
     func testOnlyAPaymentToldInFullCountsAsSeenWhenItStaysSilent() async throws {
-        activities.shown.setTold(address: Self.address(1), sats: 30000)
+        XCTAssertEqual(activities.shown.tell(address: Self.address(1), sats: 30000, listed: []), 30000)
         wallet.addEvents([Self.received(1, own: true)])
         try await drain()
         XCTAssertTrue(activities.notices.isEmpty)
         XCTAssertNil(activities.activity(1)?.seenAt, "the user does not know the rest")
 
-        activities.shown.setTold(address: Self.address(2), sats: 90000)
+        XCTAssertEqual(activities.shown.tell(address: Self.address(2), sats: 90000, listed: []), 90000)
         wallet.addEvents([Self.received(2, own: true)])
         try await drain()
         XCTAssertTrue(activities.notices.isEmpty)
@@ -1225,7 +1225,7 @@ final class OnchainEventPumpTests: XCTestCase {
     }
 
     func testAnEventThatIsReadAgainAfterADeathIsNotAnnouncedAfterItWasTold() async throws {
-        activities.shown.setTold(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(activities.shown.tell(address: Self.address(1), sats: 50000, listed: []), 50000)
         wallet.addEvents([Self.received(1, history: true)])
         // The part was taken off, then the app died before the payment was marked
         activities.markSeenError = FakeFailure()
@@ -1241,12 +1241,74 @@ final class OnchainEventPumpTests: XCTestCase {
     }
 
     func testAPaymentThatStaysSilentTakesItsPartOfTheToldAmountToo() async throws {
-        activities.shown.setTold(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(activities.shown.tell(address: Self.address(1), sats: 50000, listed: []), 50000)
         wallet.addEvents([Self.confirmed(1, blockTime: Self.oldBlock, history: true)])
         try await drain()
         wallet.addEvents([Self.received(2, extraOutputs: [Self.address(1)])])
         try await drain()
         XCTAssertEqual(activities.notices, [received(2)])
+    }
+
+    func testAPaymentIsToldOnTheScreenOrByItsEventAndNeverTwice() async throws {
+        show(1)
+        // The screen first
+        let first = await pump.tellShown(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(first, 50000)
+        let again = await pump.tellShown(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(again, 0)
+        wallet.addEvents([Self.received(1, history: true)])
+        try await drain()
+        XCTAssertTrue(activities.notices.isEmpty)
+        let afterEvent = await pump.tellShown(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(afterEvent, 0)
+
+        // The event first
+        show(2)
+        wallet.addEvents([Self.received(2)])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(2)])
+        let announced = await pump.tellShown(address: Self.address(2), sats: 50000)
+        XCTAssertEqual(announced, 0)
+        // A second payment to the address is told in full, and leaves nothing to a third
+        let second = await pump.tellShown(address: Self.address(2), sats: 57000)
+        XCTAssertEqual(second, 7000)
+        wallet.addEvents([Self.received(3, 7000, extraOutputs: [Self.address(2)])])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(2)])
+        let empty = await pump.tellShown(address: Self.address(2), sats: 0)
+        XCTAssertEqual(empty, 0)
+    }
+
+    func testAnEventAppliedWhileTheScreenIsToldWaitsForIt() async throws {
+        show(1)
+        let wallet = try XCTUnwrap(wallet)
+        let pump = try XCTUnwrap(pump)
+        wallet.addEvents([Self.received(1)])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(1)])
+
+        wallet.addEvents([Self.received(2, 700, extraOutputs: [Self.address(1)])])
+        var drained: Task<Void, Never>?
+        activities.duringPaidTo = {
+            drained = Task { @Sendable in _ = try? await pump.drain(wallet, walletIndex: 0) }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let told = await pump.tellShown(address: Self.address(1), sats: 50700)
+        activities.duringPaidTo = nil
+        XCTAssertEqual(told, 700)
+        await drained?.value
+        XCTAssertEqual(activities.notices, [received(1)], "told on the screen")
+    }
+
+    func testNothingIsToldWhileTheActivitiesCannotBeRead() async throws {
+        show(1)
+        activities.isDatabaseDown = true
+        let told = await pump.tellShown(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(told, 0)
+        activities.isDatabaseDown = false
+        wallet.addEvents([Self.received(1)])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(1)])
     }
 
     func testAnAddressTheAppLeavesDuringTheDrainStillCountsInItsNextRead() async throws {
@@ -1975,6 +2037,7 @@ final class FakeActivityStore: @unchecked Sendable {
     let defaults = MemoryDefaults()
     let shown: OnchainShownAddresses
     /// Runs when a transaction is listed, as the app's own receiver.
+    var duringPaidTo: (() async -> Void)?
     var onListed: ((String) -> Void)?
 
     init(now: Date) {
@@ -2214,7 +2277,18 @@ final class FakeActivityStore: @unchecked Sendable {
                 }
             },
             shownAddresses: { self.shown.shown().addresses },
-            takeTold: { self.shown.takeTold(address: $0, txid: $1, paidSats: $2) },
+            takeTold: { self.shown.takeTold($0) },
+            tell: { self.shown.tell(address: $0, sats: $1, listed: $2) },
+            paidTo: { _, address in
+                await self.duringPaidTo?()
+                return try self.lock.withLock {
+                    if self.isDatabaseDown {
+                        throw FakeFailure()
+                    }
+                    return self.stored.values.filter { $0.txType == .received && $0.doesExist && $0.address == address }
+                        .map { OnchainPaidActivity(txid: $0.txId, sats: $0.value, isSeen: $0.seenAt != nil) }
+                }
+            },
             loadFailures: { walletIndex in self.lock.withLock { self.storedFailures[walletIndex] ?? OnchainEventFailures() } },
             saveFailures: { walletIndex, failures in
                 self.lock.withLock {
