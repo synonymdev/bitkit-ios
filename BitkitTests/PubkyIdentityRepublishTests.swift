@@ -1,4 +1,5 @@
 @testable import Bitkit
+import os
 import XCTest
 
 final class PubkyIdentityRepublishTests: XCTestCase {
@@ -164,8 +165,7 @@ final class PubkyIdentityRepublishTests: XCTestCase {
     func testApprovalWaitsForTheSigningIdentityPublicationSignInStarted() async throws {
         let signingKey = try XCTUnwrap(PubkyPublicKeyFormat.normalized(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)))
         let started = expectation(description: "Publication started")
-        let published = expectation(description: "Publication finished")
-        let proceeded = expectation(description: "Approval proceeded")
+        let order = OSAllocatedUnfairLock(initialState: [String]())
         let gate = AsyncStream<Void>.makeStream()
         let recorder = RepublishRecorder()
         recorder.operation = { _ in
@@ -173,7 +173,7 @@ final class PubkyIdentityRepublishTests: XCTestCase {
             for await _ in gate.stream {
                 break
             }
-            published.fulfill()
+            order.withLock { $0.append("published") }
             return true
         }
         let republisher = recorder.makeRepublisher()
@@ -184,13 +184,14 @@ final class PubkyIdentityRepublishTests: XCTestCase {
         let caller = Task {
             // The Ring approval then fails on its invalid URL, which still shows the approval went ahead.
             try? await PubkyService.approveRingAuth(authUrl: "invalid-auth-url", secretKeyHex: secretKeyHex, republisher: republisher)
-            proceeded.fulfill()
+            order.withLock { $0.append("approval went ahead") }
         }
         try await Task.sleep(for: .milliseconds(200))
         gate.continuation.yield()
 
-        await fulfillment(of: [published, proceeded], timeout: 2, enforceOrder: true)
+        // Core refuses the URL in its own time, which says nothing about the wait.
         await caller.value
+        XCTAssertEqual(order.withLock { $0 }, ["published", "approval went ahead"])
         XCTAssertEqual(recorder.publicKeys, [signingKey], "The approval waits for the running publication instead of starting another")
     }
 

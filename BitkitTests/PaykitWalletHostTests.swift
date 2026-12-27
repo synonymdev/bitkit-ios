@@ -5059,16 +5059,20 @@ final class PaykitWalletServiceTests: XCTestCase {
         wallet.allowListError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
 
         try await whileTheFeedRuns(wallet) {
-            try await waitUntil { wallet.count(of: "allow list") == 1 }
+            try await waitUntil("The first read asks") { wallet.count(of: "allow list") == 1 }
+            // It asks beside the feed, which can take longer to handle that read.
+            try await waitUntil("The first read is handled") { wallet.feedWaits == 1 }
             wallet.endWait()
             try await waitUntil("The next read tries again") { wallet.count(of: "allow list") == 2 }
+            try await waitUntil("The next read is handled") { wallet.feedWaits == 2 }
             XCTAssertTrue(awaitsFirstRead())
 
             wallet.allowListError = nil
             wallet.endWait()
-            try await waitUntil { !awaitsFirstRead() }
+            try await waitUntil("The read after it is noted") { !awaitsFirstRead() }
+            try await waitUntil("The noted read is handled") { wallet.feedWaits == 3 }
             wallet.endWait()
-            try await waitUntil { wallet.count(of: "payment outcomes") == 4 }
+            try await waitUntil("What the last read brings is followed") { wallet.count(of: "payment outcomes") == 4 }
         }
 
         XCTAssertEqual(wallet.count(of: "allow list"), 3, "No read asks once it is noted")

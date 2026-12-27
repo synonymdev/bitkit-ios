@@ -3045,29 +3045,30 @@ extension ChannelFreeRailTests {
     func testTwoWaitsForOnePaymentEndEachOnItsOwn() async {
         let hash = "c3c3"
         let wallet = WalletViewModel()
-        let ended = expectation(description: "The first wait ends at its time limit")
-        let settled = expectation(description: "The second one goes on until the payment ends")
-        let first = Task {
+        var (hasEnded, settledFee) = (false, UInt64?.none)
+        // Its own time limit never ends it here.
+        let long = Task { settledFee = try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 3600).feePaidSats }
+        await eventually("the long wait began") { wallet.watchSendContinuations.count == 1 }
+        let short = Task {
             do {
                 _ = try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 0.3)
             } catch is Bitkit.PaymentTimeoutError {
-                ended.fulfill()
+                hasEnded = true
             }
         }
-        let second = Task {
-            if try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 5).feePaidSats == 2 {
-                settled.fulfill()
-            }
+        defer {
+            long.cancel()
+            short.cancel()
         }
 
-        await fulfillment(of: [ended], timeout: 2)
+        await eventually("the short wait ends at its time limit") { hasEnded }
+        XCTAssertEqual(wallet.watchSendContinuations.count, 1, "The long wait goes on")
         wallet.notifyEventHandlers(.paymentSuccessful(paymentId: "other", paymentHash: "other", paymentPreimage: nil, feePaidMsat: 1000))
         wallet.notifyEventHandlers(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000))
-        await fulfillment(of: [settled], timeout: 2)
+        await eventually("the long wait ends with the payment") { settledFee != nil }
 
+        XCTAssertEqual(settledFee, 2)
         XCTAssertTrue(wallet.watchSendContinuations.isEmpty)
-        first.cancel()
-        second.cancel()
     }
 
     func testChannelFailureDoesNotEndASparkRetryOfTheSameInvoice() async throws {
