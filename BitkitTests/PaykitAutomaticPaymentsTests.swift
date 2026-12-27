@@ -3451,6 +3451,60 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
+    /// The message put off can be the answer to the second one. The first pays nothing that was there before it goes on.
+    func testARequestStaysTheUsersBesideAPausedAllowanceOfItsContactWhenAnotherOneStarts() async throws {
+        let paused = try allowance(1, confirmationNeeded: true)
+        var second = try allowance(2)
+        second.acceptanceCreatedAtMs = nowMs
+        let service = await service(paying: [paused])
+        // By the contact's clock, which is ahead, newer than the acceptance.
+        let request = try request(1, madeAt: nowMs + 1000)
+        await wallet.set(requests: [request])
+        await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
+        XCTAssertEqual(try file.load().manualRequests, [request.id.key])
+
+        await wallet.set(allowances: [paused, second])
+        await read([request], by: service)
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments, [])
+    }
+
+    /// Its date alone doesn't tell, as the contact's clock can be ahead.
+    func testARequestThatOneAllowanceCoversIsntPaidUnderOneThatStartedAfterIt() async throws {
+        for isRestarted in [true, false] {
+            let first = try allowance(1)
+            var second = try allowance(2)
+            second.proposedHere = false
+            second.acceptanceCreatedAtMs = nowMs
+            var service = await service(paying: [first])
+            canPay.withLock { $0 = false }
+            // As far ahead as a clock may be.
+            let waiting = try request(1, madeAt: nowMs + 5 * 60000)
+            await read([waiting], by: service)
+            await wallet.set(allowances: [first, second])
+            await read([waiting], by: service)
+            await read([waiting], by: service)
+            XCTAssertEqual(service.awaitingRead, [:], "The second one started")
+            if isRestarted {
+                service = self.service()
+            }
+            canPay.withLock { $0 = true }
+
+            // The first one's month is used up.
+            payer.answer(.success(.refused(code: "allowance_limit")), .success(.refused(code: "allowance_limit")))
+            await read([waiting], by: service)
+            XCTAssertEqual(payer.payments.map(\.allowance), [1], "restarted: \(isRestarted)")
+
+            pass(minutes: 6)
+            let newer = try request(2)
+            await read([waiting, newer], by: service)
+            let paid = payer.payments.filter { $0.request == newer.id }
+            XCTAssertEqual(paid.map(\.allowance), [1, 2], "restarted: \(isRestarted)")
+            startOver()
+        }
+    }
+
     /// Paykit knows by the answer all that the read brought, so what follows it later is no new read.
     func testAReadFollowedAfterAPaymentWasHeldIsNoNewReadForIt() async throws {
         let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
