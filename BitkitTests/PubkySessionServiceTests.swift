@@ -950,6 +950,20 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(homeserver.ends, 1, "The one it replaced")
     }
 
+    /// The secret has the grant's private key.
+    func testNoSessionSecretStaysInMemoryAfterAWipe() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let service = PubkySessionService(backend: .stub(importSession: { secret, _ in Self.grantSession(secret: secret) }))
+        _ = try await service.restorePersistedSession()
+
+        await service.resetForWalletWipe()
+
+        var held = ""
+        dump(service, to: &held)
+        XCTAssertTrue(held.contains("teardownEpoch"), "Its properties are in there")
+        XCTAssertFalse(held.contains("saved-secret"))
+    }
+
     func testSignOutDuringRestoreDoesNotPersistSession() async throws {
         try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
         let gate = Gate()

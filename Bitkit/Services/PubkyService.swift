@@ -1,4 +1,5 @@
 import BitkitCore
+import CryptoKit
 import Foundation
 
 enum PubkyServiceError: LocalizedError {
@@ -400,8 +401,9 @@ actor PubkySessionService {
 
     private let backend: Backend
     private(set) var session: PubkyGrantSession?
-    /// The secret of the last session `activate` made current, whatever a teardown did to `session` after.
-    private var lastActivatedSecret: String?
+    /// A digest of the secret of the last session `activate` made current, whatever a teardown did to `session` after. Only a digest,
+    /// as the secret has the grant's private key, which a sign-out or wipe leaves no copy of.
+    private var lastActivated: SHA256.Digest?
     private var configuring: Task<Void, Error>?
     /// Moves on with every sign-out, forget, wipe and profile teardown. A sign-in change is refused when called during a
     /// teardown, and keeps the value from its call: at its turn and after every await it stops once the value moved on or
@@ -901,7 +903,7 @@ actor PubkySessionService {
     /// Revokes the grant `newSession` took over once it took its place, also when a teardown cleared the session after. A
     /// sign-in that failed before then leaves the old grant as it was.
     private func revoke(_ replaced: PubkyGrantSession?, ifReplacedBy newSession: PubkyGrantSession) async {
-        guard let replaced, lastActivatedSecret == newSession.sessionSecret, replaced.sessionSecret != newSession.sessionSecret,
+        guard let replaced, lastActivated == Self.digest(of: newSession), replaced.sessionSecret != newSession.sessionSecret,
               PubkyPublicKeyFormat.matches(replaced.publicKey, newSession.publicKey)
         else { return }
         do {
@@ -909,6 +911,10 @@ actor PubkySessionService {
         } catch {
             Logger.warn("Failed to revoke the replaced Pubky grant: \(error)", context: "PubkySessionService")
         }
+    }
+
+    private static func digest(of session: PubkyGrantSession) -> SHA256.Digest {
+        SHA256.hash(data: Data(session.sessionSecret.utf8))
     }
 
     private func voidPendingWork() {
@@ -957,7 +963,7 @@ actor PubkySessionService {
         }
         session = newSession
         askedForEnd = nil
-        lastActivatedSecret = newSession.sessionSecret
+        lastActivated = Self.digest(of: newSession)
         if let publicKey {
             await backend.activateCachedIdentity(publicKey, previousPublicKey)
             // The hop to the main actor lets a sign-out or wipe run; one that did owns the state from here.
