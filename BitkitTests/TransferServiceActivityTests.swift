@@ -1731,5 +1731,9 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return try await boost()
     }
 
-    func sync() async throws {}
+    var onSync: (@MainActor () -> Void)?
+
+    func sync() async throws {
+        await onSync?()
+    }
 }

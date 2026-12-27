@@ -472,34 +472,43 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// Address types change in this order: the on-chain wallet adds or sets, the setting is saved, the running node
     /// follows, the on-chain wallet removes. So it always has every type the node has, which pays closed channels to its own
     /// addresses. A failure before the node followed takes everything back.
-    func setMonitoring(_ addressType: AddressScriptType, enabled: Bool, wallet: WalletViewModel? = nil) async -> Bool {
-        guard !isChangingAddressType, enabled || addressType != .nativeSegwit else { return false }
+    ///
+    /// A wipe does not wait for this. Once one began nothing is stored and no wallet or node is changed any more: with one
+    /// type too few the next wallet would leave out the coins of that type.
+    func setMonitoring(_ addressType: AddressScriptType, enabled: Bool, wallet: WalletViewModel? = nil) async -> AddressTypeChange {
+        guard !isChangingAddressType, enabled || addressType != .nativeSegwit else { return .failed }
+        let isSameWallet = addressTypeWork.sameWallet()
+        guard isSameWallet() else { return .stopped }
 
         isChangingAddressType = true
         lastAddressTypeError = nil
-        defer { isChangingAddressType = false }
-        guard !refusesAddressTypeChange() else { return false }
+        defer { endAddressTypeChange(isSameWallet) }
+        guard !refusesAddressTypeChange() else { return .failed }
 
         if enabled {
-            guard !addressTypesToMonitor.contains(addressType) else { return true }
+            guard !addressTypesToMonitor.contains(addressType) else { return .done }
             do {
-                try await startMonitoring(addressType)
+                try await startMonitoring(addressType, isSameWallet)
             } catch {
                 Logger.error("Failed to add address type to monitor: \(error)")
+                guard isSameWallet() else { return .stopped }
                 lastAddressTypeError = error
-                return false
+                return .failed
             }
         } else {
-            guard addressType != selectedAddressType else { return false }
+            guard addressType != selectedAddressType else { return .failed }
             do {
                 // Money may still be found at any type until then
                 guard try await addressTypeWork.isHistoryComplete() else { throw OnchainWalletScanOwed(refusesSends: false) }
-                guard try await getBalanceForAddressType(addressType) == 0 else { return false }
-                try await stopMonitoring(addressType)
+                let balance = try await getBalanceForAddressType(addressType)
+                guard isSameWallet() else { return .stopped }
+                guard balance == 0 else { return .failed }
+                try await stopMonitoring(addressType, isSameWallet)
             } catch {
                 Logger.error("Failed to stop monitoring \(addressType): \(error)")
+                guard isSameWallet() else { return .stopped }
                 lastAddressTypeError = error
-                return false
+                return .failed
             }
         }
 
@@ -510,12 +519,38 @@ class SettingsViewModel: NSObject, ObservableObject {
             Logger.warn("Changed monitoring of \(addressType) but sync failed: \(error)")
         }
 
+        guard isSameWallet() else { return .stopped }
         wallet?.syncState()
         if !enabled, let wallet {
-            await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "address type monitoring changed")
-            await wallet.refreshPublicPaykitAddressIfNeeded()
+            await addressTypeWork.refreshContacts(wallet)
+            guard isSameWallet() else { return .stopped }
+            await addressTypeWork.refreshPublicAddress(wallet)
         }
-        return true
+        return isSameWallet() ? .done : .stopped
+    }
+
+    /// What the settings screen tells when `setMonitoring` failed.
+    func monitoringFailure(_ addressType: AddressScriptType, enabled: Bool) -> (title: String, description: String) {
+        let refusal = lastAddressTypeError.flatMap(OnchainReadiness.refusalText)
+        let general = (t("settings__adv__addr_type_failed_title"), refusal ?? t("settings__adv__addr_type_monitored_failed_desc"))
+        guard !enabled else { return general }
+
+        let title = t("settings__adv__addr_type_cannot_disable_title")
+        if let refusal {
+            return (title, refusal)
+        }
+        if isRequiredRefundAddressType(addressType) {
+            return (title, t("settings__adv__addr_type_cannot_disable_native_desc"))
+        }
+        // Only a type with a balance is refused without an error
+        guard lastAddressTypeError == nil else { return general }
+        return (title, t("settings__adv__addr_type_cannot_disable_balance_desc", variables: ["type": addressType.localizedTitle]))
+    }
+
+    /// After a wipe the next wallet may be at a change of its own. `resetToDefaults`, a step of the wipe, ends the old one.
+    private func endAddressTypeChange(_ isSameWallet: @Sendable () -> Bool) {
+        guard isSameWallet() else { return }
+        isChangingAddressType = false
     }
 
     /// A node that starts may have read the old types. It would keep one the on-chain wallet no longer has.
@@ -526,35 +561,40 @@ class SettingsViewModel: NSObject, ObservableObject {
         return true
     }
 
-    private func startMonitoring(_ addressType: AddressScriptType) async throws {
+    private func startMonitoring(_ addressType: AddressScriptType, _ isSameWallet: @Sendable () -> Bool) async throws {
         let previous = addressTypesToMonitor
         do {
             try await onchainBackend.addMonitoredAddressType(addressType)
         } catch where Self.isAlreadyInDesiredState(error, enabled: true) {
             Logger.info("The wallet already monitors \(addressType)")
         }
+        guard isSameWallet() else { throw CancellationError() }
         ensureMonitoring(addressType)
         do {
-            try await nodeFollows(enabled: true) { try await $0.addMonitoredAddressType(addressType) }
+            try await nodeFollows(enabled: true, isSameWallet) { try await $0.addMonitoredAddressType(addressType) }
         } catch {
+            guard isSameWallet() else { throw error }
             addressTypesToMonitor = previous
             if !previous.contains(addressType) {
                 await takeBack(addressType)
             }
             throw error
         }
+        guard isSameWallet() else { throw CancellationError() }
         addressTypeWork.accountAdded()
     }
 
-    private func stopMonitoring(_ addressType: AddressScriptType) async throws {
+    private func stopMonitoring(_ addressType: AddressScriptType, _ isSameWallet: @Sendable () -> Bool) async throws {
         let previous = addressTypesToMonitor
         addressTypesToMonitor = previous.filter { $0 != addressType }
         do {
-            try await nodeFollows(enabled: false) { try await $0.removeMonitoredAddressType(addressType) }
+            try await nodeFollows(enabled: false, isSameWallet) { try await $0.removeMonitoredAddressType(addressType) }
         } catch {
+            guard isSameWallet() else { throw error }
             addressTypesToMonitor = previous
             throw error
         }
+        guard isSameWallet() else { throw CancellationError() }
         await takeBack(addressType)
     }
 
@@ -571,7 +611,9 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// A node that does not run reads the setting when it starts. One that began to start during the change may have read it
     /// before. The on-chain wallet has an added type already, so the node takes that one at its next start and nobody waits.
     /// A type goes from the node first: that waits for the start to end, and is refused when it takes too long.
-    private func nodeFollows(enabled: Bool, _ change: (any OnchainAddressTypeWallet) async throws -> Void) async throws {
+    private func nodeFollows(
+        enabled: Bool, _ isSameWallet: @Sendable () -> Bool, _ change: (any OnchainAddressTypeWallet) async throws -> Void
+    ) async throws {
         let deadline = ContinuousClock.now + addressTypeWork.nodeStartLimit
         while addressTypeWork.isNodeStarting() {
             if enabled {
@@ -581,6 +623,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             guard ContinuousClock.now < deadline else { throw AddressTypeNodeStarting() }
             // In a task of its own, which a cancelled caller does not cut short
             await Task { try? await Task.sleep(for: .milliseconds(100)) }.value
+            guard isSameWallet() else { throw CancellationError() }
         }
         guard addressTypeWork.hasNode() else { return }
         do {
@@ -606,7 +649,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     /// Takes the address types the on-chain wallet monitors into the setting, which stays when they cannot be read.
-    func syncMonitoredTypesFromWallet() async {
+    func syncMonitoredTypesFromWallet(_ isSameWallet: @Sendable () -> Bool = { true }) async {
         let monitored: [AddressScriptType]
         do {
             monitored = try await onchainBackend.monitoredAddressTypes()
@@ -614,6 +657,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             Logger.warn("Failed to read the monitored address types: \(error)")
             return
         }
+        guard isSameWallet() else { return }
         let combined = Set(monitored).union([selectedAddressType, .nativeSegwit])
         addressTypesToMonitor = AddressScriptType.allAddressTypes.filter { combined.contains($0) }
     }
@@ -632,6 +676,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     func pruneEmptyAddressTypesAfterRestore(using backend: (any OnchainBackend)? = nil) async -> Bool {
         guard !isChangingAddressType, !addressTypeWork.isNodeStarting() else { return false }
 
+        let isSameWallet = addressTypeWork.sameWallet()
         let onchainBackend = backend ?? onchainBackend
         // Asked again right before the balances: owing nothing can have ended since the readiness said so
         guard await (try? addressTypeWork.isHistoryComplete()) == true else { return false }
@@ -652,7 +697,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         // The user can have changed the types while the balances were read: only the empty ones leave the list as it is now
-        guard !Task.isCancelled, !isChangingAddressType else { return false }
+        guard !Task.isCancelled, !isChangingAddressType, isSameWallet() else { return false }
         empty.remove(selectedAddressType)
         let toRemove = addressTypesToMonitor.filter(empty.contains)
         var newMonitored = addressTypesToMonitor.filter { !empty.contains($0) }
@@ -664,18 +709,21 @@ class SettingsViewModel: NSObject, ObservableObject {
         addressTypesToMonitor = newMonitored
         for type in toRemove {
             do {
-                try await nodeFollows(enabled: false) { try await $0.removeMonitoredAddressType(type) }
+                try await nodeFollows(enabled: false, isSameWallet) { try await $0.removeMonitoredAddressType(type) }
             } catch {
+                guard isSameWallet() else { return false }
                 Logger.error("The node keeps address type \(type), so the wallet does too: \(error)")
                 ensureMonitoring(type)
                 didReadAll = false
                 continue
             }
+            guard isSameWallet() else { return false }
             do {
                 try await onchainBackend.removeMonitoredAddressType(type)
             } catch {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
+            guard isSameWallet() else { return false }
         }
         do {
             try await onchainBackend.sync()
@@ -686,7 +734,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         } catch {
             Logger.error("Failed to sync after prune: \(error)")
         }
-        return didReadAll
+        return didReadAll && isSameWallet()
     }
 
     /// Native SegWit monitoring is required to detect delayed Blocktank refund payments.
@@ -703,18 +751,22 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    func updateAddressType(_ addressType: AddressScriptType, wallet: WalletViewModel? = nil) async -> Bool {
-        guard !isChangingAddressType else { return false }
-        guard addressType != selectedAddressType else { return true }
+    /// A wipe does not wait for this. Once one began, nothing is stored any more: the address and the type would be
+    /// those of the wiped wallet, shown for the next one.
+    func updateAddressType(_ addressType: AddressScriptType, wallet: WalletViewModel? = nil) async -> AddressTypeChange {
+        guard !isChangingAddressType else { return .failed }
+        guard addressType != selectedAddressType else { return .done }
+        let isSameWallet = addressTypeWork.sameWallet()
+        guard isSameWallet() else { return .stopped }
 
         isChangingAddressType = true
         lastAddressTypeError = nil
         wallet?.setReceiveAddressTypeChanging(true)
         defer {
             wallet?.setReceiveAddressTypeChanging(false)
-            isChangingAddressType = false
+            endAddressTypeChange(isSameWallet)
         }
-        guard !refusesAddressTypeChange() else { return false }
+        guard !refusesAddressTypeChange() else { return .failed }
 
         let previousSelectedAddressType = selectedAddressType
         let previousAddressTypesToMonitor = addressTypesToMonitor
@@ -723,13 +775,16 @@ class SettingsViewModel: NSObject, ObservableObject {
 
         do {
             try await onchainBackend.setPrimaryAddressType(addressType)
+            guard isSameWallet() else { return .stopped }
             selectedAddressType = addressType
             ensureMonitoring(addressType)
             do {
-                try await nodeFollows(enabled: true) { try await $0.setPrimaryAddressType(addressType) }
+                try await nodeFollows(enabled: true, isSameWallet) { try await $0.setPrimaryAddressType(addressType) }
             } catch {
+                guard isSameWallet() else { throw error }
                 do {
                     try await onchainBackend.setPrimaryAddressType(previousSelectedAddressType)
+                    guard isSameWallet() else { throw CancellationError() }
                     if !previousAddressTypesToMonitor.contains(addressType) {
                         await takeBack(addressType)
                     }
@@ -741,6 +796,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         } catch {
             Logger.error("Failed to set primary address type: \(error)")
+            guard isSameWallet() else { return .stopped }
             lastAddressTypeError = error
             selectedAddressType = previousSelectedAddressType
             addressTypesToMonitor = previousAddressTypesToMonitor
@@ -751,13 +807,14 @@ class SettingsViewModel: NSObject, ObservableObject {
                 wallet.bip21 = previousBip21
             }
             wallet?.syncState()
-            return false
+            return .failed
         }
 
+        guard isSameWallet() else { return .stopped }
         if !previousAddressTypesToMonitor.contains(addressType) {
             addressTypeWork.accountAdded()
         }
-        await syncMonitoredTypesFromWallet()
+        await syncMonitoredTypesFromWallet(isSameWallet)
 
         // The primary type is already changed, so a failed sync only delays balances.
         do {
@@ -766,15 +823,19 @@ class SettingsViewModel: NSObject, ObservableObject {
             Logger.warn("Set primary address type to \(addressType) but sync failed: \(error)")
         }
 
-        await generateAndUpdateAddress(addressType: addressType, wallet: wallet)
+        await generateAndUpdateAddress(addressType: addressType, wallet: wallet, isSameWallet: isSameWallet)
+        guard isSameWallet() else { return .stopped }
 
         wallet?.syncState()
-        return true
+        return .done
     }
 
-    private func generateAndUpdateAddress(addressType: AddressScriptType, wallet: WalletViewModel?) async {
+    private func generateAndUpdateAddress(
+        addressType: AddressScriptType, wallet: WalletViewModel?, isSameWallet: @escaping @Sendable () -> Bool
+    ) async {
         do {
-            let newAddress = try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+            let newAddress = try await addressTypeWork.newAddress(addressType, isSameWallet)
+            guard isSameWallet() else { return }
             guard addressType.matchesAddressFormat(newAddress, network: Env.network) else {
                 Logger.error("Generated address did not match expected format for \(addressType.stringValue)")
                 return
@@ -786,6 +847,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         } catch {
             Logger.error("Failed to generate new address: \(error)")
+            guard isSameWallet() else { return }
             UserDefaults.standard.set("", forKey: "onchainAddress")
             if let wallet {
                 wallet.onchainAddress = ""

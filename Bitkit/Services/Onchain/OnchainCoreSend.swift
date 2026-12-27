@@ -174,8 +174,8 @@ struct OnchainCoreSend: Sendable {
     /// - the call did not reach bitkit-core's `broadcast`;
     /// - bitkit-core answers `Rejected`, which it does only for the only copy it ever sent, after taking the
     ///   transaction out of the wallet;
-    /// - `broadcast` threw, and a read right after it, on this wallet while it is still the open one, finds neither a
-    ///   broadcast record nor a transaction with the ID. bitkit-core writes both in one write before it hands the
+    /// - `broadcast` threw, and a read right after it, on this wallet while it is the open one before and after the
+    ///   read, finds neither a broadcast record nor a transaction with the ID. bitkit-core writes both in one write before it hands the
     ///   transaction over.
     /// Any other error leaves the outcome unknown. The error's case is never taken as proof: a read is.
     private func broadcast(
@@ -195,7 +195,8 @@ struct OnchainCoreSend: Sendable {
             if case OnchainWalletError.PreparedSendAlreadyBroadcast = error {
                 throw error
             }
-            guard await isOpen(), await walletKnowsNothing(of: txid) else { throw error }
+            // Asked again after the read: the wallet may have been closed or replaced since
+            guard await isOpen(), await walletKnowsNothing(of: txid), await isOpen() else { throw error }
             throw PreparedOnchainSendNotSubmitted(underlying: error)
         }
         switch result {
@@ -247,10 +248,12 @@ struct OnchainCoreSend: Sendable {
 
     /// Whether no transaction of the payment can still be at the server, read after a sync the caller made. One with
     /// a record must be `Dropped`. One without a record must not be listed; for it the transactions its coins came
-    /// from must be listed, which shows that the wallet's view covers those coins.
+    /// from must be listed, which shows that the wallet's view covers those coins. Throws
+    /// when the wallet was closed or replaced during the read: the coins are given back on this answer.
     func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
         guard let inputs = attempt.recoveryContext?.inputs, !inputs.isEmpty else { return false }
         let view = try await WalletView(wallet)
+        guard await isOpen() else { throw OnchainWalletNotOpen() }
         var hasUntracked = false
         for txid in view.candidates(of: attempt.orderedCandidates) {
             if let row = view.row(txid) {

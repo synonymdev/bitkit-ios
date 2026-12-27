@@ -64,6 +64,37 @@ final class WipeCoordinatorTests: XCTestCase {
         XCTAssertTrue(relaunch.ranSteps.isEmpty)
     }
 
+    func testWorkThatBeganBeforeAWipeIsStaleForGood() async {
+        let coordinator = makeCoordinator(RecordingWipeExecutor(device: device))
+        let before = coordinator.notWipedSinceNow()
+        XCTAssertTrue(before())
+
+        try? coordinator.begin(.userReset)
+        XCTAssertFalse(before(), "Stale as soon as the wipe begins")
+        await coordinator.waitForCurrentAttempt()
+
+        XCTAssertTrue(coordinator.allowsWalletWork)
+        XCTAssertFalse(before(), "The next wallet is another one")
+        XCTAssertTrue(coordinator.notWipedSinceNow()())
+    }
+
+    func testWorkThatBeginsWhileAWipeRunsIsStaleToo() async {
+        let executor = RecordingWipeExecutor(device: device)
+        executor.failingSteps = [.stopNode]
+        let coordinator = makeCoordinator(executor)
+        try? coordinator.begin(.userReset)
+        await coordinator.waitForCurrentAttempt()
+        XCTAssertEqual(coordinator.gate, .wiping)
+        let during = coordinator.notWipedSinceNow()
+        XCTAssertFalse(during())
+
+        executor.failingSteps = []
+        coordinator.retry()
+        await coordinator.waitForCurrentAttempt()
+        XCTAssertTrue(coordinator.allowsWalletWork)
+        XCTAssertFalse(during())
+    }
+
     // MARK: - Failures
 
     func testNodeStopFailureRunsNoLaterStepKeepsTheIntentAndRetries() async {

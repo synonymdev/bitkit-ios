@@ -50,14 +50,14 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     // MARK: - Monitoring
 
     func testATypeIsAddedToTheWalletThenSavedThenTheNodeFollows() async {
-        let isDone = await settings.setMonitoring(.taproot, enabled: true)
+        let isDone = await settings.setMonitoring(.taproot, enabled: true) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(steps, ["wallet add taproot, nativeSegwit", "node add taproot, nativeSegwit+taproot", "look"])
     }
 
     func testATypeIsRemovedFromTheWalletLast() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
-        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        let isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(steps, ["node remove taproot, nativeSegwit", "wallet remove taproot, nativeSegwit"])
     }
@@ -66,7 +66,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     func testNativeSegwitCannotBeSwitchedOff() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
         settings.selectedAddressType = .taproot
-        let isDone = await settings.setMonitoring(.nativeSegwit, enabled: false)
+        let isDone = await settings.setMonitoring(.nativeSegwit, enabled: false) == .done
         XCTAssertFalse(isDone)
         XCTAssertEqual(steps, [])
         XCTAssertEqual(saved, "nativeSegwit+taproot")
@@ -75,7 +75,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     func testTheSelectedTypeCannotBeSwitchedOff() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
         settings.selectedAddressType = .taproot
-        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        let isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertFalse(isDone)
         XCTAssertEqual(steps, [])
         XCTAssertEqual(saved, "nativeSegwit+taproot")
@@ -90,7 +90,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         ] {
             steps = []
             failures = [failing: Refused()]
-            let isDone = await settings.setMonitoring(.taproot, enabled: true)
+            let isDone = await settings.setMonitoring(.taproot, enabled: true) == .done
             XCTAssertFalse(isDone, failing)
             XCTAssertEqual(steps, expected)
             XCTAssertEqual(saved, "nativeSegwit")
@@ -101,7 +101,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     func testARemovalTheNodeRefusesKeepsTheTypeInTheWallet() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
         failures = ["node remove taproot": Refused()]
-        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        let isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertFalse(isDone)
         XCTAssertEqual(steps, ["node remove taproot, nativeSegwit"])
         XCTAssertEqual(saved, "nativeSegwit+taproot")
@@ -111,7 +111,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     func testARemovalTheWalletRefusesIsDoneAnyway() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
         failures = ["wallet remove taproot": Refused()]
-        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        let isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(saved, "nativeSegwit")
     }
@@ -121,20 +121,20 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             "wallet add taproot": OnchainWalletError.AddressTypeAlreadyMonitored,
             "node add taproot": NodeError.AddressTypeAlreadyMonitored(message: ""),
         ]
-        var isDone = await settings.setMonitoring(.taproot, enabled: true)
+        var isDone = await settings.setMonitoring(.taproot, enabled: true) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(saved, "nativeSegwit+taproot")
 
         // The node stopped meanwhile: it reads the setting when it starts
         failures = ["node remove taproot": Bitkit.AppError(error: NodeError.NotRunning(message: ""))]
-        isDone = await settings.setMonitoring(.taproot, enabled: false)
+        isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(saved, "nativeSegwit")
     }
 
     func testAStoppedNodeIsNotAsked() async {
         settings.addressTypeWork.hasNode = { false }
-        let isDone = await settings.setMonitoring(.taproot, enabled: true)
+        let isDone = await settings.setMonitoring(.taproot, enabled: true) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(steps, ["wallet add taproot, nativeSegwit", "look"])
     }
@@ -149,8 +149,9 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             return asked <= 20
         }
         let changes: [@MainActor () async -> Bool] = [
-            { await self.settings.setMonitoring(.taproot, enabled: true) }, { await self.settings.setMonitoring(.legacy, enabled: false) },
-            { await self.settings.updateAddressType(.taproot) }, { await self.settings.pruneEmptyAddressTypesAfterRestore() },
+            { await self.settings.setMonitoring(.taproot, enabled: true) == .done },
+            { await self.settings.setMonitoring(.legacy, enabled: false) == .done },
+            { await self.settings.updateAddressType(.taproot) == .done }, { await self.settings.pruneEmptyAddressTypesAfterRestore() },
         ]
         for change in changes {
             let isDone = await change()
@@ -176,7 +177,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             isUp = asked > 3
             return asked == 2 || asked == 3
         }
-        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        let isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(steps, ["node remove taproot, nativeSegwit", "wallet remove taproot, nativeSegwit"])
     }
@@ -193,7 +194,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             }
             return asked == 2 || asked == 3
         }
-        change = Task { await self.settings.setMonitoring(.taproot, enabled: false) }
+        change = Task { await self.settings.setMonitoring(.taproot, enabled: false) == .done }
         let isDone = await change?.value
         XCTAssertEqual(isDone, true)
         XCTAssertEqual(steps, ["node remove taproot, nativeSegwit", "wallet remove taproot, nativeSegwit"])
@@ -214,7 +215,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         settings.addressTypeWork.nodeStartLimit = .seconds(30)
         hangAfterTheFirstQuestion()
         let begin = ContinuousClock.now
-        var isDone = await settings.setMonitoring(.taproot, enabled: true)
+        var isDone = await settings.setMonitoring(.taproot, enabled: true) == .done
         XCTAssertTrue(isDone)
         XCTAssertLessThan(ContinuousClock.now - begin, .seconds(10))
         XCTAssertEqual(steps, ["wallet add taproot, nativeSegwit", "look"])
@@ -223,7 +224,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         steps = []
         settings.addressTypeWork.nodeStartLimit = .milliseconds(200)
         hangAfterTheFirstQuestion()
-        isDone = await settings.setMonitoring(.taproot, enabled: false)
+        isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertFalse(isDone)
         XCTAssertTrue(settings.lastAddressTypeError is AddressTypeNodeStarting)
         XCTAssertEqual(steps, [])
@@ -239,7 +240,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             settings.setMonitoring(.taproot, enabled: true), settings.setMonitoring(.legacy, enabled: false),
             settings.updateAddressType(.taproot),
         ]
-        XCTAssertEqual(results, [false, false, false])
+        XCTAssertEqual(results, [.failed, .failed, .failed])
         XCTAssertEqual(saved, "nativeSegwit+legacy")
         XCTAssertEqual(settings.selectedAddressType, .nativeSegwit)
         XCTAssertFalse(steps.contains { $0.hasPrefix("node") }, "\(steps)")
@@ -249,7 +250,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     func testNoTypeIsSwitchedOffBeforeTheHistoryIsComplete() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
         settings.addressTypeWork.isHistoryComplete = { false }
-        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        let isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertFalse(isDone)
         XCTAssertEqual(steps, [])
         XCTAssertTrue(settings.lastAddressTypeError is OnchainWalletScanOwed)
@@ -258,7 +259,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
     func testATypeWithMoneyIsNotSwitchedOff() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
         wallet.typeBalances[.taproot] = 1
-        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        let isDone = await settings.setMonitoring(.taproot, enabled: false) == .done
         XCTAssertFalse(isDone)
         XCTAssertEqual(steps, [])
     }
@@ -271,7 +272,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             selected.append(SettingsViewModel.shared.selectedAddressType)
             try self?.step("node \($0)")
         }
-        let isDone = await settings.updateAddressType(.taproot)
+        let isDone = await settings.updateAddressType(.taproot) == .done
         XCTAssertTrue(isDone)
         XCTAssertEqual(steps, ["wallet primary taproot, nativeSegwit", "node primary taproot, nativeSegwit+taproot", "look"])
         XCTAssertEqual(selected, [.taproot])
@@ -280,13 +281,332 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
 
     func testANodeThatRefusesTheSelectedTypeTakesTheWalletBack() async {
         failures = ["node primary taproot": Refused()]
-        let isDone = await settings.updateAddressType(.taproot)
+        let isDone = await settings.updateAddressType(.taproot) == .done
         XCTAssertFalse(isDone)
         XCTAssertEqual(settings.selectedAddressType, .nativeSegwit)
         XCTAssertEqual(saved, "nativeSegwit")
         XCTAssertEqual(steps.map { $0.components(separatedBy: ",")[0] }, [
             "wallet primary taproot", "node primary taproot", "wallet primary nativeSegwit", "wallet remove taproot",
         ])
+    }
+
+    /// The wipe began, ended and another wallet is set up, all while the last step before the change stores something ran.
+    private func replaceWallet(_ isSame: OpenFlag) {
+        isSame.value = false
+        settings.isChangingAddressType = false
+        UserDefaults.standard.set("next-address", forKey: "onchainAddress")
+        UserDefaults.standard.set("bitcoin:next-address", forKey: "bip21")
+        settings.selectedAddressType = .nativeSegwit
+        settings.addressTypesToMonitor = [.nativeSegwit]
+    }
+
+    private func assertNextWalletIsUntouched(_ message: String, line: UInt = #line) {
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), "next-address", message, line: line)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "bip21"), "bitcoin:next-address", message, line: line)
+        XCTAssertEqual(settings.selectedAddressType, .nativeSegwit, message, line: line)
+        XCTAssertEqual(saved, "nativeSegwit", message, line: line)
+    }
+
+    func testAnAddressTakenBeforeAWipeIsNotStoredForTheNextWallet() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for (answer, message) in [("bcrt1ptaken", "an address"), (nil, "a failure")] as [(String?, String)] {
+            isSame.value = true
+            UserDefaults.standard.set("bcrt1qfirst", forKey: "onchainAddress")
+            settings.addressTypeWork.newAddress = { [weak self] _, _ in
+                self?.replaceWallet(isSame)
+                guard let answer else { throw Refused() }
+                return answer
+            }
+            let change = await settings.updateAddressType(.taproot)
+            XCTAssertEqual(change, .stopped, message)
+            assertNextWalletIsUntouched(message)
+        }
+
+        // Without a wipe the same address is stored
+        isSame.value = true
+        settings.addressTypeWork.newAddress = { _, _ in "bcrt1ptaken" }
+        let isDone = await settings.updateAddressType(.taproot) == .done
+        XCTAssertTrue(isDone)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), "bcrt1ptaken")
+    }
+
+    func testAChangeThatFailsAfterAWipePutsNoOldAddressBack() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        UserDefaults.standard.set("bcrt1qfirst", forKey: "onchainAddress")
+        UserDefaults.standard.set("bitcoin:bcrt1qfirst", forKey: "bip21")
+        wallet.onTypeChange = { [weak self] _ in
+            self?.replaceWallet(isSame)
+            throw Refused()
+        }
+        let change = await settings.updateAddressType(.taproot)
+        XCTAssertEqual(change, .stopped)
+        assertNextWalletIsUntouched("a refused change")
+    }
+
+    func testAChangeThatEndsAfterAWipeStoresNoType() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        wallet.onTypeChange = { [weak self] _ in self?.replaceWallet(isSame) }
+        let change = await settings.updateAddressType(.taproot)
+        XCTAssertEqual(change, .stopped)
+        assertNextWalletIsUntouched("a change that worked")
+        XCTAssertEqual(steps, [], "The node of the next wallet was asked")
+    }
+
+    /// The next wallet monitors `types`, and none of the work below may change them.
+    private func replaceWallet(_ isSame: OpenFlag, types: [Bitkit.AddressType]) {
+        isSame.value = false
+        settings.isChangingAddressType = false
+        settings.addressTypesToMonitor = types
+    }
+
+    func testALateAddWritesNothingAfterAWipe() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for (wiping, fails) in [("wallet", false), ("node", false), ("node", true)] {
+            let message = "wiped while the \(wiping) adds, fails: \(fails)"
+            isSame.value = true
+            steps = []
+            settings.addressTypesToMonitor = [.nativeSegwit]
+            let backend = wiping == "wallet" ? wallet : node
+            wallet.onTypeChange = { [weak self] in try self?.step("wallet \($0)") }
+            node.onTypeChange = { [weak self] in try self?.step("node \($0)") }
+            backend.onTypeChange = { [weak self] in
+                try self?.step("\(wiping) \($0)")
+                self?.replaceWallet(isSame, types: [.nativeSegwit, .legacy])
+                if fails {
+                    throw Refused()
+                }
+            }
+            let change = await settings.setMonitoring(.taproot, enabled: true)
+            XCTAssertEqual(change, .stopped, message)
+            XCTAssertEqual(saved, "nativeSegwit+legacy", message)
+            XCTAssertNil(settings.lastAddressTypeError, message)
+            XCTAssertEqual(steps.count, wiping == "wallet" ? 1 : 2, "\(message): \(steps)")
+        }
+    }
+
+    func testALateRemoveWritesNothingAfterAWipe() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for (wiping, fails) in [("balance", false), ("node", false), ("node", true)] {
+            let message = "wiped during the \(wiping), fails: \(fails)"
+            isSame.value = true
+            steps = []
+            settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+            wallet.onBalance = { [weak self] in
+                if wiping == "balance" {
+                    self?.replaceWallet(isSame, types: [.nativeSegwit, .taproot, .legacy])
+                }
+            }
+            node.onTypeChange = { [weak self] in
+                try self?.step("node \($0)")
+                self?.replaceWallet(isSame, types: [.nativeSegwit, .taproot, .legacy])
+                if fails {
+                    throw Refused()
+                }
+            }
+            let change = await settings.setMonitoring(.taproot, enabled: false)
+            XCTAssertEqual(change, .stopped, message)
+            XCTAssertEqual(saved, "nativeSegwit+taproot+legacy", message)
+            XCTAssertNil(settings.lastAddressTypeError, message)
+            XCTAssertEqual(steps.count, wiping == "balance" ? 0 : 1, "\(message): \(steps)")
+        }
+    }
+
+    func testAChangeThatWaitsForTheNodeAsksNoNodeOfTheNextWallet() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+        var asked = 0
+        settings.addressTypeWork.isNodeStarting = { [weak self] in
+            asked += 1
+            if asked == 2 {
+                self?.replaceWallet(isSame, types: [.nativeSegwit, .taproot])
+            }
+            return asked == 2
+        }
+        let change = await settings.setMonitoring(.taproot, enabled: false)
+        XCTAssertEqual(change, .stopped)
+        XCTAssertEqual(steps, [])
+        XCTAssertEqual(saved, "nativeSegwit+taproot")
+    }
+
+    func testTheCleanupOfARestoreTakesNoTypeFromTheNextWallet() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for (wiping, fails) in [("balance", false), ("node", false), ("node", true)] {
+            let message = "wiped during the \(wiping), fails: \(fails)"
+            isSame.value = true
+            steps = []
+            settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+            let next: [Bitkit.AddressType] = wiping == "balance" ? [.nativeSegwit, .taproot] : [.nativeSegwit]
+            wallet.onBalance = { [weak self] in
+                if wiping == "balance" {
+                    self?.replaceWallet(isSame, types: next)
+                }
+            }
+            node.onTypeChange = { [weak self] in
+                try self?.step("node \($0)")
+                self?.replaceWallet(isSame, types: next)
+                if fails {
+                    throw Refused()
+                }
+            }
+            let isDone = await settings.pruneEmptyAddressTypesAfterRestore()
+            XCTAssertFalse(isDone, message)
+            XCTAssertEqual(settings.addressTypesToMonitor, next, message)
+            XCTAssertEqual(steps.count, wiping == "balance" ? 0 : 1, "\(message): \(steps)")
+        }
+    }
+
+    func testAWipeWhileTheNodeFollowsLeavesTheNextWalletItsSelectedType() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for fails in [false, true] {
+            isSame.value = true
+            steps = []
+            settings.selectedAddressType = .nativeSegwit
+            settings.addressTypesToMonitor = [.nativeSegwit]
+            node.onTypeChange = { [weak self] in
+                try self?.step("node \($0)")
+                self?.replaceWallet(isSame)
+                if fails {
+                    throw Refused()
+                }
+            }
+            let change = await settings.updateAddressType(.taproot)
+            XCTAssertEqual(change, .stopped)
+            assertNextWalletIsUntouched("the node fails: \(fails)")
+            XCTAssertEqual(steps.count, 2, "Only the wallet and the node of before were asked: \(steps)")
+        }
+    }
+
+    func testWhatAWipedWalletMonitoredIsNotTakenOver() async {
+        wallet.monitored = [.taproot]
+        settings.addressTypesToMonitor = [.nativeSegwit, .legacy]
+        await settings.syncMonitoredTypesFromWallet { false }
+        XCTAssertEqual(saved, "nativeSegwit+legacy")
+    }
+
+    func testAWipeWhileARefusedTypeIsTakenBackRemovesNoTypeFromTheNextWallet() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        failures = ["node primary taproot": Refused()]
+        wallet.onTypeChange = { [weak self] in
+            try self?.step("wallet \($0)")
+            if $0 == "primary nativeSegwit" {
+                self?.replaceWallet(isSame)
+            }
+        }
+        let change = await settings.updateAddressType(.taproot)
+        XCTAssertEqual(change, .stopped)
+        XCTAssertEqual(steps.map { $0.components(separatedBy: ",")[0] }, [
+            "wallet primary taproot", "node primary taproot", "wallet primary nativeSegwit",
+        ])
+        assertNextWalletIsUntouched("a type taken back")
+    }
+
+    func testAStoppedChangeDoesNotEndTheChangeOfTheNextWallet() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        wallet.onTypeChange = { [weak self] _ in
+            self?.replaceWallet(isSame)
+            self?.settings.isChangingAddressType = true
+        }
+        let changes: [@MainActor () async -> AddressTypeChange] = [
+            { await self.settings.updateAddressType(.taproot) }, { await self.settings.setMonitoring(.taproot, enabled: true) },
+        ]
+        for change in changes {
+            isSame.value = true
+            settings.isChangingAddressType = false
+            let outcome = await change()
+            XCTAssertEqual(outcome, .stopped)
+            XCTAssertTrue(settings.isChangingAddressType, "The next wallet's change still runs")
+        }
+        // The wipe itself ends the change of its own wallet
+        settings.resetToDefaults()
+        XCTAssertFalse(settings.isChangingAddressType)
+    }
+
+    /// The wallet and the node did all by then, so only the last look can tell.
+    func testAWipeDuringTheLastStepIsNoSuccess() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for step in ["sync", "remove"] {
+            isSame.value = true
+            settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+            wallet.onSync = {
+                [weak self] in if step == "sync" {
+                    self?.replaceWallet(isSame)
+                }
+            }
+            wallet.onTypeChange = {
+                [weak self] _ in if step == "remove" {
+                    self?.replaceWallet(isSame)
+                }
+            }
+            let isDone = await settings.pruneEmptyAddressTypesAfterRestore()
+            XCTAssertFalse(isDone, "The mark of the next wallet would be cleared: \(step)")
+        }
+
+        isSame.value = true
+        wallet.onTypeChange = nil
+        wallet.onSync = { [weak self] in self?.replaceWallet(isSame) }
+        let change = await settings.setMonitoring(.taproot, enabled: true)
+        XCTAssertEqual(change, .stopped)
+    }
+
+    func testAWipeDuringARefreshOfTheSharedAddressesStopsTheChange() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for (wiped, asked) in [("sync", []), ("contacts", ["contacts"]), ("public", ["contacts", "public"]), ("none", ["contacts", "public"])] {
+            isSame.value = true
+            settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+            var refreshed: [String] = []
+            let refresh: @MainActor (String) -> Void = { [weak self] in
+                if $0 != "sync" {
+                    refreshed.append($0)
+                }
+                if $0 == wiped {
+                    self?.replaceWallet(isSame)
+                }
+            }
+            wallet.onSync = { refresh("sync") }
+            settings.addressTypeWork.refreshContacts = { _ in refresh("contacts") }
+            settings.addressTypeWork.refreshPublicAddress = { _ in refresh("public") }
+            let change = await settings.setMonitoring(.taproot, enabled: false, wallet: WalletViewModel())
+            XCTAssertEqual(change, wiped == "none" ? .done : .stopped, wiped)
+            XCTAssertEqual(refreshed, asked, wiped)
+        }
+    }
+
+    func testOnlyARefusalWithoutAnErrorSaysThatATypeHasABalance() async {
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+        let general = t("settings__adv__addr_type_monitored_failed_desc")
+        let balance = t("settings__adv__addr_type_cannot_disable_balance_desc", variables: ["type": Bitkit.AddressType.taproot.localizedTitle])
+        XCTAssertNotEqual(general, balance)
+
+        failures = ["node remove taproot": Refused()]
+        var change = await settings.setMonitoring(.taproot, enabled: false)
+        XCTAssertEqual(change, .failed)
+        XCTAssertEqual(settings.monitoringFailure(.taproot, enabled: false).description, general)
+
+        failures = [:]
+        wallet.typeBalances[.taproot] = 1
+        change = await settings.setMonitoring(.taproot, enabled: false)
+        XCTAssertEqual(change, .failed)
+        XCTAssertEqual(settings.monitoringFailure(.taproot, enabled: false).description, balance)
+    }
+
+    func testNoChangeBeginsWhileAWipeRuns() async {
+        settings.addressTypeWork.sameWallet = { { false } }
+        let changes = await [settings.updateAddressType(.taproot), settings.setMonitoring(.taproot, enabled: true)]
+        XCTAssertEqual(changes, [.stopped, .stopped])
+        XCTAssertEqual(steps, [])
+        XCTAssertFalse(settings.isChangingAddressType)
     }
 
     func testTheSettingStaysWhenTheWalletCannotSayWhatItMonitors() async {

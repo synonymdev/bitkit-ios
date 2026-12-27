@@ -18,8 +18,32 @@ struct OnchainAddressTypeWork {
         return facts.syncedOnce && facts.completeOnce && !facts.scanOwed && !facts.importOwed
     }
 
+    /// Called when a change begins. The answer tells whether the app still has the wallet of that moment.
+    var sameWallet: @MainActor () -> @Sendable () -> Bool = { WipeCoordinator.shared.notWipedSinceNow() }
+
+    /// The receive address after the selected type changed.
+    var newAddress: (AddressType, @escaping @Sendable () -> Bool) async throws -> String = {
+        try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: $0, isCurrent: $1)
+    }
+
+    /// The contacts and the public profile are given no address of a type that is no longer looked at.
+    var refreshContacts: @MainActor (WalletViewModel) async -> Void = {
+        await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: $0, reason: "address type monitoring changed")
+    }
+
+    var refreshPublicAddress: @MainActor (WalletViewModel) async -> Void = { await $0.refreshPublicPaykitAddressIfNeeded() }
+
     /// The wallet looks for payments to the new type, and hands out no address of it before that.
     var accountAdded: @MainActor () -> Void = { OnchainWalletStarter.shared.accountAdded() }
+}
+
+/// How a change of the address types ended.
+enum AddressTypeChange {
+    case done
+    /// Refused or failed, see `SettingsViewModel.lastAddressTypeError`.
+    case failed
+    /// A wipe began meanwhile. There is nothing to tell the user: the wallet of the change is gone.
+    case stopped
 }
 
 /// The address types cannot change while the Lightning node starts.

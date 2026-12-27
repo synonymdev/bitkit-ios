@@ -175,7 +175,11 @@ final class WalletViewModelWipeTests: XCTestCase {
     func testTheOnchainWalletOpensBeforeTheNodeIsBuiltAndReadsItsAddressesAfterTheStart() async throws {
         snapshotAppDefaultsDomain()
         let node = FakeNodeLifecycle()
-        let wallet = makeWallet(node, openOnchainWallet: { node.recordOpen() })
+        // It takes a while, and the node waits for it
+        let wallet = makeWallet(node, openOnchainWallet: {
+            try? await Task.sleep(for: .milliseconds(100))
+            node.recordOpen()
+        })
         try await wallet.start()
         XCTAssertEqual(node.events, ["openOnchain", "setup", "start"])
         for _ in 0 ..< 200 where node.afterStarts == 0 {

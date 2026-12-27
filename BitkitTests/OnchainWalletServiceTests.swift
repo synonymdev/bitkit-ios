@@ -2987,9 +2987,17 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     /// Reached after the list was read.
     var listTransactionsHold: Hold?
 
+    enum ListRead: CaseIterable {
+        case records, transactions
+    }
+
+    /// Runs after the list was read and before it is returned.
+    var onListRead: ((ListRead) async -> Void)?
+
     func listTransactions() async throws -> [OnchainWalletTransaction] {
         let listed = try readTransactions()
         await listTransactionsHold?.wait()
+        await onListRead?(.transactions)
         return listed
     }
 
@@ -3346,13 +3354,15 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func listPendingBroadcasts() async throws -> [OnchainPendingBroadcast] {
-        try lock.withLock {
+        let records = try lock.withLock {
             guard !state.isStopped else { throw OnchainWalletError.WalletStopped }
             if let listBroadcastsError {
                 throw listBroadcastsError
             }
             return broadcastRecords
         }
+        await onListRead?(.records)
+        return records
     }
 
     func preparedSend(
