@@ -52,7 +52,7 @@ final class StartupHandlerTests: XCTestCase {
             try await StartupHandler.restoreWallet(mnemonic: "one two three", bip39Passphrase: nil, walletIndex: 97, writer: writer)
             XCTFail("Restored three words")
         } catch {
-            XCTAssertTrue(error is AppError)
+            XCTAssertTrue(error is Bitkit.AppError)
         }
     }
 
@@ -68,7 +68,7 @@ final class StartupHandlerTests: XCTestCase {
                 XCTAssertEqual($0 as? RNMigrationError, .passphraseUnreadable)
             }
         }
-        XCTAssertEqual(AppScene.migrationFailureText(RNMigrationError.passphraseUnreadable), t("migration__passphrase_unreadable"))
+        XCTAssertEqual(AppScene.migrationFailureText(Bitkit.RNMigrationError.passphraseUnreadable), t("migration__passphrase_unreadable"))
         XCTAssertNotEqual(AppScene.migrationFailureText(Locked()), t("migration__passphrase_unreadable"))
     }
 }

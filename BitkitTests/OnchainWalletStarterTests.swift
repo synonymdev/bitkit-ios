@@ -588,7 +588,7 @@ final class OnchainWalletStarterTests: XCTestCase {
 /// What the starter's environment answers.
 private final class StarterGate: @unchecked Sendable {
     var allowsWork = true
-    var addressTypes: (selected: AddressType, monitored: [AddressType]) = (.nativeSegwit, [.nativeSegwit])
+    var addressTypes: (selected: Bitkit.AddressType, monitored: [Bitkit.AddressType]) = (.nativeSegwit, [.nativeSegwit])
     var accounts: [Bitkit.WatchOnlyAccountRecord] = []
 }
 
@@ -675,7 +675,7 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     var openErrors: [Error] = []
     var openHold: Hold?
     var current = OnchainWalletFacts.starter()
-    var types: [AddressType] = [.nativeSegwit]
+    var types: [Bitkit.AddressType] = [.nativeSegwit]
     var loadedAccounts: [OnchainAccount] = []
     var failingAccounts: Set<UInt32> = []
 
@@ -794,15 +794,15 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         return addressSats
     }
 
-    func monitoredAddressTypes() -> [AddressType] {
+    func monitoredAddressTypes() -> [Bitkit.AddressType] {
         types
     }
 
-    func setPrimaryAddressType(_ type: AddressType) {
+    func setPrimaryAddressType(_ type: Bitkit.AddressType) {
         types = [type] + types.filter { $0 != type }
     }
 
-    func addMonitoredAddressType(_ type: AddressType) {
+    func addMonitoredAddressType(_ type: Bitkit.AddressType) {
         types.append(type)
     }
 
