@@ -741,6 +741,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return try Key(publicKey: publicKey, bytes: BitkitCore.pubkyPublicKeyToBytes(value: publicKey))
     }
 
+    /// Whose wallet is open. An open one always has an identity.
+    private static let owner = try? PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "09", count: 32))
+
     private var plans: PaykitPaymentPlans!
     private var orders: PaykitMemorySentRequests!
     private var journalStore: PaykitMemoryJournalStore!
@@ -802,7 +805,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         contacts: Set<String> = [],
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
-        openIdentity: String? = nil,
+        openIdentity: String? = PaykitWalletRequestsTests.owner,
         shown: PaykitShownRequests = PaykitShownRequests(load: { _ in [] }, save: { _, _ in }),
         awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false },
         feedWasRead: @escaping @Sendable (PaykitRequestsWallet) async throws -> Void = { _ in },
@@ -1262,7 +1265,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         shown = try await host.legacyPayments()
         XCTAssertEqual(shown.map { Set($0.map(\.id)) }, ["shown", "blocked"], "Unblocked, they show again")
 
-        for host in [self.host(walletAvailable: false, openIdentity: identity.publicKey), self.host()] {
+        for host in [self.host(walletAvailable: false, openIdentity: identity.publicKey), self.host(openIdentity: nil)] {
             do {
                 shown = try await host.legacyPayments()
                 XCTFail("Without an open wallet they can't be read")
@@ -10100,7 +10103,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             save: { ids, identity in shown.withLock { $0[identity] = ids } }
         )
 
-        await self.host().leaveInList(from: contact.publicKey, shown: shownRequests)
+        await self.host(openIdentity: nil).leaveInList(from: contact.publicKey, shown: shownRequests)
         XCTAssertEqual(shown.withLock { $0 }, [me.publicKey: [earlier]], "No wallet is open")
 
         let host = host(openIdentity: me.publicKey)

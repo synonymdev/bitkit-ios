@@ -299,6 +299,29 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(model.history.isEmpty, "The user blocked the contact")
     }
 
+    /// As by a sign-out, after which no other load may come.
+    func testAWalletThatClosesWhileThePaymentsOf32AreReadEmptiesTheList() async {
+        let old = [LegacyPaykitPayment(id: "paid", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+        host.incoming = [received(2, status: .paid)]
+        for requestsFailure in [nil, WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))] as [Error?] {
+            for closed in [PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error] {
+                (host.isWalletAway, host.failure, host.legacyFailure, host.legacy) = (false, nil, nil, old)
+                await model.load()
+                XCTAssertEqual(model.history.count, 2)
+
+                (host.isWalletAway, host.failure, host.legacyFailure) = (true, requestsFailure, closed)
+                await model.load()
+                XCTAssertEqual(model.history.count, 2, "It is only away in the background")
+
+                host.isWalletAway = false
+                await model.load()
+                XCTAssertTrue(model.history.isEmpty, "\(closed), \(String(describing: requestsFailure))")
+                XCTAssertTrue(model.lacksWallet)
+                XCTAssertEqual(model.legacyImport, .over)
+            }
+        }
+    }
+
     /// Until the first read of the feed nobody knows whom the user blocked.
     func testPaymentsOf32ThatAreStillHiddenCountAsToCome() async {
         var progress = LegacyPaykitImport.Progress.over
@@ -510,6 +533,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         host.refusal = .recordsNotListed
         host.legacy = [LegacyPaykitPayment(id: "paid", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
         await model.load()
+        XCTAssertEqual(model.history.map(\.id), [.legacy("paid")])
         (host.refusal, host.failure) = (nil, WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy")))
         await model.load()
 

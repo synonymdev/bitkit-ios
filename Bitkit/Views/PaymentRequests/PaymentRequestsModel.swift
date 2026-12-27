@@ -391,7 +391,7 @@ final class PaymentRequestsModel {
             if let refusal = list.refusal {
                 throw refusal
             }
-            let legacyProgress = await takeLegacyPayments(progress, of: load)
+            let legacyProgress = try await takeLegacyPayments(progress, of: load)
             let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
             try await lists.isHistoryLoading.take(isEmpty ? host.isHistoryLoading() : false, of: load)
             if let subscriptions = await subscriptions {
@@ -403,37 +403,46 @@ final class PaymentRequestsModel {
                 legacyImport = legacyProgress
             }
             isRead = true
-        } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
-            // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
-            return false
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
-            // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
-            // notification loads them once it opens.
-            guard load == loads else { return false }
-            lists.clear(of: load)
-            listRead = .noWallet
-            legacyImport = .over
+            guard clearWithoutWallet(load) else { return false }
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
-            // The payments of Bitkit 3.2 don't need what failed.
-            let legacyProgress = await takeLegacyPayments(progress, of: load)
-            guard load == loads else { return false }
-            listRead = PaykitListRead(failure: error)
-            legacyImport = legacyProgress
+            do {
+                // The payments of Bitkit 3.2 don't need what failed.
+                let legacyProgress = try await takeLegacyPayments(progress, of: load)
+                guard load == loads else { return false }
+                listRead = PaykitListRead(failure: error)
+                legacyImport = legacyProgress
+            } catch {
+                guard clearWithoutWallet(load) else { return false }
+            }
         }
         scheduleNextExpiration()
         scheduleNextRenewal(afterFailure: !isRead)
         return isRead
     }
 
-    /// Shows the payments of Bitkit 3.2, or leaves those shown if they can't be read. Answers how far their import is: the `progress`
-    /// before them, unless some that are in are still hidden.
-    private func takeLegacyPayments(_ progress: LegacyPaykitImport.Progress, of load: Int) async -> LegacyPaykitImport.Progress {
+    /// No wallet, as after a sign-out or one that closed while this `load` read, shows no requests; the next change notification
+    /// loads them once it opens. While the app was in the background, what was read last stays until the wallet is open again, which
+    /// loads anew. Answers whether the lists were emptied.
+    private func clearWithoutWallet(_ load: Int) -> Bool {
+        guard !host.isWalletAway, load == loads else { return false }
+        lists.clear(of: load)
+        listRead = .noWallet
+        legacyImport = .over
+        return true
+    }
+
+    /// Shows the payments of Bitkit 3.2, or leaves those shown if they can't be read, and throws only without an open wallet. Answers
+    /// how far their import is: the `progress` before them, unless some that are in are still hidden.
+    private func takeLegacyPayments(_ progress: LegacyPaykitImport.Progress, of load: Int) async throws -> LegacyPaykitImport.Progress {
         do {
             let legacy = try await host.legacyPayments()
             lists.legacy.take(legacy ?? [], of: load)
             return legacy == nil && progress == .over ? .due : progress
+        } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
+            throw PaykitRequestsError.walletUnavailable
         } catch {
             Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
             return progress
