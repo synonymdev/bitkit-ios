@@ -1,3 +1,19 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -1,3 +1,4 @@
+ import { Buffer } from 'node:buffer';
++import { execFileSync } from 'node:child_process';
+
+ import type { ChainablePromiseElement } from 'webdriverio';
+@@ -1107,4 +1108,7 @@ export async function restoreWallet(
+   if (driver.isIOS) await restoreBtn.waitForEnabled({ timeout: 60_000 });
+   await sleep(150);
++  execFileSync('python3', ['.ci/.github/native-regtest/backend.py', 'check-fees'], {
++    stdio: 'inherit',
++  });
+   await restoreBtn.click();
+   await waitForSetupWalletScreenFinish();
 diff --git a/test/helpers/setup.ts b/test/helpers/setup.ts
 index 7e646aa..139595e 100644
 --- a/test/helpers/setup.ts
