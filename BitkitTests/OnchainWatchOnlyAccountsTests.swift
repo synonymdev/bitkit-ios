@@ -77,6 +77,18 @@ final class OnchainWatchOnlyAccountsTests: XCTestCase {
         XCTAssertEqual(added, 1)
     }
 
+    func testAnAccountThatCannotBeUnloadedKeepsNoOtherOutAndIsReported() async {
+        wallet.loaded = [1, 2].map { OnchainAccount(addressType: .nativeSegwit, accountIndex: $0) }
+        wallet.staying = [1]
+        do {
+            try await accounts.reconcileWatchOnlyAccountTracking(records: [record(3)], managedRecords: [record(1), record(2), record(3)])
+            XCTFail("A failure was not told")
+        } catch {
+            XCTAssertTrue(error is OnchainWalletError)
+        }
+        XCTAssertEqual(wallet.loaded.map(\.accountIndex), [1, 3])
+    }
+
     /// The caller forgets the accounts to unload once this returned.
     func testAReconcileWithoutAnOpenWalletFails() async {
         wallet.openWalletIndex = nil
@@ -99,6 +111,8 @@ private final class FakeAccountWallet: OnchainWatchOnlyWallet, @unchecked Sendab
     var loaded: [OnchainAccount] = []
     /// Loads and then fails, as when the store cannot write what it revealed.
     var failing: Set<UInt32> = []
+    /// Cannot be removed.
+    var staying: Set<UInt32> = []
     private(set) var calls: [String] = []
 
     func accounts() async throws -> [OnchainAccount] {
@@ -115,6 +129,9 @@ private final class FakeAccountWallet: OnchainWatchOnlyWallet, @unchecked Sendab
 
     func removeAccount(_ account: OnchainAccount) async throws {
         calls.append("remove \(account.accountIndex)")
+        if staying.contains(account.accountIndex) {
+            throw OnchainWalletError.Persistence(reason: "")
+        }
         loaded.removeAll { $0 == account }
     }
 }

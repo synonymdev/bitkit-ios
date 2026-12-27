@@ -53,12 +53,19 @@ final class OnchainWatchOnlyAccounts: WatchOnlyAccountTracker {
         let wantedAccounts = Set(wanted.compactMap(Self.account))
         let managed = Set(managedRecords.filter { $0.walletIndex == walletIndex }.compactMap(Self.account))
 
+        var failure: Error?
         let loaded = try await wallet.accounts()
         for account in loaded where managed.contains(account) && !wantedAccounts.contains(account) {
-            try await wallet.removeAccount(account)
+            do {
+                try await wallet.removeAccount(account)
+            } catch {
+                Logger.error(
+                    "Failed to unload watch-only account \(account.accountIndex): \(OnchainWalletService.redacted(error))", context: Self.context
+                )
+                failure = failure ?? error
+            }
         }
 
-        var failure: Error?
         var didAdd = false
         for record in wanted {
             guard let account = Self.account(record) else {
