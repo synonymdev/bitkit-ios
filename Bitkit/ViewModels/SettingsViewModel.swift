@@ -55,7 +55,8 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     private let defaults = UserDefaults.standard
 
-    @Published private(set) var isChangingAddressType = false
+    /// Set from outside by tests only.
+    @Published var isChangingAddressType = false
     /// The address type calls collapse failures into `false`; this keeps the cause available for diagnostics.
     private(set) var lastAddressTypeError: Error?
     /// Set during restore when backup contained explicit monitored address types.
@@ -604,30 +605,21 @@ class SettingsViewModel: NSObject, ObservableObject {
         set { UserDefaults.standard.set(Int(newValue), forKey: Self.restoreSyncedBlockHeightKey) }
     }
 
-    /// After restore, disables monitoring for address types with zero balance.
-    /// Keeps nativeSegwit as primary and monitored; only types with funds stay monitored.
-    /// Answers whether it looked at every type, so that it need not run again.
+    /// After restore, disables monitoring for address types with zero balance. Native SegWit, which Lightning needs, and
+    /// the selected type stay. Answers whether it looked at every type, so that it need not run again.
     @discardableResult
     func pruneEmptyAddressTypesAfterRestore(using backend: (any OnchainBackend)? = nil) async -> Bool {
         guard !isChangingAddressType else { return false }
 
         let onchainBackend = backend ?? onchainBackend
-        var newMonitored = addressTypesToMonitor
-        var changed = false
+        var empty: Set<AddressScriptType> = []
         var didReadAll = true
 
-        for type in addressTypesToMonitor {
-            // Always keep nativeSegwit (primary, required for Lightning)
-            if type == .nativeSegwit {
-                continue
-            }
-
+        for type in addressTypesToMonitor where type != .nativeSegwit {
             do {
                 let balance = try await onchainBackend.balance(account: OnchainAccount(addressType: type))
                 if balance.totalSats == 0 {
-                    newMonitored.removeAll { $0 == type }
-                    changed = true
-                    Logger.debug("Pruned empty address type from monitoring: \(type)", context: "SettingsViewModel")
+                    empty.insert(type)
                 }
             } catch {
                 Logger.warn("Could not check balance for \(type), keeping monitored: \(error)")
@@ -636,15 +628,16 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         }
 
+        // The user can have changed the types while the balances were read: only the empty ones leave the list as it is now
+        guard !Task.isCancelled, !isChangingAddressType else { return false }
+        empty.remove(selectedAddressType)
+        let toRemove = addressTypesToMonitor.filter(empty.contains)
+        var newMonitored = addressTypesToMonitor.filter { !empty.contains($0) }
         if !newMonitored.contains(.nativeSegwit) {
             newMonitored.append(.nativeSegwit)
-            changed = true
         }
+        guard newMonitored != addressTypesToMonitor else { return didReadAll }
 
-        guard !Task.isCancelled else { return false }
-        guard changed else { return didReadAll }
-
-        let toRemove = addressTypesToMonitor.filter { !newMonitored.contains($0) }
         addressTypesToMonitor = newMonitored
         for type in toRemove {
             do {

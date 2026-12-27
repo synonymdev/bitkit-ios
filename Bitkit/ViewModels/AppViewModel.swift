@@ -2219,7 +2219,6 @@ extension AppViewModel {
         }
     }
 
-    /// Invalidates captured retries and drains queued activity writes before databases/defaults are wiped.
     /// Switches off the address types a restored wallet never used, some time after the sync. The request is kept until
     /// that is done: an app that dies before, or a balance that cannot be read, leaves it to a later sync.
     func startRestorePrune(
@@ -2234,6 +2233,7 @@ extension AppViewModel {
         }
     }
 
+    /// Invalidates captured retries and drains queued activity writes before databases/defaults are wiped.
     func cancelMigrationSyncForWipe() async {
         isResettingMigration = true
         migrations.invalidatePendingRetries()

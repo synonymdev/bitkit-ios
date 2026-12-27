@@ -1338,7 +1338,11 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
     var typeBalances: [Bitkit.AddressType: UInt64] = [:]
     private(set) var removedTypes: [Bitkit.AddressType] = []
 
+    /// What happens while a balance is read.
+    var onBalance: (@MainActor () -> Void)?
+
     func balance(account: OnchainAccount) async throws -> OnchainBalance {
+        await onBalance?()
         guard let sats = typeBalances[account.addressType] else { throw OnchainSendAttemptError.retryUnavailable }
         return OnchainBalance(totalSats: sats, spendableSats: sats)
     }

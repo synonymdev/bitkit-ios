@@ -150,6 +150,44 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertTrue(isStillDone, "nothing to change")
     }
 
+    func testAPruneKeepsTheSelectedType() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit, .taproot]
+        settings.selectedAddressType = .taproot
+        wallet.typeBalances = [.legacy: 0, .taproot: 0]
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertTrue(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+        XCTAssertEqual(wallet.removedTypes, [.legacy])
+    }
+
+    func testAPruneLeavesWhatTheUserChangedWhileItReadTheBalances() async {
+        let wallet = ObservingBackend()
+        let settings = settings
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit, .taproot]
+        wallet.typeBalances = [.legacy: 0, .taproot: 0]
+        wallet.onBalance = {
+            settings.ensureMonitoring(.nestedSegwit)
+            settings.selectedAddressType = .taproot
+        }
+        _ = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nestedSegwit, .nativeSegwit, .taproot])
+        XCTAssertEqual(wallet.removedTypes, [.legacy])
+    }
+
+    func testAPruneStepsBackFromAChangeThatIsUnderWay() async {
+        let wallet = ObservingBackend()
+        let settings = settings
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+        wallet.typeBalances = [.legacy: 0]
+        wallet.onBalance = { settings.isChangingAddressType = true }
+        defer { settings.isChangingAddressType = false }
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+        XCTAssertEqual(wallet.removedTypes, [])
+    }
+
     func testAPruneThatAWipeCancelledChangesNothing() async {
         let wallet = ObservingBackend()
         settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
