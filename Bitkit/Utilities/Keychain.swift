@@ -30,6 +30,7 @@ enum KeychainEntryType {
     case paykitRingShop
     case legacyPaykitWalletBackup
     case paykitWalletBackup
+    case paykitDeletedProfileBackups
     case connectionRecovery
 
     var storageKey: String {
@@ -62,6 +63,7 @@ enum KeychainEntryType {
         case .paykitRingShop: "paykit_ring_shop"
         case .legacyPaykitWalletBackup: "legacy_paykit_wallet_backup"
         case .paykitWalletBackup: "paykit_wallet_backup"
+        case .paykitDeletedProfileBackups: "paykit_deleted_profile_backups"
         case .connectionRecovery: "connection_recovery"
         }
     }

@@ -136,10 +136,12 @@ final class PaykitWalletPauseTests: XCTestCase {
         let calls = OSAllocatedUnfairLock(initialState: [String]())
         private let pause: Result<WalletPause?, Error>
         private let outcome: Result<LeaveOutcome, Error>
+        private let loss: AccountLoss?
 
-        init(pause: Result<WalletPause?, Error>, outcome: Result<LeaveOutcome, Error> = .success(.left)) {
+        init(pause: Result<WalletPause?, Error>, outcome: Result<LeaveOutcome, Error> = .success(.left), loss: AccountLoss? = nil) {
             self.pause = pause
             self.outcome = outcome
+            self.loss = loss
             super.init(noPointer: NoPointer())
         }
 
@@ -150,6 +152,10 @@ final class PaykitWalletPauseTests: XCTestCase {
         override func paused() async throws -> WalletPause? {
             calls.withLock { $0.append("paused") }
             return try pause.get()
+        }
+
+        override func accountLoss() async throws -> AccountLoss? {
+            loss
         }
 
         override func leaveDispatch(limitMs _: UInt64) async throws -> LeaveOutcome {

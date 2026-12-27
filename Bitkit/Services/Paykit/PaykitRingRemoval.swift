@@ -78,6 +78,11 @@ enum PaykitRingRemoval {
         ].map(\.lastPathComponent)
     }
 
+    /// Whether Bitkit keeps something beside the store, as an app of the pubky was here before.
+    static func hasOwnFiles(in storage: URL = Env.paykitStorage) -> Bool {
+        ownFiles.contains { FileManager.default.fileExists(atPath: storage.appendingPathComponent($0).path) }
+    }
+
     /// Whether the store of the app `marker` names was moved to where it stays, as for the next app of its pubky.
     static func isSetAside(_ marker: PaykitEnrollmentState?) -> Bool {
         guard let appId = marker?.appId else { return false }
