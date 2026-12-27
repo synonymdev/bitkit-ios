@@ -150,6 +150,8 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         static let june = Period(startsAt: "2026-06-22T12:00:00Z", endsAt: "2026-07-22T12:00:00Z")
         static let july = Period(startsAt: "2026-07-22T12:00:00Z", endsAt: "2026-08-22T12:00:00Z")
+        /// `june` written another way.
+        static let sameJune = Period(startsAt: "2026-06-22T14:00:00.000+02:00", endsAt: "2026-07-22T08:00:00-04:00")
     }
 
     private func attempt(
@@ -357,14 +359,13 @@ final class LegacyPaykitImportTests: XCTestCase {
     // MARK: - The payments in the history
 
     func testEachPaymentOf32ComesOverOnce() async throws {
-        let sameJune = Period(startsAt: "2026-06-22T12:00:00.000Z", endsAt: "2026-07-22T12:00:00.000Z")
         state = .success(old(
             attempts: [
                 attempt("a1", for: "r1", .succeeded), attempt("a2", for: "r2", .unresolved), attempt("a3", for: "r3", .failed),
                 attempt("a4", for: "r4", .unresolved, period: .june), attempt("a5", for: "r5", .failed),
             ],
             receipts: [
-                receipt("e1", for: "r1"), receipt("e3", for: "r3"), receipt("e4", for: "r4", period: sameJune),
+                receipt("e1", for: "r1"), receipt("e3", for: "r3"), receipt("e4", for: "r4", period: .sameJune),
                 receipt("e5", for: "r4", period: .july), receipt("e6", for: nil), receipt("e7", for: "r2", madeHere: true),
                 receipt("e8", for: "r8", amount: nil),
             ]
@@ -411,26 +412,27 @@ final class LegacyPaykitImportTests: XCTestCase {
                 attempt("failed", for: "r4", .failed),
             ],
             receipts: [
-                receipt("receipt", for: "r2", period: .july), receipt("noAttempt", for: "r5", period: .june), receipt("noRequest", for: nil),
+                receipt("receipt", for: "r2", period: .july), receipt("noAttempt", for: "r5", period: .sameJune), receipt("noRequest", for: nil),
                 receipt("received", for: "r6", madeHere: true),
+                receipt("noTimes", for: "r7", period: Period(startsAt: "June", endsAt: "July")),
             ]
         ))
 
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: payments.map { ($0.id, $0.paidFor) }).filter { !$0.value.isEmpty }, [
-            "once": "r1", "june": "r2|2026-06-22T12:00:00Z|2026-07-22T12:00:00Z",
-            "confirmed": "r2|2026-07-22T12:00:00Z|2026-08-22T12:00:00Z", "noAttempt": "r5|2026-06-22T12:00:00Z|2026-07-22T12:00:00Z",
+            "once": "r1", "june": "r2|1782129600000|1784721600000", "confirmed": "r2|1784721600000|1787400000000",
+            "noAttempt": "r5|1782129600000|1784721600000", "noTimes": "r7|June|July",
         ])
-        XCTAssertEqual(payments.count, 8)
+        XCTAssertEqual(payments.count, 9)
     }
 
     func testAPaymentTwoCopiesHaveUnderDifferentIDsShowsOnceWhicheverCameFirst() throws {
         let identity = try PaykitWalletContacts.peer(Self.owner)
-        for period in [nil, Period.june] {
+        for (period, samePeriod) in [(nil, nil), (.june, .sameJune)] as [(Period?, Period?)] {
             // In the older copy a proof or a receipt tells that the attempt went through, in the newer one it failed.
             let older = LegacyPaykitPayment.payments(in: old(attempts: [attempt("b", for: "r", .succeeded, period: period)]))
             let failed = attempt("b", for: "r", .failed, period: period)
-            let withProof = old(attempts: [failed, attempt("proof", for: "r", .succeeded, period: period)])
-            let withReceipt = old(attempts: [failed], receipts: [receipt("a", for: "r", period: period)])
+            let withProof = old(attempts: [failed, attempt("proof", for: "r", .succeeded, period: samePeriod)])
+            let withReceipt = old(attempts: [failed], receipts: [receipt("a", for: "r", period: samePeriod)])
             for newer in [withProof, withReceipt].map(LegacyPaykitPayment.payments) {
                 for (first, second) in [(older, newer), (newer, older)] {
                     var (here, other) = (PaykitWalletBackup(), PaykitWalletBackup())
@@ -1400,7 +1402,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     func testWhatTheUsersOtherPhoneReadOnTheHomeserverCountsHereUntilThisOneReadIt() async throws {
         // As both apps write it.
         let payment = #"{"contact":"pubky\#(Self.alex)","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid","#
-            + #""paidFor":"r|2026-07-22T12:00:00Z|2026-08-22T12:00:00Z"}"#
+            + #""paidFor":"r|1784721600000|1787400000000"}"#
         let read = #"{"contacts":{"pubky\#(Self.alex)":"Alex","pubky\#(Self.blocked)":""},"blocked":["pubky\#(Self.robin)"],"#
             + #""payments":{"a1":\#(payment)},"hadSubscription":true}"#
         let identity = try PaykitWalletContacts.peer(Self.owner).hex

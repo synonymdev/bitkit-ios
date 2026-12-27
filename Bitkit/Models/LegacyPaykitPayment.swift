@@ -122,18 +122,24 @@ extension LegacyPaykitPayment {
         return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }.uuidString.lowercased()
     }
 
+    /// Has both ends of a period in Unix milliseconds, as one moment can be written in several ways.
     private static func paidFor(_ requestId: String?, _ startsAt: String?, _ endsAt: String?) -> String {
-        requestId.map { [$0, startsAt, endsAt].compactMap { $0 }.joined(separator: "|") } ?? ""
+        guard let requestId else { return "" }
+        let ends = [startsAt, endsAt].compactMap { $0 }.map { milliseconds($0).map { String($0) } ?? $0 }
+        return ([requestId] + ends).joined(separator: "|")
+    }
+
+    /// Through whole microseconds, as a `Date` can hold a millisecond as a hair less.
+    private static func milliseconds(_ timestamp: String) -> Int64? {
+        BackupTimestamp.date(timestamp).map { Int64(($0.timeIntervalSince1970 * 1_000_000).rounded()) / 1000 }
     }
 
     private init?(
         id: String, publicKey: String, value: String?, asset: String?, at timestamp: String, kind: Kind, note: String?, isAutoPaid: Bool = false,
         paidFor: String
     ) {
-        guard let contact = PubkyPublicKeyFormat.normalized(publicKey), let value, let asset, let date = BackupTimestamp.date(timestamp)
+        guard let contact = PubkyPublicKeyFormat.normalized(publicKey), let value, let asset, let at = Self.milliseconds(timestamp)
         else { return nil }
-        // Through whole microseconds, as a `Date` can hold a millisecond as a hair less.
-        let at = Int64((date.timeIntervalSince1970 * 1_000_000).rounded()) / 1000
         self.init(
             id: id, contact: contact, amount: Amount(asset: asset, value: value), at: at, kind: kind, note: note ?? "", isAutoPaid: isAutoPaid,
             paidFor: kind == .paid ? paidFor : ""
