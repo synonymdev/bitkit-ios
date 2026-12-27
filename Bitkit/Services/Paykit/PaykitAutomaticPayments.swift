@@ -447,7 +447,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         let isAnswerDeferred = lock.withLock { self.isAnswerDeferred }
         // A message that waits puts nothing off for the requests of contacts it isn't from.
-        let early = isAnswerDeferred ? try await decided(among: requests, paying: paying, wallet) : []
+        let early = isAnswerDeferred ? Self.decided(among: requests, paying: paying) : []
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         try noteStarts(
             &paying, requests: requests, gone: gone, startable: startable.filter { !held.contains($0.key) },
@@ -870,37 +870,35 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// The keys of the open requests that stay the user's though nothing may start yet: those of a contact without an Allowance that may
-    /// pay here, as their date doesn't tell that they were there before one, the contact's clock can be ahead. Not those of a contact
-    /// whose message waits, which can be their acceptance, or while that can't be told, nor any while Paykit can't read every open
-    /// Allowance.
-    private func decided(
-        among requests: OneTimeRequestList, paying: Paying, _ wallet: PaykitAutomaticPaymentsWallet
-    ) async throws -> Set<String> {
+    /// pay here, as their date doesn't tell that they were there before one, the contact's clock can be ahead. Also while a message of
+    /// that contact waits, which can be their acceptance. None while Paykit can't read every open Allowance.
+    private static func decided(among requests: OneTimeRequestList, paying: Paying) -> Set<String> {
         guard paying.hasAllThatOpen else { return [] }
-        var decided = requests.entries.filter {
+        let decided = requests.entries.filter {
             [.open, .blocked, .unrecorded].contains($0.status) && !paying.mayYetPay.contains($0.id.payee)
-        }
-        for payee in Set(decided.map(\.id.payee)) where try await mayWait(from: payee, wallet) {
-            decided.removeAll { $0.id.payee == payee }
         }
         return Set(decided.map(\.id.key))
     }
 
     /// A read can bring an Allowance, and a running payment can hold up the pass over what the last one brought, or the app can have
-    /// closed before it. So what is stored is looked at before each read, see `decided`.
-    private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async {
+    /// closed before it. So what is stored is looked at before each read, see `decided`. False when that failed, so the look doesn't
+    /// count, see `beginRead`. A request the list leaves out doesn't keep it from counting: one that never opens would stop every
+    /// Allowance for good.
+    private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
         do {
             let requests = try await reads.requests(of: wallet)
             let manual = try lock.withLock { try file.load() }.manualRequests
             // Where nothing waits for a decision, the Allowances aren't asked for.
             guard requests.entries.contains(where: { [.open, .blocked, .unrecorded].contains($0.status) && !manual.contains($0.id.key) })
-            else { return }
-            let early = try await decided(among: requests, paying: payingAllowances(wallet), wallet)
+            else { return true }
+            let early = try await Self.decided(among: requests, paying: payingAllowances(wallet))
             if !early.isEmpty {
                 try mutateState { $0.manualRequests.formUnion(early) }
             }
+            return true
         } catch {
             Logger.warn("The stored requests not looked at: \(PaykitWalletService.describe(error))", context: Self.context)
+            return false
         }
     }
 
@@ -923,13 +921,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         do {
             if isEnabled(), !PaykitWalletPause.shared.stands {
                 isNoted = true
-                await noteStored(wallet)
+                let isStoredNoted = await noteStored(wallet)
                 let isMissedBefore = try lock.withLock { try file.load() }.hasMissedLook == true
                 let paying = try await payingAllowances(wallet)
                 _ = try await awaitingMessages(
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
-                isComplete = paying.isComplete
+                isComplete = isStoredNoted && paying.isComplete
             }
         } catch WalletError.Closed {
             // Nothing is written for a wallet that closed, as for a wipe.
