@@ -932,11 +932,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             // Those of a blocked contact are open again once it is unblocked, and one that isn't recorded yet once it is.
             for request in requests.entries where [.open, .blocked, .unrecorded].contains(request.status) {
                 let (key, contact) = (request.id.key, request.id.payee)
-                let covering = (paying.allowances + paying.leftOut).filter { Self.covers($0, request, in: last) }
+                // One whose acceptance Paykit checks again pays nothing until that is over, and then goes on.
+                let covering = Self.payers(paying, in: last).filter { Self.covers($0, request, in: last) }
                 if !covering.isEmpty, starting.contains(contact) {
-                    // One whose acceptance Paykit checks again pays nothing until that is over, and then goes on.
-                    let checked = paying.checked.filter { Self.covers($0, request, in: last) }
-                    state.coveredBefore = (state.coveredBefore ?? [:]).merging([key: Set((covering + checked).map(\.record.hex))]) { $1 }
+                    state.coveredBefore = (state.coveredBefore ?? [:]).merging([key: Set(covering.map(\.record.hex))]) { $1 }
                 } else if covering.isEmpty, paying.hasAllThatOpen || paying.contacts.contains(contact) {
                     state.manualRequests.insert(key)
                 }

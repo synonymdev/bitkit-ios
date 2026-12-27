@@ -3908,6 +3908,31 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testARequestThatOnlyAnAllowanceBeingCheckedCoversStaysItsAlsoWhenAnotherOneStarts() async throws {
+        for hasOther in [true, false] {
+            var (first, checked) = try (allowance(1), allowance(1, status: .awaitingConflictCheck))
+            (first.acceptanceCreatedAtMs, checked.acceptanceCreatedAtMs) = (nowMs, nowMs)
+            let others = hasOther ? try [allowance(2)] : []
+            let paused = hasOther ? try [allowance(2, confirmationNeeded: true)] : []
+            let service = await service(paying: [first] + paused)
+            pass(minutes: 1)
+            let request = try request()
+
+            await wallet.set(allowances: [checked] + others)
+            await read([request], by: service)
+            await read([request], by: service)
+            XCTAssertEqual(service.awaitingRead, [:], "The other one started")
+            XCTAssertEqual(payer.payments, [])
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(), "The user can pay it meanwhile")
+            await wallet.set(allowances: [first] + others)
+            await read([request], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.allowance), [1], "another one: \(hasOther)")
+            startOver()
+        }
+    }
+
     /// Paykit knows by the answer all that the read brought, so what follows it later is no new read.
     func testAReadFollowedAfterAPaymentWasHeldIsNoNewReadForIt() async throws {
         let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
