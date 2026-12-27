@@ -154,7 +154,10 @@ final class PaykitWalletContactsTests: XCTestCase {
         let wallet = FakeWallet(peers: [removed, blocked].map { AllowedPeer(pubky: $0.bytes, kept: true, reply: nil) })
         let gone = OSAllocatedUnfairLock(initialState: [Data]())
         let contacts = PaykitWalletContacts(
-            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactGone: { peer in gone.withLock { $0.append(peer) } }
+            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactGone: { peer, isUnsent in
+                XCTAssertTrue(isUnsent)
+                gone.withLock { $0.append(peer) }
+            }
         )
         func removeBoth(failing error: WalletError) async {
             await wallet.set(removalError: error)
@@ -190,7 +193,10 @@ final class PaykitWalletContactsTests: XCTestCase {
         let told = OSAllocatedUnfairLock(initialState: [String]())
         let contacts = PaykitWalletContacts(
             wallet: { wallet }, subscriptionEnds: { _ in [] },
-            contactGone: { peer in told.withLock { $0.append("gone \(peer.hex)") } },
+            contactGone: { peer, isUnsent in
+                XCTAssertFalse(isUnsent)
+                told.withLock { $0.append("gone \(peer.hex)") }
+            },
             contactKept: { peer in told.withLock { $0.append("kept \(peer.hex)") } },
             requestsLeft: { publicKey in
                 let calls = await wallet.calls

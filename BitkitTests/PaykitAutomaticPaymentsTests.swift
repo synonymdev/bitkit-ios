@@ -2233,10 +2233,44 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 XCTFail("\(error)")
             } catch {}
 
+            _ = try await contacts(service).contacts()
             let request = try request()
             await read([request], by: service)
 
             XCTAssertEqual(payer.payments.map(\.request), isPaid ? [request.id] : [], "\(error)")
+        }
+    }
+
+    /// Only a new list of the contacts tells it here.
+    func testAContactAnotherAppAddedBackIsPaidAgain() async throws {
+        let contact = try peer()
+        for isDeletedHere in [true, false] {
+            startAfresh()
+            let service = try await service(paying: [allowance()])
+            if isDeletedHere {
+                try await delete(contact, by: service)
+            } else {
+                listFromBackup(contact)
+                await wallet.delete(peer: contact.bytes)
+            }
+            await wallet.grantReply(to: contact.bytes)
+            let deleted = try request(1)
+            await read([deleted], by: service)
+            _ = try await contacts(service).contacts()
+            await read([deleted], by: service)
+            XCTAssertEqual(payer.payments, [])
+
+            pass(minutes: 1)
+            await wallet.addBack(peer: contact.bytes)
+            feedReads.withLock { $0 = 0 }
+            _ = try await contacts(service).contacts()
+            await eventually("a read the Allowance starts after") { [feedReads] in feedReads.withLock { $0 } == 1 }
+            await read([deleted], by: service)
+            pass(minutes: 1)
+            let since = try request(2)
+            await read([deleted, since], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.request), [since.id], "deleted here: \(isDeletedHere)")
         }
     }
 
@@ -2485,7 +2519,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private func contacts(_ service: PaykitAutomaticPayments) -> PaykitWalletContacts {
         PaykitWalletContacts(
             wallet: { [wallet] in wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
-            contactGone: { try service.noteGone($0) }, contactKept: { service.noteKept($0) }, requestsLeft: { _ in }, lists: contactLists
+            contactGone: { try service.noteGone($0, isUnsent: $1) }, contactKept: { service.noteKept($0) },
+            contactsRead: { service.noteContacts($0) }, requestsLeft: { _ in }, lists: contactLists
         )
     }
 

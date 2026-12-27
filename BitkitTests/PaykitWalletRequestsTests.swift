@@ -10917,7 +10917,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [true, true], "\(name): they wait until the wallet can pay them")
             let contacts = PaykitWalletContacts(
                 wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {},
-                contactGone: { try automatic.noteGone($0) }, contactKept: { automatic.noteKept($0) },
+                contactGone: { try automatic.noteGone($0, isUnsent: $1) }, contactKept: { automatic.noteKept($0) },
                 requestsLeft: { await host.leaveInList(from: $0, shown: shownRequests) }
             )
 
