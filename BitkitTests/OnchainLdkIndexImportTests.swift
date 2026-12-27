@@ -1040,7 +1040,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(settings.ldkReads.count, 1)
     }
 
-    func testAnIndexOutOfRangeAfterTheRecoveryScanOwesNoSecondOne() async throws {
+    func testAnIndexOutOfRangeAfterTheRecoveryScanOwesOneMore() async throws {
         try floorStore.update(walletIndex: 0) { _ in
             var floors = OnchainWalletFloors(requiredGap: 1000, walletTag: FakeOnchainWallet.tag, importOwed: true)
             floors.scanned = self.keys(self.nativeSegwit)
@@ -1049,16 +1049,36 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         core.storeExists = true
         settings.addAccount(index: 1)
         settings.ldkIndexes = [index("native_segwit", UInt32(Int32.max)), index("native_segwit_1", UInt32.max)]
-        core.willOpen()
+        let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
 
         try await service.importLdkIndexes()
 
-        XCTAssertTrue(try record().scanned.contains(nativeSegwit.floorKey))
+        XCTAssertFalse(try record().scanned.contains(nativeSegwit.floorKey), "what ldk-node handed out is not known")
         let account1 = OnchainAccount(addressType: .nativeSegwit, accountIndex: 1)
         XCTAssertEqual(try record().floors, [account1.floorKey: 999])
-        _ = try await service.newAddress(account: nil)
+        await assertScanOwed()
         await assertScanOwed(account1)
+        try await service.syncAndScan()
+        _ = try await service.newAddress(account: nil)
+
+        // The node stores the same index at its next start: that is known and costs no scan again
+        for _ in 0 ..< 2 {
+            try await service.importLdkIndexes(reread: true)
+            try await service.syncAndScan()
+        }
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
+        _ = try await service.newAddress(account: nil)
+
+        // A good answer ends it, and a refusal after that counts
+        settings.ldkIndexes = [index("native_segwit", 20)]
+        try await service.importLdkIndexes(reread: true)
+        try await service.syncAndScan()
+        XCTAssertEqual(scans(wallet).count, 1)
+        settings.ldkIndexes = [index("native_segwit", UInt32(Int32.max))]
+        try await service.importLdkIndexes(reread: true)
+        try await service.syncAndScan()
+        XCTAssertEqual(scans(wallet).count, 2)
     }
 
     func testAnIndexInRangeBesideOneOutOfRangeStillBecomesTheFloor() async throws {

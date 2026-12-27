@@ -53,6 +53,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts whose floor rose to an index known from elsewhere, until a sync that began after that. It is
     /// written together with the floor. A lost store does not clear it: the scan the wallet then owes does.
     var syncOwed: Set<String> = []
+    /// The accounts whose stored index of ldk-node was refused and that owed a scan for it. The index is read again at
+    /// each start of the node, and the same refusal must not cost a scan each time.
+    var refusedIndex: Set<String> = []
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -200,6 +203,21 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
+    /// ldk-node's index of `account` is not one a wallet reaches, so what it handed out is not known and no scan so far
+    /// says that nothing was paid there. Once, until an answer that is good.
+    func refusedIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
+        guard !refusedIndex.contains(account.floorKey) else { return self }
+        var copy = unscanned(account)
+        copy.refusedIndex.insert(account.floorKey)
+        return copy
+    }
+
+    func acceptedIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.refusedIndex.remove(account.floorKey)
+        return copy
+    }
+
     /// Records a full scan of `accounts` that succeeded with `stopGap`. Too small a scan changes nothing.
     func scanned(stopGap: UInt32, accounts: [OnchainAccount]) -> OnchainWalletFloors {
         guard let requiredGap, stopGap >= requiredGap else { return self }
@@ -318,5 +336,6 @@ extension OnchainWalletFloors {
         syncedOnce = try container.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
         completeOnce = try container.decodeIfPresent(Bool.self, forKey: .completeOnce) ?? false
         syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []
+        refusedIndex = try container.decodeIfPresent(Set<String>.self, forKey: .refusedIndex) ?? []
     }
 }

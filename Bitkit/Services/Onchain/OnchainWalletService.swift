@@ -763,8 +763,8 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// One account's part of the import, in the service's store turn. An account above 0 is a watch-only one: that
-    /// is decided from its index and not from the account store, which may fail to read. `stored` is what ldk-node stored for it, and
-    /// `nil` when the store has no answer. Every step is written when it is done, so an import that dies or fails
+    /// is decided from its index and not from the account store, which may fail to read. `stored` is what ldk-node
+    /// stored for it, and `nil` when the store has no answer. Every step is written when it is done, so an import that dies or fails
     /// half way goes on from there, and one that is repeated changes nothing.
     private func applyImport(
         _ open: OpenedWallet, _ account: OnchainAccount, _ stored: [UInt32]?, isLoaded: Bool, isWatchOnly: Bool
@@ -781,29 +781,31 @@ actor OnchainWalletService: OnchainBackend {
                 // about what was handed out. An index in range beside it still counts.
                 Logger.error("Refused the index ldk-node stored for \(account.floorKey): out of range", context: Self.context)
             }
+            let isRefusal = stored != nil && !floors.refusedIndex.contains(account.floorKey)
+            if isRefusal {
+                // A scan that runs now does not cover it either
+                opened?.reveals[account, default: 0] += 1
+            }
             // What ldk-node handed out is not known, so the widest scan stands in for it
-            try updateFloors(open) { $0.requireGap(OnchainWalletFloors.recoveryGap).unindexed(account) }
+            try updateFloors(open) {
+                let floors = $0.requireGap(OnchainWalletFloors.recoveryGap).unindexed(account)
+                return isRefusal ? floors.refusedIndex(account) : floors
+            }
             isIndexed = false
             if isWatchOnly {
                 index = max(index ?? 0, Self.watchOnlyPreReveal)
             }
+        } else if floors.refusedIndex.contains(account.floorKey), index != nil {
+            try updateFloors(open) { $0.acceptedIndex(account) }
         }
         guard let index, floors.floorOf(account).map({ index > $0 }) ?? true else {
             // ldk-node revealed nothing of this account, or nothing above its floor, so no scan is owed for it
             try updateFloors(open) { $0.imported(account, isIndexed: isIndexed) }
             return
         }
-        let isWholeAnswer = stored.map { $0.count == inRange.count } ?? false
-        if !isWholeAnswer {
-            // What lies above the index is not known, so a scan that runs now or was done does not cover it
-            opened?.reveals[account, default: 0] += 1
-        }
         // A sync that runs now does not ask for these addresses, see `recordSync`
         opened?.importRaises += 1
-        try await raiseFloor(open, account, to: index, isLoaded: isLoaded) {
-            let floors = $0.imported(account, isIndexed: isIndexed)
-            return isWholeAnswer ? floors : floors.unscanned(account)
-        }
+        try await raiseFloor(open, account, to: index, isLoaded: isLoaded) { $0.imported(account, isIndexed: isIndexed) }
     }
 
     // MARK: - Address types and accounts

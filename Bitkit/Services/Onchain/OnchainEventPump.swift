@@ -475,9 +475,8 @@ actor OnchainEventPump {
                 replacesAnnounced: replacesAnnounced, paysShownAddress: paysShown, alreadyTold: alreadyTold
             )
             guard OnchainEventRules.announces(receive, now: environment.now()) else {
-                if replacesAnnounced || alreadyTold > 0 {
-                    // The user was told about this payment, under its first txid or by the receive
-                    // screen, if only of a part of it
+                if replacesAnnounced || receive.untoldSats == 0 {
+                    // The user was told all of this payment, under its first txid or by the receive screen
                     try await environment.markSeen([activity])
                 } else if blockTime != nil {
                     batch.neverNews[activity.id] = activity

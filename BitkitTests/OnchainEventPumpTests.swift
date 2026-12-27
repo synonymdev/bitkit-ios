@@ -1210,12 +1210,18 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertEqual(activities.notices, [received(1, sats: 20000)])
     }
 
-    func testAPaymentToldInPartThatStaysSilentCountsAsSeen() async throws {
+    func testOnlyAPaymentToldInFullCountsAsSeenWhenItStaysSilent() async throws {
         activities.shown.setTold(address: Self.address(1), sats: 30000)
         wallet.addEvents([Self.received(1, own: true)])
         try await drain()
         XCTAssertTrue(activities.notices.isEmpty)
-        XCTAssertNotNil(activities.activity(1)?.seenAt)
+        XCTAssertNil(activities.activity(1)?.seenAt, "the user does not know the rest")
+
+        activities.shown.setTold(address: Self.address(2), sats: 90000)
+        wallet.addEvents([Self.received(2, own: true)])
+        try await drain()
+        XCTAssertTrue(activities.notices.isEmpty)
+        XCTAssertNotNil(activities.activity(2)?.seenAt)
     }
 
     func testAnEventThatIsReadAgainAfterADeathIsNotAnnouncedAfterItWasTold() async throws {

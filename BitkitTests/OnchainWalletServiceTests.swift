@@ -1899,6 +1899,27 @@ final class OnchainWalletServiceTests: XCTestCase {
         await assertScanOwed()
     }
 
+    func testARevealOfATypeThatIsNotLoadedLeavesItsFloorAndHandsOutNothing() async throws {
+        core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        do {
+            try await service.revealReceiveAddresses(account: legacy, toIndex: 9)
+            XCTFail("no error")
+        } catch OnchainWalletError.AccountNotRegistered {}
+        XCTAssertEqual(try record().floors, [legacy.floorKey: 9])
+        XCTAssertEqual(try record().syncOwed, [legacy.floorKey])
+        // Syncs of the types that are loaded do not pay for it, and those types are not held back
+        try await service.sync()
+        XCTAssertEqual(try record().syncOwed, [legacy.floorKey])
+        _ = try await service.newAddress(account: nil)
+
+        try await service.addMonitoredAddressType(.legacy)
+        await assertScanOwed(legacy)
+        try await service.sync()
+        let address = try await service.newAddress(account: legacy)
+        XCTAssertEqual(address.index, 10)
+    }
+
     func testARevealPastWhatOneCallTakesGoesThereInSteps() async throws {
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
