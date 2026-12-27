@@ -67,14 +67,22 @@ final class PaykitAllowancesModel {
     private func read(_ load: Int) async {
         var listRead = PaykitListRead.read
         do {
-            var paused = try await host.pausedPayments()
-            let entries = try await host.allowances()
-            // The user's yes resumes only what the list shows.
-            paused?.offers.removeAll { offer in !entries.contains { $0.record == offer.record } }
+            let paused: Result<PaykitPausedPayments?, Error>
+            do {
+                paused = try await .success(host.pausedPayments())
+            } catch {
+                paused = .failure(error)
+            }
+            let list = try await host.shownAllowances()
             guard load == loads else { return }
-            self.entries = entries
-            self.paused = paused
-            hasEntries = true
+            (entries, hasEntries) = (list.entries, list.refusal == nil)
+            if let refusal = list.refusal {
+                throw refusal
+            }
+            var shown = try paused.get()
+            // The user's yes resumes only what the list shows.
+            shown?.offers.removeAll { offer in entry(id: offer.record) == nil }
+            self.paused = shown
         } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
             // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
             return

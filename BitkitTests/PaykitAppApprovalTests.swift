@@ -870,9 +870,11 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.startedLosses, [loss, loss])
     }
 
+    private static let stopped = WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))
+
     /// The wallet still reads and pays then, so nothing of it stops and nobody is asked.
     func testASignerThatStoppedIsOfferedAStartUntilItGoesOn() async throws {
-        let stopped = WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))
+        let stopped = Self.stopped
         let calls: [(name: String, call: (FakeAppHost, PaykitAppApproval) async throws -> Void)] = [
             ("review", { host, approval in
                 host.reviewErrors = [stopped]
@@ -907,25 +909,90 @@ final class PaykitAppApprovalTests: XCTestCase {
         }
     }
 
-    /// The signer then refuses every call until the start is finished, and the app opens knowing of neither a loss nor a stop.
-    func testAStartThatTheAppsEndCutShortIsOfferedAgainAndFinishedWithOneTap() async throws {
+    private static let startUnfinished = WalletError.Recovery(failure: PaykitFakeFailure(code: "account_start_unfinished"))
+
+    /// The calls for the identity's other apps, and what lets the next one fail.
+    private var signerCalls: [(name: String, fail: (FakeAppHost, WalletError) -> Void, call: (PaykitAppApproval) async throws -> Void)] {
+        let link = link()
+        func call(_ call: @escaping PaykitAppApproval.SignerCall<Void>) -> (PaykitAppApproval) async throws -> Void {
+            { try await $0.callSigner($0.open(), call) }
+        }
+        return [
+            ("review", { $0.reviewErrors.append($1) }, { _ = try await $0.review(link: link, signer: $0.open()) }),
+            ("apps", { $0.appsErrors.append($1) }, call { host, secret in _ = try await host.apps(identitySecret: secret) }),
+            ("resume", { $0.resumeErrors.append($1) }, { await $0.resume() }),
+            ("revoke", { host, error in
+                host.apps = [AppSummaryView(
+                    appId: Data([1]), standing: .listed, scopes: [], expiresAtMs: nil, appRecordPath: "/pub/a"
+                )]
+                host.revokeErrors.append(error)
+            }, call { host, secret in _ = try await host.revokeApp(identitySecret: secret, appId: Data([1])) }),
+        ]
+    }
+
+    /// The signer does nothing else before, and the user confirmed that start already.
+    func testACallThatFindsAnAccountStartCutShortIsMadeAgainOnceThatIsFinished() async throws {
+        for (name, fail, call) in signerCalls {
+            let host = FakeAppHost()
+            var approval = approval(host)
+            let accountLoss = PaykitAccountLoss()
+            approval.accountLoss = accountLoss
+            fail(host, Self.startUnfinished)
+
+            try await call(approval)
+
+            XCTAssertEqual(host.startedLosses, [nil], name)
+            XCTAssertEqual(host.finishes, [true], name)
+            XCTAssertEqual(host.identitySecrets.count, name == "review" ? 1 : 2, "\(name) is made once more")
+            XCTAssertEqual(accountLoss.offered, .none, name)
+        }
+    }
+
+    /// The start is left to the user then, and nothing begins another one.
+    func testAnAccountStartThatCannotBeFinishedFailsTheCallAndIsOffered() async throws {
+        for (name, fail, call) in signerCalls where name != "resume" {
+            for refusal in [WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_unavailable")), Self.stopped] {
+                let host = FakeAppHost()
+                var approval = approval(host)
+                let accountLoss = PaykitAccountLoss()
+                approval.accountLoss = accountLoss
+                fail(host, Self.startUnfinished)
+                host.startErrors = [refusal]
+
+                do {
+                    try await call(approval)
+                    XCTFail("\(name) can't be made")
+                } catch let error as WalletError {
+                    XCTAssertEqual(PaykitWalletService.describe(error), PaykitWalletService.describe(refusal), name)
+                }
+
+                XCTAssertEqual(host.startedLosses, [nil], name)
+                XCTAssertEqual(accountLoss.offered, .lost(nil), name)
+                XCTAssertFalse(accountLoss.asksUser, "The wallet still reads and pays")
+                await approval.resume()
+                XCTAssertEqual(accountLoss.offered, .none, "\(name): the signer goes on")
+            }
+        }
+    }
+
+    /// Finishing the start can take longer than the hour that a yes counts for.
+    func testAnApprovalThatFindsAnAccountStartCutShortIsAskedForAgain() async throws {
         let host = FakeAppHost()
         var approval = approval(host)
-        let accountLoss = PaykitAccountLoss()
-        approval.accountLoss = accountLoss
-        host.resumeErrors = [WalletError.ApprovalRefused]
+        approval.accountLoss = PaykitAccountLoss()
+        host.answers = [.failure(Self.startUnfinished), .success(.completed)]
 
-        await approval.resume()
-        XCTAssertEqual(accountLoss.offered, .lost(nil))
-        XCTAssertFalse(accountLoss.asksUser, "The wallet still reads and pays")
+        do {
+            _ = try await approval.approve(shop, link: link())
+            XCTFail("The user's yes was for the other review")
+        } catch is CancellationError {}
+        XCTAssertEqual(host.finishes, [true])
+        XCTAssertEqual(host.approvedReviews, [1])
 
-        let isStarted = try await PaykitWalletService.startAccountAgain(
-            accountLoss, start: { try await approval.startAccountAgain($0) }, isLeaving: { false }
-        )
-        XCTAssertTrue(isStarted)
-        XCTAssertEqual(host.startedLosses, [nil])
-        await approval.resume()
-        XCTAssertEqual(accountLoss.offered, .none)
+        let outcome = try await approval.approve(shop, link: link())
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.approvedReviews, [1, 2])
+        XCTAssertEqual(host.finishes, [true])
     }
 
     /// Those have other causes too.
@@ -933,6 +1000,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         let refusals: [(name: String, refuse: (FakeAppHost) -> Void)] = [
             ("review", { $0.reviewErrors = [WalletError.ApprovalRefused] }),
             ("approval", { $0.answers = [.failure(WalletError.ApprovalRefused)] }),
+            ("resume", { $0.resumeErrors = [WalletError.ApprovalRefused] }),
             ("periodic work", { $0.periodicWorkErrors = [.ApprovalRefused] }),
         ]
         for (name, refuse) in refusals {
@@ -1277,7 +1345,11 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var signerRestore: Result<Void, Error> = .success(())
     var isRestoreBusyOnce = false
     var isStartBusyOnce = false
+    /// Why the next starts of the account fail.
+    var startErrors: [Error] = []
     private(set) var startedLosses: [AccountLoss?] = []
+    /// Whether each start only finishes one that was cut short.
+    private(set) var finishes: [Bool] = []
     private(set) var keptSignerIds: [Data] = []
     /// Who signs, as noted last.
     private(set) var isSignedElsewhere: Bool?
@@ -1330,13 +1402,17 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
                         try self.signerRestore.get()
                     },
                     keepId: { self.keptSignerIds.append($0) },
-                    startAccountAgain: { identitySecret, loss in
+                    startAccountAgain: { identitySecret, loss, isFinishing in
                         XCTAssertEqual(identitySecret, secretKeyHex?.hexaData)
                         self.record("startAgain")
                         self.startedLosses.append(loss)
+                        self.finishes.append(isFinishing)
                         if self.isStartBusyOnce {
                             self.isStartBusyOnce = false
                             throw WalletError.Storage(failure: .InUse)
+                        }
+                        if !self.startErrors.isEmpty {
+                            throw self.startErrors.removeFirst()
                         }
                     },
                     noteSigner: { self.isSignedElsewhere = $0 }

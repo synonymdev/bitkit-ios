@@ -59,14 +59,71 @@ final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
     }
 }
 
+/// A list of what the wallet holds. It isn't complete after a restore until the wallet first read all from its server, and for a moment
+/// after its certificate was renewed: others can be missing then, and an entry can be behind.
+protocol PaykitRecordList {
+    var leftOut: UInt64 { get }
+    var complete: Bool { get }
+}
+
+extension OneTimeRequestList: PaykitRecordList {}
+extension RecurringRequestList: PaykitRecordList {}
+extension PayeeActivityList: PaykitRecordList {}
+extension AllowanceList: PaykitRecordList {}
+
+extension PaykitRecordList {
+    /// Whether what it lacks isn't there.
+    var isWhole: Bool {
+        complete && leftOut == 0
+    }
+
+    /// Why nothing is decided by a list that isn't complete, nil for one that is. The wallet of a phone that another one took over
+    /// lists nothing more.
+    var refusal: PaykitRequestsError? {
+        guard !complete else { return nil }
+        return PaykitWalletPause.shared.stands ? .walletPaused : .recordsNotListed
+    }
+
+    /// The list, for all but the screens. Throws unless it is complete.
+    func listed() throws -> Self {
+        if let refusal {
+            throw refusal
+        }
+        return self
+    }
+}
+
+extension AllowanceList {
+    /// Whether it lacks none but those this wallet can never read, which pay nothing. Enough to set a new Allowance or let one start.
+    /// Only `isWhole` says of a certain one that it isn't there.
+    var hasAllThatOpen: Bool {
+        complete && leftOut == neverOpen
+    }
+}
+
+/// What a screen shows of a list, also while that isn't complete.
+struct PaykitShownList<Entry: Sendable>: Sendable {
+    let entries: [Entry]
+    /// As `PaykitRecordList.refusal`.
+    let refusal: PaykitRequestsError?
+
+    func listed() throws -> [Entry] {
+        if let refusal {
+            throw refusal
+        }
+        return entries
+    }
+}
+
 /// What the open wallet lists, for all that may go by what it listed since the last change. A payment never does, it asks the wallet
-/// itself.
+/// itself. Only the calls for the screens answer with a list that isn't complete.
 final class PaykitWalletReads: Sendable {
     static let shared = PaykitWalletReads()
 
-    private let oneTime = PaykitSharedRead<OneTimeRequestList> { $0.leftOut == 0 }
-    private let recurring = PaykitSharedRead<RecurringRequestList> { $0.leftOut == 0 }
+    private let oneTime = PaykitSharedRead<OneTimeRequestList> { $0.isWhole }
+    private let recurring = PaykitSharedRead<RecurringRequestList> { $0.isWhole }
     private let payments = PaykitSharedRead<[PaymentEntry]>()
+    private let activity = PaykitSharedRead<PayeeActivityList> { $0.isWhole }
     private let blocked = PaykitSharedRead<[Data]>()
     private let expired = OSAllocatedUnfairLock(initialState: 0)
 
@@ -76,15 +133,31 @@ final class PaykitWalletReads: Sendable {
     }
 
     func requests(of wallet: PaykitRequestReading) async throws -> OneTimeRequestList {
+        try await shownRequests(of: wallet).listed()
+    }
+
+    func shownRequests(of wallet: PaykitRequestReading) async throws -> OneTimeRequestList {
         try await oneTime.value(of: wallet as AnyObject) { try await wallet.requests() }
     }
 
     func recurringRequests(of wallet: PaykitRequestsWallet) async throws -> RecurringRequestList {
+        try await shownRecurringRequests(of: wallet).listed()
+    }
+
+    func shownRecurringRequests(of wallet: PaykitRequestsWallet) async throws -> RecurringRequestList {
         try await recurring.value(of: wallet as AnyObject) { try await wallet.recurringRequests() }
     }
 
     func payments(of wallet: PaykitRequestsWallet) async throws -> [PaymentEntry] {
         try await payments.value(of: wallet as AnyObject) { try await wallet.payments() }
+    }
+
+    func activity(of wallet: PaykitRequestsWallet) async throws -> PayeeActivityList {
+        try await shownActivity(of: wallet).listed()
+    }
+
+    func shownActivity(of wallet: PaykitRequestsWallet) async throws -> PayeeActivityList {
+        try await activity.value(of: wallet as AnyObject) { try await wallet.payeeActivity() }
     }
 
     func blockedCounterparties(of wallet: PaykitIdentityWallet) async throws -> [Data] {
@@ -103,6 +176,7 @@ final class PaykitWalletReads: Sendable {
     func expireAllButPayments() {
         oneTime.expire()
         recurring.expire()
+        activity.expire()
         blocked.expire()
     }
 

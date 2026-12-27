@@ -51,13 +51,13 @@
         private let hasAlarm = ProcessInfo.processInfo.arguments.contains("-allowances-alarm")
 
         func allowances() async throws -> AllowanceList {
-            guard !hasAlarm else { return AllowanceList(entries: [], leftOut: 0) }
+            guard !hasAlarm else { return AllowanceList(entries: [], leftOut: 0, neverOpen: 0, complete: true) }
             return try AllowanceList(entries: [AllowanceView(
                 record: Data([1]), counterparty: PaykitWalletContacts.peer(Self.counterparty), allowanceId: "a1", role: .allower,
                 proposedHere: true, terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000),
                 acceptanceCreatedAtMs: nil, status: isRestored ? .accepted : .proposed, endNotRecorded: false, executorAppId: nil, consented: false,
                 confirmationNeeded: isRestored, hold: AllowanceHold(noPointer: .init()), resumeNeeded: isRestored, totals: nil, blocked: nil
-            )], leftOut: 0)
+            )], leftOut: 0, neverOpen: 0, complete: true)
         }
 
         func appId() async throws -> Data {

@@ -55,7 +55,7 @@ final class PaykitSubscriptionTests: XCTestCase {
         PeriodView(
             record: Data([9]), billingPeriod: period, details: [], paid: paid, recordUnread: false, mayBePaid: mayBePaid,
             beingPaidHere: beingPaidHere,
-            credited: false, receipt: nil, allowance: nil
+            credited: false, receipt: nil, allowance: nil, proofJson: nil
         )
     }
 
@@ -110,7 +110,7 @@ final class PaykitSubscriptionTests: XCTestCase {
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: Data(repeating: 3, count: 32),
             requestHash: Data(repeating: 1, count: 32), period: period, allowance: nil, amount: PaykitBitcoin.amount(sats: 1200),
             endpoint: PaykitBitcoin.lightningBolt11, stage: stage, commitPending: false, restored: false, paidByMethod: paidByMethod,
-            recordHeld: false, paid: nil, rate: nil, receipt: nil
+            proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
 

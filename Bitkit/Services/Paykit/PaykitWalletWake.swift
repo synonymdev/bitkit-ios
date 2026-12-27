@@ -184,8 +184,13 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
         }
     }
 
+    private struct NotListed: Error {}
+
+    /// A list that isn't complete tells nothing, as in the app.
     func requests() async throws -> [OneTimeRequest] {
-        try await wallet.requests().entries
+        let list = try await wallet.requests()
+        guard list.complete else { throw NotListed() }
+        return list.entries
     }
 
     func shutdown() async {
