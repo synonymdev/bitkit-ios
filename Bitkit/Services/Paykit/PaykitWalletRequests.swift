@@ -1528,7 +1528,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         resumes.callBegan()
         defer { resumes.callEnded(end, attemptId: attemptId) }
         let screen = UUID()
-        lock.withLock { paymentsOnScreen[screen] = isShown ? begun : nil }
         defer { lock.withLock { paymentsOnScreen[screen] = nil } }
         Logger.info("Paykit is asked to pay: \(plan.rail.rawValue)", context: Self.context)
         var answer = "error"
@@ -1547,6 +1546,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     resumes.callBegan(attemptId: id)
                     hasBegun(id)
                 }) {
+                    // Not while it waits for its turn, as nothing in the feed is about it until then.
+                    lock.withLock { paymentsOnScreen[screen] = isShown ? begun : nil }
                     let answer = try await body()
                     if attemptId == nil, case let .outcome(outcome) = answer.decision {
                         plans.refuse(attemptId: PaykitOutcomeRank.attemptId(outcome))

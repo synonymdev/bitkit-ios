@@ -1754,6 +1754,48 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(applied.map(\.isShown), [false, true])
     }
 
+    /// How many payments wait for their turn, which the plans keep to themselves. Read under their own lock.
+    private func paymentsWaiting(in plans: PaykitPaymentPlans) -> Int? {
+        let mirror = Mirror(reflecting: plans)
+        return (mirror.descendant("lock") as? NSLock)?.withLock {
+            (mirror.descendant("turns") as? [AnyHashable: [CheckedContinuation<Void, Never>]])?.values.reduce(0) { $0 + $1.count }
+        }
+    }
+
+    @MainActor
+    func testTheFeedTellsHowAnotherPaymentEndedWhileOneWaitsForItsTurn() async throws {
+        let plans = try XCTUnwrap(plans)
+        let contact = try key(1)
+        let request = request(from: contact.bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(payments: [paymentEntry("a0")], outcomes: [])
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        await destinations.set(begins: "a2")
+        await destinations.set(answer: .success(
+            PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a2")), publicFailures: [])
+        ))
+        let (unanswered, answer) = AsyncStream<Void>.makeStream()
+        await destinations.set(beforeFirstAnswer: { for await _ in unanswered {} })
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let plan = try await reviewedPlan(contact, host)
+        let paying = Task { try await host.payContact(contact.publicKey, plan: plan) }
+        await eventually("Paykit is asked for the first payment") { await destinations.paid.count == 1 }
+        XCTAssertEqual(paymentsWaiting(in: plans), 0)
+        let payingNext = Task { try await host.pay(request.id, plan: self.lightningPlan) }
+        await eventually("the next payment waits for its turn") { self.paymentsWaiting(in: plans) == 1 }
+
+        let other = PaymentOutcome.failed(attemptId: "a0", reason: "expired")
+        try await host.handleOutcomes(fromFeed: [other], wallet: wallet)
+
+        let (told, payCalls) = await (effects.applied, wallet.payCalls)
+        XCTAssertEqual(told.map(\.outcome), [other])
+        XCTAssertTrue(payCalls.isEmpty, "The next payment waits for the first one's answer")
+        answer.finish()
+        let ended = try await (paying.value.result, payingNext.value.result)
+        XCTAssertEqual(ended.0, .outcome(.pending(attemptId: "a2")))
+        XCTAssertEqual(ended.1, .outcome(.pending(attemptId: "a1")))
+    }
+
     // Paykit can wait long for its server after the payment method made the payment.
 
     private var openAttempt: PaykitMethodAttempt {
