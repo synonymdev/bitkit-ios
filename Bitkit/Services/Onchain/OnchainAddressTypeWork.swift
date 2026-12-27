@@ -30,6 +30,15 @@ struct OnchainAddressTypeWork {
     var accountAdded: @MainActor () -> Void = { OnchainWalletStarter.shared.accountAdded() }
 }
 
+/// How a change of the address types ended.
+enum AddressTypeChange {
+    case done
+    /// Refused or failed, see `SettingsViewModel.lastAddressTypeError`.
+    case failed
+    /// A wipe began meanwhile. There is nothing to tell the user: the wallet of the change is gone.
+    case stopped
+}
+
 /// The address types cannot change while the Lightning node starts.
 struct AddressTypeNodeStarting: LocalizedError {
     var errorDescription: String? {

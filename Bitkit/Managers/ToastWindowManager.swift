@@ -103,6 +103,15 @@ class ToastWindowManager: ObservableObject {
         }
     }
 
+    /// Hides the toast with this identifier, and leaves any other that took its place.
+    func hideToast(identifier: String) {
+        if queuedToast?.accessibilityIdentifier == identifier {
+            queuedToast = nil
+        }
+        guard currentToast?.accessibilityIdentifier == identifier else { return }
+        hideToast()
+    }
+
     func pauseAutoHide() {
         guard autoHideStartTime != nil else { return } // No active auto-hide to pause
         cancelAutoHide()

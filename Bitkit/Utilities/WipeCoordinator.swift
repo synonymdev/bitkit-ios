@@ -106,10 +106,12 @@ final class WipeCoordinator: ObservableObject {
     private nonisolated let wipesBegun = OSAllocatedUnfairLock(initialState: 0)
 
     /// Answers true until a wipe begins, and never again after that: also not once the wipe is done and the next wallet
-    /// may work. For work that must not store what it took from this wallet for the next one.
+    /// may work. Taken while a wipe runs it is false from the start. For work that must not store what it took from this
+    /// wallet for the next one.
     nonisolated func notWipedSinceNow() -> @Sendable () -> Bool {
         let begun = wipesBegun.withLock { $0 }
-        return { [wipesBegun] in wipesBegun.withLock { $0 == begun } }
+        let isAllowed = allowsWalletWork
+        return { [wipesBegun] in isAllowed && wipesBegun.withLock { $0 == begun } }
     }
 
     @Published private(set) var progress: Progress = .idle
