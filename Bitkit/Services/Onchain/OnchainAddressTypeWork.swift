@@ -26,6 +26,13 @@ struct OnchainAddressTypeWork {
         try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: $0, isCurrent: $1)
     }
 
+    /// The contacts and the public profile are given no address of a type that is no longer looked at.
+    var refreshContacts: @MainActor (WalletViewModel) async -> Void = {
+        await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: $0, reason: "address type monitoring changed")
+    }
+
+    var refreshPublicAddress: @MainActor (WalletViewModel) async -> Void = { await $0.refreshPublicPaykitAddressIfNeeded() }
+
     /// The wallet looks for payments to the new type, and hands out no address of it before that.
     var accountAdded: @MainActor () -> Void = { OnchainWalletStarter.shared.accountAdded() }
 }

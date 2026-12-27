@@ -540,6 +540,48 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         XCTAssertEqual(change, .stopped)
     }
 
+    func testAWipeDuringARefreshOfTheSharedAddressesStopsTheChange() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for (wiped, asked) in [("sync", []), ("contacts", ["contacts"]), ("public", ["contacts", "public"]), ("none", ["contacts", "public"])] {
+            isSame.value = true
+            settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+            var refreshed: [String] = []
+            let refresh: @MainActor (String) -> Void = { [weak self] in
+                if $0 != "sync" {
+                    refreshed.append($0)
+                }
+                if $0 == wiped {
+                    self?.replaceWallet(isSame)
+                }
+            }
+            wallet.onSync = { refresh("sync") }
+            settings.addressTypeWork.refreshContacts = { _ in refresh("contacts") }
+            settings.addressTypeWork.refreshPublicAddress = { _ in refresh("public") }
+            let change = await settings.setMonitoring(.taproot, enabled: false, wallet: WalletViewModel())
+            XCTAssertEqual(change, wiped == "none" ? .done : .stopped, wiped)
+            XCTAssertEqual(refreshed, asked, wiped)
+        }
+    }
+
+    func testOnlyARefusalWithoutAnErrorSaysThatATypeHasABalance() async {
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+        let general = t("settings__adv__addr_type_monitored_failed_desc")
+        let balance = t("settings__adv__addr_type_cannot_disable_balance_desc", variables: ["type": Bitkit.AddressType.taproot.localizedTitle])
+        XCTAssertNotEqual(general, balance)
+
+        failures = ["node remove taproot": Refused()]
+        var change = await settings.setMonitoring(.taproot, enabled: false)
+        XCTAssertEqual(change, .failed)
+        XCTAssertEqual(settings.monitoringFailure(.taproot, enabled: false).description, general)
+
+        failures = [:]
+        wallet.typeBalances[.taproot] = 1
+        change = await settings.setMonitoring(.taproot, enabled: false)
+        XCTAssertEqual(change, .failed)
+        XCTAssertEqual(settings.monitoringFailure(.taproot, enabled: false).description, balance)
+    }
+
     func testNoChangeBeginsWhileAWipeRuns() async {
         settings.addressTypeWork.sameWallet = { { false } }
         let changes = await [settings.updateAddressType(.taproot), settings.setMonitoring(.taproot, enabled: true)]

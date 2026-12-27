@@ -522,10 +522,29 @@ class SettingsViewModel: NSObject, ObservableObject {
         guard isSameWallet() else { return .stopped }
         wallet?.syncState()
         if !enabled, let wallet {
-            await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "address type monitoring changed")
-            await wallet.refreshPublicPaykitAddressIfNeeded()
+            await addressTypeWork.refreshContacts(wallet)
+            guard isSameWallet() else { return .stopped }
+            await addressTypeWork.refreshPublicAddress(wallet)
         }
-        return .done
+        return isSameWallet() ? .done : .stopped
+    }
+
+    /// What the settings screen tells when `setMonitoring` failed.
+    func monitoringFailure(_ addressType: AddressScriptType, enabled: Bool) -> (title: String, description: String) {
+        let refusal = lastAddressTypeError.flatMap(OnchainReadiness.refusalText)
+        let general = (t("settings__adv__addr_type_failed_title"), refusal ?? t("settings__adv__addr_type_monitored_failed_desc"))
+        guard !enabled else { return general }
+
+        let title = t("settings__adv__addr_type_cannot_disable_title")
+        if let refusal {
+            return (title, refusal)
+        }
+        if isRequiredRefundAddressType(addressType) {
+            return (title, t("settings__adv__addr_type_cannot_disable_native_desc"))
+        }
+        // Only a type with a balance is refused without an error
+        guard lastAddressTypeError == nil else { return general }
+        return (title, t("settings__adv__addr_type_cannot_disable_balance_desc", variables: ["type": addressType.localizedTitle]))
     }
 
     /// After a wipe the next wallet may be at a change of its own. `resetToDefaults`, a step of the wipe, ends the old one.
