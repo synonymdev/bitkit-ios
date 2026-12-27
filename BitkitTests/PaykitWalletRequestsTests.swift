@@ -1240,6 +1240,77 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertFalse(isLoaded, "The received requests can still be read later")
     }
 
+    func testAProposalExpiresOnlyByACompleteListReadSinceItsDeadline() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let deadline = Date(paykitMs: startMs + 1000)
+        let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
+        let after = deadline.addingTimeInterval(1)
+        var received = try recurring(status: .open, payee: key(1).bytes)
+        received.proposalExpiresAtMs = deadline.paykitMs
+        var sent = try PaykitSentRequest(
+            id: UUID(), payer: key(2).publicKey, sats: 1500, note: "", createdAt: Date(paykitMs: startMs), expiresAt: deadline, invoice: nil,
+            address: nil
+        )
+        (sent.frequency, sent.status) = (.monthly, .requested)
+        try orders.save([sent])
+        await wallet.set(recurring: [received])
+        let host = host(now: { clock.withLock { $0 } })
+        func assertShown(_ isShown: Bool, isActionable: Bool = false, _ message: String) async throws {
+            let shown = try await host.shownSubscriptions().entries
+            let date = clock.withLock { $0 }
+            XCTAssertEqual(shown.map { $0.isProposalVisible(at: date) }, [isShown, isShown], message)
+            XCTAssertEqual(shown.map { $0.isExpired(at: date) }, [!isShown, !isShown], message)
+            let actionable = shown.map { $0.isPayer ? $0.isProposalActionable(at: date) : $0.canCancel(at: date) }
+            XCTAssertEqual(actionable, [isActionable, isActionable], message)
+        }
+
+        try await assertShown(true, isActionable: true, "Before the deadline")
+        let kept = try await host.shownSubscriptions().entries
+        XCTAssertEqual(kept.map { $0.isExpired(at: after) }, [false, false], "Kept past the deadline")
+        XCTAssertEqual(kept.map { $0.isProposalActionable(at: after) || $0.canCancel(at: after) }, [false, false])
+
+        clock.withLock { $0 = after }
+        received.status = .expired
+        await wallet.set(recurring: [received])
+        await wallet.set(isComplete: false)
+        PaykitWalletReads.shared.expire()
+        try await assertShown(true, "A record still to come may say that it was accepted")
+
+        await wallet.set(isComplete: true)
+        PaykitWalletReads.shared.expire()
+        try await assertShown(false, "Complete")
+
+        await wallet.set(isComplete: false)
+        PaykitWalletReads.shared.expire()
+        try await assertShown(false, "It doesn't come back")
+    }
+
+    func testAProposalWhoseRecordCantBeReadAsItExpiresStaysUntilItIs() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
+        var received = try recurring(status: .open, payee: key(1).bytes)
+        received.proposalExpiresAtMs = startMs + 1000
+        let host = host(now: { clock.withLock { $0 } })
+        func shown(_ requests: [RecurringRequest], leftOut: UInt64) async throws -> [Bool] {
+            await wallet.set(requestsLeftOut: leftOut)
+            await wallet.set(recurring: requests)
+            let date = clock.withLock { $0 }
+            return try await host.shownSubscriptions().entries.map { $0.isProposalVisible(at: date) && !$0.isExpired(at: date) }
+        }
+        let first = try await shown([received], leftOut: 0)
+        XCTAssertEqual(first, [true])
+
+        clock.withLock { $0 = Date(paykitMs: startMs + 2000) }
+        let lacked = try await shown([], leftOut: 1)
+        XCTAssertEqual(lacked, [true], "Its record may say that it was accepted")
+
+        received.status = .expired
+        let read = try await shown([received], leftOut: 1)
+        XCTAssertEqual(read, [false])
+        let lackedAgain = try await shown([], leftOut: 1)
+        XCTAssertEqual(lackedAgain, [false], "It doesn't come back")
+    }
+
     func testNothingARestoreHoldsForABlockedContactIsListed() async throws {
         let wallet = try XCTUnwrap(wallet)
         let contact = try key(1)
@@ -9046,7 +9117,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(subscription.note, "Monthly support")
         XCTAssertEqual(subscription.metadata.description, "Thank you")
         let shown = try await host().subscriptions()
-        XCTAssertEqual(shown, [subscription])
+        XCTAssertEqual(shown, [subscription.notExpiring()])
     }
 
     /// Paykit's record of the subscription `draft` asked `payer` for.

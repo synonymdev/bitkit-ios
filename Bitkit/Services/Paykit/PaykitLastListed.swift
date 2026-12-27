@@ -5,6 +5,8 @@ import Foundation
 struct PaykitLastListed<ID: Hashable, Record> {
     private let id: (Record) -> ID
     private var records: [Record] = []
+    /// The ones listed before that the last list lacks.
+    private(set) var lacked: Set<ID> = []
     private weak var wallet: AnyObject?
 
     init(id: @escaping (Record) -> ID) {
@@ -15,9 +17,12 @@ struct PaykitLastListed<ID: Hashable, Record> {
     mutating func records(_ entries: [Record], isWhole: Bool, of wallet: AnyObject) -> [Record] {
         if !isWhole, self.wallet === wallet {
             let listed = Set(entries.map(id))
-            records = entries + records.filter { !listed.contains(id($0)) }
+            let kept = records.filter { !listed.contains(id($0)) }
+            records = entries + kept
+            lacked = Set(kept.map(id))
         } else {
             records = entries
+            lacked = []
         }
         self.wallet = wallet
         return records

@@ -74,6 +74,7 @@ final class SubscriptionsModel {
     func load() async {
         loads += 1
         let load = loads
+        let started = Date()
         listRead.loadStarts()
         var listRead = PaykitListRead.read
         var isRepeated = false
@@ -101,11 +102,16 @@ final class SubscriptionsModel {
         guard load == loads else { return }
         self.listRead = listRead
         nextLoad?.cancel()
-        nextLoad = isRepeated ? Task { [weak self, retryDelay] in
-            try? await Task.sleep(for: .seconds(retryDelay))
-            guard !Task.isCancelled else { return }
-            await self?.load()
-        } : nil
+        // A proposal expires only by a read since its deadline.
+        let deadline = subscriptions.filter(\.isProposal).compactMap(\.proposalExpiresAt).filter { $0 > started }.min()
+        let delays = [isRepeated ? retryDelay : nil, deadline.map { max(0, $0.timeIntervalSinceNow) }]
+        nextLoad = delays.compactMap(\.self).min().map { delay in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                await self?.load()
+            }
+        }
     }
 
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription

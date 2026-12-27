@@ -252,6 +252,20 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         }
     }
 
+    func testTheSubscriptionsLoadAgainAsAProposalExpires() async throws {
+        var request = recurring(1, status: .open)
+        request.proposalExpiresAtMs = Date().addingTimeInterval(0.2).paykitMs
+        let host = try FakeHost(subscriptions: [[XCTUnwrap(PaykitSubscription(request, payee: payee))]])
+        let model = SubscriptionsModel(host: host, underWay: underWay)
+        await model.load()
+        for _ in 0 ..< 300 where await host.reads < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let reads = await host.reads
+        XCTAssertEqual(reads, 2, "Once")
+    }
+
     func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async throws {
         let shown = try subscription(1)
         let host = FakeHost(subscriptions: [[], [], [shown], [shown]])

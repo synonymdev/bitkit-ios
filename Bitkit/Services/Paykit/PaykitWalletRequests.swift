@@ -385,6 +385,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private var lastRequests = PaykitLastListed<RequestId, OneTimeRequest>(id: \.id)
     private var lastSubscriptions = PaykitLastListed<RequestId, RecurringRequest>(id: \.id)
+    /// The subscriptions that were over by the last complete list.
+    private var expiredSubscriptions: Set<PaykitSubscription.ID> = []
     private var lastPayments: [PaymentEntry] = []
     /// The requests and periods that Paykit said may be paid only since the server lost the account, until something changes: news can
     /// show that another app of the user's paid one, or that the server lost the account once more.
@@ -735,13 +737,27 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
+        // One whose deadline passes meanwhile is left to the next read.
+        let asked = now()
         let paid = try await paidSubscriptions()
+        var (entries, refusal) = (paid.entries, paid.refusal)
         do {
-            return try await PaykitShownList(entries: paid.entries + sentRequests().compactMap(PaykitSubscription.init), refusal: paid.refusal)
+            entries += try await sentRequests().compactMap(PaykitSubscription.init)
         } catch let error as Swift.DecodingError {
             // The file of the sent ones is damaged, so waiting for them would hide the others for good.
-            return PaykitShownList(entries: paid.entries, refusal: paid.refusal ?? error)
+            refusal = refusal ?? error
         }
+        let expired = lock.withLock {
+            if paid.refusal == nil {
+                // One whose record the wallet can't read now stays as it was.
+                let lacked = lastSubscriptions.lacked
+                expiredSubscriptions = Set(entries.filter {
+                    $0.incomingRequest.map(lacked.contains) == true ? expiredSubscriptions.contains($0.id) : $0.isExpired(at: asked)
+                }.map(\.id))
+            }
+            return expiredSubscriptions
+        }
+        return PaykitShownList(entries: entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, refusal: refusal)
     }
 
     private func paidSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
