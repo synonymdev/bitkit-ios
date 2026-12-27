@@ -710,6 +710,19 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
     }
 
+    /// The clock said what had expired.
+    func testNoneOfTheSubscriptionsReadWithTheClockAheadShowsOnceItWasPutRight() async throws {
+        date = start.addingTimeInterval(3600)
+        try listRenewing()
+        await model.load()
+        XCTAssertEqual(model.subscriptionsOfIdentity, host.subscribed)
+
+        date = start
+        XCTAssertEqual(model.subscriptionsOfIdentity, [])
+        await model.load()
+        XCTAssertEqual(model.subscriptionsOfIdentity, host.subscribed)
+    }
+
     func testTheLoadingOfOlderPaymentsEndsAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {
         model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
         host.isLoadingHistory = true

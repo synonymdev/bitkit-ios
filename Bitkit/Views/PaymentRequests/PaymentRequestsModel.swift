@@ -22,9 +22,10 @@ final class PaymentRequestsModel {
         lists.subscriptions.value
     }
 
-    /// The subscriptions, none once another identity is signed in than they were read for, for which the next load empties them.
+    /// The subscriptions, none once another identity is signed in than they were read for, for which the next load empties them, nor
+    /// when they were read later than now: the clock was ahead then, so they say nothing of what expired.
     var subscriptionsOfIdentity: [PaykitSubscription] {
-        host.identity == listedIdentity ? subscriptions : []
+        host.identity == listedIdentity && lists.readAt.value <= now() ? subscriptions : []
     }
 
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
