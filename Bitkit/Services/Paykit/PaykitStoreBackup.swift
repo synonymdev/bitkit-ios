@@ -162,7 +162,7 @@ extension NativeWallet: PaykitBackupWallet {
     func readFeed(
         waitsForPause: Bool = true, onAnswer: (WalletReceiveReport) -> Void = { _ in }
     ) async throws -> WalletReceiveReport {
-        await PaykitAutomaticPayments.shared.beginRead(of: self)
+        try await PaykitAutomaticPayments.shared.beginRead(of: self)
         defer { PaykitAutomaticPayments.shared.endRead() }
         let version = PaykitWalletPause.shared.version
         do {

@@ -454,8 +454,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     /// What a read of the feed does before it and as it ends.
     private func look(by service: PaykitAutomaticPayments) async {
-        await service.beginRead(of: wallet)
-        service.endRead()
+        do {
+            try await service.beginRead(of: wallet)
+            service.endRead()
+        } catch {
+            XCTFail("No read: \(error)")
+        }
     }
 
     private func peer(_ seed: UInt8 = 3) throws -> (publicKey: String, bytes: Data) {
@@ -1260,16 +1264,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                     await look(by: service)
                 case .besideAnotherRead:
                     await wallet.set(allowances: [])
-                    await service.beginRead(of: wallet)
-                    await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
                     await wallet.set(allowances: [accepted])
                     service.endRead()
                     service.endRead()
                 case .beforeAnotherRead:
                     await wallet.set(allowances: [])
-                    await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
                     await wallet.set(allowances: [accepted])
-                    await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
                     service.endRead()
                     service.endRead()
                 }
@@ -1311,7 +1315,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await look(by: service)
         pass(minutes: 1)
         let before = try request(1)
-        await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
         await read([before], by: service)
         let during = try request(2)
         await read([before, during], by: service)
@@ -3493,7 +3497,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let service = await service(paying: [])
         await wallet.set(requests: [request])
 
-        await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
         await wallet.set(allowances: [new])
         service.endRead()
         await read([request], by: service)
@@ -3512,7 +3516,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await look(by: service)
 
         whileAskedForMessages.withLock { $0 = nil }
-        await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
         await wallet.set(allowances: [new])
         service.endRead()
         await read([request], by: service)
@@ -3552,7 +3556,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await wallet.set(requests: [request])
         service.noteRead()
 
-        await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
         await wallet.set(allowances: [new])
         service.endRead()
         await read([request], by: service)
@@ -3572,13 +3576,39 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
 
         whileAskedForMessages.withLock { $0 = nil }
-        await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
         await wallet.set(allowances: [new])
         service.endRead()
         await read([request], by: service)
         await service.payWaiting()?.value
 
         XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testNoReadIsMadeWhileALookThatDidntCountCantBeNoted() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = service()
+        await wallet.set(isComplete: false)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        do {
+            try await service.beginRead(of: wallet)
+            XCTFail("The read would be made")
+        } catch {}
+    }
+
+    func testAFileThatCantBeDecodedHoldsNoReadUp() async throws {
+        let service = service()
+        await wallet.set(isComplete: false)
+        try FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not a state".utf8).write(to: file.url)
+        addTeardownBlock { [url = file.url] in try? FileManager.default.removeItem(at: url) }
+
+        await look(by: service)
     }
 
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
