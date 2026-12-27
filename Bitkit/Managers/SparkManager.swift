@@ -2420,8 +2420,12 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    private static func deposits(unclaimed: [DepositInfo], claimed: [Payment]) async -> [SparkDeposit] {
-        let confirmations = await onchainConfirmations()
+    static func deposits(
+        unclaimed: [DepositInfo],
+        claimed: [Payment],
+        loadConfirmations: () async -> [String: UInt32?] = onchainConfirmations
+    ) async -> [SparkDeposit] {
+        let confirmations = unclaimed.isEmpty ? [:] : await loadConfirmations()
         let pending = unclaimed.map {
             SparkDeposit(txid: $0.txid, amountSats: $0.amountSats, isClaimed: false, confirmations: confirmations[$0.txid] ?? nil)
         }
