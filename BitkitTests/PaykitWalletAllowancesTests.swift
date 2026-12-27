@@ -57,6 +57,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             (leftOut, isLeftOutForGood) = (records, forGood)
         }
 
+        private var opensAfterRead = false
+
+        /// What is left out opens once the next read answered.
+        func openAfterNextRead() {
+            opensAfterRead = true
+        }
+
         /// Whether it listed all it holds, which it hasn't after a restore until it first read all from its server.
         private var isComplete = true
 
@@ -102,6 +109,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let missing = UInt64(views.count - answer.count)
             views = viewsAfterRead ?? views
             viewsAfterRead = nil
+            if opensAfterRead {
+                (opensAfterRead, leftOut) = (false, [])
+            }
             if holdsNextRead {
                 holdsNextRead = false
                 await withCheckedContinuation { heldReads.append($0) }
@@ -1676,11 +1686,33 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         // The first one reads the feed.
         _ = try? await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
         let before = await wallet.reads
+        await wallet.openAfterNextRead()
 
         _ = try? await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
 
         let reads = await wallet.reads
         XCTAssertEqual(reads - before, 1)
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1)
+    }
+
+    /// The contact declined it, or it was ended, before the user was shown that it was set.
+    @MainActor
+    func testAnEarlierAllowanceThatIsOverBlocksNoNewOneWhileAnotherRecordNeverOpens() async throws {
+        let contact = try counterparty().publicKey
+        for status in [AllowanceStatus.rejected, .ended] {
+            startAnew()
+            let host = host()
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            let (first, unreadable) = try (view(1, status: status), view(9))
+            await wallet.set(views: [first, unreadable])
+            await wallet.leaveOut([unreadable.record], forGood: true)
+
+            _ = try? await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 2, "\(status)")
+        }
     }
 
     /// The record that never opens can be the one of the try that got no answer: two would pay up to twice the limits.

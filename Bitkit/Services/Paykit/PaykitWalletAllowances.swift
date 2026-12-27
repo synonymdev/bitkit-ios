@@ -71,6 +71,10 @@ struct PaykitAllowance: Identifiable, Hashable {
         recordedStatus == .active || recordedStatus == .awaitingAnswer || isHeldForCheck
     }
 
+    var isDeclinedOrEnded: Bool {
+        recordedStatus == .declined || recordedStatus == .ended
+    }
+
     /// Proposed by this wallet and not answered yet.
     var isAwaitingAnswer: Bool {
         recordedStatus == .awaitingAnswer
@@ -515,7 +519,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             throw failure
         }
         _ = try allowances.listed()
-        guard isRepeated ? isWhole : hasAllThatOpen, wasReadWhole else { throw PaykitAllowanceError.unavailable }
+        // One that the list names as declined or ended is over, so nothing of that try can be among the records left out.
+        let isOver = allowances.entries.contains { $0.record == attempt.record && $0.isDeclinedOrEnded }
+        guard isRepeated && !isOver ? isWhole : hasAllThatOpen, wasReadWhole else { throw PaykitAllowanceError.unavailable }
         return nil
     }
 
