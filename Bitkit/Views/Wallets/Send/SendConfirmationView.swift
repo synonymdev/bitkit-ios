@@ -1258,7 +1258,10 @@ struct SendConfirmationView: View {
                     sats = await (try? wallet.calculateMaxSendableAmount(address: address, satsPerVByte: feeRate)) ?? sats
                 }
                 // A link opened meanwhile keeps its own amount.
-                guard app.sendStateGeneration == generation else { throw CancellationError() }
+                guard app.sendStateGeneration == generation else {
+                    await send.tellUnsent()
+                    throw CancellationError()
+                }
                 reviewIncreasedFee(FeeReapproval(
                     miningFeeSats: feeSats, address: address, amountSats: sats, isMaxAmount: plan.sendMax, feeRate: feeRate,
                     utxos: wallet.selectedUtxos
@@ -1267,16 +1270,17 @@ struct SendConfirmationView: View {
                 // Resets the swipe, so the actual fee gets its own swipe, warnings and authentication.
                 throw CancellationError()
             }
-            if send.isSpendingOutdated(payment), await reviewSpendingAgain(context, plan: plan) {
+            if send.isSpendingOutdated(payment), await reviewSpendingAgain(send, plan: plan) {
                 throw CancellationError()
             }
             let isSwap = app.paykitSwapRoute != nil
-            let route = await send.route(
-                after: payment, retryRoute: isSwap ? .amount : .confirm, routingCacheResetAttempted: routingCacheResetAttempted
-            )
             // A provider takes a quote once, so another try asks for a new one from Amount.
             app.paykitSwapRoute?.quote = nil
-            await send.follow(payment, to: route, in: app)
+            guard let route = await send.nextScreen(
+                after: payment, retryRoute: isSwap ? .amount : .confirm, routingCacheResetAttempted: routingCacheResetAttempted, in: app
+            ) else {
+                throw CancellationError()
+            }
             navigationPath.append(route)
         } catch let error as CancellationError {
             throw error
@@ -2079,7 +2083,8 @@ struct SendConfirmationView: View {
 
     /// Shows how Spending pays the contact now in place of the way the refused swipe approved, for a swipe, warnings and
     /// authentication of its own. False when it can't pay any more.
-    private func reviewSpendingAgain(_ context: ContactPaymentContext, plan: PaykitPaymentPlan) async -> Bool {
+    private func reviewSpendingAgain(_ send: PaykitSend, plan: PaykitPaymentPlan) async -> Bool {
+        let context = send.context
         let isRouted = await app.rerouteSpending(
             context,
             amountSats: plan.amountSats,
@@ -2089,7 +2094,10 @@ struct SendConfirmationView: View {
             router: router
         )
         // A payment closed meanwhile has no review to go back to.
-        guard app.ownsContactPaymentContext(context) else { return true }
+        guard app.ownsContactPaymentContext(context) else {
+            await send.tellUnsent()
+            return true
+        }
         guard isRouted else { return false }
         showDetails = true
         let feeSats = app.paykitSwapRoute?.reviewedFeeSats ?? app.paykitRoute?.totalFeeSat

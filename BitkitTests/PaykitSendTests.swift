@@ -123,6 +123,42 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(context.attemptId, earlier.id)
     }
 
+    /// Another payment can be on the screen by the time it is known where this one goes.
+    func testNoScreenOpensForAPaymentThatSendLeftMeanwhile() async throws {
+        try sends.save("a1", PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 1, candidateTxid: txid))
+        try journal.save([savingsSend(status: .unknown)])
+        let context = contact
+        var refused = attempt(.onchain)
+        refused.state = .failed
+        refused.failureReason = PaykitPaymentRefusal.earlierSendOpen.rawValue
+        let cases: [(outcome: PaymentOutcome, end: PaymentOutcome, attempt: PaykitMethodAttempt, told: PaykitAppOutcomeEffects.Notice)] = [
+            (.pending(attemptId: "a1"), .paid(attemptId: "a1", proofMessageId: nil), attempt(.onchain), .paid),
+            (.failed(attemptId: "a1", reason: "refused"), .pending(attemptId: "a1"), refused, .contactPaymentFailed),
+        ]
+
+        for (outcome, end, attempt, told) in cases {
+            for isLeft in [false, true] {
+                notices.withLock { $0 = [] }
+                let app = AppViewModel()
+                app.contactPaymentContext = context
+                journal.whileLoading = {
+                    guard isLeft else { return }
+                    DispatchQueue.main.sync { MainActor.assumeIsolated { app.resetSendState() } }
+                }
+                let send = send(context)
+
+                let route = await send.nextScreen(
+                    after: PaykitPayment(result: .outcome(outcome), attempt: attempt), retryRoute: .confirm, routingCacheResetAttempted: false,
+                    in: app
+                )
+                try await send.effects.apply(end, payment: nil, attempt: attempt, isShown: false)
+
+                XCTAssertEqual(route == nil, isLeft, "\(outcome), left: \(isLeft)")
+                XCTAssertEqual(notices.withLock { $0 }, isLeft ? [told] : [], "\(outcome), left: \(isLeft)")
+            }
+        }
+    }
+
     func testAPaidPaymentOpensItsActivity() async {
         var paid = attempt(.onchain)
         paid.state = .paid
