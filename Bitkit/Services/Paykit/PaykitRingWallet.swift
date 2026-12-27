@@ -208,9 +208,11 @@ extension PaykitRingSignInCalls {
                         // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
                         try Keychain.delete(key: .paykitSession)
                     }
-                    // Ring signs for the app it approved, until Paykit answers that this phone does.
+                    // For Bitkit's own pubky: Ring signs for the app it approved, until Paykit answers that this phone does.
                     var next = next
-                    next.isSignedElsewhere = true
+                    if PubkyProfileManager.isOwnPubky(next.identity) {
+                        next.isSignedElsewhere = true
+                    }
                     try marker.save(next)
                 }
             }
