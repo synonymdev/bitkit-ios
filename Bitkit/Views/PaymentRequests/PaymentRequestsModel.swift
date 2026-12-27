@@ -85,6 +85,11 @@ final class PaymentRequestsModel {
         listRead != .read
     }
 
+    /// Whether the list is empty because no wallet was open to read it from.
+    var lacksWallet: Bool {
+        listRead == .noWallet
+    }
+
     private var listRead = PaykitListRead.unread
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [PaykitIncomingRequest.ID] = []

@@ -45,6 +45,8 @@ struct PaykitAllowance: Identifiable, Hashable {
     private let recordedStatus: Status
     /// Accepted, and on hold while Paykit checks its record for a conflict, which may never settle.
     private let isHeldForCheck: Bool
+    /// Another app of this identity pays under it.
+    let isPaidElsewhere: Bool
     /// This wallet never pays under it again, as one that was restored: only a new one pays.
     let needsNewOne: Bool
     let perPaymentMaxSats: UInt64?
@@ -99,8 +101,8 @@ struct PaykitAllowance: Identifiable, Hashable {
     }
 
     /// Nil for one Bitkit can't show truly: without bitcoin terms, or where this wallet would pay within other limits than
-    /// Bitkit's own. `canPayHere` unless another app of the identity pays under it or its payments can't resume.
-    init?(_ view: AllowanceView, limits picked: PaykitAllowanceLimits? = nil, canPayHere: Bool = true) {
+    /// Bitkit's own. `isExecutor` unless another app of the identity pays under it, and `canResume` unless its payments can't.
+    init?(_ view: AllowanceView, limits picked: PaykitAllowanceLimits? = nil, isExecutor: Bool = true, canResume: Bool = true) {
         guard let counterparty = try? PaykitWalletContacts.publicKey(view.counterparty), let role = view.role, role != .other,
               let terms = view.terms, terms.asset == PaykitBitcoin.asset
         else { return nil }
@@ -112,7 +114,8 @@ struct PaykitAllowance: Identifiable, Hashable {
         isProposedHere = view.proposedHere
         recordedStatus = Self.status(view.status, proposedHere: view.proposedHere)
         isHeldForCheck = view.status == .awaitingConflictCheck && view.acceptanceCreatedAtMs != nil
-        needsNewOne = role == .allower && !canPayHere && !PaykitWalletAllowances.isPaused(view)
+        isPaidElsewhere = role == .allower && !isExecutor
+        needsNewOne = role == .allower && !(isExecutor && canResume) && !PaykitWalletAllowances.isPaused(view)
         perPaymentMaxSats = bitkitLimits?.perPayment
         monthlyLimitSats = bitkitLimits?.monthly
         limits = picked
@@ -331,7 +334,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let limits = pickedLimits()
         let allowances = views.compactMap {
             PaykitAllowance(
-                $0, limits: limits[$0.record.hex], canPayHere: $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
+                $0, limits: limits[$0.record.hex], isExecutor: $0.isExecuted(by: appId), canResume: !automaticPayments.isNotResumed($0.record)
             )
         }
         lock.withLock { lastShown = (identity, allowances) }
@@ -417,11 +420,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     /// The user is shown the Allowance `record` for the contact, a new one or one there was already, so from now on they can set another
-    /// one beside it. A try that may have sent one of its own since is still looked for, and one stays while nothing else has its limits.
+    /// one beside it. A try that may have sent one of its own since is still looked for, and one stays while nothing else has its limits. So does
+    /// one that doesn't know its Allowance, unless this is another one: the next try finds what came of it.
     func shows(_ record: Data, for publicKey: String) {
-        guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey) else { return }
-        let attempt = lock.withLock { try? state.load() }?.openTry(of: identity, for: peer)
-        if let limits = attempt?.limits, attempt?.record == record, !keep(limits, for: record, identity) {
+        guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey),
+              let attempt = lock.withLock({ try? state.load() })?.openTry(of: identity, for: peer)
+        else { return }
+        let isAnother = lock.withLock { lastShown.allowances }.contains { $0.record == record && !attempt.isOf($0) }
+        guard attempt.record != nil || isAnother else { return }
+        if let limits = attempt.limits, attempt.record == record, !keep(limits, for: record, identity) {
             return
         }
         note { $0.setOpenTry($0.openTry(of: identity, for: peer)?.shown(record), of: identity, for: peer) }
@@ -447,8 +454,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     @discardableResult
     private func keep(_ limits: PaykitAllowanceLimits, for record: Data, _ identity: Data) -> Bool {
         do {
-            if try walletBackup.current().allowanceLimits(of: identity)[record.hex] == nil {
-                try walletBackup.update { $0.setAllowanceLimits(limits, record: record.hex, of: identity) }
+            try walletBackup.update {
+                guard $0.allowanceLimits(of: identity)[record.hex] == nil else { return }
+                $0.setAllowanceLimits(limits, record: record.hex, of: identity)
             }
             return true
         } catch {
@@ -588,15 +596,18 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         do {
             let wallet = try await openWallet()
             _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
+            await automaticPayments.payWaiting()
         } catch {
-            // Else it stays ended.
             if !Self.mayGoOut(error) {
                 automaticPayments.noteEndFailed(of: allowance.record)
             }
-            notifyChanged()
-            throw error
+            // One that stays noted shows as ended, and `endAgain` goes on with it. Another app can still pay under it until then.
+            guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else {
+                notifyChanged()
+                throw error
+            }
+            Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        await automaticPayments.payWaiting()
         notifyChanged()
     }
 

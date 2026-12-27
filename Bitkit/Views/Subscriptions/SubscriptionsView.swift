@@ -40,6 +40,11 @@ final class SubscriptionsModel {
         listRead != .read
     }
 
+    /// Whether the list is empty because no wallet was open to read it from.
+    var lacksWallet: Bool {
+        listRead == .noWallet
+    }
+
     private var listRead = PaykitListRead.unread
 
     let underWay: PaykitActionsUnderWay
@@ -259,7 +264,7 @@ struct SubscriptionsView: View {
         } else {
             PaykitEmptyList(
                 hasLoaded: model.hasLoaded || paymentRequests.hasLoaded, isIncomplete: model.isIncomplete || paymentRequests.isIncomplete,
-                loadingIdentifier: "SubscriptionsLoading"
+                lacksWallet: model.lacksWallet || paymentRequests.lacksWallet, loadingIdentifier: "SubscriptionsLoading"
             ) {
                 emptyState
             }
