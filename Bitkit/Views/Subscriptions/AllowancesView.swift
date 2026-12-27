@@ -165,8 +165,8 @@ final class PaykitAllowancesModel {
         do {
             try await host.resumeAutomaticPayments(paused)
         } catch {
-            // Part of it may have gone through, such as one Allowance of several resumed.
-            await load()
+            // Part of it may have gone through, such as one Allowance of several resumed. The error doesn't wait for that read.
+            Task { await load() }
             throw PaykitWalletService.openWalletIdentity == identity ? error : CancellationError()
         }
         await load()

@@ -223,7 +223,7 @@ struct HwSendSignView: View {
     /// screen is gone: the hardware send has to end either way. One whose request is over never went out, and opens its end too.
     static func pay(
         _ signed: HwFundingSignedTx, wasHandedOver: Bool, with send: PaykitSend, walletId: String, sats: UInt64, satsPerVbyte: UInt32,
-        destination: PaykitDestination?, tags: [String], isShown: () -> Bool, onOpen: (SendRoute) -> Void
+        destination: PaykitDestination?, tags: [String], isShown: @escaping @MainActor () -> Bool, onOpen: (SendRoute) -> Void
     ) async throws -> HwFundingBroadcastResult {
         let txid: String
         let payment: PaykitPayment

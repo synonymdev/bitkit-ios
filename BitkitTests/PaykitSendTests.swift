@@ -1159,7 +1159,7 @@ final class PaykitSendTests: XCTestCase {
                 "wallet__payment_request_waiting_for_details", "wallet__payment_request_waiting_for_details"
             ),
             (
-                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable"],
+                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended"],
                 "wallet__payment_request_identity_unconfirmed", "wallet__payment_request_identity_unconfirmed"
             ),
             (
@@ -1323,6 +1323,7 @@ final class PaykitSendTests: XCTestCase {
             (.NeedsUser(failure: failure("identity_unconfirmed")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("identity_unavailable")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("dispatch_unavailable")), "wallet__payment_request_identity_unconfirmed"),
+            (.RetryLater(failure: failure("wait_ended")), "wallet__payment_request_identity_unconfirmed"),
             (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
             (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
         ]

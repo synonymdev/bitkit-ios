@@ -299,7 +299,7 @@ enum PaymentRequestObstacle {
         case "waiting_for_list", "waiting_for_list_clock_behind", "records_unlisted", "records_not_listed", "read_again", "call_again",
              "client_not_now", "scope_keys_awaited", "value_awaits_key", "no_service_time":
             self = .waitingForDetails
-        case "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable": self = .contactUnchecked
+        case "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended": self = .contactUnchecked
         case "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet": self = .mayBePaid
         case "already_paid": self = .alreadyPaid
         case "deadline_passed", "payment_time_outside": self = .expired

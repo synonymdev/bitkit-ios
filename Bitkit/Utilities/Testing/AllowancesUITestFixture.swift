@@ -64,6 +64,8 @@
             Data([7])
         }
 
+        func stopWaitingForDispatch() {}
+
         func proposeExecutableAllowance(to _: Data, terms _: AllowanceTerms, userConfirmed _: Bool) async throws -> SentAllowance {
             throw CancellationError()
         }
