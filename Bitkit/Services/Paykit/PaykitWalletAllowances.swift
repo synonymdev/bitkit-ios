@@ -392,7 +392,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         func attempt(_ limits: PaykitAllowanceLimits?, record: Data? = nil) -> PaykitAllowanceTry {
             PaykitAllowanceTry(seen: seen, perPaymentSats: perPaymentSats, monthlySats: monthlySats, limits: limits, record: record)
         }
-        if var unseen = try await unseenAllowance(for: publicKey, of: open ?? attempt(limits), wallet) {
+        // The Allowance of an earlier try that got no answer can be among the records left out, also among those that never open.
+        let isUnanswered = open != nil && open?.record == nil
+        if var unseen = try await unseenAllowance(for: publicKey, of: open ?? attempt(limits), wallet, isUnanswered: isUnanswered) {
             // One that no earlier try sent was set elsewhere, so what is picked now isn't for it.
             let earlier = open?.found(unseen) ?? attempt(nil, record: unseen.record)
             try mutateState { $0.setOpenTry(earlier, of: identity, for: peer) }
@@ -485,7 +487,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// first the one of that try. Throws while nothing says that there is none. Paykit can have kept one before the app started again or
     /// the user signed in again, and then nothing here knows of it until the wallet read its feed.
     private func unseenAllowance(
-        for publicKey: String, of attempt: PaykitAllowanceTry, _ wallet: PaykitAllowancesWallet
+        for publicKey: String, of attempt: PaykitAllowanceTry, _ wallet: PaykitAllowancesWallet, isUnanswered: Bool = false
     ) async throws -> PaykitAllowance? {
         var failure: Error?
         let sentAt = lock.withLock { mayHaveSentAt }
@@ -515,6 +517,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         _ = try allowances.listed()
         guard hasAllThatOpen, wasReadWhole else { throw PaykitAllowanceError.unavailable }
+        if isUnanswered {
+            guard try await wallet.allowances().isWhole else { throw PaykitAllowanceError.unavailable }
+        }
         return nil
     }
 

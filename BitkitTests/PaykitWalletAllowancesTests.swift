@@ -1645,6 +1645,26 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// The record that never opens can be the one of the try that got no answer: two would pay up to twice the limits.
+    @MainActor
+    func testNoSecondAllowanceFollowsOneThatGotNoAnswerWhileARecordNeverOpens() async throws {
+        let contact = try counterparty().publicKey
+        let host = host()
+        await wallet.failProposals(with: noAnswer)
+        _ = try? await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+        await wallet.failProposals(with: nil)
+        let first = try view(1, status: .proposed)
+        await wallet.set(views: [first])
+        await wallet.leaveOut([first.record], forGood: true)
+
+        do {
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            XCTFail("Nothing says that the first one isn't there")
+        } catch PaykitAllowanceError.unavailable {}
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1)
+    }
+
     /// Such a record would keep every contact from an Allowance for good.
     @MainActor
     func testAnAllowanceIsSetBesideARecordPaykitNeverReads() async throws {
