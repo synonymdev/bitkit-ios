@@ -39,6 +39,9 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     var manualRequests: Set<String> = []
     /// The Allowances the user ended here, by record in hex, until Paykit lists them as over. Nil in a file from before this was kept.
     var endingAllowances: Set<String>?
+    /// Whether the last look before a read of the feed missed something, so a new Allowance starts as if it had stopped, see
+    /// `beginRead`. Nil when none did, and in a file from before this was kept.
+    var hasMissedLook: Bool?
 }
 
 extension PaykitStateFile where State == PaykitAutomaticPaymentState {
@@ -823,7 +826,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var isAnyToRead = false
         try mutateState { state in
             let new = Set(paying.allowances.filter { Self.isNew($0, in: state) }.map(\.record.hex))
-            if looks.missed > 0, !new.isSubset(of: state.stoppedAllowances) {
+            if looks.missed > 0 || state.hasMissedLook == true, !new.isSubset(of: state.stoppedAllowances) {
                 state.stoppedAllowances.formUnion(new)
                 isAnyStopped = true
             }
@@ -911,7 +914,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Before each read of the feed, which `endRead` ends: it can judge a message that waited since the last one, and maybe no pass
     /// has looked meanwhile. This look counts only if every Allowance could be looked at and no other read was under way as it began or
     /// before its own ended. After one that didn't count, the next one that does has each new Allowance start anew, unless a pass did
-    /// before.
+    /// before. That is also kept before the read goes on, as the app can close before the next look.
     func beginRead(of wallet: PaykitAutomaticPaymentsWallet) async {
         let (isAlone, missed) = lock.withLock {
             let isAlone = looks.readsUnderWay == 0
@@ -922,15 +925,21 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             return (isAlone, looks.missed)
         }
         var isComplete = false
+        var isNoted = false
         do {
             if isEnabled(), !PaykitWalletPause.shared.stands {
+                isNoted = true
                 await noteStored(wallet)
+                let isMissedBefore = try lock.withLock { try file.load() }.hasMissedLook == true
                 let paying = try await payingAllowances(wallet)
                 _ = try await awaitingMessages(
-                    unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0
+                    unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
                 isComplete = paying.isComplete
             }
+        } catch WalletError.Closed {
+            // Nothing is written for a wallet that closed, as for a wipe.
+            isNoted = false
         } catch {
             Logger.warn("Not known whether an Allowance has to wait: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -941,6 +950,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             } else {
                 looks.missed += 1
             }
+        }
+        guard isNoted, !isStoreLost() else { return }
+        do {
+            try mutateState { $0.hasMissedLook = looks.missed > 0 ? true : nil }
+        } catch {
+            Logger.warn("Not noted whether the Allowances were looked at: \(error)", context: Self.context)
         }
     }
 

@@ -3521,6 +3521,27 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
+    /// The read after a look that missed something can bring the Allowance and a request from before it, as the app closes.
+    func testAnAllowanceStartsAnewAfterARestartWhenALookMissedSomething() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let before = await service(paying: [])
+        await wallet.set(isComplete: false)
+        await look(by: before)
+        await wallet.set(isComplete: true)
+        await wallet.set(allowances: [new])
+        await wallet.set(requests: [request])
+
+        let after = service()
+        await look(by: after)
+        await read([request], by: after)
+        await read([request], by: after)
+        await after.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])
