@@ -165,6 +165,17 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
             XCTAssertNil(underWay.action(on: subjects[0]), "It can be made again")
             XCTAssertEqual(told, count, "\(action), refused: \(isRefused)")
+
+            // The same when the list is what ends it.
+            told = 0
+            try await underWay.run(action, on: subjects[0]) {} isListed: {
+                if isRefused {
+                    self.underWay.keptWasRefused()
+                }
+                return true
+            }
+            XCTAssertNil(underWay.action(on: subjects[0]))
+            XCTAssertEqual(told, count, "\(action) in the list, refused: \(isRefused)")
         }
     }
 

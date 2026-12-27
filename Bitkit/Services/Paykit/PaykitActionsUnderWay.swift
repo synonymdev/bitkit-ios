@@ -80,22 +80,25 @@ final class PaykitActionsUnderWay {
             readFeed()
         }
         guard isListed || !busyUntilRead else { return answer }
-        if end(started, on: subject) {
-            wentThrough.send((action, subject, record))
-        }
+        endSent(started, on: subject)
         return answer
     }
 
-    /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then. What may have been
-    /// refused instead tells nobody that it went through, so a sheet about it stays, and the lists say how it ended. The one for a new
-    /// Allowance closes all the same: left open, it could send a second one beside the first.
+    /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then.
     func feedWasRead(since start: ContinuousClock.Instant) {
         for (subject, sent) in underWay {
             guard let sentAt = sent.sentAt, sentAt <= start else { continue }
-            end(sent, on: subject)
-            if !sent.mayBeRefused || sent.action == .propose {
-                wentThrough.send((sent.action, subject, sent.record))
-            }
+            endSent(sent, on: subject)
+        }
+    }
+
+    /// Ends one whose call went through and tells of it. What may have been refused instead tells nobody that it went through, so a
+    /// sheet about it stays, and the lists say how it ended. The one for a new Allowance closes all the same: left open, it could send
+    /// a second one beside the first.
+    private func endSent(_ started: UnderWay, on subject: Subject) {
+        guard let sent = underWay[subject], end(started, on: subject) else { return }
+        if !sent.mayBeRefused || sent.action == .propose {
+            wentThrough.send((sent.action, subject, sent.record))
         }
     }
 
