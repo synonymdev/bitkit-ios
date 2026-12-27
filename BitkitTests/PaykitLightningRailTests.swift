@@ -613,6 +613,82 @@ final class PaykitLightningRailTests: XCTestCase {
         }
     }
 
+    /// A QuickPay sent before can end at any moment of a contact's payment. A toast tells it, and the pending screen takes only the
+    /// end of its own payment, also one that came before Paykit's answer named it.
+    func testAnEarlierQuickPaysEndIsToldApartFromTheContactsOwn() async throws {
+        enum Step { case quickPayEnds, paykitAnswers, paymentEnds }
+        let orders: [[Step]] = [
+            [.quickPayEnds, .paykitAnswers, .paymentEnds], [.paykitAnswers, .quickPayEnds, .paymentEnds],
+            [.paykitAnswers, .paymentEnds, .quickPayEnds], [.quickPayEnds, .paymentEnds, .paykitAnswers],
+            [.paymentEnds, .quickPayEnds, .paykitAnswers], [.paymentEnds, .paykitAnswers, .quickPayEnds],
+        ]
+        snapshotAppDefaults(QuickPaySpendStore.ledgerDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: QuickPaySpendStore.ledgerDefaultsKey)
+
+        for order in orders {
+            for (isQuickPayPaid, wasPending) in [(true, true), (true, false), (false, true), (false, false)] {
+                let name = "\(order), QuickPay paid: \(isQuickPayPaid), left while pending: \(wasPending)"
+                let isPaid = !isQuickPayPaid
+                let end = SendSheetPendingResolution(paymentHash: invoiceHash, success: isPaid)
+                listNodePayment(nil)
+                let app = AppViewModel()
+                try leaveQuickPay("quickpay", in: app, wasPending: wasPending)
+                app.contactPaymentContext = context
+
+                let told = try await notices(in: app) { app, _ in
+                    var done: Set<Step> = []
+                    for step in order {
+                        switch step {
+                        case .quickPayEnds:
+                            app.handleLdkNodeEvent(ended("quickpay", isPaid: isQuickPayPaid))
+                        case .paykitAnswers:
+                            _ = await following(in: app)
+                        case .paymentEnds:
+                            listNodePayment(isPaid ? .succeeded : .failed)
+                            app.handleLdkNodeEvent(ended(invoiceHash, isPaid: isPaid))
+                        }
+                        done.insert(step)
+                        let isOver = done.isSuperset(of: [.paykitAnswers, .paymentEnds])
+                        XCTAssertEqual(app.sendSheetPendingResolutions[invoiceHash], isOver ? end : nil, "\(name), after \(step)")
+                    }
+                    XCTAssertEqual(app.consumeSendSheetPendingResolution(paymentHash: invoiceHash), end, name)
+                    XCTAssertNil(app.consumeSendSheetPendingResolution(paymentHash: invoiceHash), "\(name): shown once")
+                    app.resetSendState()
+                }
+
+                XCTAssertEqual(told, [isQuickPayPaid ? "PaymentSuccessToast" : "PaymentFailedToast"], name)
+            }
+        }
+    }
+
+    /// No Lightning event names a payment to an address, so none may count as its end.
+    func testAnEarlierQuickPaysEndIsNotThatOfAPaymentToAnAddress() async throws {
+        snapshotAppDefaults(QuickPaySpendStore.ledgerDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: QuickPaySpendStore.ledgerDefaultsKey)
+        let cases: [(isQuickPayPaid: Bool, outcome: PaymentOutcome, toasts: [String])] = [
+            (true, .failed(attemptId: "attempt-1", reason: "refused"), ["PaymentSuccessToast", "PaymentRequestFailedToast"]),
+            (false, .paid(attemptId: "attempt-1", proofMessageId: nil), ["PaymentFailedToast", "PaymentRequestPaidToast"]),
+        ]
+
+        for (isQuickPayPaid, outcome, toasts) in cases {
+            let app = AppViewModel()
+            try leaveQuickPay("quickpay", in: app, wasPending: true)
+            app.contactPaymentContext = context
+
+            let told = try await notices(in: app) { app, effects in
+                app.followPayment(attemptId: "attempt-1", context: self.context)
+                app.handleLdkNodeEvent(ended("quickpay", isPaid: isQuickPayPaid))
+                XCTAssertFalse(app.isPaid(attempt: "attempt-1"), "\(outcome)")
+                try await effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+                // Send closes before its screen showed the end.
+                app.resetSendState()
+                app.resetSendState()
+            }
+
+            XCTAssertEqual(told, toasts)
+        }
+    }
+
     func testAPreviewStagesNothingAPaymentCouldUse() async throws {
         let method = method()
         let createdAt = try TimeInterval(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch())
@@ -708,8 +784,10 @@ final class PaykitLightningRailTests: XCTestCase {
         }
     }
 
-    /// The toasts and Paykit notices shown while `body` ends the payment the app follows.
-    private func notices(_ body: (AppViewModel, PaykitAppOutcomeEffects) async throws -> Void) async throws -> [String] {
+    /// The toasts and Paykit notices shown while `body` ends the payment the app follows, or in `earlier`, which follows none yet.
+    private func notices(
+        in earlier: AppViewModel? = nil, _ body: (AppViewModel, PaykitAppOutcomeEffects) async throws -> Void
+    ) async throws -> [String] {
         let checks = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: checks) }
         let told = OSAllocatedUnfairLock(initialState: [String]())
@@ -722,8 +800,35 @@ final class PaykitLightningRailTests: XCTestCase {
             toasts.cancel()
             ToastWindowManager.shared.hideToast()
         }
-        try await body(following(), effects)
+        let app = if let earlier {
+            earlier
+        } else {
+            await following()
+        }
+        try await body(app, effects)
         return told.withLock { $0 }
+    }
+
+    /// Has `app` send a QuickPay whose Send closes before it ends, with its pending screen open or before that.
+    private func leaveQuickPay(_ paymentHash: String, in app: AppViewModel, wasPending: Bool) throws {
+        let ledger = QuickPaySpendStore.shared
+        let record = try ledger.reserveBound(
+            paymentHash: paymentHash, amountSats: 1, enabled: true, thresholdUsd: 5, multiplier: 5,
+            rates: QuickPaySpendRates(satsToUsdCents: { Int64($0) }, usdToSats: { UInt64($0 * 100) })
+        )
+        XCTAssertNotNil(record)
+        ledger.markSubmitted(invoicePaymentHash: paymentHash, paymentId: paymentHash)
+        app.beginQuickPay(paymentHash: paymentHash)
+        if wasPending {
+            app.addPendingPaymentHash(paymentHash)
+        }
+        app.resetSendState()
+    }
+
+    private func ended(_ paymentHash: String, isPaid: Bool) -> Event {
+        isPaid
+            ? .paymentSuccessful(paymentId: paymentHash, paymentHash: paymentHash, paymentPreimage: nil, feePaidMsat: 3000)
+            : .paymentFailed(paymentId: paymentHash, paymentHash: paymentHash, reason: nil)
     }
 
     /// The app once it follows the payment, still open when Paykit stopped waiting, for the pending screen.
