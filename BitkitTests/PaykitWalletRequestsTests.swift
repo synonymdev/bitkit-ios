@@ -11,7 +11,11 @@ import XCTest
 private extension PaykitWalletRequests {
     /// A read that ends as Paykit answers it.
     func reading(_ wallet: PaykitRequestsWallet, _ read: () async throws -> WalletReceiveReport) async rethrows -> WalletReceiveReport {
-        try await reading(wallet) { _ in try await read() }
+        try await reading(wallet) { onAnswer in
+            let report = try await read()
+            onAnswer(report)
+            return report
+        }
     }
 
     /// Sends a request for `sats` that takes bitcoin only.
@@ -12662,7 +12666,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
         let read = report()
         _ = await host.reading(wallet) { onAnswer in
-            onAnswer()
+            onAnswer(read)
             now.withLock { $0 += 5 }
             return read
         }
@@ -12679,12 +12683,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (complete, more) = (report(), report(more: true))
 
         _ = await host.reading(wallet) { onAnswer in
-            onAnswer()
-            _ = await host.reading(wallet) { onAnswer in
-                onAnswer()
-                return more
-            }
+            onAnswer(complete)
+            _ = await host.reading(wallet) { more }
             return complete
+        }
+
+        XCTAssertTrue(host.isBehind(wallet))
+        XCTAssertFalse(host.wasReadToEnd(wallet))
+    }
+
+    /// As when it can't be told then whether another phone took over.
+    func testAnAnswerCountsThoughWhatFollowsTheReadFails() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        let (complete, more) = (report(), report(more: true))
+        _ = await host.reading(wallet) { complete }
+
+        _ = try? await host.reading(wallet) { onAnswer in
+            onAnswer(more)
+            throw URLError(.timedOut)
         }
 
         XCTAssertTrue(host.isBehind(wallet))

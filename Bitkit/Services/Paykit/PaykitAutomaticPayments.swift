@@ -136,8 +136,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var mayYetPay: [AllowanceView] = []
         /// The contacts of whom the wallet can't tell now whether it keeps them.
         var unclear: Set<Data> = []
-        /// The contacts it doesn't keep.
-        var notKept: Set<Data> = []
+        /// The contacts it doesn't keep, each with the records of their Allowances in hex.
+        var notKept: [Data: Set<String>] = [:]
         /// Those that were accepted and start once Paykit has checked their acceptance.
         var checked: [AllowanceView] = []
         /// Whether Paykit can read all it holds.
@@ -672,7 +672,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             let paying = try await payingAllowances(wallet).allowances
             guard let request = try await wallet.requestNow(id), await openRequest() != id else { return false }
             // Last, as the user can delete the contact while the rest waits for the wallet, and leave the app while the server is asked.
-            guard try await isContactNow(id.payee, wallet) == true, await isUserHere() else { return false }
+            guard try await isContactNow(id.payee, wallet) == true, await isUserHere(), !isLeaving(id.payee) else { return false }
             // By what is noted now, as the contact can be gone and back since.
             return try candidates([request], allowances: paying).first?.usable.contains { $0.record == record } == true
         } catch {
@@ -786,6 +786,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         lock.withLock {
             let others = (leaving[peer] ?? 0) + (isUnderWay ? 1 : -1)
             leaving[peer] = others > 0 ? others : nil
+        }
+    }
+
+    /// Whether the user deletes or deleted them here, without a question to the wallet.
+    private func isLeaving(_ peer: Data) -> Bool {
+        let isListedDeleted = isListedDeleted(peer)
+        return lock.withLock {
+            leaving[peer] != nil || unnotedRemovals.contains(peer) || isListedDeleted && unsentRemovals.contains(peer)
         }
     }
 
@@ -1225,9 +1233,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             let mayPay = isEnabled && Self.pays(allowance) && !isNotResumed(allowance.record) && allowance.isExecuted(by: appId)
                 && state.endingAllowances?.contains(allowance.record.hex) != true
             let isChecked = allowance.role == .allower && allowance.status == .awaitingConflictCheck && allowance.acceptanceCreatedAtMs != nil
-            let isContact = try await mayPay || isChecked ? isContact(allowance.counterparty, wallet) : nil
+            // Also for one that pays nothing here: Paykit can leave out another one of theirs.
+            let isContact = try await Self.mayStillPay(allowance) ? isContact(allowance.counterparty, wallet) : nil
             if isContact == false {
-                paying.notKept.insert(allowance.counterparty)
+                paying.notKept[allowance.counterparty, default: []].insert(allowance.record.hex)
             }
             guard mayPay, isContact != false else {
                 if Self.wasAccepted(allowance) || isContact == false {
@@ -1250,14 +1259,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// `payingAllowances` for a look or a pass, which writes down who turned out to be gone: they can be back before the next one, and the
-    /// wallet can leave out some of their Allowances now. Once for as long as they are gone. Throws when that can't be kept.
+    /// wallet can leave out some of their Allowances now. Once for as long as they are gone, and again for each new Allowance of theirs.
+    /// Throws when that can't be kept.
     private func allowancesNotingGone(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> Paying {
         let paying = try await payingAllowances(wallet)
         try lock.withLock {
-            unnotedRemovals.formUnion(paying.notKept.subtracting(notKept))
-            notKept = paying.notKept
+            let stopped = try file.load().stoppedAllowances
+            unnotedRemovals.formUnion(paying.notKept.filter { !notKept.contains($0) || !$1.isSubset(of: stopped) }.keys)
+            notKept = Set(paying.notKept.keys)
             if !unnotedRemovals.isEmpty {
-                try writeState()
+                try writeState { $0.stoppedAllowances.formUnion(paying.notKept.values.joined()) }
             }
         }
         return paying

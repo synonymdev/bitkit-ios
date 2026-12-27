@@ -2035,7 +2035,7 @@ final class PaykitWalletService: Sendable {
                 var wholeRead: Int?
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { onAnswer in
                     try await wallet.readFeed { report in
-                        onAnswer()
+                        onAnswer(report)
                         if feedStep(of: report) == .waitForMore, !report.hasDeferred {
                             wholeRead = resumes.feedAnswered()
                         }

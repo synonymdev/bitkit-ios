@@ -88,7 +88,7 @@ enum PaykitFeedReadEnd {
 extension NativeWallet: PaykitRequestsWallet {
     func catchUp() async throws -> PaykitFeedReadEnd {
         try await PaykitFeedReadEnd(PaykitWalletRequests.shared.reading(self) { onAnswer in
-            try await readFeed(waitsForPause: false) { _ in onAnswer() }
+            try await readFeed(waitsForPause: false, onAnswer: onAnswer)
         })
     }
 }
@@ -423,15 +423,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var readsUnderWay: [ObjectIdentifier: Int] = [:]
     /// How many reads of the feed ever began, also those that failed.
     private var readsBegun = 0
-    /// How many of them Paykit answered.
-    private var readsAnswered = 0
 
     private struct FeedRead {
         weak var wallet: AnyObject?
         let end: PaykitFeedReadEnd
         let at: Date
-        /// Its place among all that Paykit answered.
-        let number: Int
         /// How often the app had come back as it began.
         let returns: Int
     }
@@ -2526,22 +2522,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     // MARK: Feed
 
-    /// Notes, right after each `receive`, how far it read: a payment can start before what follows the read is done. `returns` is how often
-    /// the app had come back as the read began, unless it didn't since. One that Paykit answered before the last one noted changes nothing.
-    func noteRead(
-        _ wallet: PaykitRequestsWallet, end: PaykitFeedReadEnd, answer: (at: Date, number: Int)? = nil, returns: Int? = nil
-    ) {
-        let (answeredAt, number) = answer ?? noteAnswer()
+    /// Notes, as Paykit answers each `receive`, how far it read: a payment can start before what follows the read is done, and another read
+    /// can be answered. `returns` is how often the app had come back as the read began, unless it didn't since.
+    func noteRead(_ wallet: PaykitRequestsWallet, end: PaykitFeedReadEnd, returns: Int? = nil) {
         lock.withLock {
-            guard number > lastRead?.number ?? 0 else { return }
-            lastRead = FeedRead(wallet: wallet as AnyObject, end: end, at: answeredAt, number: number, returns: returns ?? self.returns)
-        }
-    }
-
-    private func noteAnswer() -> (at: Date, number: Int) {
-        lock.withLock {
-            readsAnswered += 1
-            return (now(), readsAnswered)
+            lastRead = FeedRead(wallet: wallet as AnyObject, end: end, at: now(), returns: returns ?? self.returns)
         }
     }
 
@@ -2551,9 +2536,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Runs `read`, a `receive` of the wallet, notes how far it read and stops the payments being prepared whose request it ended,
-    /// also when the next read follows at once. `read` calls `onAnswer` as Paykit answers: the read is as old as that.
+    /// also when the next read follows at once. `read` calls `onAnswer` as Paykit answers: the read is as old as that, and counts also if
+    /// what follows fails.
     func reading(
-        _ wallet: PaykitRequestsWallet, _ read: (_ onAnswer: () -> Void) async throws -> WalletReceiveReport
+        _ wallet: PaykitRequestsWallet, _ read: (_ onAnswer: (WalletReceiveReport) -> Void) async throws -> WalletReceiveReport
     ) async rethrows -> WalletReceiveReport {
         let id = ObjectIdentifier(wallet as AnyObject)
         let start = ContinuousClock.now
@@ -2568,9 +2554,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 readsUnderWay[id] = others > 0 ? others : nil
             }
         }
-        var answer: (at: Date, number: Int)?
-        let report = try await read { answer = noteAnswer() }
-        noteRead(wallet, end: PaykitFeedReadEnd(report), answer: answer, returns: returns)
+        let report = try await read { noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returns) }
         if report.showsWhatWasDone {
             lock.withLock {
                 // Not what a read meanwhile found sent already, as its record may have been read since.
