@@ -1713,6 +1713,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
+    var duringContactAsk: () async -> Void = {}
     var contacts: Set<String> = []
     var contactsBeingPaid: Set<String> = []
     var listSenders: Set<String> = []
@@ -1730,6 +1731,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func destinations(ofContact _: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination] {
         contactAsks.append(ContactAsk(amount: amount, isEntered: isEntered, isPublic: isPublic))
+        await duringContactAsk()
         return try contactAnswer(amount, isPublic)
     }
 

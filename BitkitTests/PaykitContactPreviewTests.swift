@@ -538,6 +538,31 @@ final class PaykitContactPreviewTests: XCTestCase {
         }
     }
 
+    /// What failed is nothing to tell the identity that signs in next.
+    func testAPreviewThatFailsAfterASignOutSaysNothing() async throws {
+        let failures: [Error] = [
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")), PaykitRequestsError.walletUnavailable,
+        ]
+        for failure in failures {
+            for leaves in [false, true] {
+                open([way(.onchain, address, sats: 1)])
+                host.contactAnswer = { _, _ in throw failure }
+                host.duringContactAsk = {
+                    if leaves {
+                        ToastWindowManager.shared.removePaymentToasts()
+                    }
+                }
+
+                do {
+                    _ = try await preview(1500)
+                    XCTFail("It didn't fail")
+                } catch {
+                    XCTAssertEqual(error is CancellationError, leaves, "\(failure), signed out: \(leaves), \(error)")
+                }
+            }
+        }
+    }
+
     // MARK: Helpers
 
     private func open(_ destinations: [PaykitDestination]) {

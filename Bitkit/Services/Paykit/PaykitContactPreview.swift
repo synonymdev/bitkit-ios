@@ -43,7 +43,10 @@ extension AppViewModel {
             fresh = try await PaykitContactPayment.privateFirst(
                 context.publicKey, sharedOwn: asked.first?.isPublic != true, host: host, destinations
             )
-        } catch let error as WalletError {
+        } catch {
+            // Nothing is told to another identity than the one that asked.
+            guard context.isPayerSignedIn else { throw CancellationError() }
+            guard let error = error as? WalletError else { throw error }
             throw PaykitSendRefused(
                 reason: PaykitWalletRequests.failure(of: error)?.code() ?? "no preview", message: t(PaykitContactPayment.messageKey(for: error))
             )
