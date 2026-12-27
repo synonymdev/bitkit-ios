@@ -8051,6 +8051,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testASentRequestThatExpiredStaysSoOnceItsContactIsUnblocked() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        let sent = try [key(1), key(2)].map { contact in
+            var order = PaykitSentRequest(
+                id: UUID(), payer: contact.publicKey, sats: 1500, note: "", createdAt: paidAt, expiresAt: Date(timeIntervalSince1970: 1000),
+                invoice: nil, address: "bcrt1qrequest", status: .requested
+            )
+            order.requestHash = contact.bytes
+            return order
+        }
+        try orders.save(sent)
+        func shown(blocked: Set<Data>, leftOut: UInt64) async throws -> [PaykitSentRequest.Status] {
+            await wallet.set(blocked: blocked)
+            await wallet.set(leftOut: leftOut)
+            PaykitWalletReads.shared.expire()
+            await host.afterReceive(wallet)
+            return try await host.sentRequests().map { $0.shownStatus() }
+        }
+        let first = try await shown(blocked: [], leftOut: 0)
+        XCTAssertEqual(first, [.expired, .expired])
+        let blocked = try await shown(blocked: [key(1).bytes], leftOut: 0)
+        XCTAssertEqual(blocked, [.expired])
+
+        let unblocked = try await shown(blocked: [], leftOut: 1)
+        XCTAssertEqual(unblocked, [.expired, .expired])
+    }
+
     func testASentRequestIsNeitherExpiredNorFailedUntilTheWalletHasReadAll() async throws {
         let wallet = try XCTUnwrap(wallet)
         let past = Date(timeIntervalSince1970: 1000)

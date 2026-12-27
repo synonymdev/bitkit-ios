@@ -2160,7 +2160,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 guard let record = records[order.requestHash] else { return activity.lacks(order, at: date) || before.contains(order.id) }
                 // The order follows an answer or a payment only later.
                 return Self.status(record, current: .requested) == .requested
-            }.map(\.id))
+            }.map(\.id)).union(before.subtracting(shown.map(\.id)))
             expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids)
             return ids
         }
