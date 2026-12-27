@@ -102,7 +102,7 @@ final class SharedPubkyKeychainTests: XCTestCase {
 
             try SharedPubkyKeychain.publishOwn { key }
 
-            XCTAssertNil(ownRecord(pubky))
+            XCTAssertTrue(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky))
         }
     }
 

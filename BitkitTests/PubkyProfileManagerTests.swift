@@ -3040,20 +3040,22 @@ final class PubkyProfileManagerTests: XCTestCase {
     func testASharedRecordThatASignOutCouldntRemoveGoesAtTheNextStart() async throws {
         let secretKeyHex = String(repeating: "01", count: 32)
         let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
-        let isShared = { SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky) != nil }
+        let isGone = { SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky) }
         defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
         try await withEmptyIdentityStorage {
             try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
             let manager = RecoveryProfileManager()
             await manager.initialize { .restorationDeferred }
-            await eventually("it is published") { isShared() }
+            await eventually("it is published") {
+                SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky) == secretKeyHex
+            }
 
             // What clears the rest of the identity does nothing here, so the record stays.
             try await manager.signOut { try Keychain.delete(key: .pubkySecretKey) }
-            XCTAssertTrue(isShared())
+            XCTAssertFalse(isGone())
 
             await RecoveryProfileManager().initialize { .noSession }
-            await eventually("nobody finds it any more") { !isShared() }
+            await eventually("nobody finds it any more") { isGone() }
         }
     }
 
