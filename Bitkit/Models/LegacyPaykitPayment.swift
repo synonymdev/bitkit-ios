@@ -82,21 +82,19 @@ extension LegacyPaykitPayment {
         let succeeded = Set(old.paymentAttempts.filter { $0.outcome == .succeeded }.map(Occasion.init))
         let attempts = old.paymentAttempts.filter { $0.outcome == .succeeded || $0.outcome == .unresolved && !succeeded.contains(Occasion($0)) }
         let attempted = Set(attempts.map(Occasion.init))
-        let receipted = Set(old.receipts.filter { !$0.preparedLocally }.compactMap(Occasion.init))
+        let receipted = Set(old.receipts.filter { !$0.preparedLocally }.map(Occasion.init))
         func payment(_ attempt: LegacyPaykitPaymentAttempt, _ kind: Kind) -> Self? {
             Self(
                 id: attempt.attemptId, publicKey: attempt.counterparty, value: attempt.amount, asset: attempt.asset, at: attempt.admittedAt,
-                kind: kind, note: attempt.note, isAutoPaid: attempt.isAutomatic && kind == .paid,
-                paidFor: paidFor(attempt.paymentRequestId, attempt.periodStartsAt, attempt.periodEndsAt)
+                kind: kind, note: attempt.note, isAutoPaid: attempt.isAutomatic && kind == .paid, paidFor: Occasion(attempt).paidFor
             )
         }
         return attempts.compactMap {
             payment($0, $0.outcome == .succeeded || receipted.contains(Occasion($0)) ? .paid : .pending)
-        } + old.receipts.filter { $0.preparedLocally || Occasion($0).map { !attempted.contains($0) } ?? true }.compactMap {
+        } + old.receipts.filter { $0.preparedLocally || !attempted.contains(Occasion($0)) }.compactMap {
             Self(
                 id: $0.receiptId, publicKey: $0.counterparty, value: $0.amount, asset: $0.asset, at: $0.recordedAt,
-                kind: $0.preparedLocally ? .received : .paid, note: $0.note,
-                paidFor: paidFor($0.paymentRequestId, $0.periodStartsAt, $0.periodEndsAt)
+                kind: $0.preparedLocally ? .received : .paid, note: $0.note, paidFor: Occasion($0).paidFor
             )
         } + failed.compactMap { payment($0, .failed) }
     }
@@ -151,20 +149,17 @@ extension LegacyPaykitPayment {
     /// What one payment is for: a request, or one period of a subscription.
     private struct Occasion: Hashable {
         let counterparty: String
-        let requestId: String
-        let startsAt: Date?
+        /// Empty for a receipt without a request.
+        let paidFor: String
 
         init(_ attempt: LegacyPaykitPaymentAttempt) {
             counterparty = attempt.counterparty
-            requestId = attempt.paymentRequestId
-            startsAt = attempt.periodStartsAt.flatMap(BackupTimestamp.date)
+            paidFor = LegacyPaykitPayment.paidFor(attempt.paymentRequestId, attempt.periodStartsAt, attempt.periodEndsAt)
         }
 
-        init?(_ receipt: LegacyPaykitReceipt) {
-            guard let requestId = receipt.paymentRequestId else { return nil }
+        init(_ receipt: LegacyPaykitReceipt) {
             counterparty = receipt.counterparty
-            self.requestId = requestId
-            startsAt = receipt.periodStartsAt.flatMap(BackupTimestamp.date)
+            paidFor = LegacyPaykitPayment.paidFor(receipt.paymentRequestId, receipt.periodStartsAt, receipt.periodEndsAt)
         }
     }
 }

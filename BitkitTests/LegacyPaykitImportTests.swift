@@ -401,6 +401,24 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
     }
 
+    func testPeriodsWithOneStartAndDifferentEndsAreDifferentOnes() {
+        let week = Period(startsAt: Period.june.startsAt, endsAt: "2026-06-29T12:00:00Z")
+        let paid = attempt("june", for: "r", .succeeded, period: .june)
+        let open = attempt("week", for: "r", .unresolved, period: week, isAutomatic: true)
+
+        let received = old(attempts: [paid], receipts: [receipt("week", for: "r", period: week)])
+        let confirmed = old(attempts: [paid, open], receipts: [receipt("receipt", for: "r", period: week)])
+        let unconfirmed = old(attempts: [open], receipts: [receipt("june", for: "r", period: .june)])
+
+        XCTAssertEqual(kinds(LegacyPaykitPayment.payments(in: received)), ["june": .paid, "week": .paid])
+        XCTAssertEqual(kinds(LegacyPaykitPayment.payments(in: confirmed)), ["june": .paid, "week": .paid])
+        XCTAssertEqual(kinds(LegacyPaykitPayment.payments(in: unconfirmed)), ["june": .paid, "week": .pending])
+    }
+
+    private func kinds(_ payments: [LegacyPaykitPayment]) -> [String: LegacyPaykitPayment.Kind] {
+        Dictionary(uniqueKeysWithValues: payments.map { ($0.id, $0.kind) })
+    }
+
     func testAPaymentKeepsItsNoteAndThatAnAllowanceMadeItHoweverOldItIs() async throws {
         state = .success(old(
             attempts: [
