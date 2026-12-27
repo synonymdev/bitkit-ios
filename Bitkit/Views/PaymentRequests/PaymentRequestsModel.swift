@@ -401,8 +401,10 @@ final class PaymentRequestsModel {
             // Asked for with the requests, so that one read of the wallet answers both.
             async let subscriptions = try? host.subscriptions()
             let failure = try await takeReceived(of: load)
-            let sent = try await host.sentRequests()
-            lists.sent.take(failure == nil ? sent : sent.map { $0.notExpiring(from: now()) }, of: load)
+            // One whose deadline passes meanwhile is left to the next read.
+            let asked = now()
+            let sent = try await host.sentRequests().map { $0.notExpiring(from: asked) }
+            lists.sent.take(sent, of: load)
             if let failure {
                 throw failure
             }
@@ -498,7 +500,6 @@ final class PaymentRequestsModel {
         if list.refusal != nil {
             lists.oneTime.take(lists.oneTime.value.map { $0.notExpiring() }, of: load)
             lists.periods.take(lists.periods.value.map { $0.notExpiring() }, of: load)
-            lists.sent.take(lists.sent.value.map { $0.notExpiring(from: now()) }, of: load)
         }
         return try list.listed()
     }
@@ -577,15 +578,18 @@ final class PaymentRequestsModel {
         }
     }
 
-    /// A Billing Period falls due as it starts, which changes nothing Paykit would tell of, so the requests load again then.
-    /// When that load fails, or the newest has, they load again after `retryDelay` until one works.
+    /// A Billing Period falls due as it starts, and a request the user sent expires at its deadline, which changes nothing Paykit would
+    /// tell of, so the requests load again then. When that load fails, or the newest has, they load again after `retryDelay` until one works.
     private func scheduleNextLoad(afterFailure: Bool) {
         nextLoad?.cancel()
         nextLoad = nil
         let readAt = lists.readAt.value
         let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
             .compactMap { $0.recurrence.nextPeriod(after: readAt) }
-        let wait = periods.map(\.startDate).min()?.timeIntervalSince(now())
+        let deadlines = lists.sent.value.filter {
+            readAt != .distantPast && $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: readAt))
+        }.compactMap(\.expiresAt).filter { $0 > readAt }
+        let wait = (periods.map(\.startDate) + deadlines).min()?.timeIntervalSince(now())
         let renewal = wait.map { $0 > 0 ? $0 : afterFailure ? retryDelay : 0 }
         guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in

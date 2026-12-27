@@ -298,7 +298,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         return .expired
     }
 
-    /// The request as shown from `now` on, when the wallet has to list all again: a record still to come may say that it was paid.
+    /// The request as read at `now`, which shows as expired only by a read since its deadline: a record still to come may say that it
+    /// was paid.
     func notExpiring(from now: Date) -> PaykitSentRequest {
         guard shownStatus(at: now) != .expired else { return self }
         var request = self

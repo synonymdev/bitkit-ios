@@ -563,8 +563,9 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         host.refusal = nil
         await model.load()
-        XCTAssertEqual(shown(), [.expired, .expired])
+        XCTAssertEqual(shown(), [.requested, .expired], "It wasn't read since its deadline")
 
+        date = later
         host.refusal = .recordsNotListed
         await model.load()
         XCTAssertEqual(shown(), [.requested, .expired], "What was over before stays so")
@@ -572,6 +573,34 @@ final class PaymentRequestsModelTests: XCTestCase {
         host.refusal = nil
         await model.load()
         XCTAssertEqual(shown(), [.expired, .expired])
+    }
+
+    /// Its record may say that it was paid, which only the host looks for.
+    func testASentRequestExpiresByTheReadThatFollowsItsDeadline() async throws {
+        for isWhileReading in [false, true] {
+            date = start
+            let deadline = start.addingTimeInterval(0.2)
+            host.sent = [PaykitSentRequest(
+                id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: deadline, invoice: nil,
+                address: "bcrt1qrequest", status: .requested
+            )]
+            host.whileReading = { [unowned self] in
+                host.whileReading = nil
+                date = isWhileReading ? deadline : start
+            }
+            func shown() -> [PaykitSentRequest.Status] {
+                model.sent.map { $0.shownStatus(at: deadline) }
+            }
+
+            await model.load()
+            date = deadline
+            XCTAssertEqual(shown(), [.requested])
+            try await waits { shown() == [.expired] }
+
+            let reads = host.reads
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(host.reads, reads, "Nothing is left to read again for")
+        }
     }
 
     /// It lists nothing more here, so nothing is awaited.
@@ -1154,7 +1183,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         for _ in 0 ..< 300 where model.sent.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(model.sent, host.sent, "The newer load waits for these")
+        XCTAssertEqual(model.sent.map(\.id), host.sent.map(\.id), "The newer load waits for these")
         XCTAssertEqual(model.incoming.map(\.status), [.paid], "It has these already")
 
         host.sent = []
