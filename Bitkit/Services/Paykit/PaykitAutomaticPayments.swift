@@ -269,8 +269,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// As a read of the feed is answered. `afterReceive` can come much later, and Paykit knows by the answer all that the read brought,
     /// so a payment it holds back after that needs another read.
-    func noteRead() {
-        lock.withLock { readCount += 1 }
+    /// With `goesOn` the next read goes on where this one stopped, and can begin before what follows this one: it looks at what is
+    /// stored by then, see `noteStored`.
+    func noteRead(counts: Bool = true, goesOn: Bool = false) {
+        lock.withLock {
+            if counts {
+                readCount += 1
+            }
+            if goesOn {
+                storedOf = nil
+            }
+        }
     }
 
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
@@ -449,11 +458,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         let isAnswerDeferred = lock.withLock { self.isAnswerDeferred }
         // A message that waits puts nothing off for the requests of contacts it isn't from.
-        let early = isAnswerDeferred ? try await decided(among: requests, paying: paying, wallet).keys : []
+        let look = isAnswerDeferred ? try await decided(among: requests, paying: paying, wallet) : (keys: [], isToldOfAll: paying.hasAllThatOpen)
+        // The next read can bring an Allowance.
+        if !look.isToldOfAll {
+            lock.withLock { storedOf = nil }
+        }
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         try noteStarts(
             &paying, requests: requests, gone: gone, startable: startable.filter { !held.contains($0.key) },
-            leavesOpen: isAnswerDeferred, early: early
+            leavesOpen: isAnswerDeferred, early: look.keys
         )
         let isUserHere = await isUserHere()
         let openRequest = await openRequest()
@@ -893,8 +906,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return (Set(decided.map(\.id.key)), isToldOfAll)
     }
 
-    /// The app can have closed once a request was shown and before what follows its read. The first read of a wallet can bring an
-    /// Allowance already, so what is stored before it is looked at first, see `decided`, and again while that can't be told of all.
+    /// A read can bring an Allowance, so what is stored before it is looked at first, see `decided`: before the first one of a wallet,
+    /// as the app can have closed once a request was shown, before one that goes on where the last one stopped, and after a look or a
+    /// pass that couldn't tell of all.
     private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async {
         guard lock.withLock({ storedOf !== wallet as AnyObject }) else { return }
         do {

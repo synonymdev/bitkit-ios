@@ -3542,6 +3542,44 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
+    func testWhatIsStoredIsLookedAtBeforeAReadThatGoesOnWhereTheLastOneStopped() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let service = await service(paying: [])
+        await look(by: service)
+        await wallet.set(requests: [request])
+        service.noteRead(goesOn: true)
+
+        await service.beginRead(of: wallet)
+        await wallet.set(allowances: [new])
+        service.endRead()
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testWhatIsStoredIsLookedAtAfterAPassThatCouldntTell() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let service = await service(paying: [])
+        await look(by: service)
+        await wallet.set(requests: [request])
+        whileAskedForMessages.withLock { $0 = { _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy")) } }
+        await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
+
+        whileAskedForMessages.withLock { $0 = nil }
+        await service.beginRead(of: wallet)
+        await wallet.set(allowances: [new])
+        service.endRead()
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])
