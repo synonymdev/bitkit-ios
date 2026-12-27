@@ -197,8 +197,6 @@ struct SavingsProgressView: View {
                 withAnimation {
                     progressState = .failed
                 }
-
-                transfer.startCoopCloseRetries(channels: channelsFailedToCoopClose)
             }
         } catch {
             app.toast(error)
