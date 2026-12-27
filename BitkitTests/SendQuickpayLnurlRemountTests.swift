@@ -105,6 +105,23 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         XCTAssertEqual(server.requestCount, 1)
     }
 
+    /// Its service can answer never, or later, when nothing is to be paid any more.
+    func testAnInvoiceIsntWaitedForLongerThanItsLimit() async throws {
+        let server = try LnurlCallbackServer(hold: true, invoices: Self.invoices)
+        defer { server.stop() }
+        try await server.waitReady()
+        let data = lnurl(callback: server.callbackURL)
+        do {
+            _ = try await LnurlHelper.fetchLnurlInvoice(data: data, amountMsats: data.minSendable, limit: .milliseconds(500))
+            XCTFail("The service gave none")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            XCTAssertEqual(sendFailureMessage(for: error), t("wallet__payment_failed_description"))
+        }
+        XCTAssertEqual(server.requestCount, 1)
+        XCTAssertEqual(LnurlHelper.invoiceLimit, .seconds(15))
+    }
+
     func testNewPresentationAndExplicitRetryStartNewQuickpaySessions() async throws {
         for replace in [false, true] {
             let server = try LnurlCallbackServer(hold: true, invoices: Self.invoices)

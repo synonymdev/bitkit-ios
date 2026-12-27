@@ -1312,6 +1312,7 @@ struct PaykitLnurlPay: Sendable {
 
     var decode: @Sendable (_ lnurl: String) async throws -> BitkitCore.Scanner
     var invoice: @Sendable (_ data: LnurlPayData, _ amountMsats: UInt64, _ comment: String?) async throws -> String
+    var limit = LnurlHelper.invoiceLimit
 
     static let live = Self(
         decode: { try await BitkitCore.decode(invoice: $0) },
@@ -1325,6 +1326,10 @@ struct PaykitLnurlPay: Sendable {
 
     /// The invoice `lnurl` gives for exactly `amountMsats`, sent `comment`. An amount outside its limits asks for none.
     func invoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String {
+        try await LnurlHelper.invoice(within: limit) { try await fetchInvoice(lnurl: lnurl, amountMsats: amountMsats, comment: comment) }
+    }
+
+    private func fetchInvoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String {
         guard case let .lnurlPay(data) = try await decode(lnurl) else { throw NotPayable() }
         let limits = PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
         if let refusal = limits.refusal(amountMsats: amountMsats) {

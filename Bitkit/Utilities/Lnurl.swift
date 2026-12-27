@@ -134,20 +134,36 @@ private extension LnurlHelper {
 
 @MainActor
 struct LnurlHelper {
+    /// How long a service has to give its invoice.
+    nonisolated static let invoiceLimit = Duration.seconds(15)
+
+    /// The invoice `ask` gets from a service. One that comes after `limit` is dropped, so nothing is paid.
+    nonisolated static func invoice(within limit: Duration, _ ask: @escaping () async throws -> String) async throws -> String {
+        guard let answer = await withDeadline(limit, { await Task { try await ask() }.result }) else {
+            try Task.checkCancellation()
+            throw URLError(.timedOut)
+        }
+        return try answer.get()
+    }
+
     /// Fetches a Lightning invoice for an LNURL pay request
     /// - Parameters:
     ///   - data: The LNURL pay data
     ///   - amountMsats: The amount in millisatoshis to pay
     ///   - comment: Optional comment to include with the payment
+    ///   - limit: How long the service has to answer
     /// - Returns: The bolt11 invoice string
     /// - Throws: Network or parsing errors
     static func fetchLnurlInvoice(
         data: LnurlPayData,
         amountMsats: UInt64,
-        comment: String? = nil
+        comment: String? = nil,
+        limit: Duration = invoiceLimit
     ) async throws -> String {
         do {
-            let invoice = try await getLnurlInvoiceForPayData(data: data, amountMsats: amountMsats, comment: comment)
+            let invoice = try await invoice(within: limit) {
+                try await getLnurlInvoiceForPayData(data: data, amountMsats: amountMsats, comment: comment)
+            }
             Logger.debug("Fetched LNURL pay invoice")
             return invoice
         } catch {
