@@ -680,6 +680,29 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    /// The end was left to the screen of Send, which closed only after the identity that paid had left.
+    func testAnEndItsPendingScreenDidNotShowIsNotToldAfterASignOut() async throws {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
+        let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+
+        for outcome in [paid, .failed(attemptId: "a1", reason: "refused")] {
+            ToastWindowManager.shared.hideToast()
+            let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+            let app = AppViewModel()
+            app.contactPaymentContext = context
+            let send = send(context)
+            await send.follow(PaykitPayment(result: .outcome(.pending(attemptId: "a1")), attempt: nil), to: onchain, in: app)
+            try await send.effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+            ToastWindowManager.shared.removePaymentToasts()
+
+            app.resetSendState()
+
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(outcome)")
+            XCTAssertEqual(app.isPaid(attempt: "a1"), outcome == paid, "\(outcome)")
+        }
+    }
+
     /// Paykit can tell the end before the pending screen finds out, and the user close Send in between.
     func testAnEndItsPendingScreenDidNotShowIsToldOnceSendCloses() async throws {
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
@@ -712,6 +735,35 @@ final class PaykitSendTests: XCTestCase {
             ToastWindowManager.shared.hideToast()
             app.resetSendState()
             XCTAssertNil(ToastWindowManager.shared.currentToast, "\(name): told once")
+        }
+    }
+
+    /// The toast names no one, but it is about a payment of the identity that left.
+    func testAPendingPaymentThatEndsAfterASignOutSaysNothing() async {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        // With Send still on the payment, its screen is told first and the toast comes once Send closes.
+        for (isOnScreen, leaves) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "on screen: \(isOnScreen), signed out: \(leaves)"
+            let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+            let app = AppViewModel()
+            app.contactPaymentContext = isOnScreen ? context : nil
+            await app.followPendingPayment("abcd", attemptId: "a1", context: context) { nil }
+            ToastWindowManager.shared.hideToast()
+
+            if isOnScreen {
+                app.failPendingPayment("abcd")
+            }
+            if leaves {
+                ToastWindowManager.shared.removePaymentToasts()
+            }
+            if isOnScreen {
+                app.resetSendState()
+            } else {
+                app.failPendingPayment("abcd")
+            }
+
+            XCTAssertEqual(ToastWindowManager.shared.currentToast == nil, leaves, name)
+            ToastWindowManager.shared.hideToast()
         }
     }
 
@@ -1684,6 +1736,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
+    var duringContactAsk: () async -> Void = {}
     var contacts: Set<String> = []
     var contactsBeingPaid: Set<String> = []
     var listSenders: Set<String> = []
@@ -1701,6 +1754,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func destinations(ofContact _: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination] {
         contactAsks.append(ContactAsk(amount: amount, isEntered: isEntered, isPublic: isPublic))
+        await duringContactAsk()
         return try contactAnswer(amount, isPublic)
     }
 

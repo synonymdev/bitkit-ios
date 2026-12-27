@@ -53,15 +53,19 @@ final class SharedPubkyKeychainTests: XCTestCase {
         ]
         for (name, remove) in removals {
             let key = OSAllocatedUnfairLock<String?>(initialState: secretKeyHex)
+            let removing = DispatchSemaphore(value: 0)
             let removed = DispatchSemaphore(value: 0)
 
             try SharedPubkyKeychain.publishOwn {
                 let read = key.withLock { $0 }
                 DispatchQueue.global().async {
                     key.withLock { $0 = nil }
+                    removing.signal()
                     remove()
                     removed.signal()
                 }
+                // Only once the removal runs does its wait show that it is held back.
+                XCTAssertEqual(removing.wait(timeout: .now() + 10), .success, name)
                 XCTAssertEqual(removed.wait(timeout: .now() + 0.2), .timedOut, name)
                 return read
             }
@@ -104,6 +108,42 @@ final class SharedPubkyKeychainTests: XCTestCase {
 
             XCTAssertTrue(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky))
         }
+    }
+
+    /// As after a sign-out that couldn't remove its record.
+    func testPublishingAKeyLeavesNoOwnRecordOfAnotherPubky() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        let former = String(repeating: "y", count: 52)
+        defer {
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+            SharedPubkyKeychain.removeOwn(pubky: former)
+        }
+        SharedPubkyKeychain.publishOwn(pubky: former, secretKeyHex: String(repeating: "01", count: 32))
+        XCTAssertFalse(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: former))
+
+        try SharedPubkyKeychain.publishOwn { secretKeyHex }
+
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+        XCTAssertTrue(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: former))
+    }
+
+    func testAKeyIsPublishedAlsoWhileAnotherRecordCantBeRemoved() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        let former = String(repeating: "y", count: 52)
+        defer {
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+            SharedPubkyKeychain.removeOwn(pubky: former)
+        }
+        SharedPubkyKeychain.publishOwn(pubky: former, secretKeyHex: String(repeating: "01", count: 32))
+        var refused: [String] = []
+
+        try SharedPubkyKeychain.publishOwn(delete: { query in
+            refused.append((query as NSDictionary)[kSecAttrAccount] as? String ?? "")
+            return errSecInteractionNotAllowed
+        }) { secretKeyHex }
+
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+        XCTAssertEqual(refused, ["\(SharedPubkyKeychain.ownSourceApp):\(former)"], "Never the one just published")
     }
 
     func testReadSecretDistinguishesMissingAndUnreadableRecords() throws {
