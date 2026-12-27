@@ -715,7 +715,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let date = now()
         let deadlines = list.entries.filter { $0.subscriptionState == .proposed }.compactMap(\.proposalExpiresAtMs).map(Date.init(paykitMs:))
         if let deadline = deadlines.filter({ $0 <= date }).max() {
-            (list, began) = try await reads.shownRecurringRequests(of: wallet, since: deadline, now: date)
+            (list, began) = try await reads.shownRecurringRequests(of: wallet, since: deadline, now: now())
         }
         return lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
