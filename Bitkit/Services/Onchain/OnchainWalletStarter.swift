@@ -90,6 +90,10 @@ final class OnchainWalletStarter: ObservableObject {
     /// Something changed that the sync that runs did not ask for.
     private var needsAnotherSync = false
     private var didRaise = false
+    /// Called after each sync and each scan that ended without error: the wallet may know now what became of a send.
+    /// See `OnchainEffectsRouter.requestSettle`.
+    var onSyncEnded: () -> Void = {}
+
     /// A sync succeeded since the wallet was opened or the app came to the front.
     private var isFresh = false
 
@@ -436,6 +440,7 @@ final class OnchainWalletStarter: ObservableObject {
         isFresh = true
         readiness.lastSyncFailed = false
         readiness.lastSyncAt = environment.now()
+        onSyncEnded()
         do {
             try await wallet.extendWatchOnlyLookAhead()
         } catch {
@@ -517,6 +522,7 @@ final class OnchainWalletStarter: ObservableObject {
             let facts = await refreshFacts()
             guard session == self.session else { return }
             if didRun {
+                onSyncEnded()
                 readiness.lastScanFailed = false
                 scanFailures = 0
                 nextScanAt = nil

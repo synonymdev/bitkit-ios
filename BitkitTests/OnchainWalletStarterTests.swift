@@ -342,6 +342,21 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertFalse(starter.readiness.isSyncing)
     }
 
+    func testTheEndOfEachSyncAndScanThatSucceededIsTold() async {
+        wallet.current = .starter(scanOwed: true)
+        let starter = makeStarter()
+        var ends = 0
+        starter.onSyncEnded = { ends += 1 }
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        await clock.settle()
+        XCTAssertEqual(wallet.calls.filter { ["sync", "scan"].contains($0) }, ["sync", "scan", "sync"])
+        XCTAssertEqual(ends, 3)
+        wallet.syncError = OnchainWalletError.Connection(reason: "")
+        await starter.sync()
+        XCTAssertEqual(ends, 3)
+    }
+
     func testNoScanStartsWithoutASyncThatSucceededOrOutOfFront() async {
         wallet.current = .starter(scanOwed: true)
         wallet.syncError = OnchainWalletError.Connection(reason: "")
