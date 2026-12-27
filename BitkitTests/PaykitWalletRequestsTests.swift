@@ -338,7 +338,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             AllowanceList(entries: allowanceViews, leftOut: 0, neverOpen: 0, complete: isComplete)
         }
 
-        /// Everyone is admitted until the contacts are set.
+        /// Everyone is a contact until they are set.
         private var kept: Set<Data>?
         private var replied: Set<Data> = []
 
@@ -346,9 +346,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.kept = kept
         }
 
-        func admits(peer: Data) async throws -> Bool {
-            guard let kept else { return true }
-            return kept.union(replied).contains(peer) && !blocked.contains(peer)
+        func keptPeer(peer: Data) async throws -> KeptPeer {
+            guard let kept else { return .kept }
+            guard !blocked.contains(peer) else { return .blocked }
+            return kept.contains(peer) ? .kept : .notKept
         }
 
         func hasUnjudgedMessageFrom(counterparty _: Data) async throws -> Bool {
@@ -11889,7 +11890,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return PaykitAutomaticPayments(
             wallet: { wallet }, file: PaykitStateFile(url: url), journal: PaykitMethodJournal(store: journalStore),
             isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay }, isListedDeleted: { _ in false },
-            pay: { try await host.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) }, tell: { _ in },
+            wasReadToEnd: { _ in true }, pay: { try await host.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) }, tell: { _ in },
             now: now, sleep: { _ in }
         )
     }
@@ -11910,7 +11911,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let automatic = PaykitAutomaticPayments(
             wallet: { wallet }, file: automaticFile, journal: PaykitMethodJournal(store: journalStore),
             isEnabled: isEnabled, isAppActive: { isAppActive() }, isSignedIn: { isSignedIn() }, canPay: { _ in canPay() },
-            isListedDeleted: isListedDeleted,
+            isListedDeleted: isListedDeleted, wasReadToEnd: { _ in true },
             pay: { try await paying.withLock { $0 }?.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) },
             tell: tell, now: now, sleep: { _ in }
         )
@@ -11998,7 +11999,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(refusals.withLock { $0 }, [nil, .requestClosed])
     }
 
-    /// Whatever is sent to a deleted contact lets Paykit admit them again.
+    /// Whatever is sent to a deleted contact lets Paykit take their messages again.
     func testADeletedContactIsntPaidAutomaticallyAfterAnAnswerToTheirOldRequest() async throws {
         let wallet = try XCTUnwrap(wallet)
         let (contact, me) = try (key(5), key(9))
@@ -12052,8 +12053,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             } else {
                 try await host.decline(old[0].id)
             }
-            let isAdmitted = try await wallet.admits(peer: contact.bytes)
-            XCTAssertTrue(isAdmitted, name)
+            let canReply = try await wallet.allowList().peers.contains { $0.pubky == contact.bytes }
+            XCTAssertTrue(canReply, name)
             date.withLock { $0 += 60 }
             await wallet.set(requests: [old[1]])
             await automatic.afterReceive(wallet, isReconciled: true).value
@@ -12706,6 +12707,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(result, .refused(code: "read_again"), "It waits for the next read")
         calls = await wallet.calls
         XCTAssertEqual(calls.dropFirst(3), ["receive", "receive", "receive"])
+    }
+
+    func testAReadToTheEndOfTheFeedCountsAsOneThoughSomethingInItStillWaits() throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        XCTAssertFalse(host.wasReadToEnd(wallet))
+        let ends: [(PaykitFeedReadEnd, isAtEnd: Bool)] = [
+            (.complete, true), (.incomplete, true), (.deferred, true), (.more, false), (.stopped, false), (.accountGone, false),
+        ]
+        for (end, isAtEnd) in ends {
+            host.noteRead(wallet, end: end)
+            XCTAssertEqual(host.wasReadToEnd(wallet), isAtEnd, "\(end)")
+        }
+        host.noteRead(wallet, end: .complete)
+        XCTAssertFalse(host.wasReadToEnd(FakeWallet(plans: plans, orders: orders)), "Another wallet's")
     }
 
     /// The wallet of a sign-out still answers until all that is under way with it has ended.

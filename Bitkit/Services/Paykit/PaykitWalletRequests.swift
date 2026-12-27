@@ -2591,6 +2591,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// Whether the last read of `wallet` got to the end of the feed, so it knows what the user's other devices changed by then.
+    func wasReadToEnd(_ wallet: Any) -> Bool {
+        lock.withLock { lastRead?.wallet === wallet as AnyObject && lastRead?.end.isAtEnd == true }
+    }
+
     /// Whether a read of the feed got to its end since `wallet` opened, and if given one that began after `since`.
     func wasReadWhole(_ wallet: Any, since: ContinuousClock.Instant? = nil) -> Bool {
         lock.withLock { readWallet === wallet as AnyObject && since.map { $0 <= readStart } ?? true }
