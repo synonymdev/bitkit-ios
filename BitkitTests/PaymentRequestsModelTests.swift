@@ -1199,7 +1199,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         for (name, screen) in [
             ("Payments", AnyView(PaymentRequestsScreen())), ("Subscriptions", AnyView(SubscriptionsView(showPayments: true))),
         ] {
-            model = PaymentRequestsModel(host: host, checks: checks, walletStarts: walletStarts)
+            model = PaymentRequestsModel(host: host, checks: checks, walletStarts: walletStarts, now: { [unowned self] in date })
             (host.incoming, host.legacy) = ([received(1)], [])
             host.failure = CocoaError(.fileReadUnknown)
             await model.load()
