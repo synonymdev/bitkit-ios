@@ -913,12 +913,14 @@ final class PaymentRequestsModelTests: XCTestCase {
         host.incoming = [request.notExpiring()]
         await model.load()
         XCTAssertFalse(model.isOver(request.id))
+        XCTAssertEqual(model.pending.map(\.canPay), [true])
 
         date = start.addingTimeInterval(1)
         await eventually("nobody can pay it any more") { model.isOver(request.id) }
 
         XCTAssertEqual(model.obstacleClosingReview(of: request), .expired)
         XCTAssertEqual(model.active.map(\.id), [.incoming(request.id)], "The list waits for its record")
+        XCTAssertEqual(model.pending.map(\.canPay), [false], "It can only be dismissed")
         XCTAssertEqual(model.expirations, 0)
     }
 
