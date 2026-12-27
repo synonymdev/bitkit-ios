@@ -3365,8 +3365,43 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
     }
 
-    func testAHandedBackRequestMayOpenRightAway() async throws {
+    /// A record that couldn't be read can look like a held Allowance, so nothing is left to the user before the next read says so too.
+    func testARequestOfAHeldAllowanceIsAskedForAgainAfterTheNextReadBeforeItIsTheUsers() async throws {
+        let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
+        payer.answer(held, held)
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+
+        await read([request], by: service)
+        await service.payWaiting()?.value
+        let waiting = await service.covered(among: [request])
+        XCTAssertEqual(waiting.hidden, [request.id], "It waits for the next read")
+
+        await read([request], by: service)
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.count, 3)
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init(), "It is the user's now")
+    }
+
+    func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+
+        await read([request], by: service)
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.count, 2)
+        XCTAssertEqual(handedBack.withLock { $0 }, 0)
+    }
+
+    func testAHandedBackRequestMayOpenRightAway() async throws {
+        payer.answer(.success(.refused(code: "identity_unconfirmed")))
         let service = try await service(paying: [allowance()])
         let handedBack = expectation(description: "handed back")
         let subscription = PaykitAutomaticPayments.handBackPublisher.first().sink { handedBack.fulfill() }

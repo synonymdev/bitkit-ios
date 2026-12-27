@@ -178,6 +178,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var handedBack: [String: Set<String>] = [:]
     /// What became the user's for good since the app started, by `RequestId.key`, also if it couldn't be written down.
     private var leftForGood: Set<String> = []
+    /// Requests whose Allowance Paykit held, by `RequestId.key`, each with the read of the feed it did so after.
+    private var allowanceHeldAt: [String: Int] = [:]
+    private var readCount = 0
     /// Allowances whose executor was refused for good, by record: no wait clears that, so nothing is paid under them.
     private var notResumed: Set<Data> = []
     /// The requests the running pass still has to pay, by `RequestId.key`: from its start, so none shows while an earlier one
@@ -270,6 +273,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return lock.withLock {
             let isCurrent = version == nil || version == reconciliationsAwaited
             reconciled = isReconciled && isCurrent ? wallet as AnyObject : nil
+            readCount += 1
             isAnswerDeferred = end == .deferred
             self.keepsBatches = keepsBatches
             goneBeforeRead = end == .complete ? gone : [:]
@@ -359,6 +363,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         lock.withLock {
             handedBack.removeAll()
             leftForGood.removeAll()
+            allowanceHeldAt.removeAll()
             deferred.removeAll()
         }
     }
@@ -551,6 +556,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 case .refused(code: "allowance_limit"):
                     continue
                 case let .refused(code) where Self.waitingCodes.contains(code):
+                    return .deferred
+                // A record that couldn't be read can look like that, so it is asked for once more after the next read.
+                case .refused(code: "allowance_execution_held") where !isStillHeld(request.id):
                     return .deferred
                 case let .outcome(outcome):
                     if PaykitOutcomeRank(outcome) == .failed {
@@ -1037,6 +1045,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @MainActor
     static func canPayNow(_ sats: UInt64) -> Bool {
         LightningService.shared.status?.isRunning == true && LightningService.shared.canSend(amountSats: sats)
+    }
+
+    /// Whether Paykit held the Allowance for this request after an earlier read of the feed too.
+    private func isStillHeld(_ id: RequestId) -> Bool {
+        lock.withLock {
+            guard let first = allowanceHeldAt[id.key] else {
+                allowanceHeldAt[id.key] = readCount
+                return false
+            }
+            return first < readCount
+        }
     }
 
     private func handBack(_ candidate: Candidate, forGood: Bool) {
