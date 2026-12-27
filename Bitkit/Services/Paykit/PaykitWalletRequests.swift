@@ -788,8 +788,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         var (entries, refusal) = (list.entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, list.refusal)
         do {
-            entries += try await sentRequests().compactMap { order in
-                PaykitSubscription(order).map { order.isRecordUnloaded != true && $0.isExpired(at: asked) ? $0 : $0.notExpiring() }
+            let sent = try await sentRequests()
+            // Their records name the ways their terms accept, which colors what was paid.
+            var records: [PayeeRequest] = []
+            if sent.contains(where: { $0.paidPeriods?.isEmpty == false }) {
+                records = await (try? reads.shownActivity(of: wallet))?.entries ?? []
+            }
+            entries += sent.compactMap { order in
+                let record = records.first { $0.requestHash != nil && $0.requestHash == order.requestHash }
+                return PaykitSubscription(order)?.accepting(record?.acceptedEndpointIdentifiers ?? []).asShown(order, at: asked)
             }
         } catch let error as Swift.DecodingError {
             // The file of the sent ones is damaged, so waiting for them would hide the others for good.

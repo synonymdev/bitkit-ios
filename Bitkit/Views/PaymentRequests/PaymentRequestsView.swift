@@ -32,6 +32,7 @@ struct PaymentRequestCard: View {
     var status: String?
     var isHighlighted = true
     var paymentDirection: PaymentRequestEntry.Direction?
+    var onlyWay: PaykitPaymentOption?
     var amountStatus: String?
     var isActionDisabled = false
     var onOpen: (() -> Void)?
@@ -181,8 +182,8 @@ struct PaymentRequestCard: View {
         if let paymentDirection {
             CircularIcon(
                 icon: paymentDirection.icon,
-                iconColor: request.paymentColors.icon,
-                backgroundColor: request.paymentColors.background,
+                iconColor: request.paymentColors(onlyWay: onlyWay).icon,
+                backgroundColor: request.paymentColors(onlyWay: onlyWay).background,
                 size: 40
             )
         } else if let contact {

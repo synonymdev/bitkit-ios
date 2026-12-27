@@ -28,8 +28,9 @@ struct PaykitSubscription: Identifiable, Hashable {
     let note: String?
     let proposalExpiresAt: Date?
     let recurrence: Recurrence
-    /// The endpoint identifiers its terms accept that Bitkit can pay each period to; empty for one the user created.
-    let acceptedPaymentEndpointIdentifiers: [String]
+    /// The endpoint identifiers its terms accept that Bitkit can pay each period to. For one the user created, those Paykit's
+    /// record names, empty while it isn't read.
+    private(set) var acceptedPaymentEndpointIdentifiers: [String]
     /// The payee may have canceled the proposal since the backup this wallet was restored from, which its review says.
     let isHeld: Bool
     /// Paykit pays nothing on it now, so it isn't active, though it never ended.
@@ -171,6 +172,25 @@ struct PaykitSubscription: Identifiable, Hashable {
         var subscription = self
         subscription.mayBeBehind = true
         return subscription
+    }
+
+    /// The one way the terms of one the user created accept, as the balance it is paid from; nil for several ways, and where
+    /// the terms aren't known here.
+    var onlyWay: PaykitPaymentOption? {
+        guard isCreatedByUser else { return nil }
+        let ways = Set(acceptedPaymentEndpointIdentifiers.map { $0 == PaykitUsdt.identifier ? .usdt : PaykitPaymentOption(endpoint: $0) })
+        return ways.count == 1 ? ways.first ?? nil : nil
+    }
+
+    func accepting(_ identifiers: [String]) -> PaykitSubscription {
+        var subscription = self
+        subscription.acceptedPaymentEndpointIdentifiers = identifiers
+        return subscription
+    }
+
+    /// One the user created as the list shows it: it stays open past its deadline while its record may say more.
+    func asShown(_ order: PaykitSentRequest, at date: Date) -> PaykitSubscription {
+        order.isRecordUnloaded != true && isExpired(at: date) ? self : notExpiring()
     }
 
     /// Whether the user can accept it: its frequency and one of its payment methods are Bitkit's.
