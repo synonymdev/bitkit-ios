@@ -452,7 +452,7 @@ struct SubscriptionProposalSentView: View {
             )
         case .queued:
             .init(
-                title: "subscriptions__proposal_queued_title", image: "check", headline: "subscriptions__proposal_queued_headline",
+                title: "subscriptions__proposal_queued_title", image: "hourglass", headline: "subscriptions__proposal_queued_headline",
                 description: "subscriptions__proposal_queued_description"
             )
         case .sending, nil:
