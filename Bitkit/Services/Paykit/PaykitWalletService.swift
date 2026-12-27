@@ -1625,6 +1625,9 @@ final class PaykitWalletService: Sendable {
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
                 beside.addTask {
+                    // As the wallet opens too: without the Dispatch no read gets to the end, and a restored wallet can have nothing to show
+                    // but payments that are on the homeserver.
+                    await updateHistory(of: wallet)
                     for await _ in wholeReads.stream {
                         await updateHistory(of: wallet)
                     }

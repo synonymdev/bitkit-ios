@@ -6093,23 +6093,26 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     func testTheHistoryIsUpdatedToItsEndAfterEachWholeReadOfTheFeed() async throws {
         let wallet = FeedWallet(hasMore: true)
-        wallet.historyAnswers = [.success(true), .success(true), .success(false), .success(true), .failure(URLError(.timedOut))]
+        // The first one is asked for as the wallet opens.
+        wallet.historyAnswers = [
+            .success(false), .success(true), .success(true), .success(false), .success(true), .failure(URLError(.timedOut)),
+        ]
         try await whileTheFeedRuns(wallet) {
             try await waitUntil { wallet.receives > 2 }
-            XCTAssertEqual(wallet.count(of: "history"), 0, "More waits to be read")
+            XCTAssertEqual(wallet.count(of: "history"), 1, "No read got to the end, as without the Dispatch")
 
             wallet.hasMore = false
-            try await waitUntil { wallet.count(of: "history") == 3 }
+            try await waitUntil { wallet.count(of: "history") == 4 }
             try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(wallet.count(of: "history"), 3)
-
-            wallet.endWait()
-            try await waitUntil { wallet.count(of: "history") == 5 }
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(wallet.count(of: "history"), 5, "The next read asks again")
+            XCTAssertEqual(wallet.count(of: "history"), 4)
 
             wallet.endWait()
             try await waitUntil { wallet.count(of: "history") == 6 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.count(of: "history"), 6, "The next read asks again")
+
+            wallet.endWait()
+            try await waitUntil { wallet.count(of: "history") == 7 }
         }
     }
 
@@ -6165,7 +6168,8 @@ final class PaykitWalletServiceTests: XCTestCase {
             let wallet = FeedWallet()
             wallet.store = Data(repeating: 0x61, count: PaykitStoreBackup.maxSize)
             try await whileTheFeedRuns(wallet) {
-                try await waitUntil(name) { wallet.feedWaits == 1 && wallet.count(of: "history") == 1 }
+                // Once as it opens, and once after its first read.
+                try await waitUntil(name) { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 }
                 if isTooLarge {
                     let outcome = await service.triggerBackup(category: .paykitStore)
                     XCTAssertEqual(outcome, .failed, name)
