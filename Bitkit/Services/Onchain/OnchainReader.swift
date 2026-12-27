@@ -6,16 +6,12 @@ import LDKNode
 /// read left, which screens take without waiting for the wallet, and the reading the balance is derived from.
 /// `OnchainWallets.reading` is the one place that names where they come from.
 protocol OnchainReader: Sendable {
-    /// The wallet's total and spendable balance as last read. Nil before the first read.
+    /// The wallet's total and spendable balance as last shown. Nil before the first.
     @MainActor var lastBalance: OnchainBalance? { get }
     /// When the wallet last synced, in seconds since 1970, as last read. Nil for a wallet that never did.
     @MainActor var lastSyncTime: UInt64? { get }
-    /// The lowest height every account of the wallet has synced to since the wallet started, once each has.
-    var allAccountsSyncedHeight: UInt32? { get }
-    /// The height of the latest sync of the wallet's own accounts since the wallet started.
-    var ownAccountsSyncedHeight: UInt32? { get }
 
-    /// What the balance is derived from, as last read. Nil before the first read.
+    /// What the balance is derived from. Nil when nothing of it can be read.
     func balanceReading() async -> OnchainBalanceReading?
     /// A fresh reading together with the wallet's spendable coins, in which the coins are the ones the balances
     /// count. Nil when the wallet cannot be read now.

@@ -499,7 +499,7 @@ final class SparkExitManager {
         record = paid
         setFunding(SparkExitMath.fundingState(paid, utxos: nil), for: paid)
         refusedSavingsPayment = nil
-        Logger.info("Paid the Spark exit funding from savings again in \(txid)", context: "SparkExitManager")
+        Logger.info("Paid the Spark exit funding from savings again", context: "SparkExitManager")
         Task { await tick() }
     }
 
@@ -671,12 +671,12 @@ final class SparkExitManager {
             return record ?? current
         }
         guard let updated = Self.keepingSavingsSend(current, attempt: attempt) else { return current }
-        guard let txid = updated.fundingPaymentTxid else {
+        guard updated.fundingPaymentTxid != nil else {
             Logger.info("Forgetting the started Spark exit savings payment that never went out", context: "SparkExitManager")
             clearSavingsSend()
             return record ?? current
         }
-        Logger.warn("Keeping the Spark exit funding \(txid) the record lost", context: "SparkExitManager")
+        Logger.warn("Keeping a Spark exit funding the record lost", context: "SparkExitManager")
         do {
             try saveRecord(updated)
         } catch {
@@ -1216,10 +1216,10 @@ final class SparkExitManager {
         return record
     }
 
-    /// Notes what savings pays in fees to send the extra funding of `rate`.
-    func setFeeBumpPaymentFee(rate: UInt64, sats: UInt64) {
+    /// Notes what savings pays in fees to send the extra funding of `rate`; nil when it cannot.
+    func setFeeBumpPaymentFee(rate: UInt64, sats: UInt64?) {
         guard let i = feeBumpOptions.firstIndex(where: { $0.rate == rate }) else { return }
-        feeBumpOptions[i].paymentFeeSats = Self.feeBumpPaymentFee(priced: sats, refusedFeeSats: feeBumpRefusedFees[rate])
+        feeBumpOptions[i].paymentFeeSats = sats.map { Self.feeBumpPaymentFee(priced: $0, refusedFeeSats: feeBumpRefusedFees[rate]) }
     }
 
     /// Notes the savings fee the start's funding payment was refused for, so the next funding prices and approves it.
@@ -1294,7 +1294,7 @@ final class SparkExitManager {
             let destination: String = if let pendingDestination {
                 pendingDestination
             } else {
-                try await OnchainWallets.sending.newAddress(account: nil).address
+                try await newSavingsAddress()
             }
             let newQuote = try await SparkExitQuote.prepare(
                 recovering,
@@ -1740,9 +1740,15 @@ final class SparkExitManager {
         await (try? CoreService.shared.blocktank.fees())?.map { UInt64($0.fast) }
     }
 
+    private func newSavingsAddress() async throws -> String {
+        await OnchainWalletStarter.shared.ensureOpen()
+        return try await OnchainWallets.sending.newAddress(account: nil).address
+    }
+
     /// Pays the fee funding from savings. It shows as an ordinary payment, not as a transfer to spending.
     @discardableResult
     func payFunding(address: String, sats: UInt64, satsPerVbyte: UInt32, feeSats: UInt64) async throws -> String {
+        await OnchainWalletStarter.shared.ensureOpen()
         let wallet = OnchainWallets.sending
         let attempts = attemptService
         let result = try await Self.sendFunding(
@@ -1758,9 +1764,9 @@ final class SparkExitManager {
                 walletId: OnchainSendAttemptService.walletId(index: wallet.currentWalletIndex),
                 observedTxid: txid
             )
-            Logger.info("Funded the Spark exit with \(sats) sats in \(txid)", context: "SparkExitManager")
+            Logger.info("Funded the Spark exit with \(sats) sats", context: "SparkExitManager")
         } else {
-            Logger.warn("Spark exit funding \(txid) has an unknown outcome; kept as pending", context: "SparkExitManager")
+            Logger.warn("The Spark exit funding has an unknown outcome; kept as pending", context: "SparkExitManager")
         }
         // Progress says at once whether the payment may still land.
         await refreshSends()

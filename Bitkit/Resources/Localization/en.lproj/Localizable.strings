@@ -1030,6 +1030,7 @@
 "settings__adv__monitored_address_types" = "Monitored Address Types";
 "settings__adv__addr_type_failed_title" = "Failed";
 "settings__adv__addr_type_change_failed_desc" = "Could not change address type. Please try again.";
+"settings__adv__addr_type_node_starting" = "The Lightning node is starting. Please try again in a moment.";
 "settings__adv__addr_type_applying" = "Applying changes…";
 "settings__adv__addr_type_changed_title" = "Address Type Changed";
 "settings__adv__addr_type_changed_desc" = "Now using {type} addresses.";
@@ -1963,6 +1964,8 @@
 "wallet__send_retry_not_sent" = "This try was not sent. Your first payment may still go through. Check again before you pay in another way.";
 "wallet__send_fee_increased_title" = "Network fee changed";
 "wallet__send_fee_increased" = "The network fee is now {amount}, higher than first shown. Nothing was sent. Swipe again to confirm.";
+"wallet__send_amount_changed_title" = "Amount changed";
+"wallet__send_amount_changed" = "Savings can now send {amount}, not what was first shown. Nothing was sent. Swipe again to confirm.";
 "wallet__send_fee_candidate_unavailable" = "The transaction you reviewed can no longer be sent. Nothing was sent. Review the payment and try again.";
 "wallet__send_max_still_scanning" = "Bitkit is still checking your earlier payments. If it finds more savings, you can send them later.";
 "wallet__onchain_cancel_wait" = "Your bitcoin is safe. Bitkit is checking your earlier payments. Keep the app open and cancel this payment when that is done.";

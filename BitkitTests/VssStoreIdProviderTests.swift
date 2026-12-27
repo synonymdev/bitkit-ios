@@ -243,4 +243,53 @@ final class VssStoreIdProviderTests: XCTestCase {
         XCTAssertNotEqual(createdId, staleId)
         XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore, "A client set up between the two saves must not serve the wallet")
     }
+
+    /// The import as `AppScene` runs it. Uses the real React Native entries, so it skips where there are any.
+    func testImportingAReactNativeWalletForgetsAnIdCachedBeforeItsSecretsWereSaved() async throws {
+        let migrations = try Bitkit.MigrationsService(userDefaults: makeIsolatedDefaults())
+        let mnemonicKey = Bitkit.RNKeychainKey.mnemonic(walletName: "wallet0")
+        let passphraseKey = Bitkit.RNKeychainKey.passphrase(walletName: "wallet0")
+        for key in [mnemonicKey, passphraseKey, .pin] {
+            try XCTSkipIf(migrations.loadFromRNKeychain(key: key) != nil, "This simulator holds a React Native wallet")
+        }
+        try XCTSkipIf(migrations.hasRNLdkData() || migrations.hasRNMmkvData(), "This simulator holds React Native files")
+
+        let provider = Bitkit.VssStoreIdProvider.shared
+        addTeardownBlock {
+            for key in [KeychainEntryType.bip39Mnemonic(index: 0), .bip39Passphrase(index: 0)] {
+                try? Keychain.delete(key: key)
+            }
+            provider.clearCache()
+        }
+        snapshotAppDefaultsDomain()
+        try? Keychain.delete(key: .bip39Passphrase(index: 0))
+        try Keychain.upsert(key: .bip39Mnemonic(index: 0), data: Data(Self.testMnemonic.utf8))
+        provider.clearCache()
+        let staleId = try await provider.getVssStoreId(walletIndex: 0)
+        try Keychain.delete(key: .bip39Mnemonic(index: 0))
+
+        let words = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+        for (key, value) in [(mnemonicKey, words), (passphraseKey, "passphrase")] {
+            let entry: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: key.service,
+                kSecAttrAccount as String: key.service,
+            ]
+            addTeardownBlock { SecItemDelete(entry as CFDictionary) }
+            let added = SecItemAdd(entry.merging([kSecValueData as String: Data(value.utf8)]) { $1 } as CFDictionary, nil)
+            XCTAssertEqual(added, errSecSuccess)
+        }
+        let clientResetsBefore = await Bitkit.VssBackupClient.shared.setupGeneration
+
+        try await migrations.migrateFromReactNative { mnemonic, passphrase in
+            try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase)
+        }
+        let importedId = try await provider.getVssStoreId(walletIndex: 0)
+        let clientResetsAfter = await Bitkit.VssBackupClient.shared.setupGeneration
+
+        XCTAssertEqual(try Keychain.loadString(key: .bip39Mnemonic(index: 0)), words)
+        XCTAssertEqual(try Keychain.loadString(key: .bip39Passphrase(index: 0)), "passphrase")
+        XCTAssertNotEqual(importedId, staleId)
+        XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore, "A client set up before the import must not serve the wallet")
+    }
 }

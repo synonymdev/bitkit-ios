@@ -946,6 +946,40 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertEqual(activities.closedChannelReads, 1)
     }
 
+    /// The wallet can find a cooperative close before the node has told it, and then it has no record.
+    func testAChannelTheNodeStillListsCountsAsAClosedOneDoes() {
+        let (first, second) = (OnchainOutpoint(txid: Self.txid(900), vout: 1), OnchainOutpoint(txid: Self.txid(901), vout: 0))
+        XCTAssertEqual(
+            OnchainEventPumpEnvironment.channelFundings(
+                closed: [first: "closed"], known: [("listed", Self.txid(900), 1), ("open", Self.txid(901), 0)]
+            ),
+            [first: "closed", second: "open"]
+        )
+    }
+
+    /// It spends the closing transaction, which is no funding output. The node need not run: the sweeps are on record.
+    func testASweepOfAClosedChannelIsMarkedWithTheChannelAndNotAnnounced() async throws {
+        activities.sweeps = [Self.txid(1): "channel-a", Self.txid(4): "channel-b"]
+        let closing = TxInput(txid: Self.txid(901), vout: 0, scriptsig: "", witness: [], sequence: 0)
+        wallet.addEvents([Self.received(1, inputs: [closing]), Self.received(2, inputs: [closing]), Self.confirmed(4)])
+
+        try await drain()
+
+        for (number, channel) in [(1, "channel-a"), (4, "channel-b")] {
+            XCTAssertEqual(activities.activity(number)?.isTransfer, true)
+            XCTAssertEqual(activities.activity(number)?.channelId, channel)
+        }
+        XCTAssertEqual(activities.activity(2)?.isTransfer, false)
+        XCTAssertEqual(activities.notices, [received(2)])
+        XCTAssertEqual(activities.sweepReads, 1)
+
+        // It paid several channels, and another one is named first now
+        activities.sweeps = [Self.txid(1): "channel-c"]
+        wallet.addEvents([Self.confirmed(1)])
+        try await drain()
+        XCTAssertEqual(activities.activity(1)?.channelId, "channel-a")
+    }
+
     func testAnActivityTheAppMarkedAsATransferKeepsItsMarkAndIsNotAnnounced() async throws {
         activities.insert(1, seenAt: nil, confirmed: false) {
             $0.isTransfer = true
@@ -1485,6 +1519,21 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(activities.notices, [.received(txid: Events.txid(1), sats: 50000)])
     }
 
+    /// The node is asked before the network is, so that its answer is there when the events are applied. Applying them asks
+    /// nothing.
+    func testASyncAndAScanAskTheNodeForSweepsBeforeTheyRun() async throws {
+        let wallet = core.willOpen()
+        try settings.forgetCreation()
+        _ = try await service.open(walletIndex: 0)
+        activities.onRefreshSweeps = { wallet.calls.filter { $0 == "sync" || $0.hasPrefix("fullScan") } }
+        wallet.syncEvents = [Events.received(1)]
+
+        try await service.syncAndScan()
+
+        XCTAssertEqual(activities.callsAtSweepRefresh.map(\.count), [0, 1], "\(wallet.calls)")
+        XCTAssertNotNil(activities.activity(1))
+    }
+
     func testASyncAppliesWhatItFound() async throws {
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
@@ -2008,6 +2057,7 @@ final class FakeActivityStore: @unchecked Sendable {
     private var storedContactLookups: [String] = []
     private var storedTransferMarks: [String] = []
     private var storedClosedChannelReads = 0
+    private var storedSweepReads = 0
     private var storedFailures: [Int: OnchainEventFailures] = [:]
 
     /// Events of these transactions cannot be applied.
@@ -2031,6 +2081,7 @@ final class FakeActivityStore: @unchecked Sendable {
     /// The contact each address was handed to.
     var contacts: [String: String] = [:]
     var closedChannels: [OnchainOutpoint: String] = [:]
+    var sweeps: [String: String] = [:]
     var sparkWithdrawals: Set<String> = []
     var sparkDeposits: Set<String> = []
     /// Where the receive screen and the app keep the shown addresses.
@@ -2039,6 +2090,9 @@ final class FakeActivityStore: @unchecked Sendable {
     /// Runs when a transaction is listed, as the app's own receiver.
     var duringPaidTo: (() async -> Void)?
     var onListed: ((String) -> Void)?
+    /// What the test reads when the node is asked for its sweeps, and what it read each time.
+    var onRefreshSweeps: (() -> [String])?
+    private(set) var callsAtSweepRefresh: [[String]] = []
 
     init(now: Date) {
         self.now = now
@@ -2091,6 +2145,10 @@ final class FakeActivityStore: @unchecked Sendable {
 
     var transferMarks: [String] {
         lock.withLock { storedTransferMarks }
+    }
+
+    var sweepReads: Int {
+        lock.withLock { storedSweepReads }
     }
 
     var closedChannelReads: Int {
@@ -2240,6 +2298,12 @@ final class FakeActivityStore: @unchecked Sendable {
                     }
                 }
             },
+            sweepChannels: {
+                self.lock.withLock {
+                    self.storedSweepReads += 1
+                    return self.sweeps
+                }
+            },
             closedChannelFundings: {
                 self.lock.withLock {
                     self.storedClosedChannelReads += 1
@@ -2298,7 +2362,11 @@ final class FakeActivityStore: @unchecked Sendable {
                 }
             },
             now: { self.now },
-            elapsedTime: { self.lock.withLock { self.started.advanced(by: .seconds(self.elapsed)) } }
+            elapsedTime: { self.lock.withLock { self.started.advanced(by: .seconds(self.elapsed)) } },
+            refreshSweeps: {
+                guard let calls = self.onRefreshSweeps?() else { return }
+                self.lock.withLock { self.callsAtSweepRefresh.append(calls) }
+            }
         )
     }
 

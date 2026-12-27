@@ -47,9 +47,23 @@ struct WalletSeedWriter: Sendable {
     var allowsWork: @MainActor @Sendable () -> Bool = { WipeCoordinator.shared.allowsWalletWork }
     /// Throws when the keychain cannot be read.
     var hasSeed: @Sendable (_ walletIndex: Int) throws -> Bool = { try Keychain.exists(key: .bip39Mnemonic(index: $0)) }
-    var stopOnchainWallet: @Sendable () async throws -> Void = { try await OnchainWalletService.shared.stop() }
+    var stopOnchainWallet: @Sendable () async throws -> Void = {
+        try await OnchainWalletService.shared.stop()
+        await OnchainWalletStarter.shared.reset()
+    }
+
     var replaceOnchainWallet: @Sendable (_ walletIndex: Int) async throws -> Void = {
         try await OnchainWalletService.shared.wipeForUsedSeed(walletIndex: $0)
+        await OnchainWalletStarter.shared.reset()
+    }
+
+    /// See `OnchainCreatedMark`.
+    var markCreated: @Sendable (_ walletIndex: Int, _ mnemonic: String, _ passphrase: String?) throws -> Void = {
+        try OnchainCreatedMark().write(walletIndex: $0, mnemonic: $1, passphrase: $2)
+    }
+
+    var openOnchainWallet: @Sendable (_ walletIndex: Int) async -> Void = {
+        await OnchainWalletStarter.shared.ensureOpen(walletIndex: $0)
     }
 
     var deletePassphrase: @Sendable (_ walletIndex: Int) throws -> Void = { try Keychain.delete(key: .bip39Passphrase(index: $0)) }
@@ -64,8 +78,8 @@ struct WalletSeedWriter: Sendable {
     /// Runs `prepare` before anything is saved and `whenSaved` after it, in the same turn. What the new wallet depends on
     /// belongs into `prepare`: an app that dies after the seed was saved does not run the flow again.
     ///
-    /// The mark that lets a created wallet open without a scan (`OnchainCreatedMark`) is not written here yet: a
-    /// wallet made before the app uses the bitkit-core wallet is used by ldk-node, and owes the scan and the import.
+    /// Only here the mark is written that lets a wallet open without a scan. It is there before the seed, and without it
+    /// the wallet does one scan too many. The wallet opens after the turn, so that a wipe does not wait for that.
     func create(
         walletIndex: Int, mnemonic: String, passphrase: String?, prepare: () -> Void = {}, whenSaved: () async -> Void
     ) async throws {
@@ -75,9 +89,15 @@ struct WalletSeedWriter: Sendable {
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
             prepare()
+            do {
+                try markCreated(walletIndex, mnemonic, passphrase)
+            } catch {
+                Logger.warn("Failed to mark the wallet as created: \(error)", context: "WalletSeedWriter")
+            }
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()
         }
+        await openOnchainWallet(walletIndex)
     }
 
     /// For a seed that was used before: what is left of an earlier wallet here must not pass for its own.
@@ -118,7 +138,14 @@ struct WalletSeedWriter: Sendable {
 enum SavedOnchainDisplay {
     static func clear(defaults: UserDefaults = .standard) {
         defaults.set(0, forKey: "totalOnchainSats")
+        defaults.set(0, forKey: "spendableOnchainBalanceSats")
+        // The parts of the node and of Spark are told from it while none is saved
+        defaults.set(0, forKey: "totalLightningSats")
+        CoreOnchainReader.clearSyncTime(defaults: defaults)
+        BalanceManager.clearInTransfer(defaults: defaults)
+        SparkSentDeposits(defaults: defaults).clear()
         defaults.set("", forKey: "bip21")
+        defaults.set("", forKey: "spentReceiveAddress")
         OnchainShownAddresses(defaults: defaults).clear()
     }
 }

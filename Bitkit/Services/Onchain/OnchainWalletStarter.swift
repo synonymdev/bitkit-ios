@@ -10,6 +10,7 @@ protocol OnchainStarterWallet: Sendable {
     func setEventEffects(_ effects: OnchainEventEffects) async
     func setSyncOwedHandler(_ handler: @escaping @Sendable () -> Void) async
     func open(walletIndex: Int) async throws -> OnchainWalletOpenResult
+    func stop() async throws
     func moveStoreAside(walletIndex: Int) async throws
 
     func facts() async throws -> OnchainWalletFacts
@@ -24,8 +25,6 @@ protocol OnchainStarterWallet: Sendable {
     func monitoredAddressTypes() async throws -> [AddressType]
     func setPrimaryAddressType(_ type: AddressType) async throws
     func addMonitoredAddressType(_ type: AddressType) async throws
-    func accounts() async throws -> [OnchainAccount]
-    func addAccount(_ account: OnchainAccount, xpub: String, revealToIndex: UInt32?) async throws
 }
 
 extension OnchainWalletService: OnchainStarterWallet {}
@@ -79,6 +78,8 @@ final class OnchainWalletStarter: ObservableObject {
     private var isOnline = true
 
     private var openTask: Task<Bool, Never>?
+    /// Counts the opens that were given up. What one of them still brings is dropped.
+    private var givenUp = 0
     private var openRetry: Task<Void, Never>?
     private var openingTimer: Task<Void, Never>?
     /// The user has been waiting for the first look at the wallet for longer than `Interval.opening`.
@@ -128,10 +129,25 @@ final class OnchainWalletStarter: ObservableObject {
         hasHandlers = false
     }
 
-    /// The app uses this wallet from now on. Nobody calls it yet: a tap on a retry button must not create the store of a
-    /// wallet the app does not use.
+    /// The app uses this wallet from now on.
     func start() {
         isStarted = true
+    }
+
+    /// Back to where nothing here reaches the wallet, and closes it: the recovery screen shows, which offers to delete the
+    /// wallet or its data. The next launch calls `start`.
+    func stop() async {
+        isStarted = false
+        reset()
+        await closeWallet()
+    }
+
+    private func closeWallet() async {
+        do {
+            try await wallet.stop()
+        } catch {
+            Logger.warn("Failed to close the on-chain wallet: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
     }
 
     // MARK: - Open
@@ -147,15 +163,27 @@ final class OnchainWalletStarter: ObservableObject {
         openRetry?.cancel()
         openRetry = nil
         startOpeningTimer()
-        let task = Task { await open(walletIndex) }
+        let run = givenUp
+        let task = Task { await open(walletIndex, run) }
         openTask = task
         return await task.value
     }
 
-    private func open(_ walletIndex: Int) async -> Bool {
-        defer { openTask = nil }
+    /// Opens a wallet that is closed. An open one is left alone, also while the rest of its open still runs, which may wait
+    /// for the caller.
+    func openIfClosed(walletIndex: Int = 0) async {
+        guard await wallet.openWalletIndex != walletIndex else { return }
+        await ensureOpen(walletIndex: walletIndex)
+    }
+
+    private func open(_ walletIndex: Int, _ run: Int) async -> Bool {
+        defer {
+            if run == givenUp {
+                openTask = nil
+            }
+        }
         if isOpened, await wallet.openWalletIndex == walletIndex {
-            return true
+            return run == givenUp
         }
         if !hasHandlers {
             hasHandlers = true
@@ -164,14 +192,24 @@ final class OnchainWalletStarter: ObservableObject {
                 Task { @MainActor [weak self] in self?.floorRose() }
             }
         }
+        guard run == givenUp else { return false }
         do {
-            try await openOrMoveAside(walletIndex)
+            try await openOrMoveAside(walletIndex, run)
         } catch {
-            openFailed(error, walletIndex)
+            if run == givenUp {
+                openFailed(error, walletIndex)
+            }
+            return false
+        }
+        guard run == givenUp else {
+            // It came after the stop
+            if !isStarted {
+                await closeWallet()
+            }
             return false
         }
         await opened()
-        return true
+        return run == givenUp
     }
 
     /// An open is a matter of a moment, and nothing is said about it until it takes longer.
@@ -193,15 +231,15 @@ final class OnchainWalletStarter: ObservableObject {
         isOpeningLate = false
     }
 
-    private func openOrMoveAside(_ walletIndex: Int) async throws {
+    private func openOrMoveAside(_ walletIndex: Int, _ run: Int) async throws {
         do {
             try await logged(wallet.open(walletIndex: walletIndex))
-        } catch OnchainWalletOpenError.storeOfAnotherWallet where !didMoveStoreAside {
+        } catch OnchainWalletOpenError.storeOfAnotherWallet where !didMoveStoreAside && run == givenUp {
             // The seed in the keychain is the wallet the user has. Once: a second time the comparison is at fault
             didMoveStoreAside = true
             try await wallet.moveStoreAside(walletIndex: walletIndex)
             // A wipe can have run its on-chain step meanwhile. It would not delete a store that is made after it
-            guard environment.allowsWork() else { throw OnchainWalletOpenError.wipePending }
+            guard environment.allowsWork(), run == givenUp else { throw OnchainWalletOpenError.wipePending }
             try await logged(wallet.open(walletIndex: walletIndex))
         }
     }
@@ -219,8 +257,11 @@ final class OnchainWalletStarter: ObservableObject {
         didMoveStoreAside = false
         isOpenFinal = false
         openFailures = 0
+        let session = session
         await reconcileWithSettings()
+        guard session == self.session else { return }
         await refreshFacts()
+        guard session == self.session else { return }
         requestSync()
     }
 
@@ -255,8 +296,11 @@ final class OnchainWalletStarter: ObservableObject {
         }
     }
 
-    /// Forgets what is known of the wallet, which was stopped or wiped, and stops asking for it.
+    /// Forgets what is known of the wallet, which was stopped or wiped, and stops asking for it. Called after the store was
+    /// closed. An open that still runs is given up.
     func reset() {
+        givenUp += 1
+        openTask = nil
         openRetry?.cancel()
         openRetry = nil
         openFailures = 0
@@ -283,8 +327,8 @@ final class OnchainWalletStarter: ObservableObject {
 
     // MARK: - Settings
 
-    /// Adds the address types and watch-only accounts the settings name and the open wallet lacks, and sets the primary
-    /// type. A backup can bring them after the open. It removes none.
+    /// Adds the address types the settings name and the open wallet lacks, sets the primary type and has the tracked
+    /// watch-only accounts loaded. A backup can bring them after the open. It removes no address type.
     func reconcileWithSettings() async {
         guard isOpened else { return }
         do {
@@ -299,24 +343,16 @@ final class OnchainWalletStarter: ObservableObject {
                 try await wallet.addMonitoredAddressType(type)
                 didAdd = true
             }
-            let accounts = try await wallet.accounts()
-            for record in try environment.watchOnlyAccounts(0) {
-                guard let type = AddressType.from(string: record.addressType) else { continue }
-                let account = OnchainAccount(addressType: type, accountIndex: record.accountIndex)
-                guard !accounts.contains(account) else { continue }
-                do {
-                    try await wallet.addAccount(account, xpub: record.xpub, revealToIndex: nil)
-                    didAdd = true
-                } catch {
-                    // One account must not keep the others out
-                    Logger.error("Failed to load \(account.floorKey): \(OnchainWalletService.redacted(error))", context: Self.context)
-                }
-            }
             if didAdd {
                 accountAdded()
             }
         } catch {
             Logger.error("Failed to load what the settings name: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+        do {
+            try await environment.reconcileAccounts()
+        } catch {
+            Logger.error("Failed to load the watch-only accounts: \(OnchainWalletService.redacted(error))", context: Self.context)
         }
     }
 
@@ -703,7 +739,8 @@ struct OnchainWalletStarterEnvironment: Sendable {
     /// False from the moment a wipe is asked for until it ended.
     var allowsWork: @MainActor @Sendable () -> Bool
     var addressTypes: @Sendable () -> (selected: AddressType, monitored: [AddressType])
-    var watchOnlyAccounts: @Sendable (_ walletIndex: Int) throws -> [WatchOnlyAccountRecord]
+    /// Loads the tracked watch-only accounts and unloads the others.
+    var reconcileAccounts: @MainActor @Sendable () async throws -> Void
     var now: @Sendable () -> Date = { Date() }
     /// Throws when its task is cancelled.
     var sleep: @Sendable (_ seconds: TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
@@ -713,6 +750,6 @@ extension OnchainWalletStarterEnvironment {
     static let live = OnchainWalletStarterEnvironment(
         allowsWork: OnchainWalletEnvironment.live.allowsOpen,
         addressTypes: OnchainWalletEnvironment.live.addressTypes,
-        watchOnlyAccounts: OnchainWalletEnvironment.live.watchOnlyAccounts
+        reconcileAccounts: { try await WatchOnlyAccountManager.shared.reconcileTracking() }
     )
 }

@@ -16,6 +16,10 @@ final class AddressTypeSettingsTests: XCTestCase {
         // requirePinForPayments; the tests then write address-type keys directly.
         snapshotAppDefaultsDomain()
         settings.resetToDefaults()
+        settings.addressTypeWork = OnchainAddressTypeWork(
+            wallet: { ObservingBackend() }, node: ObservingBackend(), hasNode: { false }, isHistoryComplete: { true }, accountAdded: {}
+        )
+        addTeardownBlock { @MainActor in SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork() }
     }
 
     // MARK: - SettingsBackupConfig (address type keys)
@@ -148,6 +152,37 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
         let isStillDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
         XCTAssertTrue(isStillDone, "nothing to change")
+    }
+
+    func testAPruneAsksTheWalletAgainWhetherItFoundEverything() async {
+        let wallet = ObservingBackend()
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+        wallet.typeBalances = [.legacy: 0]
+        for answer in [{ false }, { throw OnchainWalletNotOpen() }] as [() async throws -> Bool] {
+            settings.addressTypeWork.isHistoryComplete = answer
+            let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+            XCTAssertFalse(isDone)
+            XCTAssertEqual(wallet.removedTypes, [])
+            XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+        }
+    }
+
+    func testAPruneKeepsATypeTheNodeKeeps() async {
+        let wallet = ObservingBackend(), node = ObservingBackend()
+        settings.addressTypeWork.node = node
+        settings.addressTypeWork.hasNode = { true }
+        settings.addressTypesToMonitor = [.legacy, .nativeSegwit, .taproot]
+        wallet.typeBalances = [.legacy: 0, .taproot: 0]
+        node.onTypeChange = {
+            if $0 == "remove legacy" {
+                throw OnchainSendAttemptError.unresolved
+            }
+        }
+        let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(node.removedTypes, [.taproot])
+        XCTAssertEqual(wallet.removedTypes, [.taproot], "The wallet must have every type the node pays closed channels to")
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
     }
 
     func testAPruneKeepsTheSelectedType() async {

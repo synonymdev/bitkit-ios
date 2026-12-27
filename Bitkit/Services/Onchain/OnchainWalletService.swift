@@ -62,6 +62,8 @@ actor OnchainWalletService: OnchainBackend {
     /// A server change is "set, sync, set back on failure". Two at once could each set the other's server back and
     /// leave the wallet on a server the settings do not name.
     private let serverChange = OnchainTurnGate()
+    /// Changes of the server that are not saved yet, see `whileChoosingServer`.
+    private var serverChoices = 0
 
     private var opened: OpenedWallet? {
         didSet {
@@ -201,8 +203,12 @@ actor OnchainWalletService: OnchainBackend {
     ///
     /// A sync that began with every account at its floor and nothing to import has asked for every address that was
     /// handed out: the wallet is then complete and may send, also while a scan is still owed.
+    ///
+    /// The settings name the server. When the wallet has another one, which a replayed or restored setting leaves behind,
+    /// this moves it there in place of the sync and fails when that fails: nothing more is asked of the old server.
     func sync() async throws {
         let open = try requireOpen()
+        guard try await !followServerSetting(open) else { return }
         guard !open.work.isScanning else { throw OnchainScanRunning() }
         // From here on, so also while it waits for the import, no scan starts that the sync would end up behind
         open.work.syncs += 1
@@ -227,6 +233,7 @@ actor OnchainWalletService: OnchainBackend {
     /// The one place that calls bitkit-core's sync, so that every sync records what it found out about the wallet.
     private func syncCore(_ open: OpenedWallet) async throws {
         let view = try await viewBeforeSync(open)
+        pump.refreshSweeps()
         _ = try await open.wallet.sync()
         try await recordSync(open, view)
     }
@@ -276,9 +283,12 @@ actor OnchainWalletService: OnchainBackend {
     func runOwedScan() async throws -> Bool {
         let open = try requireOpen()
         guard let stopGap = try await owedScanStopGap(open) else { return false }
+        let serverUrl = try await open.wallet.status().electrumUrl
         // Nothing suspends between these checks and the flag, so of a sync and a scan only one begins
         guard isOpen(open.wallet) else { throw OnchainWalletNotOpen() }
-        guard !open.work.isScanning, open.work.syncs == 0, open.work.serverChanges == 0, open.work.imports == 0 else { return false }
+        // The next sync moves the wallet to the server of the settings first
+        guard serverUrl == environment.electrumUrl(), !open.work.isScanning, open.work.syncs == 0, open.work.serverChanges == 0,
+              open.work.imports == 0 else { return false }
         open.work.isScanning = true
         try await Task {
             try await scan(open, stopGap: stopGap)
@@ -326,6 +336,7 @@ actor OnchainWalletService: OnchainBackend {
             }
             return ready
         }
+        pump.refreshSweeps()
         let result = try await wallet.fullScan(stopGap: stopGap)
         try await storeTurn.withTurn {
             // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own
@@ -358,33 +369,53 @@ actor OnchainWalletService: OnchainBackend {
     /// then, and this returns false: the caller must not report a success.
     @discardableResult
     func setElectrumServer(_ url: String) async throws -> Bool {
-        try await serverChange.withTurn {
-            let open = try requireOpen()
-            open.work.serverChanges += 1
-            defer { open.work.serverChanges -= 1 }
-            let wallet = open.wallet
-            let previousUrl = try await wallet.status().electrumUrl
-            guard url != previousUrl else { return false }
-            try await wallet.setElectrumServer(electrumUrl: url)
-            do {
-                // A cancelled caller never saves the new server, so the wallet must not stay on it. bitkit-core
-                // finishes the call above also when the caller was cancelled during it.
-                try Task.checkCancellation()
-                try await syncCore(open)
-                await drainEventsLogged()
-                try Task.checkCancellation()
-            } catch {
-                // A sync that fails half way stored what it found until then
-                await drainEventsLogged()
-                do {
-                    try await wallet.setElectrumServer(electrumUrl: previousUrl)
-                } catch {
-                    Logger.error("Failed to restore Electrum server: \(Self.redacted(error))", context: Self.context)
-                }
-                throw error
-            }
-            return true
+        try await serverChange.withTurn { try await moveServer(requireOpen(), to: url) }
+    }
+
+    /// Runs `change`, which moves the wallet to a server the settings do not name yet and saves it afterwards. No sync
+    /// takes the wallet back to the saved server meanwhile.
+    func whileChoosingServer<T>(_ change: () async throws -> T) async rethrows -> T {
+        serverChoices += 1
+        defer { serverChoices -= 1 }
+        return try await change()
+    }
+
+    /// True when the wallet had another server than the settings name, and was moved there and synced.
+    private func followServerSetting(_ open: OpenedWallet) async throws -> Bool {
+        guard serverChoices == 0, try await open.wallet.status().electrumUrl != environment.electrumUrl() else { return false }
+        return try await serverChange.withTurn {
+            // Asked again: a change that held the turn may have been saved, or another one may have begun
+            guard serverChoices == 0 else { return false }
+            guard isOpen(open.wallet) else { throw OnchainWalletNotOpen() }
+            return try await moveServer(open, to: environment.electrumUrl())
         }
+    }
+
+    private func moveServer(_ open: OpenedWallet, to url: String) async throws -> Bool {
+        open.work.serverChanges += 1
+        defer { open.work.serverChanges -= 1 }
+        let wallet = open.wallet
+        let previousUrl = try await wallet.status().electrumUrl
+        guard url != previousUrl else { return false }
+        try await wallet.setElectrumServer(electrumUrl: url)
+        do {
+            // A cancelled caller never saves the new server, so the wallet must not stay on it. bitkit-core
+            // finishes the call above also when the caller was cancelled during it.
+            try Task.checkCancellation()
+            try await syncCore(open)
+            await drainEventsLogged()
+            try Task.checkCancellation()
+        } catch {
+            // A sync that fails half way stored what it found until then
+            await drainEventsLogged()
+            do {
+                try await wallet.setElectrumServer(electrumUrl: previousUrl)
+            } catch {
+                Logger.error("Failed to restore Electrum server: \(Self.redacted(error))", context: Self.context)
+            }
+            throw error
+        }
+        return true
     }
 
     // MARK: - Events
@@ -399,6 +430,16 @@ actor OnchainWalletService: OnchainBackend {
 
     private func isOpen(_ wallet: any OnchainWalletHandle) -> Bool {
         opened?.wallet === wallet
+    }
+
+    /// See `OnchainEventPump.whileNoEventIsApplied`.
+    func whileNoEventIsApplied(_ work: @Sendable () async throws -> Void) async throws {
+        try await pump.whileNoEventIsApplied(work)
+    }
+
+    /// See `OnchainEventPump.tellShown`.
+    func tellShown(address: String, sats: UInt64) async -> UInt64 {
+        await pump.tellShown(address: address, sats: sats)
     }
 
     /// What the rest of the app does when the list of transactions changes. Without it the events only reach the
@@ -449,10 +490,14 @@ actor OnchainWalletService: OnchainBackend {
         }
     }
 
-    private func drainEventsLogged() async {
+    /// As `drainEvents`, for whoever does not depend on it: a failure is logged, and the next sync applies what is left.
+    func drainEventsLogged() async {
         guard opened != nil else { return }
         do {
-            try await drainEvents()
+            let skipped = try await drainEvents().skippedTxids
+            if !skipped.isEmpty {
+                Logger.warn("Gave up \(skipped.count) on-chain events", context: Self.context)
+            }
         } catch {
             Logger.warn("Failed to apply on-chain events: \(Self.redacted(error))", context: Self.context)
         }
@@ -971,6 +1016,22 @@ actor OnchainWalletService: OnchainBackend {
         try await wallet().removeOnchainWalletAccount(addressType: account.addressType.core, accountIndex: account.accountIndex)
     }
 
+    // MARK: - Transactions
+
+    /// The chain's height at the wallet's last sync, nil before the first one.
+    func tipHeight() async throws -> UInt32? {
+        let height = try await wallet().status().tipHeight
+        return height > 0 ? height : nil
+    }
+
+    /// Every transaction the wallet lists, in lower case, with the height of its block, 0 while unconfirmed.
+    func listedTransactions() async throws -> [String: UInt32] {
+        try await Dictionary(
+            wallet().listTransactions().map { ($0.txid.lowercased(), $0.isConfirmed ? $0.confirmationHeight ?? 0 : 0) },
+            uniquingKeysWith: { max($0, $1) }
+        )
+    }
+
     // MARK: - Coins and quotes
 
     func spendableOutputs() async throws -> [OnchainUtxo] {
@@ -1120,10 +1181,6 @@ actor OnchainWalletService: OnchainBackend {
     /// bitkit-core's `Replaced` event links a fee bump to the activity it replaces.
     nonisolated var replacementsComeAsEvents: Bool {
         true
-    }
-
-    func sendAllFee(address: String, satsPerVByte: UInt64) async throws -> UInt64 {
-        try await wallet().calculateSendAllFee(address: address, feeRate: Self.feeRate(satsPerVByte: satsPerVByte), utxosToSpend: nil)
     }
 
     /// What a send of everything, or of `utxos`, would pay and deliver now, and what it would leave in the wallet.
@@ -1593,13 +1650,16 @@ actor OnchainWalletService: OnchainBackend {
     // MARK: - Logs
 
     /// An error as it goes to the log. bitkit-core's errors carry no key today, but their text comes from the
-    /// libraries below it, so anything shaped like an extended key is cut out.
+    /// libraries below it, so anything shaped like an extended key, a transaction id or a SegWit address is cut out.
     static func redacted(_ error: Error) -> String {
         redacted(String(describing: error))
     }
 
     static func redacted(_ text: String) -> String {
-        text.replacingOccurrences(of: "[A-Za-z]p(ub|rv)[1-9A-HJ-NP-Za-km-z]{20,}", with: "<key>", options: .regularExpression)
+        [
+            ("[A-Za-z]p(ub|rv)[1-9A-HJ-NP-Za-km-z]{20,}", "<key>"), ("\\b[0-9A-Fa-f]{64}\\b", "<txid>"),
+            ("\\b(bc|tb|bcrt)1[0-9a-z]{20,}", "<address>"),
+        ].reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) }
     }
 
     // MARK: - Stop
@@ -1847,7 +1907,6 @@ protocol OnchainWalletHandle: AnyObject, Sendable {
         targetAmountSats: UInt64, feeRate: OnchainFeeRate, algorithm: OnchainCoinSelectionAlgorithm, utxos: [OnchainOutPoint]?
     ) async throws -> [OnchainWalletUtxo]
     func calculateTotalFee(address: String, amountSats: UInt64, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> UInt64
-    func calculateSendAllFee(address: String, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> UInt64
     func quoteSendAll(address: String, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> BitkitCore.OnchainSendAllQuote
     func calculateCpfpFeeRate(parentTxid: String, urgent: Bool, destinationAddress: String?) async throws -> OnchainFeeRate
 

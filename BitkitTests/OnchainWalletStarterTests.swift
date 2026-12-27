@@ -13,7 +13,7 @@ final class OnchainWalletStarterTests: XCTestCase {
         let starter = OnchainWalletStarter(wallet: wallet, environment: OnchainWalletStarterEnvironment(
             allowsWork: { gate.allowsWork },
             addressTypes: { gate.addressTypes },
-            watchOnlyAccounts: { _ in gate.accounts },
+            reconcileAccounts: { try gate.reconcileAccounts() },
             now: { clock.now },
             sleep: { try await clock.sleep($0) }
         ))
@@ -69,6 +69,45 @@ final class OnchainWalletStarterTests: XCTestCase {
     }
 
     // MARK: - Open
+
+    func testTheWalletOpensWhileOffline() async {
+        let starter = makeStarter()
+        starter.setOnline(false)
+        starter.setInFront(true)
+        let isOpen = await starter.ensureOpen()
+        XCTAssertTrue(isOpen)
+        XCTAssertTrue(starter.readiness.isOpen)
+    }
+
+    func testOnlyAClosedWalletIsOpenedForAFollowUp() async {
+        let starter = makeStarter()
+        await starter.openIfClosed()
+        XCTAssertTrue(starter.readiness.isOpen)
+        let calls = wallet.calls
+        await starter.openIfClosed()
+        XCTAssertEqual(wallet.calls, calls)
+    }
+
+    /// The rest of an open applies accounts and reservations, which may wait for the follow-up that asks here.
+    func testAFollowUpDoesNotWaitForTheRestOfAnOpenThatRuns() async {
+        let hold = Hold()
+        wallet.typesHold = hold
+        let starter = makeStarter()
+        let open = Task { await starter.ensureOpen() }
+        await hold.waitUntilReached()
+        var isDone = false
+        let followUp = Task {
+            await starter.openIfClosed()
+            isDone = true
+        }
+        await clock.settle()
+        XCTAssertTrue(isDone)
+        hold.release()
+        await followUp.value
+        let isOpen = await open.value
+        XCTAssertTrue(isOpen)
+        XCTAssertEqual(wallet.count("open"), 1)
+    }
 
     func testAnOpenThatRunsIsJoinedAndAnOpenWalletIsNotOpenedAgain() async {
         let hold = Hold()
@@ -287,13 +326,81 @@ final class OnchainWalletStarterTests: XCTestCase {
     func testWhatTheSettingsNameIsAddedAndNothingIsRemoved() async {
         wallet.types = [.nativeSegwit, .legacy]
         gate.addressTypes = (.taproot, [.taproot, .nestedSegwit])
-        gate.accounts = [.starter(index: 1), .starter(index: 2)]
-        wallet.loadedAccounts = [OnchainAccount(addressType: .nativeSegwit, accountIndex: 2)]
-        wallet.failingAccounts = [1]
-        gate.accounts.append(.starter(index: 3))
         _ = await startedStarter()
         XCTAssertEqual(wallet.types, [.taproot, .nativeSegwit, .legacy, .nestedSegwit])
-        XCTAssertEqual(wallet.loadedAccounts.map(\.accountIndex), [2, 3])
+    }
+
+    func testTheWatchOnlyAccountsAreLoadedAfterEachOpenAndAMergedBackup() async {
+        gate.reconcileError = OnchainWalletError.Connection(reason: "")
+        let starter = await startedStarter()
+        XCTAssertEqual(gate.reconciles, 1)
+        XCTAssertTrue(starter.readiness.isOpen, "an account that does not load keeps nothing else out")
+        XCTAssertEqual(wallet.count("sync"), 1)
+        await starter.afterBackupRestored()
+        XCTAssertEqual(gate.reconciles, 2)
+        starter.reset()
+        await starter.ensureOpen()
+        XCTAssertEqual(gate.reconciles, 3)
+    }
+
+    // MARK: - Stop
+
+    func testTheRecoveryScreenClosesTheWalletAndNothingOpensItAgain() async {
+        let starter = await startedStarter()
+        await starter.stop()
+        XCTAssertEqual(wallet.count("stop"), 1)
+        XCTAssertEqual(starter.readiness, OnchainReadiness())
+        let calls = wallet.calls
+        await starter.retry()
+        starter.setOnline(false)
+        starter.setOnline(true)
+        starter.setInFront(false)
+        starter.setInFront(true)
+        await starter.afterNodeStarted()
+        await clock.advance(600)
+        XCTAssertEqual(wallet.calls, calls)
+
+        starter.start()
+        await starter.ensureOpen()
+        XCTAssertTrue(starter.readiness.isOpen)
+    }
+
+    func testAStopDuringAnOpenClosesWhatTheOpenBrings() async {
+        let hold = Hold()
+        wallet.openHold = hold
+        let starter = makeStarter()
+        let open = Task { await starter.ensureOpen() }
+        await hold.waitUntilReached()
+        await starter.stop()
+        hold.release()
+        let isOpen = await open.value
+        XCTAssertFalse(isOpen)
+        XCTAssertEqual(wallet.calls.last, "stop")
+        XCTAssertNil(wallet.openWalletIndex)
+        XCTAssertEqual(starter.readiness, OnchainReadiness())
+    }
+
+    func testAnOpenGivenUpByAResetTellsNothing() async {
+        for fails in [false, true] {
+            let hold = Hold()
+            wallet = FakeStarterWallet(clock: clock)
+            wallet.openHold = hold
+            wallet.openErrors = fails ? [OnchainWalletOpenError.storeInUse] : []
+            let starter = makeStarter()
+            let open = Task { await starter.ensureOpen() }
+            await hold.waitUntilReached()
+            starter.reset()
+            hold.release()
+            let isOpen = await open.value
+            XCTAssertFalse(isOpen)
+            await clock.advance(600)
+            XCTAssertEqual(starter.readiness, OnchainReadiness())
+            XCTAssertEqual(wallet.count("open"), 1, "a retry of the open that was given up")
+            XCTAssertEqual(wallet.count("sync"), 0)
+            wallet.openHold = nil
+            await starter.ensureOpen()
+            XCTAssertTrue(starter.readiness.isOpen)
+        }
     }
 
     func testAMergedBackupAppliesTheReservationsAndSyncsOnceForThem() async {
@@ -861,7 +968,15 @@ final class OnchainWalletStarterTests: XCTestCase {
 private final class StarterGate: @unchecked Sendable {
     var allowsWork = true
     var addressTypes: (selected: Bitkit.AddressType, monitored: [Bitkit.AddressType]) = (.nativeSegwit, [.nativeSegwit])
-    var accounts: [Bitkit.WatchOnlyAccountRecord] = []
+    var reconcileError: Error?
+    private(set) var reconciles = 0
+
+    func reconcileAccounts() throws {
+        reconciles += 1
+        if let reconcileError {
+            throw reconcileError
+        }
+    }
 }
 
 @MainActor
@@ -870,15 +985,6 @@ private final class SeenBalances {
 
     func append(_ sats: UInt64) {
         values.append(sats)
-    }
-}
-
-private extension Bitkit.WatchOnlyAccountRecord {
-    static func starter(index: UInt32) -> Self {
-        Self(
-            id: UUID(), walletIndex: 0, accountIndex: index, addressType: "nativeSegwit", xpub: "xpub-\(index)", requestFingerprint: "",
-            createdAt: 0, name: "", isTrackingEnabled: true, setupState: .active
-        )
     }
 }
 
@@ -946,13 +1052,12 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     var openWalletIndex: Int?
     var openErrors: [Error] = []
     var openHold: Hold?
+    var typesHold: Hold?
     var onAside: (() -> Void)?
     var current = OnchainWalletFacts.starter()
     var hasFacts = true
     var factsYields = 0
     var types: [Bitkit.AddressType] = [.nativeSegwit]
-    var loadedAccounts: [OnchainAccount] = []
-    var failingAccounts: Set<UInt32> = []
 
     var syncError: Error?
     var syncHold: Hold?
@@ -1005,6 +1110,11 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         }
         openWalletIndex = walletIndex
         return OnchainWalletOpenResult()
+    }
+
+    func stop() {
+        calls.append("stop")
+        openWalletIndex = nil
     }
 
     func moveStoreAside(walletIndex _: Int) {
@@ -1074,8 +1184,9 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         return addressSats
     }
 
-    func monitoredAddressTypes() -> [Bitkit.AddressType] {
+    func monitoredAddressTypes() async -> [Bitkit.AddressType] {
         calls.append("types")
+        await typesHold?.wait()
         return types
     }
 
@@ -1085,16 +1196,5 @@ private final class FakeStarterWallet: OnchainStarterWallet {
 
     func addMonitoredAddressType(_ type: Bitkit.AddressType) {
         types.append(type)
-    }
-
-    func accounts() -> [OnchainAccount] {
-        loadedAccounts
-    }
-
-    func addAccount(_ account: OnchainAccount, xpub _: String, revealToIndex _: UInt32?) throws {
-        if failingAccounts.contains(account.accountIndex) {
-            throw OnchainWalletError.Connection(reason: "")
-        }
-        loadedAccounts.append(account)
     }
 }

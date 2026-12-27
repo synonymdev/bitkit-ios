@@ -178,6 +178,8 @@ struct SparkExitFundingView: View {
     @EnvironmentObject var wallet: WalletViewModel
 
     @State private var savingsFeeSats: UInt64?
+    /// The most savings can deliver to the funding address, priced with the fee.
+    @State private var savingsMaximumSats: UInt64 = 0
     /// Savings can't pay the funding, usually because it doesn't hold enough.
     @State private var hasSavingsFeeFailed = false
     /// A payment already reached the funding address, read once on entry: another wallet pays.
@@ -197,11 +199,10 @@ struct SparkExitFundingView: View {
     }
 
     private var canFundFromSavings: Bool {
-        guard let savingsFeeSats else { return false }
+        guard savingsFeeSats != nil else { return false }
         return SparkExitMath.canFundFromSavings(
-            spendableSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
+            maximumSats: savingsMaximumSats,
             fundingSats: savingsSats,
-            paymentFeeSats: savingsFeeSats,
             readsBitkitChain: SparkManager.shared.canFundFromChain
         )
     }
@@ -283,7 +284,8 @@ struct SparkExitFundingView: View {
             showsFundingAddress = (seenSats ?? 0) > 0
             isReadingFundingAddress = false
         }
-        .task(id: savingsSats) {
+        // The savings can change while the screen is open
+        .task(id: [savingsSats, UInt64(max(0, wallet.spendableOnchainBalanceSats))]) {
             await estimateSavingsFee()
         }
     }
@@ -298,15 +300,19 @@ struct SparkExitFundingView: View {
             fundingSats: savingsSats,
             refusedFeeSats: exit.savingsFundingRefusedFeeSats,
             estimates: { await feeEstimatesManager.getEstimates(refresh: true) },
-            calculate: { try await wallet.calculateTotalFee(address: $0, amountSats: $1, satsPerVByte: $2) }
+            calculate: { try await wallet.calculateTotalFee(address: $0, amountSats: $1, satsPerVByte: $2) },
+            maximum: { await wallet.maximumOfPricedPayment(address: $0, satsPerVByte: $1) }
         )
+        // A later price replaces this one
+        guard !Task.isCancelled else { return }
         switch priced {
         case .unavailable:
             break
         case .failed:
             hasSavingsFeeFailed = true
-        case let .priced(rate, feeSats):
+        case let .priced(rate, feeSats, maximumSats):
             exit.savingsFeeRate = rate
+            savingsMaximumSats = maximumSats
             exit.savingsFeeSats = feeSats
             savingsFeeSats = feeSats
         }
@@ -327,7 +333,8 @@ struct SparkExitFundingView: View {
         /// Nothing to price: no funding address or amount yet.
         case unavailable
         case failed
-        case priced(rate: UInt32, feeSats: UInt64)
+        /// `maximumSats` is the most savings can deliver there at the rate.
+        case priced(rate: UInt32, feeSats: UInt64, maximumSats: UInt64)
     }
 
     /// What savings pays to send the fee funding at the fast rate.
@@ -336,7 +343,8 @@ struct SparkExitFundingView: View {
         fundingSats: UInt64,
         refusedFeeSats: UInt64? = nil,
         estimates: () async -> FeeRates?,
-        calculate: (String, UInt64, UInt32) async throws -> UInt64
+        calculate: (String, UInt64, UInt32) async throws -> UInt64,
+        maximum: (String, UInt32) async -> UInt64
     ) async -> SavingsFee {
         guard let address, fundingSats > 0 else { return .unavailable }
         // Without rates there is no fee to confirm: the fees screen goes on to another wallet rather than loading for good.
@@ -348,7 +356,7 @@ struct SparkExitFundingView: View {
         do {
             // Coin selection can need more fee than the estimate: after a refused start, at least the fee it asked.
             let feeSats = try await calculate(address, fundingSats, rate)
-            return .priced(rate: rate, feeSats: max(feeSats, refusedFeeSats ?? 0))
+            return await .priced(rate: rate, feeSats: max(feeSats, refusedFeeSats ?? 0), maximumSats: maximum(address, rate))
         } catch {
             Logger.warn("Failed to price the Spark exit funding from savings: \(error)", context: "SparkExitFundingView")
             return .failed
@@ -731,8 +739,14 @@ struct SparkExitProgressView: View {
     private let exit = SparkExitManager.shared
     @State private var isConfirmingCancel = false
     /// The start's savings payment, refused before it went out for a higher fee, priced again at the new fee.
-    @State private var savingsRetry: (rate: UInt32, feeSats: UInt64)?
+    @State private var savingsRetry: (rate: UInt32, feeSats: UInt64, maximumSats: UInt64)?
     @State private var isPayingSavings = false
+
+    /// What the price of a refused savings payment depends on.
+    private struct SavingsRetryInput: Equatable {
+        let refusal: SparkExitRecord.SavingsRefusal?
+        let spendableSats: Int
+    }
 
     private var record: SparkExitRecord? {
         exit.record
@@ -754,9 +768,8 @@ struct SparkExitProgressView: View {
         // A price below the refused fee is from before the latest refusal.
         guard let savingsRefusal, let savingsRetry, savingsRetry.feeSats >= savingsRefusal.feeSats,
               SparkExitMath.canFundFromSavings(
-                  spendableSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
+                  maximumSats: savingsRetry.maximumSats,
                   fundingSats: savingsRefusal.sats,
-                  paymentFeeSats: savingsRetry.feeSats,
                   // Paid by the node alone, to an address the exit already holds: Spark need not be connected.
                   readsBitkitChain: SparkManager.shared.readsSavingsChain
               )
@@ -800,13 +813,14 @@ struct SparkExitProgressView: View {
             fundingSats: savingsRefusal.sats,
             refusedFeeSats: savingsRefusal.feeSats,
             estimates: { await feeEstimatesManager.getEstimates(refresh: true) },
-            calculate: { try await wallet.calculateTotalFee(address: $0, amountSats: $1, satsPerVByte: $2) }
+            calculate: { try await wallet.calculateTotalFee(address: $0, amountSats: $1, satsPerVByte: $2) },
+            maximum: { await wallet.maximumOfPricedPayment(address: $0, satsPerVByte: $1) }
         )
         // A cancelled price, or one for a refusal since replaced, changes nothing.
-        guard !Task.isCancelled, self.savingsRefusal == savingsRefusal, case let .priced(rate, feeSats) = priced else {
+        guard !Task.isCancelled, self.savingsRefusal == savingsRefusal, case let .priced(rate, feeSats, maximumSats) = priced else {
             return false
         }
-        savingsRetry = (rate, feeSats)
+        savingsRetry = (rate, feeSats, maximumSats)
         return true
     }
 
@@ -1155,7 +1169,7 @@ struct SparkExitProgressView: View {
         .task(id: record?.hasUnseenResult) {
             exit.markResultSeen()
         }
-        .task(id: savingsRefusal) {
+        .task(id: SavingsRetryInput(refusal: savingsRefusal, spendableSats: wallet.spendableOnchainBalanceSats)) {
             await priceSavingsRetry()
         }
     }
@@ -1172,6 +1186,8 @@ struct SparkExitFeeBumpView: View {
 
     @State private var selectedRate: UInt64?
     @State private var savingsFeeRate: UInt32?
+    /// The most savings can deliver to the funding address at that rate. Nil until priced.
+    @State private var savingsMaximumSats: UInt64?
     @State private var isPaying = false
 
     private let exit = SparkExitManager.shared
@@ -1182,8 +1198,8 @@ struct SparkExitFeeBumpView: View {
 
     private func canPay(_ option: SparkExitFeeBumpOption) -> Bool {
         SparkExitMath.canPayFeeBump(
-            totalSats: option.totalSats,
-            spendableSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
+            option,
+            maximumSats: savingsMaximumSats,
             readsBitkitChain: SparkManager.shared.canFundFromChain
         )
     }
@@ -1283,6 +1299,9 @@ struct SparkExitFeeBumpView: View {
             await priceSavingsPayments()
             selectedRate = exit.feeBumpOptions.first(where: canPay)?.rate
         }
+        .onChange(of: wallet.spendableOnchainBalanceSats) {
+            Task { await priceSavingsPayments() }
+        }
     }
 
     /// What savings pays in fees to send each option's extra funding, at its fast rate.
@@ -1292,13 +1311,15 @@ struct SparkExitFeeBumpView: View {
         else { return }
         let rate = TransactionSpeed.fast.getFeeRate(from: feeRates)
         savingsFeeRate = rate
+        savingsMaximumSats = await wallet.maximumOfPricedPayment(address: address, satsPerVByte: rate)
         for option in exit.feeBumpOptions {
             guard let extraSats = option.extraSats, extraSats > 0 else { continue }
             do {
                 let fee = try await wallet.calculateTotalFee(address: address, amountSats: extraSats, satsPerVByte: rate)
                 exit.setFeeBumpPaymentFee(rate: option.rate, sats: fee)
             } catch {
-                // Savings can't send it, usually because it doesn't hold enough: the option stays unpriced and disabled.
+                // Savings can't send it, usually because it doesn't hold enough: the option is unpriced and disabled.
+                exit.setFeeBumpPaymentFee(rate: option.rate, sats: nil)
                 Logger.warn("Failed to price a Spark exit fee bump payment: \(error)", context: "SparkExitFeeBumpView")
             }
         }

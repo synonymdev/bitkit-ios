@@ -15,9 +15,12 @@ final class OnchainReadinessSourceTests: XCTestCase {
 
     private let catchingUp = t("wallet__onchain_catching_up") + "\n\n" + t("wallet__onchain_keep_open")
 
+    func testNothingIsKnownBeforeTheWalletIsLookedAt() {
+        XCTAssertEqual(OnchainReadinessSource().current, OnchainReadiness())
+    }
+
     func testEveryScreenLooksAsBeforeWhileNothingIsOwed() {
-        let ready = OnchainReadinessSource().current
-        XCTAssertEqual(ready, .ready)
+        let ready = OnchainReadiness.ready
         XCTAssertNil(ready.unavailableText)
         XCTAssertNil(ready.sendRefusal)
         XCTAssertNil(ready.cancelRefusal)
@@ -130,6 +133,7 @@ final class OnchainReadinessSourceTests: XCTestCase {
         let source = OnchainReadinessSource()
         var retries = 0
         source.requests.retry = { retries += 1 }
+        source.current = .ready
         XCTAssertEqual(source.insufficientSavings("too little").title, t("other__pay_insufficient_savings"))
         XCTAssertEqual(source.insufficientSavings("too little").description, "too little")
         source.current = readiness(.catchingUp)

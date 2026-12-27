@@ -949,6 +949,7 @@
 "settings__adv__monitored_address_types" = "أنواع العناوين المراقبة";
 "settings__adv__addr_type_failed_title" = "فشل";
 "settings__adv__addr_type_change_failed_desc" = "تعذر تغيير نوع العنوان. يرجى المحاولة مرة أخرى.";
+"settings__adv__addr_type_node_starting" = "عقدة Lightning قيد التشغيل. يرجى المحاولة مرة أخرى بعد قليل.";
 "settings__adv__addr_type_applying" = "جارٍ تطبيق التغييرات…";
 "settings__adv__addr_type_changed_title" = "تم تغيير نوع العنوان";
 "settings__adv__addr_type_changed_desc" = "يتم الآن استخدام عناوين {type}.";
@@ -1353,6 +1354,8 @@
 "wallet__send_retry_not_sent" = "لم تُرسل هذه المحاولة. قد تكتمل دفعتك الأولى. تحقق مرة أخرى قبل أن تدفع بطريقة أخرى.";
 "wallet__send_fee_increased_title" = "تغيّرت رسوم الشبكة";
 "wallet__send_fee_increased" = "رسوم الشبكة الآن {amount}، وهي أعلى مما عُرض أولاً. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.";
+"wallet__send_amount_changed_title" = "تغيّر المبلغ";
+"wallet__send_amount_changed" = "يمكن للمدخرات الآن إرسال {amount}، وليس ما عُرض أولاً. لم يُرسل شيء. اسحب مرة أخرى للتأكيد.";
 "wallet__send_fee_candidate_unavailable" = "لم يعد من الممكن إرسال المعاملة التي راجعتها. لم يُرسل شيء. راجع الدفعة وحاول مرة أخرى.";
 "wallet__send_max_still_scanning" = "لا يزال Bitkit يتحقق من مدفوعاتك السابقة. إذا وجد مدخرات أخرى، فيمكنك إرسالها لاحقًا.";
 "wallet__onchain_cancel_wait" = "عملات البيتكوين الخاصة بك آمنة. يتحقق Bitkit من مدفوعاتك السابقة. أبقِ التطبيق مفتوحًا وألغِ هذه الدفعة عند انتهاء ذلك.";

@@ -10,15 +10,53 @@ final class StartupHandlerTests: XCTestCase {
         addTeardownBlock { try? Keychain.delete(key: key) }
         snapshotAppDefaultsDomain()
         try? Keychain.delete(key: key)
+        addTeardownBlock { try? OnchainCreatedMark().delete(walletIndex: walletIndex) }
 
         let mnemonic = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex)
 
         XCTAssertEqual(mnemonic.split(separator: " ").count, 12)
         XCTAssertNoThrow(try validateMnemonic(mnemonicPhrase: mnemonic))
         XCTAssertEqual(try Keychain.loadString(key: key), mnemonic)
-        // Until the app opens the bitkit-core wallet, one created now is used by ldk-node and owes the scan and the
-        // import. The mark would say it does not.
-        XCTAssertFalse(FileManager.default.fileExists(atPath: OnchainWalletStorage.createdMarkUrl(walletIndex: walletIndex).path))
+        // A wallet made here owes no scan and no import
+        XCTAssertTrue(OnchainCreatedMark().matches(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: nil))
+    }
+
+    /// A phone set up from a backup has the kept deposits of the wallet before, and Spark's state loaded them at launch.
+    func testANewOrRestoredWalletShowsNoDepositOfTheOneBefore() async throws {
+        let walletIndex = 97
+        let seed = KeychainEntryType.bip39Mnemonic(index: walletIndex)
+        snapshotAppDefaultsDomain()
+        addTeardownBlock {
+            try? Keychain.delete(key: seed)
+            await SparkManager.shared.forgetDeposits()
+        }
+        let writer = WalletSeedWriter(
+            stopOnchainWallet: {}, replaceOnchainWallet: { _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
+        )
+        for isRestore in [false, true] {
+            try Keychain.delete(key: seed)
+            await SparkManager.shared.forgetDeposits()
+            let generation = await SparkManager.shared.walletGeneration
+            await SparkManager.shared.onDepositBroadcast(
+                txid: String(repeating: "ab", count: 32), amountSats: 30000, generation: generation
+            )
+            var pending = await SparkManager.shared.pendingDepositSats
+            XCTAssertEqual(pending, 30000)
+
+            if isRestore {
+                try await StartupHandler.restoreWallet(
+                    mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, walletIndex: walletIndex, writer: writer
+                )
+            } else {
+                _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex, writer: writer)
+            }
+
+            pending = await SparkManager.shared.pendingDepositSats
+            XCTAssertEqual(pending, 0, "restore: \(isRestore)")
+            let isListed = await SparkManager.shared.deposits.isEmpty == false
+            XCTAssertFalse(isListed)
+            XCTAssertTrue(SparkSentDeposits().load().isEmpty)
+        }
     }
 
     func testASecondCreateKeepsTheFirstWallet() async throws {
@@ -51,7 +89,8 @@ final class StartupHandlerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let atSeed = OSAllocatedUnfairLock<[String]>(initialState: [])
         let writer = WalletSeedWriter(
-            hasSeed: { _ in false }, stopOnchainWallet: {}, replaceOnchainWallet: { _ in }, deletePassphrase: { _ in },
+            hasSeed: { _ in false }, stopOnchainWallet: {}, replaceOnchainWallet: { _ in }, markCreated: { _, _, _ in },
+            openOnchainWallet: { _ in XCTFail("Opened without a seed") }, deletePassphrase: { _ in },
             savePassphrase: { _, _ in }, saveSeed: { _, _ in
                 atSeed.withLock {
                     $0 = ["addressTypesToMonitor", "onchainAddress", "totalOnchainSats"].map { UserDefaults.standard.string(forKey: $0) ?? "" }

@@ -163,7 +163,7 @@ struct SpendingConfirm: View {
                 hideSwipeButton = true
             }
         } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
-            // The max quote reads the cached savings balance, so it is read again before pricing the new transfer.
+            // The savings changed since the quote, so the balance on screen is read again too.
             await wallet.syncStateAsync()
             // The next swipe approves the fee this one was refused for.
             flow.onFundingChanged(preparedFeeSats: (error as? SparkFundingChanged)?.preparedFeeSats)
@@ -197,7 +197,7 @@ struct SpendingConfirm: View {
             if let attemptId = await OnchainSendAttemptService.shared.unresolvedSparkFundingAttemptId() {
                 flow.bindApproval(to: attemptId)
             }
-            Logger.warn("Spark funding \(unresolved.txid) is unresolved", context: "SpendingConfirm")
+            Logger.warn("The Spark funding is unresolved", context: "SpendingConfirm")
             if let reason = unresolved.rejectionReason {
                 app.toast(type: .error, title: t("wallet__onchain_broadcast_rejected"),
                           description: t("wallet__onchain_broadcast_rejected_note", variables: ["reason": reason]))
@@ -250,33 +250,17 @@ struct SpendingConfirmFees: View {
     var body: some View {
         VStack(alignment: .leading, spacing: rowSpacing) {
             HStack {
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__network_fee"),
-                    amount: quote?.networkFeeSats ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__lsp_fee"),
-                    amount: quote?.claimFeeSats(for: speed) ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
+                networkFeeRow
+                    .frame(maxWidth: .infinity)
+                serviceFeeRow
+                    .frame(maxWidth: .infinity)
             }
 
             HStack {
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__amount"),
-                    amount: quote?.toSpendingSats(for: speed) ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
-                FeeDisplayRow(
-                    label: t("lightning__spending_confirm__total"),
-                    amount: quote?.totalSats ?? 0,
-                    isLoading: isLoading
-                )
-                .frame(maxWidth: .infinity)
+                amountRow
+                    .frame(maxWidth: .infinity)
+                totalRow
+                    .frame(maxWidth: .infinity)
             }
 
             if let address {
@@ -299,6 +283,22 @@ struct SpendingConfirmFees: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("SpendingConfirmFees")
+    }
+
+    var networkFeeRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__network_fee"), amount: quote?.networkFeeSats, isLoading: isLoading)
+    }
+
+    var serviceFeeRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__lsp_fee"), amount: quote?.claimFeeSats(for: speed), isLoading: isLoading)
+    }
+
+    var amountRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__amount"), amount: quote?.toSpendingSats(for: speed), isLoading: isLoading)
+    }
+
+    var totalRow: FeeDisplayRow {
+        FeeDisplayRow(label: t("lightning__spending_confirm__total"), amount: quote?.totalSats, isLoading: isLoading)
     }
 
     /// Without a positive rate for the local currency every amount would read zero in it, so the tap stays in bitcoin.

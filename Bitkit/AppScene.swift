@@ -1271,6 +1271,9 @@ struct AppScene: View {
             return
         }
 
+        // Savings wait neither for the network nor for the node
+        Task { await OnchainWalletStarter.shared.ensureOpen() }
+
         // Check network before attempting to start - LDK hangs when VSS is unreachable
         guard network.isConnected else {
             Logger.warn("Network offline, skipping wallet start", context: "AppScene")
@@ -1298,10 +1301,11 @@ struct AppScene: View {
                 didWalletBackupRestoreFail = false
                 connectionEditor = nil
             }
-            try await activity.syncLdkNodePayments()
-
-            // Schedule full backup after wallet create/restore to prevent epoch dates in backup status
-            await BackupService.shared.scheduleFullBackup()
+            await Self.finishStart(
+                syncPayments: { try await activity.syncLdkNodePayments() },
+                // After wallet create/restore, to prevent epoch dates in backup status
+                scheduleFullBackup: { await BackupService.shared.scheduleFullBackup() }
+            )
         } catch {
             guard connectionRecovery.canReportOperationFailure() else { return }
             Logger.error(error, context: "Failed to start wallet")
@@ -1321,10 +1325,21 @@ struct AppScene: View {
         }
     }
 
+    /// Activities that cannot be read from the node are no reason to go without a full backup.
+    static func finishStart(syncPayments: () async throws -> Void, scheduleFullBackup: () async -> Void) async {
+        do {
+            try await syncPayments()
+        } catch {
+            Logger.warn("Failed to sync payments after the start: \(error)", context: "AppScene")
+        }
+        await scheduleFullBackup()
+    }
+
     @Sendable
     private func setupTask() async {
         configurePrivatePaykitContactResolvers()
         AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager)
+        connectOnchainWallet()
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
         // reinstall, and a lockout state that cannot be read holds the launch.
@@ -1332,6 +1347,17 @@ struct AppScene: View {
         pubkyProfile.refreshRemovalRecovery()
         guard !pubkyProfile.removalRecovery.blocksWalletStartup, checkOrphanedKeychain() else { return }
         await continueLaunch()
+    }
+
+    /// The view models of this session do what bitkit-core's wallet asks for. A wipe or a reset makes new ones.
+    private func connectOnchainWallet() {
+        let wiring = OnchainWalletWiring.shared
+        wiring.connect(wallet.onchainRouterActions { [weak app] in await app?.showWalletNotice($0) })
+        app.savingsAtLeast = { [weak wallet] in await wallet?.savings(atLeast: $0) ?? 0 }
+        wiring.starter.setOnline(network.isConnected)
+        if !showRecoveryScreen {
+            wiring.starter.start()
+        }
     }
 
     private func checkOrphanedKeychain() -> Bool {
@@ -1492,6 +1518,8 @@ struct AppScene: View {
             }
             // A successful import keeps a failure the wallet start that follows it reported.
             if didRestore {
+                await OnchainWalletStarter.shared.afterBackupRestored()
+                await PrivatePaykitAddressReservationStore.shared.reconcileReservedIndexesWithLdk()
                 // Otherwise the node's next start recovers them.
                 if wallet.nodeLifecycleState == .running {
                     restorePubkySwaps()
@@ -1718,12 +1746,18 @@ struct AppScene: View {
     }
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        if isPaykitSceneActive, newPhase != .active, isPinVerified || !settings.pinEnabled {
+            app.noteSheetsSeen()
+        }
         isPaykitSceneActive = newPhase == .active
         if newPhase != .inactive {
             isContactRefreshForeground = newPhase == .active
         }
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
+        if newPhase != .inactive {
+            OnchainWalletStarter.shared.setInFront(newPhase == .active)
+        }
 
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
 
@@ -2735,6 +2769,7 @@ struct AppScene: View {
 
     private func handleNetworkChange(_ isConnected: Bool) {
         Logger.info("Network changed: \(isConnected ? "connected" : "disconnected")", context: "AppScene")
+        OnchainWalletStarter.shared.setOnline(isConnected)
 
         app.toast(
             type: isConnected ? .success : .warning,
@@ -2791,6 +2826,7 @@ struct AppScene: View {
         switch shortcutType {
         case "Recovery":
             showRecoveryScreen = true
+            Task { await OnchainWalletStarter.shared.stop() }
         default:
             break
         }

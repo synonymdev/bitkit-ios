@@ -11,6 +11,10 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         try Keychain.deleteAllRetainedHwSends()
+        // The screens read the app's own source, which knows no wallet in a test
+        let readiness = OnchainReadinessSource.shared.current
+        addTeardownBlock { @MainActor in OnchainReadinessSource.shared.current = readiness }
+        OnchainReadinessSource.shared.current = .ready
     }
 
     func testFixedLightningReviewUsesInvoiceAmountAfterEditingAnotherFundingSource() async throws {
@@ -919,6 +923,49 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testANewSpeedOnConfirmIsPricedWithTheCoinsItNeedsAndTheUsersCoinsStay() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        FeeEstimatesManager().devOverrideFeeEstimates = true
+        let coins = [0, 1].map { OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: $0), valueSats: 6500) }
+        for manual in [false, true] {
+            SettingsViewModel.shared.coinSelectionMethod = manual ? .manual : .autopilot
+            let wallet = ControlledSendWallet(operation: .fee)
+            wallet.coinsAtRate = { $0 > 2 ? coins : [coins[0]] }
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+            if manual {
+                wallet.selectedUtxos = [coins[0]]
+            } else {
+                try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound)
+            }
+            let navigation = SendConfirmationTestNavigation()
+            let window = host(app: app, wallet: wallet, sheets: sheets,
+                              path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation)
+            defer { close(window) }
+            try await navigation.waitForAppearance(.confirm)
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(wallet.feeUtxos, [coins[0]])
+
+            wallet.feeUtxos = nil
+            wallet.selectedFeeRateSatsPerVByte = 9
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(wallet.feeUtxos, manual ? [coins[0]] : coins)
+            XCTAssertEqual(wallet.selectedUtxos, manual ? [coins[0]] : coins)
+
+            // A rate the selector finds no coins for is priced with those picked before
+            wallet.coinsAtRate = { _ in throw OnchainSendAttemptError.retryUnavailable }
+            wallet.feeUtxos = nil
+            wallet.selectedFeeRateSatsPerVByte = 12
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertEqual(wallet.feeUtxos, manual ? [coins[0]] : coins)
+        }
+    }
+
     func testManualPickerBackReturnsToConfirmationAndAllowsSelectionAgain() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1678,6 +1725,8 @@ private final class ControlledSendWallet: WalletViewModel {
     private let fails: Bool
     var failsFeeCalculation: Bool
     var coins: [OnchainUtxo] = []
+    /// The coins a payment needs at a rate, picked as the app picks them.
+    var coinsAtRate: ((UInt32) throws -> [OnchainUtxo])?
     private let suspendsResumedPreparation: Bool
     private var continuation: CheckedContinuation<Void, Never>?
     private(set) var wasCancelled = false
@@ -1732,6 +1781,11 @@ private final class ControlledSendWallet: WalletViewModel {
         selectForAmount: ((UInt64, UInt32, OnchainCoinSelection) async throws -> [OnchainUtxo])? = nil
     ) async throws {
         selectedAlgorithm = coinSelectionAlgorythm
+        if let coinsAtRate {
+            return try await super.setUtxoSelection(
+                coinSelectionAlgorythm: coinSelectionAlgorythm, isCurrentSend: isCurrentSend, selectForAmount: { _, rate, _ in try coinsAtRate(rate) }
+            )
+        }
         if operation == .selection {
             try await suspend()
         }
@@ -1741,7 +1795,9 @@ private final class ControlledSendWallet: WalletViewModel {
         coinPrepared.fulfill()
     }
 
-    override func calculateMaxSendableAmount(address: String, satsPerVByte: UInt32, isCurrentSend: () -> Bool = { true }) async throws -> UInt64 {
+    override func calculateMaxSendableAmount(
+        address: String, satsPerVByte: UInt32, coins: [OnchainOutpoint]? = nil, isCurrentSend: () -> Bool = { true }
+    ) async throws -> UInt64 {
         UInt64(max(0, spendableOnchainBalanceSats - 10))
     }
 

@@ -147,7 +147,7 @@ final class OnchainEventActivityTests: XCTestCase {
             )]
         )
         try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
-        try await legacy.syncLdkNodePayments([payment])
+        try await legacy.syncPaymentsAsReleased([payment])
     }
 
     private func stored(_ txid: String, file: StaticString = #filePath, line: UInt = #line) async throws -> OnchainActivity {

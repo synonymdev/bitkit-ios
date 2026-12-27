@@ -576,7 +576,7 @@ struct SendPendingScreen: View {
         } catch OnchainSendAbandonError.releasePending {
             app.toast(type: .info, title: t("wallet__onchain_abandon_pending"))
         } catch {
-            Logger.warn("Could not release on-chain payment \(attempt.txid ?? ""): \(error)", context: "SendPendingScreen")
+            Logger.warn("Could not release on-chain payment: \(error)", context: "SendPendingScreen")
             // A scan that began since: the payment stays as it is, and the server is not the reason
             if error is OnchainScanRunning {
                 return app.toast(type: .info, title: t("wallet__onchain_abandon"), description: error.localizedDescription)

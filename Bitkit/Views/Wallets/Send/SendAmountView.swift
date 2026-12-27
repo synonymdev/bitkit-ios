@@ -189,9 +189,24 @@ struct SendAmountView: View {
         return max(availableAmount, sparkWithdrawalBalanceSats)
     }
 
+    /// Off while a send of all savings has no price. A typed amount can still have one.
+    private var isMaximumOn: Bool {
+        hwSend.isActive || app.selectedWalletToPayFrom != .onchain || !savingsMaximum.hasFailed
+    }
+
+    enum AvailableTap: Equatable {
+        case fill(UInt64)
+        case askAgain
+    }
+
+    /// What a tap on the available amount does: it enters the maximum, or asks for it again while it has no price.
+    static func availableTap(isMaximumOn: Bool, availableSats: UInt64) -> AvailableTap {
+        isMaximumOn ? .fill(availableSats) : .askAgain
+    }
+
     /// Determines if the current amount is a max amount send
     var isMaxAmountSend: Bool {
-        guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil else { return false }
+        guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil, isMaximumOn else { return false }
         return amountSats == availableAmount && amountSats > 0
     }
 
@@ -245,9 +260,15 @@ struct SendAmountView: View {
                         )
                         .onTapGesture {
                             guard canEditAmount else { return }
+                            guard case let .fill(maximum) = Self.availableTap(
+                                isMaximumOn: isMaximumOn, availableSats: availableAmount
+                            ) else {
+                                Task { await calculateMaxSendableAmount() }
+                                return
+                            }
                             amountConversion.reset()
-                            amountViewModel.updateFromSats(availableAmount, currency: currency)
-                            availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? availableAmount : nil
+                            amountViewModel.updateFromSats(maximum, currency: currency)
+                            availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? maximum : nil
 
                             if app.selectedWalletToPayFrom == .lightning {
                                 app.toast(
@@ -431,6 +452,11 @@ struct SendAmountView: View {
             Task {
                 await calculateMaxSendableAmount()
             }
+        }
+        .task(id: app.selectedWalletToPayFrom) {
+            // What is typed is refused above the maximum, so a sync that can still raise it is asked for
+            guard app.selectedWalletToPayFrom == .onchain, !hwSend.isActive else { return }
+            _ = await wallet.savings(atLeast: .max)
         }
         .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
             // A maximum taken before the first sync counted no coins
@@ -978,8 +1004,9 @@ struct SendAmountView: View {
             }
         } catch {
             Logger.error("Failed to calculate max sendable amount: \(error)")
+            guard !(error is CancellationError) else { return }
             await MainActor.run {
-                savingsMaximum.calculated(nil)
+                savingsMaximum.failed()
             }
         }
     }
@@ -1019,24 +1046,36 @@ struct SavingsMaximum: Equatable {
     private(set) var isRefused = false
     /// Savings were refused while the screen was open, and nothing was calculated since.
     private(set) var isOutdated = false
+    /// A send of everything has no price, as with too many coins for one transaction.
+    private(set) var hasFailed = false
 
     /// Answers whether it has to be calculated again: savings are ready, and it is not known what they can send.
     mutating func refusalChanged(isRefused: Bool) -> Bool {
         self.isRefused = isRefused
         guard isRefused else { return isOutdated }
         sats = nil
+        hasFailed = false
         isOutdated = true
         return false
     }
 
-    /// `nil` when it could not be calculated.
+    /// `nil` when it is not known any more.
     mutating func calculated(_ sats: UInt64?) {
         // It began before savings were ready, or before they stopped being so
         guard !isRefused else { return }
         self.sats = sats
+        hasFailed = false
         if sats != nil {
             isOutdated = false
         }
+    }
+
+    /// The balance stands in then, also after a refusal: a smaller amount can still have a price, which decides.
+    mutating func failed() {
+        guard !isRefused else { return }
+        sats = nil
+        hasFailed = true
+        isOutdated = false
     }
 
     /// Without a rate nothing can be calculated. The balance stands in then, and Continue loads the rate, as on a screen

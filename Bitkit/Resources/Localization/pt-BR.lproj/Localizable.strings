@@ -1059,6 +1059,7 @@
 "settings__adv__monitored_address_types" = "Tipos de Endereços Monitorados";
 "settings__adv__addr_type_failed_title" = "Falhou";
 "settings__adv__addr_type_change_failed_desc" = "Não foi possível alterar o tipo de endereço. Tente novamente.";
+"settings__adv__addr_type_node_starting" = "O nó Lightning está iniciando. Tente novamente em instantes.";
 "settings__adv__addr_type_applying" = "Aplicando alterações…";
 "settings__adv__addr_type_changed_title" = "Tipo de Endereço Alterado";
 "settings__adv__addr_type_changed_desc" = "Agora usando endereços {type}.";
@@ -1902,6 +1903,8 @@
 "wallet__send_retry_not_sent" = "Esta tentativa não foi enviada. Seu primeiro pagamento ainda pode ser concluído. Verifique novamente antes de pagar de outra forma.";
 "wallet__send_fee_increased_title" = "Taxa de rede alterada";
 "wallet__send_fee_increased" = "A taxa de rede agora é de {amount}, mais alta do que a exibida inicialmente. Nada foi enviado. Deslize novamente para confirmar.";
+"wallet__send_amount_changed_title" = "Valor alterado";
+"wallet__send_amount_changed" = "A poupança agora pode enviar {amount}, e não o valor exibido inicialmente. Nada foi enviado. Deslize novamente para confirmar.";
 "wallet__send_fee_candidate_unavailable" = "A transação que você revisou não pode mais ser enviada. Nada foi enviado. Revise o pagamento e tente novamente.";
 "wallet__send_max_still_scanning" = "O Bitkit ainda está verificando seus pagamentos anteriores. Se encontrar mais fundos na poupança, você poderá enviá-los depois.";
 "wallet__onchain_cancel_wait" = "Seus bitcoins estão seguros. O Bitkit está verificando seus pagamentos anteriores. Mantenha o aplicativo aberto e cancele este pagamento quando terminar.";

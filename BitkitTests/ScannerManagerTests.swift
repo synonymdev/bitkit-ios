@@ -306,6 +306,39 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertNil(toasts.currentToast)
     }
 
+    func testManualEntryLeftWhileSavingsAreReadAgainPublishesNothing() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        let toasts = ToastWindowManager.shared
+        toasts.hideToast()
+        defer { toasts.hideToast() }
+
+        let started = expectation(description: "Savings are read again")
+        let gate = AsyncGate()
+        let app = configure(ScannerManager {}, decodeInvoice: { _ in
+            .onChain(invoice: OnChainInvoice(
+                address: "bcrt1q95ukqhq8q3ymg74zvzpy0n9f8ec6xq26as60u3", amountSatoshis: 5000, label: nil, message: nil, params: nil
+            ))
+        })
+        app.savingsAtLeast = { _ in
+            started.fulfill()
+            await gate.wait()
+            return 0
+        }
+        let validated = expectation(description: "Manual entry that was left published a result")
+        validated.isInverted = true
+        let observation = app.$manualEntryValidationResult.dropFirst().sink { _ in validated.fulfill() }
+
+        app.validateManualEntryInput("bitcoin:entry", savingsBalanceSats: 1000, spendingBalanceSats: 0)
+        await fulfillment(of: [started], timeout: 5)
+        app.invalidateManualEntryValidation()
+        gate.open()
+        await fulfillment(of: [validated], timeout: 0.25)
+
+        observation.cancel()
+        XCTAssertNil(toasts.currentToast)
+    }
+
     func testHardwareSendManualSubmitShowsTheHardwareWarningForARejectedLightningInvoice() async {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)

@@ -1057,6 +1057,7 @@
 "settings__adv__monitored_address_types" = "Überwachte Adress-Typen";
 "settings__adv__addr_type_failed_title" = "Fehlgeschlagen";
 "settings__adv__addr_type_change_failed_desc" = "Der Adresstyp konnte nicht geändert werden. Bitte versuche es erneut.";
+"settings__adv__addr_type_node_starting" = "Der Lightning-Node startet gerade. Bitte versuche es gleich noch einmal.";
 "settings__adv__addr_type_applying" = "Änderungen werden übernommen…";
 "settings__adv__addr_type_changed_title" = "Adresstyp geändert";
 "settings__adv__addr_type_changed_desc" = "Es werden jetzt {type}-Adressen verwendet.";
@@ -1888,6 +1889,8 @@
 "wallet__send_retry_not_sent" = "Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf anderem Weg zahlst.";
 "wallet__send_fee_increased_title" = "Netzwerkgebühr geändert";
 "wallet__send_fee_increased" = "Die Netzwerkgebühr beträgt jetzt {amount} und ist höher als zuerst angezeigt. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
+"wallet__send_amount_changed_title" = "Betrag geändert";
+"wallet__send_amount_changed" = "Vom Sparguthaben können jetzt {amount} gesendet werden, nicht der zuerst angezeigte Betrag. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
 "wallet__send_fee_candidate_unavailable" = "Die geprüfte Transaktion kann nicht mehr gesendet werden. Es wurde nichts gesendet. Überprüfe die Zahlung und versuche es erneut.";
 "wallet__send_max_still_scanning" = "Bitkit prüft noch deine früheren Zahlungen. Wenn weitere Ersparnisse gefunden werden, kannst du sie später senden.";
 "wallet__onchain_cancel_wait" = "Deine Bitcoin sind sicher. Bitkit prüft deine früheren Zahlungen. Lass die App geöffnet und storniere diese Zahlung, wenn das abgeschlossen ist.";

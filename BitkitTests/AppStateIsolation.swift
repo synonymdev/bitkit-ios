@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
+import LDKNode
 import XCTest
 
 /// Helpers that keep a test suite off the host app's own state.
@@ -172,5 +173,20 @@ final class OfflineCurrencyService: CurrencyService {
 
     override func fetchLatestRates() async throws -> [FxRate] {
         throw Offline()
+    }
+}
+
+extension Bitkit.ActivityService {
+    /// Writes payments as the versions with an on-chain wallet in ldk-node did, on-chain ones included.
+    func syncPaymentsAsReleased(_ payments: [LDKNode.PaymentDetails]) async throws {
+        for payment in payments {
+            guard case .onchain = payment.kind else {
+                try await syncLdkNodePayments([payment])
+                continue
+            }
+            try await withPaymentSync {
+                try await Bitkit.ServiceQueue.background(.core) { try await self.processOnchainPayment(payment) }
+            }
+        }
     }
 }

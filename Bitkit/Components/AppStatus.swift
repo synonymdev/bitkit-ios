@@ -4,6 +4,7 @@ struct AppStatus: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var network: NetworkMonitor
     @EnvironmentObject private var wallet: WalletViewModel
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     let showText: Bool
     let showReady: Bool

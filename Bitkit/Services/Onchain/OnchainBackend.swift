@@ -31,7 +31,9 @@ protocol OnchainBackend: OnchainSendWallet, Sendable {
         targetSats: UInt64, satsPerVByte: UInt64, algorithm: OnchainCoinSelection, from: [OnchainOutpoint]?
     ) async throws -> [OnchainUtxo]
     func totalFee(address: String, amountSats: UInt64, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?) async throws -> UInt64
-    func sendAllFee(address: String, satsPerVByte: UInt64) async throws -> UInt64
+    /// What a send of everything, or of `utxos`, pays and delivers now. Its recipient amount is the maximum: coins that
+    /// cost more in fee than they hold stay in the wallet, so the balance minus the fee is too high.
+    func quoteSendAll(address: String, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?) async throws -> OnchainSendAllQuote
     /// The rate, rounded up to a whole sat/vB, a child needs to bring its parent to the target.
     func cpfpFeeRate(parentTxid: String) async throws -> UInt64
 
@@ -93,7 +95,7 @@ extension OnchainBackend {
                         let balance = try await self.addressBalanceSats(address: address)
                         return (address, balance)
                     } catch {
-                        Logger.error("Failed to get balance for address \(address): \(error)", context: "OnchainBackend")
+                        Logger.error("Failed to get the balance of an address: \(OnchainWalletService.redacted(error))", context: "OnchainBackend")
                         return (address, nil)
                     }
                 }
@@ -279,12 +281,17 @@ final class OnchainBroadcastOnce: @unchecked Sendable {
 enum OnchainWallets {
     /// The wallet that addresses, coins, fees and sends come from.
     static var sending: any OnchainBackend {
-        LdkOnchainBackend.shared
+        OnchainWalletService.shared
     }
 
-    /// The wallet has looked once everywhere the seed can have been paid or spent. ldk-node's answers stand as they are.
+    /// The wallet has looked once everywhere the seed can have been paid or spent. False while that is not known, as for
+    /// a closed wallet: what it does not list may still turn up, so nothing is concluded from it.
     static var isComplete: Bool {
-        get async { true }
+        get async { await isComplete(OnchainWalletService.shared) }
+    }
+
+    static func isComplete(_ wallet: any OnchainReadableWallet) async -> Bool {
+        await (try? wallet.facts())?.completeOnce == true
     }
 
     /// Where the numbers come from that the app reads without a call to the wallet.
@@ -294,6 +301,6 @@ enum OnchainWallets {
 
     /// `node` is the caller's ldk-node service, which tests replace.
     static func reading(node: LightningService) -> any OnchainReader {
-        LdkOnchainReader(lightning: node)
+        CoreOnchainReader(lightning: node)
     }
 }

@@ -2,13 +2,13 @@ import Foundation
 
 /// What the screens read of the on-chain wallet's state, and what they ask of it.
 ///
-/// As long as the app's on-chain wallet is ldk-node's the state is `OnchainReadiness.ready` and the requests do
-/// nothing. The switch to the bitkit-core wallet follows `OnchainWalletStarter` here.
+/// `OnchainWalletWiring` lets it follow `OnchainWalletStarter`. Until then the wallet counts as not looked at and the
+/// requests do nothing.
 @MainActor
 final class OnchainReadinessSource: ObservableObject {
     static let shared = OnchainReadinessSource()
 
-    @Published var current = OnchainReadiness.ready
+    @Published var current = OnchainReadiness()
     var requests = Requests()
 
     /// The user was told in this launch that the wallet cannot be opened.
@@ -109,7 +109,7 @@ extension OnchainReadiness {
         t("wallet__onchain_catching_up") + "\n\n" + t("wallet__onchain_keep_open")
     }
 
-    /// The text of an error that only says that the wallet is not ready for a send, nil for any other.
+    /// The text of an error that only says that the wallet or the node is not ready, nil for any other.
     static func refusalText(of error: Error) -> String? {
         var error = error
         if case let OnchainSendAttemptError.preDispatch(reason) = error {
@@ -118,7 +118,8 @@ extension OnchainReadiness {
         if let underlying = (error as? OnchainError)?.underlying {
             error = underlying
         }
-        return error is OnchainWalletScanOwed || error is OnchainWalletNotOpen ? error.localizedDescription : nil
+        return error is OnchainWalletScanOwed || error is OnchainWalletNotOpen || error is AddressTypeNodeStarting
+            ? error.localizedDescription : nil
     }
 
     /// What the receive screen shows in place of an address the wallet cannot give yet.

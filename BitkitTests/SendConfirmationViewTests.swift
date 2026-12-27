@@ -26,6 +26,7 @@ final class SendConfirmationViewTests: XCTestCase {
         }
         let review = try XCTUnwrap(reapproval)
         XCTAssertEqual(review.miningFeeSats, 520)
+        XCTAssertFalse(review.hasOtherAmount)
         XCTAssertEqual(
             SendConfirmationView.feeWarnings(feeSats: review.miningFeeSats, amountSats: review.recipientAmountSats, isOverUsdLimit: false),
             [.feePercentage]
@@ -60,6 +61,7 @@ final class SendConfirmationViewTests: XCTestCase {
         let review = SendConfirmationView.FeeReapproval(
             increased, address: "bcrt1qexample", requestedSats: 19797, isMaxAmount: true, feeRate: 1, utxos: [utxo]
         )
+        XCTAssertTrue(review.hasOtherAmount)
         XCTAssertTrue(review.covers(address: "bcrt1qexample", amountSats: 19788, feeRate: 1, utxos: [utxo]))
         XCTAssertFalse(review.covers(address: "bcrt1qother", amountSats: 19788, feeRate: 1, utxos: [utxo]))
         XCTAssertFalse(review.covers(address: "bcrt1qexample", amountSats: 19797, feeRate: 1, utxos: [utxo]))

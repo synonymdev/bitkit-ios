@@ -131,7 +131,7 @@ struct ReceiveQr: View {
     }
 
     private var canShowUnifiedReceive: Bool {
-        guard let requestSource, requestSource != .cachedBitcoin else { return false }
+        guard let requestSource, requestSource.hasLightning else { return false }
         return wallet.canCreateReceiveLightningInvoice || wallet.hasCoherentReceiveInvoice
     }
 
@@ -469,7 +469,7 @@ struct ReceiveQr: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    pendingQrArea(for: tab)
+                    pendingQrArea(for: tab, uri: tab == .savings ? wallet.savedOnchainRequest : nil)
                 }
             } else if receiveUnavailable(for: tab) {
                 receiveRefreshStatus(for: tab)
@@ -525,7 +525,8 @@ struct ReceiveQr: View {
     private var drawnOnchainAddress: String? {
         Self.drawnOnchainAddress(
             wallet.onchainAddress, tab: selectedTab, isShown: isShown, isCovered: isQrCovered, isActive: scenePhase == .active,
-            showsRequest: Self.showsRequest(needsInvoiceRefresh: isOpeningRequest, isReceiveUnavailable: receiveUnavailable(for: selectedTab)),
+            showsRequest: Self.showsRequest(needsInvoiceRefresh: isOpeningRequest, isReceiveUnavailable: receiveUnavailable(for: selectedTab))
+                || selectedTab == .savings && isOpeningRequest && !invoiceRefreshFailed && wallet.savedOnchainRequest != nil,
             isWaiting: wallet.isWaitingForReceiveAddress
         )
     }
@@ -665,13 +666,15 @@ struct ReceiveQr: View {
         needsInvoiceRefresh || hasUnpublishedDraftTags
     }
 
-    private func pendingQrArea(for tab: ReceiveTab) -> some View {
+    /// Savings shows its saved address at once. The refresh that runs beside it replaces one that was used.
+    private func pendingQrArea(for tab: ReceiveTab, uri: String? = nil) -> some View {
         let canEdit = !wallet.isReceiveAddressTypeRefreshPending &&
             (!isOpeningRequest || wallet.isOpeningReceiveReadyForEdit)
         return QrArea(
-            uri: "", imageAsset: nil, accentColor: tab == .spending ? .purpleAccent : .brandAccent,
+            uri: uri ?? "", imageAsset: uri == nil ? nil : "btc", accentColor: tab == .spending ? .purpleAccent : .brandAccent,
             onEdit: canEdit ? { openEditWhileLoading(for: tab) } : nil
         )
+        .id(uri)
     }
 
     private func openEditWhileLoading(for tab: ReceiveTab) {
@@ -804,13 +807,22 @@ struct ReceiveQr: View {
     enum RequestSource: Equatable {
         case node
         case spark
+        /// The on-chain wallet is open and gives an address. It comes before a saved one, so that the address it gives
+        /// does not ask for a second request.
+        case savings
         case cachedBitcoin
 
-        init?(isNodeRunning: Bool, canReceiveWithSpark: Bool, hasCachedAddress: Bool) {
+        var hasLightning: Bool {
+            self == .node || self == .spark
+        }
+
+        init?(isNodeRunning: Bool, canReceiveWithSpark: Bool, isSavingsOpen: Bool, hasCachedAddress: Bool) {
             if isNodeRunning {
                 self = .node
             } else if canReceiveWithSpark {
                 self = .spark
+            } else if isSavingsOpen {
+                self = .savings
             } else if hasCachedAddress {
                 self = .cachedBitcoin
             } else {
@@ -829,6 +841,7 @@ struct ReceiveQr: View {
         RequestSource(
             isNodeRunning: wallet.nodeLifecycleState == .running,
             canReceiveWithSpark: wallet.canReceiveWithSpark,
+            isSavingsOpen: onchain.current.isOpen,
             hasCachedAddress: !wallet.onchainAddress.isEmpty
         )
     }
@@ -853,7 +866,7 @@ struct ReceiveQr: View {
                 let published = try await wallet.refreshReceiveRequest(
                     forceRefreshBolt11: startsNewRequest,
                     resetTags: startsNewRequest && !hasUnpublishedDraftTags,
-                    allowsLightning: trigger.source != .cachedBitcoin,
+                    allowsLightning: trigger.source.hasLightning,
                     allowsBitcoinFallback: true,
                     preparesOpeningRequestForEdit: startsNewRequest,
                     draftTags: hasUnpublishedDraftTags ? tagManager.selectedTagsArray : nil

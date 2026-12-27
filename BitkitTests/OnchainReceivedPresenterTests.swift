@@ -21,6 +21,44 @@ final class OnchainReceivedPresenterTests: XCTestCase {
         XCTAssertEqual(shown?.paymentId, "txid")
     }
 
+    func testASecondPaymentDoesNotReplaceOneThatWaitsForTheUser() async throws {
+        let app = makeApp()
+        app.canSeeSheets = { false }
+        app.showWalletNotice(.received(txid: "first", sats: 1000))
+        app.showWalletNotice(.received(txid: "second", sats: 2000))
+        XCTAssertEqual(shown?.paymentId, "first")
+        XCTAssertNil(sheets.replacingSheetID)
+
+        // The user is back: a new payment shows as always
+        app.canSeeSheets = { true }
+        app.showWalletNotice(.received(txid: "third", sats: 3000))
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(shown?.paymentId, "third")
+
+        // One the user saw is not waiting any more
+        app.canSeeSheets = { false }
+        app.showWalletNotice(.received(txid: "fourth", sats: 4000))
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(shown?.paymentId, "fourth")
+    }
+
+    /// The user came back, left the sheet open and went away again.
+    func testASheetTheUserSawDoesNotKeepTheNextOneBack() async throws {
+        let app = makeApp()
+        app.canSeeSheets = { false }
+        app.showWalletNotice(.received(txid: "first", sats: 1000))
+        app.noteSheetsSeen()
+        app.showWalletNotice(.received(txid: "second", sats: 2000))
+        XCTAssertEqual(shown?.paymentId, "first", "Nobody saw it")
+
+        app.canSeeSheets = { true }
+        app.noteSheetsSeen()
+        app.canSeeSheets = { false }
+        app.showWalletNotice(.received(txid: "third", sats: 3000))
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(shown?.paymentId, "third")
+    }
+
     func testNothingIsShownForNothing() {
         let app = makeApp()
         app.presentOnchainReceived(txid: "txid", sats: 0)

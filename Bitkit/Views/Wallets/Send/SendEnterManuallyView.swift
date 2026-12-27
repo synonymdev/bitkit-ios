@@ -39,12 +39,7 @@ struct SendEnterManuallyView: View {
     private func validateInput(_ input: String) {
         app.validateManualEntryInput(
             input,
-            savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
-                storedSats: wallet.spendableOnchainBalanceSats,
-                hardwareSats: Int(clamping: hwWalletManager.maximumFundingBalanceSats),
-                hasSyncedSavings: wallet.hasSyncedOnchainSinceStart,
-                isHardwareSend: hwSend.isActive
-            ),
+            savingsBalanceSats: max(wallet.spendableOnchainBalanceSats, Int(clamping: hwWalletManager.maximumFundingBalanceSats)),
             spendingBalanceSats: wallet.maxSendLightningSats,
             scope: hwSend.isActive ? .onchainPayments : .unrestricted
         )
@@ -96,7 +91,7 @@ struct SendEnterManuallyView: View {
             }
         }
         .onChange(of: wallet.hasSyncedOnchainSinceStart) {
-            // Savings are checked from the first on-chain sync on
+            // A first sync can bring what the typed request needs
             if !app.manualEntryInput.isEmpty {
                 validateInput(app.manualEntryInput)
             }
@@ -201,8 +196,6 @@ struct SendEnterManuallyView: View {
                 uri,
                 scope: hwSend.isActive ? .onchainPayments : .unrestricted,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
-                // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
-                hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
                 sendPresentationID: presentationID,
                 isCurrentScan: isCurrentContinue
             )

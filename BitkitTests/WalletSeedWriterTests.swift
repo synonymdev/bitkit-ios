@@ -11,6 +11,7 @@ private final class RecordingPhone: @unchecked Sendable {
     private var _passphrase: String?
     var allowsWork = true
     var seedIsUnreadable = false
+    var marked: String?
     /// The step before which the app dies.
     var diesBefore: String?
     /// Runs in the middle of each flow, so that flows started together would overlap.
@@ -68,6 +69,8 @@ private final class RecordingPhone: @unchecked Sendable {
                 try self.step("replace")
                 await self.pause()
             },
+            markCreated: { _, mnemonic, passphrase in try self.step("mark") { $0.marked = "\(mnemonic) \(passphrase ?? "")" } },
+            openOnchainWallet: { _ in try? self.step("open") },
             deletePassphrase: { _ in try self.step("delete passphrase") { $0._passphrase = nil } },
             savePassphrase: { _, passphrase in
                 try self.step("save passphrase") {
@@ -87,7 +90,8 @@ final class WalletSeedWriterTests: XCTestCase {
         try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: "mine", prepare: { try? phone.step("prepare") }) {
             try? phone.step("saved")
         }
-        XCTAssertEqual(phone.steps, ["stop", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
+        XCTAssertEqual(phone.steps, ["stop", "prepare", "mark", "delete passphrase", "save passphrase", "save seed", "saved", "open"])
+        XCTAssertEqual(phone.marked, "words mine")
         XCTAssertEqual(phone.seed, "words")
         XCTAssertEqual(phone.passphrase, "mine")
     }
@@ -99,6 +103,30 @@ final class WalletSeedWriterTests: XCTestCase {
         }
         XCTAssertEqual(phone.steps, ["replace", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
         XCTAssertEqual(phone.passphrase, "mine")
+    }
+
+    func testAWalletWhoseMarkCannotBeWrittenIsCreatedAnyway() async throws {
+        let phone = RecordingPhone()
+        phone.diesBefore = "mark"
+        try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
+        XCTAssertEqual(phone.seed, "words")
+        XCTAssertEqual(phone.steps.last, "open")
+    }
+
+    /// The first open can take long, and a wipe that is asked for meanwhile must not wait for it.
+    func testTheWalletOpensAfterTheTurn() async throws {
+        let phone = RecordingPhone()
+        let turn = WalletIdentityTurn()
+        let hold = Hold()
+        var writer = phone.writer(turn: turn)
+        writer.openOnchainWallet = { _ in await hold.wait() }
+        let flow = Task { [writer] in try await writer.create(walletIndex: 0, mnemonic: "words", passphrase: nil) {} }
+        await hold.waitUntilReached()
+        var didWipe = false
+        try await turn.withTurn(within: .seconds(5)) { didWipe = true }
+        XCTAssertTrue(didWipe)
+        hold.release()
+        try await flow.value
     }
 
     func testAPassphraseLeftBehindNeverJoinsAWalletWithoutOne() async throws {
@@ -228,11 +256,12 @@ final class WalletSeedWriterTests: XCTestCase {
             if let seed = phone.seed {
                 XCTAssertEqual(phone.passphrase, seed == "restore" ? nil : seed)
             }
-            var rest = phone.steps[...]
+            // The open of a created wallet comes after its turn
+            var rest = phone.steps.filter { $0 != "open" }[...]
             while let first = rest.first {
                 let run = switch first {
                 case "wipe": 1
-                case "stop": 4
+                case "stop": 5
                 default: rest.dropFirst(2).first == "save passphrase" ? 4 : 3
                 }
                 XCTAssertEqual(run == 1 ? "save seed" : rest.prefix(run).last, "save seed", "\(phone.steps)")
@@ -248,16 +277,23 @@ final class WalletSeedWriterTests: XCTestCase {
         defaults.set("bc1qold", forKey: "onchainAddress")
         defaults.set("bitcoin:bc1qold", forKey: "bip21")
         defaults.set(7, forKey: "totalLightningSats")
+        defaults.set("bc1qold", forKey: "spentReceiveAddress")
         shown.setLastShown("bc1qold")
         XCTAssertEqual(shown.tell(address: "bc1qtold", sats: 5, listed: []), 5)
         XCTAssertFalse(shown.shown().addresses.isEmpty)
+        let deposits = SparkSentDeposits(defaults: defaults)
+        deposits.record(txid: String(repeating: "ab", count: 32), amountSats: 30000)
+        XCTAssertEqual(deposits.load().count, 1)
 
         SavedOnchainDisplay.clear(defaults: defaults)
+
+        XCTAssertTrue(deposits.load().isEmpty)
 
         XCTAssertEqual(shown.shown().addresses, [])
         XCTAssertEqual(defaults.object(forKey: "totalOnchainSats") as? Int, 0)
         XCTAssertEqual(defaults.string(forKey: "bip21"), "")
-        XCTAssertEqual(defaults.object(forKey: "totalLightningSats") as? Int, 7)
+        XCTAssertEqual(defaults.object(forKey: "totalLightningSats") as? Int, 0)
+        XCTAssertEqual(defaults.string(forKey: "spentReceiveAddress"), "")
     }
 
     private func expectError(_ expected: WalletSeedError, _ work: () async throws -> Void) async {

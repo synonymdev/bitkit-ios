@@ -55,21 +55,28 @@ extension PrivatePaykitService {
         forceRefreshLightning: Bool = false
     ) async throws -> [PublicPaykitService.Endpoint] {
         var endpoints: [PublicPaykitService.Endpoint] = []
+        // Told only when nothing else can be published
+        var missingAddress: Error?
 
         if PublicPaykitService.isOnchainPaymentOptionEnabled() {
-            let reservedAddress = try await PrivatePaykitAddressReservationStore.shared.currentOrRotatedAddress(
-                for: publicKey
-            )
-            let onchainPayload = try PublicPaykitService.serializePayload(value: reservedAddress)
-            endpoints.append(
-                PublicPaykitService.Endpoint(
-                    methodId: PublicPaykitService.onchainMethodId(for: reservedAddress),
-                    value: reservedAddress,
-                    min: nil,
-                    max: nil,
-                    rawPayload: onchainPayload
+            do {
+                let reservedAddress = try await PrivatePaykitAddressReservationStore.shared.currentOrRotatedAddress(
+                    for: publicKey
                 )
-            )
+                let onchainPayload = try PublicPaykitService.serializePayload(value: reservedAddress)
+                endpoints.append(
+                    PublicPaykitService.Endpoint(
+                        methodId: PublicPaykitService.onchainMethodId(for: reservedAddress),
+                        value: reservedAddress,
+                        min: nil,
+                        max: nil,
+                        rawPayload: onchainPayload
+                    )
+                )
+            } catch where MissingReceiveAddress(error) != nil {
+                Logger.warn("Savings have no address to publish now", context: "PrivatePaykit")
+                missingAddress = error
+            }
         }
 
         if PublicPaykitService.isLightningPaymentOptionEnabled(), walletHasUsableChannels(wallet) {
@@ -106,7 +113,7 @@ extension PrivatePaykitService {
         }
 
         guard !endpoints.isEmpty else {
-            throw PublicPaykitError.noSupportedEndpoint
+            throw missingAddress ?? PublicPaykitError.noSupportedEndpoint
         }
 
         return endpoints

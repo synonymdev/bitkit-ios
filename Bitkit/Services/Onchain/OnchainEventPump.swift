@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import os
 
 // This file must stay out of the notification extension target, like the wallet service that owns the pump: events
 // are read by one process and in one place.
@@ -68,8 +69,7 @@ enum OnchainEventRules {
     }
 }
 
-/// What the rest of the app does when the wallet's list of transactions changes. The switch to the bitkit-core wallet
-/// sets these; until then they do nothing.
+/// What the rest of the app does when the wallet's list of transactions changes, see `OnchainWalletWiring`.
 ///
 /// Plain functions that cannot suspend or throw: they are called inside the pump's turn, and `wipe` and the step that
 /// hides unlisted activities hold the wallet service's store turn while they wait for that turn. A receiver that
@@ -132,7 +132,11 @@ struct OnchainEventPumpEnvironment: Sendable {
     var markSeen: @Sendable (_ activities: [OnchainActivity]) async throws -> Void
     /// Sets the contact of an incoming payment that has none, when the address belongs to one.
     var attributeContact: @Sendable (_ walletId: String, _ txid: String, _ address: String, _ outputAddresses: [String]) async -> Void
-    /// The funding outputs of the closed channels on record, with their channel ids.
+    /// The transactions that sweep closed channels, lowercased, each with a channel it pays, as far as the app knows them.
+    /// From memory and never from the node, which can hold its answer back for long: the pump's turn waits for this.
+    var sweepChannels: @Sendable () async -> [String: String]
+    /// The funding outputs of the channels, with their channel ids. An open one counts too: the wallet can find a close
+    /// before the node has told it.
     var closedChannelFundings: @Sendable () async -> [OnchainOutpoint: String]
     /// The transactions that are withdrawals from Spending, as far as the app knows them now.
     var sparkWithdrawalTxids: @Sendable () async -> Set<String>
@@ -159,6 +163,14 @@ struct OnchainEventPumpEnvironment: Sendable {
     /// A time that only goes forward, also while the device sleeps, for "a day of the same launch". Not the wall
     /// clock, which the user can set, and not the system's uptime, which stands still during sleep.
     var elapsedTime: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// Asks the node for what `sweepChannels` answers from. Nobody waits for it.
+    var refreshSweeps: @Sendable () -> Void = {}
+
+    static func channelFundings(
+        closed: [OnchainOutpoint: String], known: [(channelId: String, txid: String, vout: UInt32)]
+    ) -> [OnchainOutpoint: String] {
+        closed.merging(known.map { (OnchainOutpoint(txid: $0.txid, vout: $0.vout), $0.channelId) }) { closed, _ in closed }
+    }
 
     static let live = OnchainEventPumpEnvironment(
         walletId: { WalletScope.default },
@@ -173,7 +185,15 @@ struct OnchainEventPumpEnvironment: Sendable {
                 )
             }
         },
-        closedChannelFundings: { await CoreService.shared.activity.closedChannelFundings() },
+        sweepChannels: {
+            let transfers = (try? TransferStorage.shared.getAll()) ?? []
+            let pending = await MainActor.run { LightningService.shared.balances?.pendingBalancesFromChannelClosures }
+            return BalanceManager.sweepChannels(transfers: transfers, pendingSweeps: pending ?? [])
+        },
+        closedChannelFundings: {
+            let known = await MainActor.run { LightningService.shared.knownFundingOutputs }
+            return await OnchainEventPumpEnvironment.channelFundings(closed: CoreService.shared.activity.closedChannelFundings(), known: known)
+        },
         sparkWithdrawalTxids: { await MainActor.run { SparkManager.shared.withdrawalTxids } },
         sparkDepositTxids: { Set(SparkSentDeposits().load().keys) },
         markTransfer: { txid, channelId in
@@ -190,8 +210,23 @@ struct OnchainEventPumpEnvironment: Sendable {
         tell: { OnchainShownAddresses.shared.tell(address: $0, sats: $1, listed: $2) },
         paidTo: { try await CoreService.shared.activity.onchainPayments(to: $1, walletId: $0) },
         loadFailures: { OnchainEventFailureFile.load(OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) },
-        saveFailures: { OnchainEventFailureFile.save($1, to: OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) }
+        saveFailures: { OnchainEventFailureFile.save($1, to: OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) },
+        refreshSweeps: {
+            // Its queue is held for long while the node starts: one question is enough
+            guard isAskingNode.withLock({ isAsking in
+                defer { isAsking = true }
+                return !isAsking
+            }) else { return }
+            Task {
+                defer { isAskingNode.withLock { $0 = false } }
+                let transfers = (try? TransferStorage.shared.getAll()) ?? []
+                guard transfers.contains(where: { $0.type == .forceClose && !$0.isSettled }) else { return }
+                await LightningService.shared.refreshCache()
+            }
+        }
     )
+
+    private static let isAskingNode = OSAllocatedUnfairLock(initialState: false)
 }
 
 /// Turns the events of the bitkit-core wallet into activities and notices. The only code that reads, applies and
@@ -232,8 +267,19 @@ actor OnchainEventPump {
         self.environment = environment
     }
 
+    /// A sync or a scan begins, which can bring a sweep the app does not know yet. The answer is there when its events are
+    /// applied, or `TransferService` marks the activity later.
+    nonisolated func refreshSweeps() {
+        environment.refreshSweeps()
+    }
+
     func setEffects(_ effects: OnchainEventEffects) {
         self.effects = effects
+    }
+
+    /// Runs `work` between two batches of events. It must not call the pump.
+    func whileNoEventIsApplied(_ work: @Sendable () async throws -> Void) async rethrows {
+        try await turn.withTurn(work)
     }
 
     /// For a wallet whose store was deleted: a new store counts its events from the start again. Waits for a batch
@@ -356,7 +402,7 @@ actor OnchainEventPump {
             // An attempt whose record was not written is not counted
             guard environment.saveFailures(walletIndex, failures) else { return false }
             counted[key] = now
-            Logger.warn("Failed to apply event \(event.id) of \(event.txid), attempt \(attempts): \(reason)", context: Self.context)
+            Logger.warn("Failed to apply event \(event.id), attempt \(attempts): \(reason)", context: Self.context)
             return false
         }
         failures.failing = nil
@@ -368,7 +414,7 @@ actor OnchainEventPump {
         guard environment.saveFailures(walletIndex, failures) else { return false }
         counted[key] = nil
         Logger.error(
-            "Gave up event \(event.id) (\(Self.name(event.kind))) of \(event.txid) after \(attempts) attempts: \(reason)",
+            "Gave up event \(event.id) (\(Self.name(event.kind))) after \(attempts) attempts: \(reason)",
             context: Self.context
         )
         return true
@@ -435,6 +481,7 @@ actor OnchainEventPump {
         /// The transactions each transaction replaced, by the `Replaced` events of the read.
         var replaces: [String: [String]] = [:]
         /// Read once per read, when the first incoming payment needs them.
+        var sweeps: [String: String]?
         var closedChannels: [OnchainOutpoint: String]?
         var sparkWithdrawals: Set<String>?
         /// Incoming payments that are in a block and were not announced, by activity id. A payment in a block was
@@ -460,9 +507,22 @@ actor OnchainEventPump {
                     sparkWithdrawals = await environment.sparkWithdrawalTxids()
                     batch.sparkWithdrawals = sparkWithdrawals
                 }
+                let sweeps: [String: String]
+                if let known = batch.sweeps {
+                    sweeps = known
+                } else {
+                    sweeps = await environment.sweepChannels()
+                    batch.sweeps = sweeps
+                }
                 if sparkWithdrawals.contains(txid) {
                     await environment.markTransfer(txid, nil)
                     activity.isTransfer = true
+                } else if let channelId = sweeps[txid.lowercased()] {
+                    // It spends the closing transaction, not the funding output. One sweep can pay several channels: the
+                    // first stays, since an activity that is a transfer does not come here
+                    await environment.markTransfer(txid, channelId)
+                    activity.isTransfer = true
+                    activity.channelId = channelId
                 } else if !transaction.inputs.isEmpty {
                     let closed: [OnchainOutpoint: String]
                     if let known = batch.closedChannels {
@@ -516,7 +576,7 @@ actor OnchainEventPump {
             batch.neverNews[activity.id] = nil
             effects.notice(.received(txid: txid, sats: receive.untoldSats))
         } catch {
-            Logger.error("Failed to follow up event \(event.id) of \(txid): \(OnchainWalletService.redacted(error))", context: Self.context)
+            Logger.error("Failed to follow up event \(event.id): \(OnchainWalletService.redacted(error))", context: Self.context)
         }
     }
 

@@ -99,11 +99,6 @@ final class OnchainWatchOnlyAccountsTests: XCTestCase {
             XCTAssertTrue(error is OnchainWalletNotOpen)
         }
     }
-
-    /// Nothing sets the tracker before the app switches.
-    func testTheManagerLoadsAccountsIntoTheNodeUntilItIsToldOtherwise() {
-        XCTAssertTrue(Bitkit.WatchOnlyAccountManager.shared.tracker is Bitkit.LightningService)
-    }
 }
 
 private final class FakeAccountWallet: OnchainWatchOnlyWallet, @unchecked Sendable {

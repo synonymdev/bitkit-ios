@@ -143,7 +143,7 @@ struct OnchainCoreSend: Sendable {
             await boost.release()
             throw notSent
         } catch {
-            Logger.warn("Boost \(boost.txid) has no known outcome: \(error)", context: "OnchainCoreSend")
+            Logger.warn("A boost has no known outcome: \(OnchainWalletService.redacted(error))", context: "OnchainCoreSend")
             return .unknown(txid: boost.txid)
         }
     }

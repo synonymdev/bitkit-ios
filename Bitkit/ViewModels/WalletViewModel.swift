@@ -90,7 +90,30 @@ class WalletViewModel: ObservableObject {
     @Published var selectedSpeed: TransactionSpeed = .normal
     private var feeRateChoice: UUID?
     @Published var selectedUtxos: [OnchainUtxo]? {
-        didSet { selectionPredatesSync = false }
+        didSet {
+            selectionPredatesSync = false
+            isEveryCoinSelected = false
+            automaticCoinsRate = nil
+        }
+    }
+
+    /// The fee rate the app picked the coins of a typed amount for. Nil for coins the user picked, and for a send of
+    /// everything, which has the same coins at every rate.
+    private(set) var automaticCoinsRate: UInt32?
+
+    /// The coins are all there are, for a send of everything, and not picked by the user.
+    private(set) var isEveryCoinSelected = false
+
+    /// The coins a send of everything names, and its quote with it. None unless the user picked them: the on-chain wallet
+    /// leaves out a coin that cannot go yet, and refuses the send when it is named.
+    var coinsForSendingAll: [OnchainOutpoint]? {
+        isEveryCoinSelected ? nil : selectedUtxos?.map(\.outpoint)
+    }
+
+    /// The coins that limit what can be sent at another speed: those the user picked, which the send uses then too. The app's
+    /// own choice for a typed amount is no limit.
+    func coinsLimitingTheSend(_ method: CoinSelectionMethod) -> [OnchainOutpoint]? {
+        isMaxAmountSend || method == .manual ? coinsForSendingAll : nil
     }
 
     /// Whether the automatic coin selection was made from stored coins before this run's on-chain sync, which can miss
@@ -117,32 +140,12 @@ class WalletViewModel: ObservableObject {
     var invoiceAmountSats: UInt64 = 0
     var invoiceNote: String = ""
 
-    @Published var nodeLifecycleState: NodeLifecycleState = .stopped {
-        didSet {
-            if nodeLifecycleState != .running {
-                hasSyncedOnchainSinceStart = false
-            }
-        }
-    }
+    @Published var nodeLifecycleState: NodeLifecycleState = .stopped
 
-    /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
+    /// The on-chain wallet synced since it was opened and its balance is published. Until then Savings can predate a
+    /// deposit.
     @Published var hasSyncedOnchainSinceStart = false
     @Published var nodeStatus: NodeStatus?
-
-    /// Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the time
-    /// of its last on-chain sync across restarts. False for a new or restored wallet until its first sync ends.
-    var hasSavingsHistory: Bool {
-        Self.hasSavingsHistory(
-            isNodeRunning: nodeLifecycleState == .running,
-            hasSyncedSinceStart: hasSyncedOnchainSinceStart,
-            latestOnchainSyncTimestamp: onchainLastSyncTime
-        )
-    }
-
-    nonisolated static func hasSavingsHistory(isNodeRunning: Bool, hasSyncedSinceStart: Bool, latestOnchainSyncTimestamp: UInt64?) -> Bool {
-        // The flag resets whenever the node stops; a cached status can outlive the node it came from
-        hasSyncedSinceStart || (isNodeRunning && latestOnchainSyncTimestamp != nil)
-    }
 
     @Published var balanceDetails: BalanceDetails?
     @Published var channels: [ChannelDetails]?
@@ -165,8 +168,13 @@ class WalletViewModel: ObservableObject {
     private let onchainReader: any OnchainReader
     private let onchainAttemptService: OnchainSendAttemptService
     private let wipeOnchainWallet: @Sendable (Int) async throws -> Void
-    /// When the on-chain wallet last synced, taken with `nodeStatus`.
-    private var onchainLastSyncTime: UInt64?
+    private let onchainReadiness: OnchainReadinessSource
+    /// Opens the on-chain wallet, and answers when it is open or failed to.
+    private let openOnchainWallet: @MainActor () async -> Void
+    /// ldk-node started and may have revealed addresses.
+    private let afterNodeStarted: @MainActor () async -> Void
+    /// Brings the on-chain wallet up to date, or joins the sync that runs.
+    private let syncOnchainWallet: @MainActor () async -> Void
     private let receiveAddressReservations: PrivatePaykitAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
@@ -179,11 +187,34 @@ class WalletViewModel: ObservableObject {
     private let pubkyProfile: PubkyProfileManager?
 
     @Published var isRestoringWallet = false
-    @Published var balanceInTransferToSavings: Int = 0
-    @Published var balanceInTransferToSpending: Int = 0
+    // Saved with the balance, so that money on its way does not disappear between a launch and the node's first answer
+    @AppStorage("balanceInTransferToSavings") var balanceInTransferToSavings: Int = 0
+    @AppStorage("balanceInTransferToSpending") var balanceInTransferToSpending: Int = 0
     @Published var forceCloseClaimableAtHeight: UInt32?
     @Published var currentBlockHeight: UInt32 = 0
     @Published var isRetryingLightningPayment = false
+
+    /// What Spark holds now, a seam for tests. Nil until Spark was read in this launch.
+    var sparkSpending: () -> SparkSpending? = { SparkManager.shared.isReady ? WalletViewModel.currentSparkSpending() : nil }
+    /// Whether this build has Spark at all, a seam for tests.
+    var hasSpark: () -> Bool = { SparkManager.shared.isSupported }
+    /// The deposits this phone sent, known before Spark is read.
+    var pendingSparkDepositSats: () -> UInt64 = { SparkManager.shared.pendingDepositSats }
+    /// What a running exit leaves in Spending, as its record says it without Spark. Nil when none runs. A seam for tests.
+    var sparkSatsOutsideExit: () -> UInt64? = {
+        guard SparkManager.shared.isExiting, let record = SparkExitManager.shared.record else { return nil }
+        return SparkExitMath.outsideExitSats(sparkBalanceSats: 0, record: record) ?? 0
+    }
+
+    /// Numbers the readings of `publishSavings` in the order they began, and the last one that was published.
+    private var savingsReadings = 0
+    private var publishedSavingsReading = 0
+    /// Counts how often `publishSavings` published.
+    private var savingsRevision = 0
+    private var nodeRefreshTask: Task<Void, Never>?
+    private var needsNodeRefresh = false
+    /// How long a payment waits for a sync before it is refused for want of Savings.
+    var savingsWaitLimit: Duration = .seconds(10)
 
     private var isNodeLifecycleOperationActive = false
     private var nodeLifecycleWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
@@ -243,9 +274,23 @@ class WalletViewModel: ObservableObject {
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
         receiveAddressReservations: PrivatePaykitAddressReservationStore = .shared,
         receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: true),
-        wipeOnchainWallet: @escaping @Sendable (Int) async throws -> Void = { try await OnchainWalletService.shared.wipe(walletIndex: $0) }
+        onchainReadiness: OnchainReadinessSource? = nil,
+        openOnchainWallet: @escaping @MainActor () async -> Void = { await OnchainWalletStarter.shared.ensureOpen() },
+        afterNodeStarted: @escaping @MainActor () async -> Void = { await OnchainWalletStarter.shared.afterNodeStarted() },
+        syncOnchainWallet: @escaping @MainActor () async -> Void = {
+            guard await OnchainWalletStarter.shared.ensureOpen() else { return }
+            await OnchainWalletStarter.shared.sync()
+        },
+        wipeOnchainWallet: @escaping @Sendable (Int) async throws -> Void = {
+            try await WalletViewModel.wipeOnchainWallet($0, service: .shared, starter: .shared)
+        }
     ) {
         self.wipeOnchainWallet = wipeOnchainWallet
+        let onchainReadiness = onchainReadiness ?? .shared
+        self.onchainReadiness = onchainReadiness
+        self.openOnchainWallet = openOnchainWallet
+        self.afterNodeStarted = afterNodeStarted
+        self.syncOnchainWallet = syncOnchainWallet
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
@@ -282,13 +327,6 @@ class WalletViewModel: ObservableObject {
                 Logger.warn("Accepted order local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
         }
-        let onchainObservation: @Sendable (String) async -> Void = { txid in
-            await Self.settleOnchainSend(
-                listed: [txid], attempts: onchainAttemptService, wallet: onchainBackend, walletIndex: lightningService.currentWalletIndex
-            )
-        }
-        lightningService.onchainTransactionReceived = { await onchainObservation($0) }
-        lightningService.onchainTransactionConfirmed = { await onchainObservation($0) }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
@@ -339,11 +377,6 @@ class WalletViewModel: ObservableObject {
                 await self.updateBalanceState()
                 try? await self.refreshBip21(reportsError: false)
             }
-        }
-        lightningService.onchainActivityWillPersist = { [weak self] in
-            guard let self else { return nil }
-            let isSessionCurrent = publicPaykitPublicationAdmission()
-            return { await self.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isSessionCurrent) }
         }
     }
 
@@ -449,6 +482,13 @@ class WalletViewModel: ObservableObject {
         syncState()
         // Spark needs no node, so it starts alongside it and keeps running while the node stops.
         Task { await SparkManager.shared.start(walletIndex: walletIndex) }
+        // Before the node hands out addresses. A wallet that does not open keeps no node from starting
+        await openOnchainWallet()
+        guard !isStartAdmissionClosedForWipe, !WipeCoordinator.shared.isGateUp else {
+            Logger.warn("A wallet wipe began while the on-chain wallet opened, the node does not start", context: "WalletViewModel")
+            nodeLifecycleState = .stopped
+            throw AppError(serviceError: .wipeInProgress)
+        }
         let electrumServerUrl = electrumConfigService.getCurrentServer().fullUrl
         beginNodeStartSlowTimer()
         defer { endNodeStartSlowTimer() }
@@ -508,14 +548,6 @@ class WalletViewModel: ObservableObject {
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
                     }
 
-                // MARK: Onchain Transaction Events
-
-                case .ldk(.onchainTransactionReceived), .ldk(.onchainTransactionConfirmed), .ldk(.onchainTransactionReplaced),
-                     .ldk(.onchainTransactionReorged), .ldk(.onchainTransactionEvicted):
-                    if case let .ldk(onchainEvent) = event {
-                        LdkOnchainEventAdapter(effects: self.onchainEventEffects).list(onchainEvent)
-                    }
-
                 // MARK: Sync Events
 
                 case let .ldk(.syncProgress(syncType, progressPercent, syncCurrentBlockHeight, _)):
@@ -528,10 +560,6 @@ class WalletViewModel: ObservableObject {
                     let isSessionCurrent = self.publicPaykitPublicationAdmission()
                     Task {
                         await self.refreshAndSyncState()
-                        // Only once the refresh has published the synced Savings balance
-                        if syncType == .onchainWallet, self.nodeLifecycleState == .running {
-                            self.hasSyncedOnchainSinceStart = true
-                        }
                         await self.refreshPublicPaykitAddressIfNeeded(isSessionCurrent: isSessionCurrent)
                     }
 
@@ -556,6 +584,7 @@ class WalletViewModel: ObservableObject {
 
         electrumConfigService.markServerReached(electrumServerUrl)
         nodeLifecycleState = .running
+        Task { await afterNodeStarted() }
 
         syncState()
         return true
@@ -720,6 +749,23 @@ class WalletViewModel: ObservableObject {
         return nodeLifecycleState == .running || canReceiveWithSpark
     }
 
+    var isSavingsOpen: Bool {
+        onchainReadiness.current.isOpen
+    }
+
+    /// What is known of the wallet is forgotten only once its store is gone: a wipe that gives up before leaves it, and
+    /// the next start opens the wallet again either way.
+    static func wipeOnchainWallet(_ walletIndex: Int, service: OnchainWalletService, starter: OnchainWalletStarter) async throws {
+        try await service.wipe(walletIndex: walletIndex)
+        starter.reset()
+    }
+
+    /// Opens the on-chain wallet when it is closed, and answers whether it is open.
+    func waitForSavings() async -> Bool {
+        await openOnchainWallet()
+        return isSavingsOpen
+    }
+
     @discardableResult
     func waitForNodeToRun(timeoutSeconds: Double = 10.0) async -> Bool {
         guard nodeLifecycleState != .running else { return true }
@@ -872,7 +918,7 @@ class WalletViewModel: ObservableObject {
         }
 
         if let selectedUtxos {
-            Logger.info("Using selected UTXO for send: \(selectedUtxos)")
+            Logger.info("Using \(selectedUtxos.count) selected UTXOs for the send")
         } else {
             Logger.warn("No UTXO selected, using default selection algorithm.")
         }
@@ -882,7 +928,7 @@ class WalletViewModel: ObservableObject {
             address: address,
             amountSats: sats,
             satsPerVbyte: selectedFeeRateSatsPerVByte,
-            utxosToSpend: selectedUtxos?.map(\.outpoint),
+            utxosToSpend: isMaxAmount ? coinsForSendingAll : selectedUtxos?.map(\.outpoint),
             isMaxAmount: isMaxAmount,
             requestId: requestId,
             paymentIdentity: paymentIdentity,
@@ -983,6 +1029,21 @@ class WalletViewModel: ObservableObject {
         availableUtxos = utxos
     }
 
+    /// Takes the coins the user picked. A send of everything delivers what those bring, which a coin left out makes less.
+    func pickCoins(_ coins: [OnchainUtxo], address: String?, isCurrentSend: () -> Bool = { true }) async throws {
+        var maximum: UInt64?
+        if isMaxAmountSend, let address, let selectedFeeRateSatsPerVByte {
+            maximum = try await quoteSendAll(
+                address: address, satsPerVByte: selectedFeeRateSatsPerVByte, coins: coins.map(\.outpoint)
+            ).recipientAmountSats
+        }
+        guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
+        selectedUtxos = coins
+        if let maximum, maximum > 0 {
+            sendAmountSats = maximum
+        }
+    }
+
     /// Sets the UTXO selection for the send flow using the specified coin selection algorithm.based on chosen fee and target amount
     func setUtxoSelection(
         coinSelectionAlgorythm: OnchainCoinSelection,
@@ -1007,7 +1068,8 @@ class WalletViewModel: ObservableObject {
         let select = selectForAmount ?? { amount, rate, algorithm in
             try await self.onchainBackend.selectUtxos(targetSats: amount, satsPerVByte: UInt64(rate), algorithm: algorithm, from: nil)
         }
-        let utxos: [OnchainUtxo] = if isMaxAmountSend {
+        let sendsAll = isMaxAmountSend
+        let utxos: [OnchainUtxo] = if sendsAll {
             // A drain amount already accounts for its exact fee. The fixed-payment selector
             // adds conservative recipient overhead and can reject an otherwise valid drain.
             try await (listSpendable ?? { try await self.onchainBackend.spendableOutputs() })()
@@ -1017,8 +1079,36 @@ class WalletViewModel: ObservableObject {
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         selectedUtxos = utxos
         selectionPredatesSync = predatesSync
+        isEveryCoinSelected = sendsAll
+        automaticCoinsRate = sendsAll ? nil : selectedFeeRateSatsPerVByte
 
-        Logger.info("Selected UTXOs: \(String(describing: selectedUtxos))")
+        Logger.info("Selected UTXOs: \(selectedUtxos?.count ?? 0)")
+    }
+
+    /// Another fee rate can need other coins, so those the app picked are picked again for it. The user's stay.
+    /// The selector reserves a little more than some payments need. When it finds no coins, the ones picked before stay,
+    /// and the price tells whether they can pay.
+    func pickAutomaticCoinsForNewRate(algorithm: OnchainCoinSelection, isCurrentSend: () -> Bool = { true }) async throws {
+        guard let automaticCoinsRate, let selectedFeeRateSatsPerVByte, automaticCoinsRate != selectedFeeRateSatsPerVByte else { return }
+        do {
+            try await setUtxoSelection(coinSelectionAlgorythm: algorithm, isCurrentSend: isCurrentSend)
+        } catch {
+            guard !Task.isCancelled, isCurrentSend(), !(error is CancellationError) else { throw CancellationError() }
+            Logger.warn("No new coins for \(selectedFeeRateSatsPerVByte) sat/vB, keeping those picked before: \(error)")
+        }
+    }
+
+    /// The coins the send would use at `satsPerVByte`, to price a rate that is not chosen yet.
+    func coins(atRate satsPerVByte: UInt32, algorithm: OnchainCoinSelection) async throws -> [OnchainUtxo]? {
+        guard let automaticCoinsRate, automaticCoinsRate != satsPerVByte, let sendAmountSats else { return selectedUtxos }
+        do {
+            return try await onchainBackend.selectUtxos(
+                targetSats: sendAmountSats, satsPerVByte: UInt64(satsPerVByte), algorithm: algorithm, from: nil
+            )
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { throw CancellationError() }
+            return selectedUtxos
+        }
     }
 
     /// Gets fee limits for custom fee input
@@ -1061,38 +1151,70 @@ class WalletViewModel: ObservableObject {
         )
     }
 
-    /// Estimates the fee for a send-all (drain) transaction
-    func estimateSendAllFee(
-        address: String,
-        satsPerVByte: UInt32
-    ) async throws -> UInt64 {
-        return try await onchainBackend.sendAllFee(
-            address: address,
-            satsPerVByte: UInt64(satsPerVByte)
-        )
+    /// What a send of all savings, or of `coins`, pays and delivers now. Savings that hold nothing worth sending deliver 0.
+    func quoteSendAll(address: String, satsPerVByte: UInt32, coins: [OnchainOutpoint]? = nil) async throws -> OnchainSendAllQuote {
+        do {
+            return try await onchainBackend.quoteSendAll(address: address, satsPerVByte: UInt64(satsPerVByte), utxos: coins)
+        } catch {
+            guard let kind = OnchainError.of(error)?.kind else { throw error }
+            switch kind {
+            case .coinsNotWorthFee, .insufficientFunds, .amountBelowDust:
+                return OnchainSendAllQuote(feeSats: 0, recipientAmountSats: 0, leftOutInputs: 0, leftOutSats: 0)
+            default:
+                throw error
+            }
+        }
+    }
+
+    /// The most a payment of a fixed amount can be, beside its own price from `calculateTotalFee`. bitkit-core prices an
+    /// amount that only lacks its fee as a send of everything; the quote tells that case apart. Where no send of everything
+    /// can be made, as with too many coins for one transaction, a price is the payment's own, and there is no limit.
+    func maximumOfPricedPayment(address: String, satsPerVByte: UInt32) async -> UInt64 {
+        do {
+            return try await quoteSendAll(address: address, satsPerVByte: satsPerVByte).recipientAmountSats
+        } catch {
+            Logger.info("No send of all savings can be made, so a priced payment stands: \(error)", context: "WalletViewModel")
+            return .max
+        }
+    }
+
+    /// Whether savings can pay the amount and its fee now.
+    func canPayFromSavings(address: String, amountSats: UInt64, satsPerVByte: UInt32) async throws -> Bool {
+        do {
+            _ = try await calculateTotalFee(address: address, amountSats: amountSats, satsPerVByte: satsPerVByte)
+        } catch {
+            switch OnchainError.of(error)?.kind {
+            case .coinsNotWorthFee, .insufficientFunds, .amountBelowDust: return false
+            default: throw error
+            }
+        }
+        let maximum = await maximumOfPricedPayment(address: address, satsPerVByte: satsPerVByte)
+        try Task.checkCancellation()
+        return maximum >= amountSats
+    }
+
+    /// What savings count for when the source of a payment is chosen: what they can send to the address after the fee, or all
+    /// that is spendable while that has no price. The payment itself decides then.
+    func savingsSendableSats(address: String?) async -> UInt64 {
+        let balance = UInt64(max(0, spendableOnchainBalanceSats))
+        guard let address, let rate = selectedFeeRateSatsPerVByte else { return balance }
+        return await (try? calculateMaxSendableAmount(address: address, satsPerVByte: rate)) ?? balance
     }
 
     /// Calculates the maximum sendable amount for onchain transactions
     /// - Parameters:
     ///   - address: The destination address
     ///   - satsPerVByte: The fee rate in satoshis per virtual byte
-    /// - Returns: The maximum amount that can be sent (balance minus fees)
+    /// - Returns: What arrives when everything is sent. Coins that cost more than they hold are not part of it.
     /// - Throws: Error if calculation fails
     func calculateMaxSendableAmount(
         address: String,
         satsPerVByte: UInt32,
+        coins: [OnchainOutpoint]? = nil,
         isCurrentSend: () -> Bool = { true }
     ) async throws -> UInt64 {
-        let spendableBalance = UInt64(spendableOnchainBalanceSats)
         try await loadAvailableUtxos(isCurrentSend: isCurrentSend)
-
-        let fee = try await onchainBackend.sendAllFee(
-            address: address,
-            satsPerVByte: UInt64(satsPerVByte)
-        )
-
-        // Use spendableBalance (not utxoTotal) to respect anchor channel reserves
-        return spendableBalance >= fee ? spendableBalance - fee : 0
+        return try await quoteSendAll(address: address, satsPerVByte: satsPerVByte, coins: coins).recipientAmountSats
     }
 
     /// Estimates the routing fees for a lightning payment
@@ -1595,8 +1717,11 @@ class WalletViewModel: ObservableObject {
         let backend = onchainBackend
         return OnchainEffectsRouter.Actions(
             settle: { await Self.settleOnchainSend(listed: $0, attempts: attempts, wallet: backend, walletIndex: backend.currentWalletIndex) },
-            refreshBalance: { [weak self] in await self?.refreshAndSyncState() },
-            refreshReceiveAddress: { [weak self] in await self?.refreshReceiveRequest(ifPaid: $0) },
+            refreshBalance: { [weak self] in await self?.refreshAfterOnchainChange() },
+            refreshReceiveAddress: { [weak self] in
+                await self?.refreshReceiveRequest(ifPaid: $0)
+                await self?.refreshPublicPaykitAddressIfNeeded()
+            },
             replacePaidContactAddresses: { [weak self] in await self?.replaceContactAddresses(among: $0) },
             replaceUsedContactAddresses: { [weak self] in await self?.replaceContactAddresses(among: nil) },
             reconcilePaykit: {
@@ -1617,31 +1742,6 @@ class WalletViewModel: ObservableObject {
     private func replaceContactAddresses(among addresses: Set<String>?) async {
         guard isPaykitUIActive else { return }
         await updatePrivatePaykit(receivedAddresses: addresses.map(Array.init))
-    }
-
-    /// What the wallet does when the on-chain wallet's transactions change. Only `listed` and `unlisted` are set here;
-    /// the app view model has `notice`. ldk-node's events never say that a transaction is history, so nothing here
-    /// reads that yet: the wiring of the bitkit-core wallet decides what a transaction of a first scan skips.
-    var onchainEventEffects: OnchainEventEffects {
-        OnchainEventEffects(
-            listed: { [weak self] _, _, _, outputAddresses in
-                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainChange(receivedAddresses: outputAddresses) }
-            },
-            unlisted: { [weak self] _ in
-                onMainActorNowOrSoon { [weak self] in self?.refreshAfterOnchainChange(receivedAddresses: nil) }
-            }
-        )
-    }
-
-    /// Private Paykit follows once the new state is published. `receivedAddresses` is nil for a transaction the wallet
-    /// lost or that left its block.
-    private func refreshAfterOnchainChange(receivedAddresses: [String]?) {
-        Task {
-            await self.refreshAndSyncState()
-            if self.isPaykitUIActive {
-                await self.updatePrivatePaykit(receivedAddresses: receivedAddresses)
-            }
-        }
     }
 
     /// Private Paykit's two answers to an on-chain change. Tests replace them, as they have no contacts with reserved
@@ -1666,6 +1766,132 @@ class WalletViewModel: ObservableObject {
         } else {
             await privatePaykitOnchainActivity.changed(self)
         }
+    }
+
+    /// Publishes Savings at once and the rest when the node answers, which a node start can hold up for minutes.
+    func refreshAfterOnchainChange() async {
+        await publishSavings()
+        needsNodeRefresh = true
+        guard nodeRefreshTask == nil else { return }
+        nodeRefreshTask = Task { [weak self] in
+            while let self, needsNodeRefresh {
+                needsNodeRefresh = false
+                await refreshAndSyncState()
+            }
+            self?.nodeRefreshTask = nil
+        }
+    }
+
+    /// Reads the on-chain wallet, which waits for no node, and publishes its balance. False when it cannot be read: the
+    /// numbers stay.
+    @discardableResult
+    func publishSavings() async -> Bool {
+        let hasSynced = onchainReadiness.current.lastSyncAt != nil
+        savingsReadings += 1
+        let reading = savingsReadings
+        // Read together, so that money which moves between Spark and Savings counts once
+        let (spark, exitInTransfer) = (sparkSpending(), SparkExitManager.shared.inTransfer)
+        guard let savings = await balanceManager.deriveSavings(exitInTransfer: exitInTransfer) else {
+            // What an exit takes from Spending shows as on its way to Savings, which only a full reading tells
+            if let spark, exitInTransfer == nil, reading > publishedSavingsReading {
+                publishSpending(spark)
+                totalBalanceSats = totalOnchainSats + totalLightningSats + balanceInTransferToSavings + balanceInTransferToSpending
+            }
+            return false
+        }
+        // A later reading has ended first: this one is older
+        guard reading > publishedSavingsReading else { return true }
+        publishedSavingsReading = reading
+        if let spark {
+            publishSpending(spark)
+        }
+        savingsRevision += 1
+        spendableOnchainBalanceSats = Int(savings.spendableSats)
+        totalOnchainSats = Int(savings.totalSats)
+        balanceInTransferToSavings = Int(savings.inTransferToSavingsSats)
+        totalBalanceSats = totalOnchainSats + totalLightningSats + balanceInTransferToSavings + balanceInTransferToSpending
+        // After the balance: whoever waits for it reads the balance next
+        if hasSynced, !hasSyncedOnchainSinceStart {
+            hasSyncedOnchainSinceStart = true
+        }
+        return true
+    }
+
+    /// Spark's part of Spending and of In Transfer to Spending.
+    typealias SparkSpending = BalanceManager.SpendingShare
+
+    private static func currentSparkSpending() -> SparkSpending {
+        let spark = SparkManager.shared
+        // During an emergency exit the exit's leaves are on their way to savings and counted there instead; what Spark
+        // holds beyond them stays in Spending.
+        let outsideExitSats = SparkExitManager.shared.record.flatMap {
+            SparkExitMath.outsideExitSats(sparkBalanceSats: spark.balanceSats, record: $0)
+        }
+        return SparkSpending(
+            sats: spendingSparkSats(isExiting: spark.isExiting, balanceSats: spark.shownBalanceSats, outsideExitSats: outsideExitSats),
+            toSpendingSats: spark.pendingDepositSats
+        )
+    }
+
+    /// The node's part as it said last, and Spark's as it is now. The version before saved both as one number: until the node
+    /// answers, its part is told from that number. That is a guess, shown and never saved as the node's.
+    private func publishSpending(_ spark: SparkSpending) {
+        let node = balanceManager.savedNodeSpending ?? shownSpending.minus(BalanceManager.savedSparkSpending() ?? spark)
+        let spending = node.plus(spark)
+        totalLightningSats = Int(spending.sats)
+        balanceInTransferToSpending = Int(spending.toSpendingSats)
+        BalanceManager.saveSparkSpending(spark)
+    }
+
+    private var shownSpending: BalanceManager.SpendingShare {
+        .init(sats: UInt64(max(0, totalLightningSats)), toSpendingSats: UInt64(max(0, balanceInTransferToSpending)))
+    }
+
+    /// Spark's part beside a node that answered. Until Spark was read it is the saved one, and never 0 for want of an answer.
+    /// The version before saved none: then it is what the shown number holds beyond `node`, the node's part of that number.
+    /// That can be a channel that closed since, until Spark answers. Without Spark in this build it is 0.
+    private func sparkSpending(besideNode node: BalanceManager.SpendingShare) -> SparkSpending {
+        if let spark = sparkSpending() {
+            BalanceManager.saveSparkSpending(spark)
+            return spark
+        }
+        guard hasSpark() else { return SparkSpending(sats: 0, toSpendingSats: 0) }
+        let last = BalanceManager.savedSparkSpending() ?? shownSpending.minus(node)
+        // The exit can have begun after the last save. What it takes counts in In Transfer to Savings
+        let sats = sparkSatsOutsideExit() ?? last.sats
+        // A deposit sent before the app died can be missing in the saved share. One that is in both counts once
+        return SparkSpending(sats: sats, toSpendingSats: max(last.toSpendingSats, pendingSparkDepositSats()))
+    }
+
+    /// Whether a sync can still bring what savings lack for `sats`: none of this run has ended.
+    func savingsMayGrow(to sats: UInt64) -> Bool {
+        UInt64(max(0, spendableOnchainBalanceSats)) < max(sats, 1) && !hasSyncedOnchainSinceStart
+            && onchainReadiness.current.unavailableText == nil
+    }
+
+    /// `work` on the coins of the store, and once more when it failed and a sync can still bring coins. For what is about
+    /// to be refused, as `savings(atLeast:)`.
+    func retryingAfterSavingsSync<T>(_ work: () async throws -> T) async throws -> T {
+        do {
+            return try await work()
+        } catch {
+            guard !(error is CancellationError), savingsMayGrow(to: .max) else { throw error }
+            _ = await savings(atLeast: .max)
+            try Task.checkCancellation()
+            return try await work()
+        }
+    }
+
+    /// The spendable Savings, for an amount that is about to be refused as too high: when they do not cover `sats` and no
+    /// sync of this run has ended, it waits for the one that runs, `savingsWaitLimit` at most.
+    func savings(atLeast sats: UInt64) async -> UInt64 {
+        guard savingsMayGrow(to: sats) else { return UInt64(max(0, spendableOnchainBalanceSats)) }
+        let sync = Task { await syncOnchainWallet() }
+        guard await sync.value(within: savingsWaitLimit) != nil else {
+            return UInt64(max(0, spendableOnchainBalanceSats))
+        }
+        await publishSavings()
+        return UInt64(max(0, spendableOnchainBalanceSats))
     }
 
     /// Refreshes cache and syncs all UI state including balance
@@ -1696,7 +1922,6 @@ class WalletViewModel: ObservableObject {
 
     /// Sync node status and lifecycle state
     private func syncNodeStatus() {
-        onchainLastSyncTime = onchainReader.lastSyncTime
         nodeStatus = lightningService.status
 
         // Sync lifecycle state based on service status
@@ -1736,9 +1961,6 @@ class WalletViewModel: ObservableObject {
         if let newBalances = lightningService.balances {
             balanceDetails = newBalances
         }
-        if let onchainBalance = onchainReader.lastBalance {
-            spendableOnchainBalanceSats = Int(onchainBalance.spendableSats)
-        }
 
         Task { @MainActor in
             await updateBalanceState()
@@ -1751,6 +1973,7 @@ class WalletViewModel: ObservableObject {
     }
 
     func updateBalanceState() async {
+        await publishSavings()
         if nodeLifecycleState != .running {
             // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
             // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
@@ -1767,25 +1990,27 @@ class WalletViewModel: ObservableObject {
 
         do {
             try? await transferService.syncTransferStates()
-            let state = try await balanceManager.deriveBalanceState(exitInTransfer: SparkExitManager.shared.inTransfer)
+            let nodeBefore = balanceManager.savedNodeSpending
+            // Read again when Savings were published meanwhile, so that an older number never replaces a newer one
+            var state: BalanceState
+            var revision: Int
+            repeat {
+                revision = savingsRevision
+                state = try await balanceManager.deriveBalanceState(
+                    exitInTransfer: SparkExitManager.shared.inTransfer, shownSavingsSats: UInt64(max(0, totalOnchainSats))
+                )
+            } while revision != savingsRevision
             let spark = SparkManager.shared
-            balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
-            balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
-            // During an emergency exit the exit's leaves are on their way to savings and counted there instead; what
-            // Spark holds beyond them stays in Spending.
-            let outsideExitSats = SparkExitManager.shared.record.flatMap {
-                SparkExitMath.outsideExitSats(sparkBalanceSats: spark.balanceSats, record: $0)
-            }
-            let sparkBalanceSats = Self.spendingSparkSats(
-                isExiting: spark.isExiting,
-                balanceSats: spark.shownBalanceSats,
-                outsideExitSats: outsideExitSats
+            let sparkPart = sparkSpending(
+                besideNode: nodeBefore ?? .init(sats: state.totalLightningSats, toSpendingSats: state.balanceInTransferToSpending)
             )
+            balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
+            balanceInTransferToSpending = Int(state.balanceInTransferToSpending + sparkPart.toSpendingSats)
 
             // Update display values with adjusted balances
             totalOnchainSats = Int(state.totalOnchainSats)
-            totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
-            totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+            totalLightningSats = Int(state.totalLightningSats + sparkPart.sats)
+            totalBalanceSats = Int(state.totalBalanceSats + sparkPart.sats + sparkPart.toSpendingSats)
             // A payment goes over one rail, so the larger of the two balances caps it.
             maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
@@ -1922,26 +2147,28 @@ class WalletViewModel: ObservableObject {
         receiveInvoiceError = nil
     }
 
+    /// The saved address the last look found used or taken. Another one replaces it. It is stored, so that the address does
+    /// not show again after a restart when no other could be made.
+    @AppStorage("spentReceiveAddress") private var spentReceiveAddress = ""
+
+    /// The saved address with the amount and the note, for Savings to show while the look for "used" still runs. Nil when
+    /// that look refused it, or it is of another type.
+    var savedOnchainRequest: String? {
+        guard !onchainAddress.isEmpty, onchainAddress != spentReceiveAddress, !isWaitingForReceiveAddress,
+              !isReceiveAddressTypeRefreshPending, receiveAddressType.matchesAddressFormat(onchainAddress, network: Env.network)
+        else { return nil }
+        return Bip21Utils.hardwareInvoice(address: onchainAddress, amountSats: invoiceAmountSats, message: invoiceNote)
+    }
+
     @discardableResult
     func refreshReusableOnchainAddress() async throws -> String {
         let addressType = receiveAddressType
         let refreshID = receiveRefreshID
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
-        var address = onchainAddress
-        // The reservation check resolves addresses through the node, so while it starts an unused cached address is
-        // kept, as Spark's invoice needs no node; the refresh once the node runs checks it again. A new address comes
-        // from the node, so it is waited for, and another refresh may have set one meanwhile.
-        if nodeLifecycleState != .running {
-            if !address.isEmpty, try await !coreService.utility.isAddressUsed(address: address) {
-                try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
-                return address
-            }
-            _ = await waitForNodeToRun()
-            try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
-            address = onchainAddress
-        }
+        let address = onchainAddress
         let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
         guard !address.isEmpty, !isUnavailable, try await !coreService.utility.isAddressUsed(address: address) else {
+            spentReceiveAddress = address
             return try await allocateReusableReceiveAddress(addressType: addressType, refreshID: refreshID)
         }
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
@@ -2422,6 +2649,7 @@ class WalletViewModel: ObservableObject {
                 replacedReceiveRequest = nil
             }
             onchainAddress = address
+            spentReceiveAddress = ""
             pendingReceiveAddress = nil
             bolt11 = invoice
             bip21 = address.isEmpty && invoice.isEmpty ? "" : components.string ?? ""
@@ -2767,8 +2995,13 @@ class WalletViewModel: ObservableObject {
 
         // Reset AppStorage display values
         totalBalanceSats = 0
+        balanceInTransferToSavings = 0
+        balanceInTransferToSpending = 0
+        BalanceManager.clearInTransfer()
         missingReceiveAddress = nil
         totalOnchainSats = 0
+        spendableOnchainBalanceSats = 0
+        hasSyncedOnchainSinceStart = false
         totalLightningSats = 0
         maxSendLightningSats = 0
         maxSendChannelSats = -1
@@ -2776,6 +3009,7 @@ class WalletViewModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "channelCount")
 
         onchainAddress = ""
+        spentReceiveAddress = ""
         invalidateReceiveInvoice()
         bip21 = ""
         replacedReceiveRequest = nil

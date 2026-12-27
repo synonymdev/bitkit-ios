@@ -542,6 +542,64 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         }
     }
 
+    /// A coin that cost more than it held stayed out, or one arrived: the fee is as shown, the amount is not.
+    func testASendOfEverythingThatDeliversAnotherAmountIsConfirmedAgain() async throws {
+        for (delivered, sendsAtOnce): (UInt64, Bool) in [(999, false), (1001, false), (1000, true)] {
+            let store = MemoryAttemptStore()
+            let service = OnchainSendAttemptService(store: store)
+            let sender = PreparedAttemptNodeMock()
+            sender.amount = delivered
+            sender.miningFee = 212
+            sender.result = .accepted(txid: sender.txid)
+            func send(reviewedFee: UInt64, reapproved: String? = nil) async throws -> OnchainSendOutcome {
+                try await service.send(
+                    using: sender, address: "bcrt1qexample", amountSats: 1000, satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: true,
+                    reviewedMiningFeeSats: reviewedFee, reapprovedCandidateTxid: reapproved
+                )
+            }
+            var refusal: OnchainSendFeeIncreased?
+            do {
+                _ = try await send(reviewedFee: 212)
+            } catch let OnchainSendAttemptError.preDispatch(error) {
+                refusal = error as? OnchainSendFeeIncreased
+            }
+            if sendsAtOnce {
+                XCTAssertNil(refusal)
+                XCTAssertEqual(sender.broadcasts, 1)
+                continue
+            }
+            XCTAssertEqual(refusal, OnchainSendFeeIncreased(candidateTxid: sender.txid, miningFeeSats: 212, recipientAmountSats: delivered))
+            XCTAssertEqual(sender.broadcasts, 0)
+            XCTAssertTrue(store.snapshot().isEmpty)
+
+            let result = try await send(reviewedFee: 212, reapproved: sender.txid)
+            XCTAssertEqual(result, .accepted(txid: sender.txid))
+            XCTAssertEqual(sender.preparations, 1, "The confirmed transaction is sent, not another one")
+            XCTAssertEqual(sender.broadcasts, 1)
+            XCTAssertEqual(store.snapshot().first?.amountSats, delivered)
+        }
+    }
+
+    /// Confirm hands over 0 for a fee it could not show. The first swipe sends nothing, and the next one approves the prepared fee.
+    func testAFeeThatWasUnknownIsShownBeforeAnythingIsSent() async throws {
+        let store = MemoryAttemptStore()
+        let service = OnchainSendAttemptService(store: store)
+        let sender = reviewedSender()
+        var shown: OnchainSendFeeIncreased?
+        do {
+            _ = try await sendReviewed(service, sender: sender, reviewedFee: 0)
+            XCTFail("Paid a fee nobody saw")
+        } catch let OnchainSendAttemptError.preDispatch(error) {
+            shown = error as? OnchainSendFeeIncreased
+        }
+        XCTAssertEqual(shown?.miningFeeSats, 212)
+        XCTAssertEqual(sender.broadcasts, 0)
+        XCTAssertTrue(store.snapshot().isEmpty)
+        let result = try await sendReviewed(service, sender: sender, reviewedFee: 212, reapproved: shown?.candidateTxid)
+        XCTAssertEqual(result, .accepted(txid: sender.txid))
+        XCTAssertEqual(sender.preparations, 1)
+    }
+
     func testInitialSendAtOrBelowTheReviewedFeeSendsWithoutAnotherApproval() async throws {
         for reviewedFee: UInt64 in [212, 213, 5000] {
             let store = MemoryAttemptStore()
@@ -754,6 +812,17 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             )
             XCTAssertEqual(store.snapshot().first?.followupContext?.feeSats, sender.miningFee)
         }
+    }
+
+    func testTheWalletIsOpenedBeforeItIsAskedForAFee() async throws {
+        let attempt = OnchainSendAttempt(id: UUID(), walletId: "node:0", requestId: nil, orderId: nil, address: "original", amountSats: 1000,
+                                         isMaxAmount: false, status: .accepted, txid: "paid")
+        var isOpen = false
+        let fee = try await OnchainSendLocalFollowup.walletFee(attempt, open: { isOpen = true }) { txid in
+            guard isOpen else { throw OnchainWalletNotOpen() }
+            return .accepted(txid: txid, feeSats: 281)
+        }
+        XCTAssertEqual(fee, 281)
     }
 
     func testOriginalWinnerWithZeroStoredFeeUsesObservedFeeAndFinishesWithoutOne() async throws {
@@ -2036,6 +2105,28 @@ final class MemoryAttemptStore: OnchainSendAttemptStoring, @unchecked Sendable {
 
 private enum MemoryAttemptStoreError: Error {
     case failed
+}
+
+extension OnchainSendAttemptService {
+    /// For a wallet whose history is complete, without the events of the app's own wallet, which no test opens.
+    init(store: any OnchainSendAttemptStoring) {
+        self.init(store: store, isWalletComplete: { true }, applyEvents: {})
+    }
+
+    init(store: any OnchainSendAttemptStoring, localFollowup: any OnchainSendLocalFollowupHandling) {
+        self.init(store: store, localFollowup: localFollowup, isWalletComplete: { true }, applyEvents: {})
+    }
+
+    init(store: any OnchainSendAttemptStoring, winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64?) {
+        self.init(store: store, winningFee: winningFee, isWalletComplete: { true }, applyEvents: {})
+    }
+
+    init(
+        store: any OnchainSendAttemptStoring, localFollowup: any OnchainSendLocalFollowupHandling,
+        winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64?
+    ) {
+        self.init(store: store, localFollowup: localFollowup, winningFee: winningFee, isWalletComplete: { true }, applyEvents: {})
+    }
 }
 
 /// A wallet of the tests. What a test does not set up is refused or empty.

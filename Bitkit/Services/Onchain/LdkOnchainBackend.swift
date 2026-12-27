@@ -90,8 +90,11 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         )
     }
 
-    func sendAllFee(address: String, satsPerVByte: UInt64) async throws -> UInt64 {
-        try await lightning.estimateSendAllFee(address: address, satsPerVByte: Self.ldkFeeRate(satsPerVByte))
+    /// ldk-node names only the fee of a send of everything.
+    func quoteSendAll(address: String, satsPerVByte: UInt64, utxos _: [OnchainOutpoint]?) async throws -> OnchainSendAllQuote {
+        let fee = try await lightning.estimateSendAllFee(address: address, satsPerVByte: Self.ldkFeeRate(satsPerVByte))
+        let spendable = await MainActor.run { lightning.balances?.spendableOnchainBalanceSats } ?? 0
+        return OnchainSendAllQuote(feeSats: fee, recipientAmountSats: spendable > fee ? spendable - fee : 0, leftOutInputs: 0, leftOutSats: 0)
     }
 
     func cpfpFeeRate(parentTxid: String) async throws -> UInt64 {

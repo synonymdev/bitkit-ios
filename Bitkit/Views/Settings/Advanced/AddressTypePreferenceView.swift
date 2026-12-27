@@ -137,7 +137,8 @@ struct AddressTypePreferenceView: View {
                                             app.toast(
                                                 type: .error,
                                                 title: t("settings__adv__addr_type_failed_title"),
-                                                description: t("settings__adv__addr_type_change_failed_desc")
+                                                description: settingsViewModel.lastAddressTypeError.flatMap(OnchainReadiness.refusalText)
+                                                    ?? t("settings__adv__addr_type_change_failed_desc")
                                             )
                                         }
                                     }
@@ -190,7 +191,13 @@ struct AddressTypePreferenceView: View {
                                                     description: t("settings__adv__addr_type_monitored_updated_desc")
                                                 )
                                             } else if !enabled {
-                                                if settingsViewModel.isRequiredRefundAddressType(addressType) {
+                                                if let refusal = settingsViewModel.lastAddressTypeError.flatMap(OnchainReadiness.refusalText) {
+                                                    app.toast(
+                                                        type: .error,
+                                                        title: t("settings__adv__addr_type_cannot_disable_title"),
+                                                        description: refusal
+                                                    )
+                                                } else if settingsViewModel.isRequiredRefundAddressType(addressType) {
                                                     app.toast(
                                                         type: .error,
                                                         title: t("settings__adv__addr_type_cannot_disable_title"),
@@ -210,7 +217,9 @@ struct AddressTypePreferenceView: View {
                                                 app.toast(
                                                     type: .error,
                                                     title: t("settings__adv__addr_type_failed_title"),
-                                                    description: t("settings__adv__addr_type_monitored_failed_desc")
+                                                    description: settingsViewModel.lastAddressTypeError
+                                                        .flatMap(OnchainReadiness.refusalText)
+                                                        ?? t("settings__adv__addr_type_monitored_failed_desc")
                                                 )
                                             }
                                         }

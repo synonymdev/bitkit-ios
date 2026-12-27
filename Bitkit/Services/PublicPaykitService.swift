@@ -764,6 +764,20 @@ enum PublicPaykitService {
         }
     }
 
+    /// Builds with the on-chain address, and without it when savings cannot give one now and there is another way to pay.
+    @MainActor
+    static func withoutMissingAddress<T>(
+        includeOnchain: Bool, hasOther: Bool, build: @MainActor (_ includeOnchain: Bool) async throws -> T
+    ) async throws -> T {
+        do {
+            return try await build(includeOnchain)
+        } catch {
+            guard includeOnchain, hasOther, MissingReceiveAddress(error) != nil else { throw error }
+            Logger.warn("Savings have no address to publish now", context: "PublicPaykitService")
+            return try await build(false)
+        }
+    }
+
     @MainActor
     private static func buildWalletEndpoints(
         wallet: WalletViewModel,
@@ -774,22 +788,27 @@ enum PublicPaykitService {
         let includeOnchain = isOnchainPaymentOptionEnabled()
         let includeLightning = isLightningPaymentOptionEnabled()
 
-        // Spark makes the Lightning invoice without the node, so the node is waited for only for the on-chain address
-        // or a Lightning invoice Spark can't make.
-        if refreshIfNeeded, includeOnchain || includeLightning && !wallet.canReceiveWithSpark {
-            // Without the on-chain address, Spark connecting during the node start ends the wait
-            let isReady = includeOnchain ? await wallet.waitForNodeToRun() : await wallet.waitForNodeOrSpark()
-            guard isReady || wallet.nodeLifecycleState == .running else {
+        // Each waits for its own wallet, and one of them is enough
+        if refreshIfNeeded, includeOnchain || includeLightning {
+            // Spark that receives needs no wait
+            let isSparkReady = includeLightning && wallet.canReceiveWithSpark
+            async let isLightningReady = includeLightning && !isSparkReady ? wallet.waitForNodeOrSpark() : isSparkReady
+            async let isOnchainReady = includeOnchain ? wallet.waitForSavings() : false
+            guard await (isLightningReady, isOnchainReady) != (false, false) else {
                 throw PublicPaykitError.walletNotReady
             }
         }
 
         guard wallet.publicPaykitSession == session else { throw PubkyServiceError.sessionNotActive }
-        let publicEndpoints = try await wallet.refreshPublicPaykitEndpoints(
-            forceRefreshBolt11: refreshIfNeeded && includeLightning,
-            includeOnchain: includeOnchain,
-            includeLightning: includeLightning
-        )
+        let publicEndpoints = try await withoutMissingAddress(
+            includeOnchain: includeOnchain, hasOther: includeLightning && wallet.canReceiveLightning
+        ) {
+            try await wallet.refreshPublicPaykitEndpoints(
+                forceRefreshBolt11: refreshIfNeeded && includeLightning,
+                includeOnchain: $0,
+                includeLightning: includeLightning
+            )
+        }
         // Keep the invoice revision tied to this snapshot across USDT preparation.
         let invoiceRevision = wallet.publicPaykitInvoiceRevision
         var endpoints: [Endpoint] = []

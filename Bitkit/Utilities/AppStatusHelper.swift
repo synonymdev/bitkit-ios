@@ -54,14 +54,19 @@ struct AppStatusHelper {
         bitcoinNodeStatus(
             isOnline: network.isConnected,
             nodeState: wallet.nodeLifecycleState,
-            hasReachedElectrum: wallet.hasReachedCurrentElectrumServer
+            hasReachedElectrum: wallet.hasReachedCurrentElectrumServer,
+            savings: OnchainReadinessSource.shared.current
         )
     }
 
     /// The node connects to Electrum only at the end of its start, so while it is being built the row keeps the result of
     /// the last start against this server instead of showing "Connecting...".
-    nonisolated static func bitcoinNodeStatus(isOnline: Bool, nodeState: NodeLifecycleState, hasReachedElectrum: Bool) -> HealthStatus {
-        guard isOnline else {
+    /// Savings ask the same server themselves: when their last sync failed the row shows an error, whatever the node says.
+    /// The node decides alone while savings cannot be used.
+    nonisolated static func bitcoinNodeStatus(
+        isOnline: Bool, nodeState: NodeLifecycleState, hasReachedElectrum: Bool, savings: OnchainReadiness
+    ) -> HealthStatus {
+        guard isOnline, !savings.lastSyncFailed || savings.unavailableText != nil else {
             return .error
         }
 

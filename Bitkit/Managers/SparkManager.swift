@@ -126,6 +126,11 @@ final class SparkManager: ChannelFreeLightningRail {
     private static let optimizationWaitSeconds: TimeInterval = 120
     /// Bumped by `wipe`, so a connect that started before it disconnects instead of keeping the wiped wallet.
     @ObservationIgnored private var connectGeneration = 0
+    /// Changes when a wipe begins. What can outlast a wipe reads it before it waits and hands it to `onDepositBroadcast`.
+    var walletGeneration: Int {
+        connectGeneration
+    }
+
     /// Set for the whole wipe: no connect, start or exit reconnect is admitted, so nothing brings the wiped wallet's
     /// Spark identity back while its mnemonic still exists.
     @ObservationIgnored private var isWiping = false
@@ -160,14 +165,24 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     var readsSavingsChain: Bool {
-        if let fixtureURL = Env.localSparkSettings.chainURL {
+        Self.readsSavingsChain(
+            fixtureURL: Env.localSparkSettings.chainURL,
+            nodeElectrumURL: LightningService.shared.activeElectrumServerUrl,
+            savedElectrumURL: ElectrumConfigService().getCurrentServer().fullUrl,
+            hardwareElectrumURL: OnChainHwService.getElectrumUrl()
+        )
+    }
+
+    /// - Parameter nodeElectrumURL: nil while no node is set up. Savings use the saved one then.
+    nonisolated static func readsSavingsChain(
+        fixtureURL: String?, nodeElectrumURL: String?, savedElectrumURL: String, hardwareElectrumURL: String
+    ) -> Bool {
+        if let fixtureURL {
             return Env.sharesLocalSparkChain(
-                sparkURL: fixtureURL,
-                nodeElectrumURL: LightningService.shared.activeElectrumServerUrl,
-                hardwareElectrumURL: OnChainHwService.getElectrumUrl()
+                sparkURL: fixtureURL, nodeElectrumURL: nodeElectrumURL ?? savedElectrumURL, hardwareElectrumURL: hardwareElectrumURL
             )
         }
-        return Self.readsBitkitChain(network: Env.network, chainServiceUrl: Env.sparkChainServiceUrl(for: Env.network))
+        return readsBitkitChain(network: Env.network, chainServiceUrl: Env.sparkChainServiceUrl(for: Env.network))
     }
 
     /// On mainnet both read Bitcoin; Spark's default regtest is its own chain, so a regtest deposit reaches Spark only
@@ -625,18 +640,23 @@ final class SparkManager: ChannelFreeLightningRail {
         return disconnectError
     }
 
+    /// The deposits of a wallet that is gone, the kept ones included. The next wallet never shows them as its money.
+    func forgetDeposits() {
+        pendingDepositSats = 0
+        deposits = []
+        broadcastDeposits = [:]
+        SparkSentDeposits().clear()
+    }
+
     private func deleteWipedData(walletIndex: Int) throws {
         balanceSats = 0
         keptBalanceSats = nil
         keptBeforeExit = nil
         withdrawalFailedAt = nil
         withdrewAllAt = nil
-        pendingDepositSats = 0
+        forgetDeposits()
         recoverableFundsSats = 0
-        deposits = []
         withdrawals = []
-        broadcastDeposits = [:]
-        SparkSentDeposits().clear()
         sendsRecordedWithoutFee = []
         unsavedPayments = []
         sentWithdrawalTxIds = []
@@ -1021,7 +1041,7 @@ final class SparkManager: ChannelFreeLightningRail {
             _ = try await requireSdk().claimDeposit(request: ClaimDepositRequest(txid: offer.txid, vout: offer.vout, maxFee: nil))
             return true
         } catch {
-            Logger.warn("Failed to clear the early claim cap of Spark deposit \(offer.txid): \(error)", context: "SparkManager")
+            Logger.warn("Failed to clear the early claim cap of a Spark deposit: \(error)", context: "SparkManager")
             return false
         }
     }
@@ -1042,7 +1062,7 @@ final class SparkManager: ChannelFreeLightningRail {
         } catch SdkError.DepositClaimInProgress {
             claim = .submitted
         }
-        Logger.info("Early claim of Spark deposit \(offer.txid): \(claim)", context: "SparkManager")
+        Logger.info("Early claim of a Spark deposit: \(claim)", context: "SparkManager")
         await refreshState()
         return claim
     }
@@ -1134,7 +1154,7 @@ final class SparkManager: ChannelFreeLightningRail {
             let payments = try await requireSdk().listPayments(request: ListPaymentsRequest(sortAscending: false)).payments
             return Self.isSparkWithdrawal(txid: txid, isSent: isSent, known: known, payments: payments)
         } catch {
-            Logger.warn("Failed to list Spark payments for \(txid): \(error)", context: "SparkManager")
+            Logger.warn("Failed to list Spark payments for a transaction: \(error)", context: "SparkManager")
             return false
         }
     }
@@ -2144,7 +2164,13 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Reads the Spark balance and deposits again, for pull to refresh.
     /// Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
     /// minute-long background sync; Spark's own deposit state replaces it once listed.
-    func onDepositBroadcast(txid: String, amountSats: UInt64, walletId: String? = nil) {
+    /// False, and nothing is kept, when a wipe began since `generation` was read: the deposit is of the wallet before.
+    @discardableResult
+    func onDepositBroadcast(txid: String, amountSats: UInt64, walletId: String? = nil, generation: Int) -> Bool {
+        guard generation == connectGeneration, !isWiping else {
+            Logger.warn("A deposit of a wiped wallet is not kept", context: "SparkManager")
+            return false
+        }
         broadcastDeposits[txid] = amountSats
         SparkSentDeposits().record(txid: txid, amountSats: amountSats, walletId: walletId)
         applyBroadcastDeposits()
@@ -2154,10 +2180,11 @@ final class SparkManager: ChannelFreeLightningRail {
                 _ = try await requireSdk().syncWallet(request: SyncWalletRequest())
                 syncedThisRun = true
             } catch {
-                Logger.warn("Failed to sync Spark after deposit \(txid): \(error)", context: "SparkManager")
+                Logger.warn("Failed to sync Spark after a deposit: \(error)", context: "SparkManager")
             }
             await refreshState()
         }
+        return true
     }
 
     /// The sent deposits Spark does not list whose funding a fee bump replaced or the mempool dropped: their wallet's
@@ -2235,7 +2262,7 @@ final class SparkManager: ChannelFreeLightningRail {
         withdrewAllAt = Self.withdrewAllAt(withdrewAllAt, read: info.balanceSats, lastSyncedAt: info.lastSyncedAt)
         let kept = Self.keptBalanceSats(
             read: info.balanceSats,
-            lastShown: shownBalanceSats,
+            lastShown: Self.lastShownSats(isReady: isReady, shown: shownBalanceSats, saved: BalanceManager.savedSparkSpending()?.sats),
             isStale: withdrawalFailedAt != nil || info.lastSyncError != nil,
             withdrewAll: withdrewAllAt != nil,
             isExiting: isExiting
@@ -2335,7 +2362,7 @@ final class SparkManager: ChannelFreeLightningRail {
                     outputs = try await unspentOutputs(payout.address)
                 } catch {
                     // A failed Electrum lookup falls through to the transaction's status, as a missing output does.
-                    Logger.warn("Failed to read the payout address of Spark withdrawal '\(payout.txId)': \(error)", context: "SparkManager")
+                    Logger.warn("Failed to read the payout address of a Spark withdrawal: \(error)", context: "SparkManager")
                     outputs = []
                 }
                 let isPayoutMined: Bool = if let output = outputs.first(where: { $0.txid == payout.txId && $0.vout == payout.vout }) {
@@ -2347,7 +2374,7 @@ final class SparkManager: ChannelFreeLightningRail {
                     await markConfirmed(payout.txId)
                 }
             } catch {
-                Logger.warn("Failed to look up the payout of Spark withdrawal '\(payout.txId)': \(error)", context: "SparkManager")
+                Logger.warn("Failed to look up the payout of a Spark withdrawal: \(error)", context: "SparkManager")
             }
         }
     }
@@ -2363,6 +2390,11 @@ final class SparkManager: ChannelFreeLightningRail {
     /// (`withdrewAll`) the 0 is real. An emergency exit moves the balance to savings, so a 0 read during one keeps nothing.
     nonisolated static func keptBalanceSats(read: UInt64, lastShown: UInt64, isStale: Bool, withdrewAll: Bool, isExiting: Bool) -> UInt64? {
         read == 0 && isStale && !withdrewAll && lastShown > 0 && !isExiting ? lastShown : nil
+    }
+
+    /// Before the first read of a launch, the balance shown last is the saved one.
+    nonisolated static func lastShownSats(isReady: Bool, shown: UInt64, saved: UInt64?) -> UInt64 {
+        isReady ? shown : max(shown, saved ?? 0)
     }
 
     /// The balance kept again once an exit ends: a cancelled exit moved nothing, so what was kept before it still is.
@@ -2426,7 +2458,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private static func deposits(unclaimed: [DepositInfo], claimed: [Payment]) async -> [SparkDeposit] {
-        let tip = LightningService.shared.status?.currentBestBlock.height
+        let tip = unclaimed.isEmpty ? nil : try? await OnchainWalletService.shared.tipHeight()
         let confirmations = await onchainConfirmations(txids: unclaimed.map(\.txid), tip: tip)
         let pending = unclaimed.map {
             SparkDeposit(txid: $0.txid, amountSats: $0.amountSats, isClaimed: false, confirmations: confirmations[$0.txid])

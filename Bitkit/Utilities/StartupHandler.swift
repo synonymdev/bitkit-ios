@@ -25,6 +25,8 @@ class StartupHandler {
             UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: walletIndex))
 
             await forgetVssClient()
+            // Loaded at launch, before the kept ones were cleared above
+            await SparkManager.shared.forgetDeposits()
         })
 
         return mnemonic
@@ -55,6 +57,8 @@ class StartupHandler {
             }
         }, whenSaved: {
             await forgetVssClient()
+            // Loaded at launch, before the kept ones were cleared above
+            await SparkManager.shared.forgetDeposits()
         })
     }
 

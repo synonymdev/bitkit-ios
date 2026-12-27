@@ -38,7 +38,7 @@ struct OnchainReadiness: Equatable, Sendable {
     var lastSyncFailed = false
     var lastScanFailed = false
 
-    /// Nothing is owed. What screens read as long as the app's on-chain wallet is ldk-node's.
+    /// Nothing is owed.
     static let ready = OnchainReadiness(state: .ready, syncedOnce: true, isOpen: true)
 
     /// The wallet was looked at, and it has found everything it ever will from before this moment. Address types without

@@ -242,15 +242,6 @@ struct BoostSheet: View {
             )
 
             do {
-                // Wait for wallet to be ready before fetching fees
-                Logger.debug("Waiting for wallet node to be ready", context: "BoostSheet.fetchFeeRate")
-                let isReady = await wallet.waitForNodeToRun(timeoutSeconds: 10.0)
-
-                guard isReady else {
-                    Logger.error("Wallet node not ready after timeout", context: "BoostSheet.fetchFeeRate")
-                    throw AppError(message: "Wallet not ready", debugMessage: "Wallet node not ready after 10 second timeout")
-                }
-
                 Logger.debug("Setting wallet fee rate to fast", context: "BoostSheet.fetchFeeRate")
                 try await wallet.setFeeRate(speed: .fast)
                 Logger.info("Successfully set wallet fee rate to fast", context: "BoostSheet.fetchFeeRate")
@@ -387,7 +378,8 @@ struct BoostSheet: View {
                 try await activityList.boost(activityId: onchainActivity.id, feeRate: feeRateToUse)
             }
             refresh: {
-                try await wallet.sync()
+                await OnchainWalletService.shared.drainEventsLogged()
+                OnchainWalletStarter.shared.requestSync(afterChange: true)
             }
 
             // Refresh activity list state

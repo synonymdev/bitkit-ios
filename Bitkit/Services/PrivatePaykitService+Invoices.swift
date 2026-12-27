@@ -114,7 +114,9 @@ extension PrivatePaykitService {
         guard UserDefaults.standard.bool(forKey: Self.publishingEnabledKey) else { return "private publication is disabled" }
         guard UIApplication.shared.applicationState == .active else { return "the app is not active" }
         guard wallet.walletExists == true else { return "the wallet is unavailable" }
-        guard wallet.nodeLifecycleState == .running else { return "the Lightning node is not running" }
+        guard wallet.nodeLifecycleState == .running || PublicPaykitService.isOnchainPaymentOptionEnabled() && wallet.isSavingsOpen else {
+            return "neither the Lightning node nor savings are running"
+        }
         guard let ownPublicKey = try await PubkyService.currentPublicKey(priority: priority) else { return "the Pubky session is not active" }
         guard PubkyProfileManager.hasLocalSecretKey(for: ownPublicKey) else { return "the local Pubky secret key is unavailable" }
 

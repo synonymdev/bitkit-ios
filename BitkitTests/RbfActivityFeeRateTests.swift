@@ -34,13 +34,13 @@ final class RbfActivityFeeRateTests: XCTestCase {
         XCTAssertEqual(pending?.feeRate, 25, "The fee rate must be keyed by the replacement txid, not just stored on the original")
         XCTAssertEqual(pending?.txId, replacementTxid)
 
-        try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
+        try await service.syncPaymentsAsReleased([payment(txid: replacementTxid)])
         try await assertReplacement(service, rate: 25)
         let consumed = try await service.getPreActivityMetadata(searchKey: replacementTxid)
         XCTAssertNil(consumed, "Core should consume the pending fee metadata when it creates the replacement")
 
         let newService = makeService()
-        try await newService.syncLdkNodePayments([payment(txid: replacementTxid, confirmed: true)])
+        try await newService.syncPaymentsAsReleased([payment(txid: replacementTxid, confirmed: true)])
         try await assertReplacement(newService, rate: 25)
         let stored = try await newService.getOnchainActivityByTxId(txid: replacementTxid)
         XCTAssertEqual(stored?.confirmed, true)
@@ -95,7 +95,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
         )
         try await service.addPreActivityMetadata(metadata)
         _ = try await boost(service, activityId: originalTxid, feeRate: 25)
-        try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
+        try await service.syncPaymentsAsReleased([payment(txid: replacementTxid)])
 
         try await assertReplacement(service, rate: 25)
         let stored = try await service.getOnchainActivityByTxId(txid: replacementTxid)
@@ -108,12 +108,12 @@ final class RbfActivityFeeRateTests: XCTestCase {
         let nextTxid = String(repeating: "3", count: 64)
         let service = makeService { txid, _ in txid == self.originalTxid ? self.replacementTxid : nextTxid }
         _ = try await boost(service, activityId: originalTxid, feeRate: 25)
-        try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
+        try await service.syncPaymentsAsReleased([payment(txid: replacementTxid)])
         let stored = try await service.getOnchainActivityByTxId(txid: replacementTxid)
         let replacement = try XCTUnwrap(stored)
 
         _ = try await boost(service, activityId: replacement.id, feeRate: 40)
-        try await service.syncLdkNodePayments([payment(txid: nextTxid, fee: 4000)])
+        try await service.syncPaymentsAsReleased([payment(txid: nextTxid, fee: 4000)])
         let next = try await service.getOnchainActivityByTxId(txid: nextTxid)
         XCTAssertEqual(next?.feeRate, 40)
         XCTAssertEqual(next?.fee, 4000)
@@ -136,7 +136,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
     func testReplacedAndReorgEventsAfterBoostKeepBoostedRate() async throws {
         let service = makeService()
         _ = try await boost(service, activityId: originalTxid, feeRate: 25)
-        try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
+        try await service.syncPaymentsAsReleased([payment(txid: replacementTxid)])
 
         try await service.handleOnchainTransactionReplaced(txid: originalTxid, conflicts: [replacementTxid])
         try await assertReplacement(service, rate: 25)
@@ -145,7 +145,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
         let original = try await service.getOnchainActivityByTxId(txid: originalTxid)
         XCTAssertEqual(original?.doesExist, false)
 
-        try await service.syncLdkNodePayments([payment(txid: replacementTxid, confirmed: true)])
+        try await service.syncPaymentsAsReleased([payment(txid: replacementTxid, confirmed: true)])
         try await service.handleOnchainTransactionReorged(txid: replacementTxid)
         try await assertReplacement(service, rate: 25)
         let reorged = try await service.getOnchainActivityByTxId(txid: replacementTxid)
@@ -256,7 +256,7 @@ final class RbfActivityFeeRateTests: XCTestCase {
         hardware.feeRate = 7
         try await service.insert(.onchain(hardware))
         _ = try await boost(service, activityId: originalTxid, feeRate: 25)
-        try await service.syncLdkNodePayments([payment(txid: replacementTxid)])
+        try await service.syncPaymentsAsReleased([payment(txid: replacementTxid)])
         try await assertReplacement(service, rate: 25)
 
         let stored = try await service.getOnchainActivityByTxId(txid: replacementTxid, walletId: hardware.walletId)

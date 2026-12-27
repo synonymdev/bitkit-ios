@@ -1057,6 +1057,7 @@
 "settings__adv__monitored_address_types" = "Bewaakte adrestypes";
 "settings__adv__addr_type_failed_title" = "Mislukt";
 "settings__adv__addr_type_change_failed_desc" = "Kon adrestype niet wijzigen. Probeer het opnieuw.";
+"settings__adv__addr_type_node_starting" = "De Lightning-node wordt gestart. Probeer het zo opnieuw.";
 "settings__adv__addr_type_applying" = "Wijzigingen toepassen…";
 "settings__adv__addr_type_changed_title" = "Adrestype gewijzigd";
 "settings__adv__addr_type_changed_desc" = "Nu worden {type}-adressen gebruikt.";
@@ -1896,6 +1897,8 @@
 "wallet__send_retry_not_sent" = "Deze poging is niet verzonden. Uw eerste betaling kan nog doorgaan. Controleer dit opnieuw voordat u op een andere manier betaalt.";
 "wallet__send_fee_increased_title" = "Netwerkvergoeding gewijzigd";
 "wallet__send_fee_increased" = "De netwerkvergoeding is nu {amount}, hoger dan eerst werd getoond. Er is niets verzonden. Veeg opnieuw om te bevestigen.";
+"wallet__send_amount_changed_title" = "Bedrag gewijzigd";
+"wallet__send_amount_changed" = "Vanuit spaargeld kan nu {amount} worden verzonden, niet het bedrag dat eerst werd getoond. Er is niets verzonden. Veeg opnieuw om te bevestigen.";
 "wallet__send_fee_candidate_unavailable" = "De transactie die u hebt gecontroleerd, kan niet meer worden verzonden. Er is niets verzonden. Controleer de betaling en probeer het opnieuw.";
 "wallet__send_max_still_scanning" = "Bitkit controleert nog uw eerdere betalingen. Als er meer spaargeld wordt gevonden, kunt u dat later verzenden.";
 "wallet__onchain_cancel_wait" = "Uw bitcoin is veilig. Bitkit controleert uw eerdere betalingen. Houd de app open en annuleer deze betaling wanneer dat klaar is.";

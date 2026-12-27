@@ -137,16 +137,13 @@ class ActivityService {
     private let addressSearchCoordinator: AddressSearchCoordinator
     private let channelLookup: ((String, PaymentDirection, BitkitCore.TransactionDetails?) async -> String?)?
     private let nodeTransactionLookup: ((String) async -> LDKNode.TransactionDetails?)?
-    /// Reads a transaction's details from the on-chain wallet when none are stored. The app sets it once, at launch
-    /// and before anything reads an activity. This file is also compiled into the notification extension, which has no
-    /// wallet, never sets it and reads nothing.
-    static var walletTransactionDetails: (@Sendable (_ txid: String, _ walletIndex: Int) async -> BitkitCore.TransactionDetails?)?
 
     // MARK: - BoostTxIds Cache
 
     /// Cached transaction IDs that appear in boostTxIds, per wallet id (for filtering replaced
     /// transactions). Scoped because a boost chain only ever exists within one wallet.
     private let boostTxIdsCache = BoostTxIdsCache()
+    static let paidAddresses = PaidAddressesCache()
 
     /// Get the set of transaction IDs that appear in boostTxIds (cached for performance)
     func getTxIdsInBoostTxIds(walletId: String = WalletScope.default) async -> Set<String> {
@@ -231,7 +228,7 @@ class ActivityService {
                 try Self.storedTransactionDetails(walletId: WalletScope.default, txId: txid)
             }
         } catch {
-            Logger.warn("Failed to fetch stored transaction details for \(txid): \(error)", context: "ActivityService")
+            Logger.warn("Failed to fetch stored transaction details: \(error)", context: "ActivityService")
             return nil
         }
     }
@@ -253,7 +250,7 @@ class ActivityService {
         if let nodeTransactionLookup {
             return await nodeTransactionLookup(txid).map { mapToCoreTransactionDetails(txid: txid, $0) }
         }
-        return await Self.walletTransactionDetails?(txid, coreService.walletIndex)
+        return nil
     }
 
     // MARK: - Seen Tracking
@@ -299,7 +296,7 @@ class ActivityService {
             }
             await markActivityAsSeen(id: activity.id, walletId: activity.walletId, seenAt: seenAt)
         } catch {
-            Logger.error("Failed to mark onchain activity for \(txid) as seen: \(error)", context: "ActivityService")
+            Logger.error("Failed to mark an onchain activity as seen: \(error)", context: "ActivityService")
         }
     }
 
@@ -380,7 +377,7 @@ class ActivityService {
 
         // Don't show sheet for channel closure transactions (commitment tx)
         if await findClosedChannelForTransaction(txid: txid, transactionDetails: nil) != nil {
-            Logger.info("Skipping received sheet for channel close transaction \(txid)", context: "CoreService.shouldShowReceivedSheet")
+            Logger.info("Skipping received sheet for a channel close", context: "CoreService.shouldShowReceivedSheet")
             return false
         }
 
@@ -388,13 +385,13 @@ class ActivityService {
 
         // Don't show sheet for transfer transactions (channel open/close)
         if let onchainActivity, onchainActivity.isTransfer {
-            Logger.info("Skipping received sheet for transfer transaction \(txid)", context: "CoreService.shouldShowReceivedSheet")
+            Logger.info("Skipping received sheet for a transfer", context: "CoreService.shouldShowReceivedSheet")
             return false
         }
 
         // Don't show sheet for transactions with a channel ID (part of a channel lifecycle)
         if let onchainActivity, onchainActivity.channelId != nil {
-            Logger.info("Skipping received sheet for channel-related transaction \(txid)", context: "CoreService.shouldShowReceivedSheet")
+            Logger.info("Skipping received sheet for a channel-related transaction", context: "CoreService.shouldShowReceivedSheet")
             return false
         }
 
@@ -409,7 +406,7 @@ class ActivityService {
                    replaced.value == value
                 {
                     Logger.info(
-                        "Skipping received sheet for replacement transaction \(txid) with same value as replaced transaction \(replacedTxid)",
+                        "Skipping received sheet for a replacement with the value of the transaction it replaces",
                         context: "CoreService.shouldShowReceivedSheet"
                     )
                     return false
@@ -457,7 +454,7 @@ class ActivityService {
                 activity.boostTxIds.append(childTxid)
                 try await update(id: activity.id, activity: .onchain(activity))
             } catch {
-                Logger.warn("Could not link child \(childTxid) to \(parent): \(error)", context: "ActivityService")
+                Logger.warn("Could not link a child to its parent: \(error)", context: "ActivityService")
             }
         }
     }
@@ -624,6 +621,7 @@ class ActivityService {
 
         if !transactionDetails.isEmpty {
             try upsertTransactionDetails(detailsList: transactionDetails)
+            paidAddresses.add(transactionDetails.flatMap(\.outputs))
         }
 
         return !plan.toDelete.isEmpty
@@ -678,7 +676,8 @@ class ActivityService {
 
     // MARK: - Payment Processing
 
-    private func processOnchainPayment(
+    /// How the versions with an on-chain wallet in ldk-node wrote an activity, for the tests of what an update finds.
+    func processOnchainPayment(
         _ payment: PaymentDetails,
         transactionDetails: BitkitCore.TransactionDetails? = nil
     ) async throws {
@@ -721,7 +720,7 @@ class ActivityService {
                     transactionDetails: transactionDetails
                 )
             } catch {
-                Logger.error("Failed to find address for txid \(txid): \(error)", context: "CoreService.processOnchainPayment")
+                Logger.error("Failed to find the address of a transaction: \(error)", context: "CoreService.processOnchainPayment")
             }
             if snapshot?.contact == nil,
                !isContactDetached(activityId: snapshot?.id ?? payment.id, walletId: WalletScope.default)
@@ -855,7 +854,7 @@ class ActivityService {
 
     private func processOnchainTransaction(txid: String, details: BitkitCore.TransactionDetails, context: String) async throws {
         guard let payments = await LightningService.shared.listPayments() else {
-            Logger.warn("No payments available for transaction \(txid)", context: context)
+            Logger.warn("No payments available for a transaction", context: context)
             return
         }
 
@@ -866,7 +865,7 @@ class ActivityService {
             return false
         }) else {
             Logger.warn(
-                "Payment not found for transaction \(txid) - activity not created (see docs/ldk-onchain-activity-timing-issue.md)",
+                "Payment not found for a transaction - activity not created (see docs/ldk-onchain-activity-timing-issue.md)",
                 context: context
             )
             return
@@ -881,6 +880,7 @@ class ActivityService {
 
             try await ServiceQueue.background(.core) {
                 try BitkitCore.upsertTransactionDetails(detailsList: [coreDetails])
+                Self.paidAddresses.add(coreDetails.outputs)
                 try await self.processOnchainTransaction(txid: txid, details: coreDetails, context: "CoreService.handleOnchainTransactionReceived")
             }
         }
@@ -892,6 +892,7 @@ class ActivityService {
 
             try await ServiceQueue.background(.core) {
                 try BitkitCore.upsertTransactionDetails(detailsList: [coreDetails])
+                Self.paidAddresses.add(coreDetails.outputs)
                 try await self.processOnchainTransaction(txid: txid, details: coreDetails, context: "CoreService.handleOnchainTransactionConfirmed")
             }
         }
@@ -905,7 +906,7 @@ class ActivityService {
 
                 if var existing = replacedActivity {
                     Logger.info(
-                        "Transaction \(txid) replaced by \(conflicts.count) conflict(s): \(conflicts.joined(separator: ", "))",
+                        "A transaction was replaced by \(conflicts.count) conflict(s)",
                         context: "CoreService.handleOnchainTransactionReplaced"
                     )
 
@@ -914,10 +915,10 @@ class ActivityService {
                     existing.isBoosted = false
                     existing.updatedAt = UInt64(Date().timeIntervalSince1970)
                     try await self.upsertOnchainActivityPreservingFeeRate(existing)
-                    Logger.info("Marked transaction \(txid) as replaced", context: "CoreService.handleOnchainTransactionReplaced")
+                    Logger.info("Marked a transaction as replaced", context: "CoreService.handleOnchainTransactionReplaced")
                 } else {
                     Logger.info(
-                        "Activity not found for replaced transaction \(txid) - will be created when transaction is processed",
+                        "Activity not found for a replaced transaction - will be created when transaction is processed",
                         context: "CoreService.handleOnchainTransactionReplaced"
                     )
                 }
@@ -937,7 +938,7 @@ class ActivityService {
                        })
                     {
                         Logger.info(
-                            "Processing replacement transaction \(conflictTxid) that was already in payments list",
+                            "Processing a replacement transaction that was already in payments list",
                             context: "CoreService.handleOnchainTransactionReplaced"
                         )
                         do {
@@ -945,7 +946,7 @@ class ActivityService {
                             replacementActivity = try? await self.getOnchainActivityByTxId(txid: conflictTxid)
                         } catch {
                             Logger.error(
-                                "Failed to process replacement transaction \(conflictTxid): \(error)",
+                                "Failed to process a replacement transaction: \(error)",
                                 context: "CoreService.handleOnchainTransactionReplaced"
                             )
                             continue
@@ -971,14 +972,14 @@ class ActivityService {
                                 }
                             } catch {
                                 Logger.error(
-                                    "Failed to copy tags from replaced transaction \(txid) to replacement transaction \(conflictTxid): \(error)",
+                                    "Failed to copy tags to a replacement transaction: \(error)",
                                     context: "CoreService.handleOnchainTransactionReplaced"
                                 )
                             }
                         }
 
                         Logger.info(
-                            "Updated replacement transaction \(conflictTxid) with boostTxId \(txid)",
+                            "Updated a replacement transaction with its boostTxId",
                             context: "CoreService.handleOnchainTransactionReplaced"
                         )
                     }
@@ -992,7 +993,7 @@ class ActivityService {
     func handleOnchainTransactionReorged(txid: String) async throws {
         try await ServiceQueue.background(.core) {
             guard var onchain = try await self.getOnchainActivityByTxId(txid: txid) else {
-                Logger.warn("Activity not found for reorged transaction \(txid)", context: "CoreService.handleOnchainTransactionReorged")
+                Logger.warn("Activity not found for a reorged transaction", context: "CoreService.handleOnchainTransactionReorged")
                 return
             }
 
@@ -1007,7 +1008,7 @@ class ActivityService {
     func handleOnchainTransactionEvicted(txid: String) async throws {
         try await ServiceQueue.background(.core) {
             guard var onchain = try await self.getOnchainActivityByTxId(txid: txid) else {
-                Logger.warn("Activity not found for evicted transaction \(txid)", context: "CoreService.handleOnchainTransactionEvicted")
+                Logger.warn("Activity not found for an evicted transaction", context: "CoreService.handleOnchainTransactionEvicted")
                 return
             }
 
@@ -1025,6 +1026,13 @@ class ActivityService {
     func applyOnchainWalletEvents(_ events: [OnchainWalletEvent], walletId: String = WalletScope.default) async throws {
         try await ServiceQueue.background(.core) {
             _ = try BitkitCore.applyOnchainWalletEvents(walletId: walletId, events: events)
+            Self.paidAddresses.add(events.flatMap { event -> [BitkitCore.TxOutput] in
+                switch event.kind {
+                case let .received(transaction): transaction.outputs
+                case let .confirmed(transaction, _, _, _): transaction.outputs
+                case .replaced, .reorged, .evicted: []
+                }
+            })
             if !events.isEmpty {
                 // A replacement got its link to what it replaced in the database, not through this service
                 self.boostTxIdsCache.invalidate(walletId: walletId)
@@ -1080,7 +1088,7 @@ class ActivityService {
                 try await attribute { true }
             }
         } catch {
-            Logger.error("Failed to set the contact of \(txid): \(error)", context: "CoreService.attributeOnchainReceiptContact")
+            Logger.error("Failed to set the contact of a transaction: \(error)", context: "CoreService.attributeOnchainReceiptContact")
         }
     }
 
@@ -1322,20 +1330,8 @@ class ActivityService {
                 var latestCaughtError: Error?
 
                 for payment in payments {
-                    if case let .onchain(txid, _) = payment.kind {
-                        do {
-                            let hadExistingActivity = try getActivityById(walletId: WalletScope.default, activityId: payment.id) != nil
-                            try await self.processOnchainPayment(payment, transactionDetails: nil)
-                            if hadExistingActivity {
-                                updatedCount += 1
-                            } else {
-                                addedCount += 1
-                            }
-                        } catch {
-                            Logger.error("Error processing onchain payment \(txid): \(error)", context: "CoreService.syncLdkNodePayments")
-                            latestCaughtError = error
-                        }
-                    } else if case .bolt11 = payment.kind {
+                    // Savings are bitkit-core's, whose events write their activities
+                    if case .bolt11 = payment.kind {
                         do {
                             let hadExistingActivity = try getActivityById(walletId: WalletScope.default, activityId: payment.id) != nil
                             try await self.processLightningPayment(payment)
@@ -1416,7 +1412,7 @@ class ActivityService {
                 await fetchTransactionDetails(txid: txid)
             }
             guard let details else {
-                Logger.warn("Transaction details not available for \(txid)", context: "CoreService.findClosedChannelForTransaction")
+                Logger.warn("Transaction details not available", context: "CoreService.findClosedChannelForTransaction")
                 return nil
             }
 
@@ -1433,7 +1429,7 @@ class ActivityService {
             }
         } catch {
             Logger.warn(
-                "Failed to check if transaction \(txid) spends closed channel funding UTXO: \(error)",
+                "Failed to check if a transaction spends closed channel funding UTXO: \(error)",
                 context: "CoreService.findClosedChannelForTransaction"
             )
         }
@@ -1510,7 +1506,7 @@ class ActivityService {
             await fetchTransactionDetails(txid: txid)
         }
         guard let details else {
-            Logger.warn("Transaction details not available for \(txid)", context: "CoreService.findReceivingAddress")
+            Logger.warn("Transaction details not available", context: "CoreService.findReceivingAddress")
             return nil
         }
 
@@ -1812,11 +1808,11 @@ class ActivityService {
                 try upsertActivity(activity: .onchain(onchain))
                 self.updateBoostTxIdsCache(for: .onchain(onchain))
                 self.activitiesChangedSubject.send()
-                Logger.info("Created sent onchain activity for txid \(txid) from send result", context: "ActivityService")
+                Logger.info("Created a sent onchain activity from send result", context: "ActivityService")
                 return true
             }
         } catch {
-            Logger.error("Failed to create sent onchain activity for txid \(txid): \(error)", context: "ActivityService")
+            Logger.error("Failed to create a sent onchain activity: \(error)", context: "ActivityService")
             return false
         }
     }
@@ -1842,7 +1838,32 @@ class ActivityService {
                 Logger.debug("Marked activity \(existing.id) as transfer for channel \(channelId)", context: "ActivityService")
             }
         } catch {
-            Logger.error("Failed to mark activity as transfer for \(txId): \(error)", context: "ActivityService")
+            Logger.error("Failed to mark an activity as transfer: \(error)", context: "ActivityService")
+        }
+    }
+
+    /// Marks the received activities of the channel sweeps in `sweeps`, txid to channel id. An activity that has a channel
+    /// keeps it: one sweep can pay several.
+    func markSweepsAsTransfers(_ sweeps: [String: String]) async {
+        guard !sweeps.isEmpty else { return }
+        do {
+            try await ServiceQueue.background(.core) {
+                var hasMarked = false
+                for (txid, channelId) in sweeps {
+                    guard var activity = try BitkitCore.getActivityByTxId(walletId: WalletScope.default, txId: txid),
+                          activity.txType == .received, activity.channelId == nil
+                    else { continue }
+                    activity.isTransfer = true
+                    activity.channelId = channelId
+                    try updateActivity(activityId: activity.id, activity: .onchain(activity))
+                    hasMarked = true
+                }
+                if hasMarked {
+                    self.activitiesChangedSubject.send()
+                }
+            }
+        } catch {
+            Logger.error("Failed to mark channel sweeps as transfers: \(error)", context: "ActivityService")
         }
     }
 
@@ -1860,7 +1881,7 @@ class ActivityService {
                 self.activitiesChangedSubject.send()
             }
         } catch {
-            Logger.error("Failed to mark activity as confirmed for \(txId): \(error)", context: "ActivityService")
+            Logger.error("Failed to mark an activity as confirmed: \(error)", context: "ActivityService")
         }
     }
 
@@ -1878,7 +1899,7 @@ class ActivityService {
                 self.activitiesChangedSubject.send()
             }
         } catch {
-            Logger.error("Failed to mark activity as transfer for \(txId): \(error)", context: "ActivityService")
+            Logger.error("Failed to mark an activity as transfer: \(error)", context: "ActivityService")
         }
     }
 
@@ -2414,13 +2435,13 @@ class ActivityService {
                 // Use CPFP for incoming transactions
                 guard let txid = try await broadcast(onchainActivity.txId, true) else { return }
 
-                Logger.info("CPFP transaction created successfully: \(txid)", context: "CoreService.boostOnchainTransaction")
+                Logger.info("CPFP transaction created", context: "CoreService.boostOnchainTransaction")
 
                 // For CPFP, mark the original activity as boosted (parent transaction still exists)
                 onchainActivity.isBoosted = true
                 onchainActivity.boostTxIds.append(txid)
                 try await self.update(id: activityId, activity: .onchain(onchainActivity))
-                Logger.info("Successfully marked activity \(activityId) as boosted via CPFP", context: "CoreService.boostOnchainTransaction")
+                Logger.info("Marked an activity as boosted via CPFP", context: "CoreService.boostOnchainTransaction")
             } else {
                 Logger.info("Executing RBF boost for outgoing transaction", context: "CoreService.boostOnchainTransaction")
                 Logger.debug("Original transaction ID: \(onchainActivity.txId)", context: "CoreService.boostOnchainTransaction")
@@ -2428,18 +2449,18 @@ class ActivityService {
                 // Use RBF for outgoing transactions
                 guard let txid = try await broadcast(onchainActivity.txId, false) else { return }
 
-                Logger.info("RBF transaction created successfully: \(txid)", context: "CoreService.boostOnchainTransaction")
+                Logger.info("RBF transaction created", context: "CoreService.boostOnchainTransaction")
 
                 // The replacement is already broadcast, so a failed record must not report the boost as failed.
                 do {
                     try await self.recordRbfBoost(originalActivityId: activityId, replacementTxid: txid, feeRate: feeRate)
                     Logger.info(
-                        "Successfully marked activity \(activityId) as replaced by fee",
+                        "Marked an activity as replaced by fee",
                         context: "CoreService.boostOnchainTransaction"
                     )
                 } catch {
                     Logger.warn(
-                        "Failed to record RBF boost of activity \(activityId) for broadcast replacement \(txid): \(error)",
+                        "Failed to record RBF boost of an activity for its broadcast replacement: \(error)",
                         context: "CoreService.boostOnchainTransaction"
                     )
                 }
@@ -2526,7 +2547,49 @@ class ActivityService {
     }
 }
 
-// MARK: - Boost history cache
+// MARK: - Caches
+
+/// The addresses the stored transactions pay. bitkit-core finds an address only by the one its activity shows, so the outputs
+/// are read once in a launch and kept, and not again for each address asked for.
+final class PaidAddressesCache: Sendable {
+    private struct State {
+        var addresses: Set<String>?
+        /// Moves with each change, so that a read which began before it is not kept.
+        var revision = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func contains(_ address: String, load: () throws -> Set<String>) rethrows -> Bool {
+        let (known, revision) = state.withLock { ($0.addresses, $0.revision) }
+        if let known {
+            return known.contains(address)
+        }
+        let loaded = try load()
+        state.withLock {
+            if $0.revision == revision {
+                $0.addresses = loaded
+            }
+        }
+        return loaded.contains(address)
+    }
+
+    /// An address stays paid when its transaction goes: it was shown to someone.
+    func add(_ outputs: [BitkitCore.TxOutput]) {
+        let paid = outputs.compactMap(\.scriptpubkeyAddress)
+        state.withLock {
+            $0.revision += 1
+            $0.addresses?.formUnion(paid)
+        }
+    }
+
+    func clear() {
+        state.withLock {
+            $0.revision += 1
+            $0.addresses = nil
+        }
+    }
+}
 
 /// Coalesces cold boost-history reads per wallet without holding a lock across an await.
 /// Synchronous mutations also use this lock because they run inside the core service queue.
@@ -3107,8 +3170,8 @@ class UtilityService {
                 return true
             }
             // Batch outputs remain used after spending, even when the activity displays another address.
-            return try BitkitCore.getAllTransactionDetails().contains { details in
-                details.outputs.contains { $0.scriptpubkeyAddress == address }
+            return try ActivityService.paidAddresses.contains(address) {
+                try Set(BitkitCore.getAllTransactionDetails().flatMap { $0.outputs.compactMap(\.scriptpubkeyAddress) })
             }
         }
     }

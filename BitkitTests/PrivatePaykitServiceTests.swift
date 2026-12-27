@@ -1152,7 +1152,7 @@ final class PrivatePaykitServiceTests: XCTestCase {
         var preparedContacts = [String]()
         let error = await service.prepareSavedContacts(
             contacts,
-            publicationUnavailableReason: "the Lightning node is not running",
+            publicationUnavailableReason: "neither the Lightning node nor savings are running",
             prepareLinks: { preparedContacts = $0 },
             publishEndpoints: { _ in
                 XCTFail("Unavailable endpoints must not be published")

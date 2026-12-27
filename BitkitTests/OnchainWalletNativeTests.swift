@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Network
 import XCTest
 
 /// `OnchainWalletService` on the real bitkit-core library, with a store in a temporary folder and no server: opening
@@ -12,6 +13,8 @@ final class OnchainWalletNativeTests: XCTestCase {
     private static let firstChange = "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el"
     /// Nothing listens there, so a call that needs the server fails at once.
     private static let unreachableServer = "tcp://127.0.0.1:1"
+
+    private var serverUrl = OnchainWalletNativeTests.unreachableServer
 
     private var directory: URL!
     private var handles: Handles!
@@ -53,6 +56,7 @@ final class OnchainWalletNativeTests: XCTestCase {
         let live = OnchainWalletCore.live(network: .bitcoin)
         let handles = handles!
         let ldkIndexes = ldkIndexes
+        let serverUrl = serverUrl
         let core = OnchainWalletCore(
             open: { mnemonic, passphrase, config, electrumUrl, storagePath in
                 let wallet = try await live.open(mnemonic, passphrase, config, electrumUrl, storagePath)
@@ -70,7 +74,7 @@ final class OnchainWalletNativeTests: XCTestCase {
             addressTypes: { (.nativeSegwit, [.nativeSegwit]) },
             watchOnlyAccounts: { _ in [] },
             reservedIndexes: { [:] },
-            electrumUrl: { Self.unreachableServer },
+            electrumUrl: { serverUrl },
             storeUrl: { _ in storeUrl },
             prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },
             ldkNodeRan: { _ in false },
@@ -114,6 +118,49 @@ final class OnchainWalletNativeTests: XCTestCase {
         XCTAssertNil(reopened.owedScanStopGap)
         let second = try await service.newAddress(account: nil)
         XCTAssertEqual(second, OnchainAddress(address: Self.secondReceive, index: 1, keychain: .receive))
+    }
+
+    /// The receive screen asks for an address at any time, and the starter syncs every 10 s.
+    func testAnAddressDoesNotWaitForASyncThatHangs() async throws {
+        let server = try NWListener(using: .tcp, on: .any)
+        let connected = expectation(description: "the sync reached the server")
+        connected.assertForOverFulfill = false
+        let ready = expectation(description: "the server listens")
+        let connections = Connections()
+        // Takes the connection and never answers
+        server.newConnectionHandler = {
+            connections.add($0)
+            $0.start(queue: .global())
+            connected.fulfill()
+        }
+        server.stateUpdateHandler = {
+            if case .ready = $0 {
+                ready.fulfill()
+            }
+        }
+        server.start(queue: .global())
+        await fulfillment(of: [ready], timeout: 5)
+        serverUrl = try "tcp://127.0.0.1:\(XCTUnwrap(server.port).rawValue)"
+        let service = makeService(mnemonic: Self.mnemonic)
+        self.service = service
+        _ = try await service.open(walletIndex: 0)
+
+        let isSyncing = Flag()
+        let sync = Task {
+            isSyncing.value = true
+            _ = try? await service.sync()
+            isSyncing.value = false
+        }
+        await fulfillment(of: [connected], timeout: 10)
+        let first = try await service.newAddress(account: nil)
+        let earlier = try await service.addressAt(account: nativeSegwit, keychain: .receive, index: 0)
+        XCTAssertEqual(first.address, Self.firstReceive)
+        XCTAssertEqual(earlier.address, Self.firstReceive)
+        XCTAssertTrue(isSyncing.value, "The sync must still hang, or this shows nothing")
+
+        connections.cancelAll()
+        server.cancel()
+        await sync.value
     }
 
     func testTheOpenStoreIsRefusedToASecondWalletUntilStop() async throws {
@@ -333,5 +380,28 @@ private final class Handles: @unchecked Sendable {
 
     func add(_ handle: any OnchainWalletHandle) {
         lock.withLock { stored.append(handle) }
+    }
+}
+
+private final class Connections: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [NWConnection] = []
+
+    func add(_ connection: NWConnection) {
+        lock.withLock { all.append(connection) }
+    }
+
+    func cancelAll() {
+        lock.withLock { all.forEach { $0.cancel() } }
+    }
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+
+    var value: Bool {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
     }
 }

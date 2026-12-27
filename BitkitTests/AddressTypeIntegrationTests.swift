@@ -27,7 +27,15 @@ final class AddressTypeIntegrationTests: XCTestCase {
         // `SettingsViewModel.shared`'s `@AppStorage` does not observe it — so without this the cached
         // `selectedAddressType` carries between tests and `setMonitoring` returns early at its
         // "same as selected" guard, before the balance check the test means to exercise.
-        await MainActor.run { settings.resetToDefaults() }
+        await MainActor.run {
+            settings.resetToDefaults()
+            // These tests are about ldk-node, so it stands in for the on-chain wallet too
+            settings.addressTypeWork = OnchainAddressTypeWork(
+                wallet: { LdkOnchainBackend.shared }, node: LdkOnchainBackend.shared, hasNode: { false }, isHistoryComplete: { true },
+                accountAdded: {}
+            )
+        }
+        addTeardownBlock { @MainActor in SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork() }
         Logger.test("Starting address type integration test setup", context: "AddressTypeIntegrationTests")
         try Keychain.wipeEntireKeychain()
     }

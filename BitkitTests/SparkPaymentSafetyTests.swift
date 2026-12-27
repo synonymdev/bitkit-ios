@@ -266,6 +266,22 @@ final class SparkPaymentSafetyTests: XCTestCase {
         XCTAssertTrue(SparkManager.readsBitkitChain(network: .regtest, chainServiceUrl: "http://127.0.0.1:3002"))
     }
 
+    func testSavingsAreReadOnTheSavedServerWhileTheNodeIsStopped() {
+        let chain = "http://\(Env.e2eLocalHost):23090/api"
+        let electrum = "tcp://\(Env.e2eLocalHost):60001"
+        for (node, saved, reads): (String?, String, Bool) in [
+            (nil, electrum, true), (nil, "tcp://other.example:60001", false), (electrum, "tcp://other.example:60001", true),
+            ("tcp://other.example:60001", electrum, false),
+        ] {
+            XCTAssertEqual(
+                SparkManager.readsSavingsChain(
+                    fixtureURL: chain, nodeElectrumURL: node, savedElectrumURL: saved, hardwareElectrumURL: electrum
+                ),
+                reads, "\(node ?? "no node"), \(saved)"
+            )
+        }
+    }
+
     func testASendSparkFailedWhileTheAppWasClosedIsReleasedAtTheNextSync() {
         let payments = [
             lightningPayment(type: .send, status: .failed, hash: "failed"),

@@ -961,6 +961,7 @@
 "settings__adv__monitored_address_types" = "Παρακολουθούμενοι Τύποι Διευθύνσεων";
 "settings__adv__addr_type_failed_title" = "Αποτυχία";
 "settings__adv__addr_type_change_failed_desc" = "Δεν ήταν δυνατή η αλλαγή του τύπου διεύθυνσης. Δοκιμάστε ξανά.";
+"settings__adv__addr_type_node_starting" = "Ο κόμβος Lightning ξεκινά. Δοκιμάστε ξανά σε λίγο.";
 "settings__adv__addr_type_applying" = "Εφαρμογή αλλαγών…";
 "settings__adv__addr_type_changed_title" = "Ο Τύπος Διεύθυνσης Άλλαξε";
 "settings__adv__addr_type_changed_desc" = "Χρησιμοποιούνται πλέον διευθύνσεις {type}.";
@@ -1645,6 +1646,8 @@
 "wallet__send_retry_not_sent" = "Αυτή η προσπάθεια δεν στάλθηκε. Η πρώτη σου πληρωμή μπορεί ακόμα να ολοκληρωθεί. Έλεγξε ξανά πριν πληρώσεις με άλλον τρόπο.";
 "wallet__send_fee_increased_title" = "Το τέλος δικτύου άλλαξε";
 "wallet__send_fee_increased" = "Το τέλος δικτύου είναι τώρα {amount}, υψηλότερο από αυτό που εμφανίστηκε αρχικά. Δεν στάλθηκε τίποτα. Σύρε ξανά για επιβεβαίωση.";
+"wallet__send_amount_changed_title" = "Το ποσό άλλαξε";
+"wallet__send_amount_changed" = "Οι αποταμιεύσεις μπορούν τώρα να στείλουν {amount}, όχι το ποσό που εμφανίστηκε αρχικά. Δεν στάλθηκε τίποτα. Σύρε ξανά για επιβεβαίωση.";
 "wallet__send_fee_candidate_unavailable" = "Η συναλλαγή που έλεγξες δεν μπορεί πλέον να σταλεί. Δεν στάλθηκε τίποτα. Έλεγξε την πληρωμή και δοκίμασε ξανά.";
 "wallet__send_max_still_scanning" = "Το Bitkit ελέγχει ακόμα τις προηγούμενες πληρωμές σου. Αν βρει περισσότερες αποταμιεύσεις, μπορείς να τις στείλεις αργότερα.";
 "wallet__onchain_cancel_wait" = "Τα bitcoin σου είναι ασφαλή. Το Bitkit ελέγχει τις προηγούμενες πληρωμές σου. Κράτησε την εφαρμογή ανοιχτή και ακύρωσε αυτή την πληρωμή όταν ολοκληρωθεί.";

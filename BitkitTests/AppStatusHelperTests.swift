@@ -4,8 +4,35 @@ import XCTest
 final class AppStatusHelperTests: XCTestCase {
     private struct StartFailure: Error {}
 
-    private func bitcoinNodeStatus(_ state: NodeLifecycleState, isOnline: Bool = true, hasReachedElectrum: Bool) -> HealthStatus {
-        AppStatusHelper.bitcoinNodeStatus(isOnline: isOnline, nodeState: state, hasReachedElectrum: hasReachedElectrum)
+    private func bitcoinNodeStatus(
+        _ state: NodeLifecycleState, isOnline: Bool = true, hasReachedElectrum: Bool, savings: OnchainReadiness = .ready
+    ) -> HealthStatus {
+        AppStatusHelper.bitcoinNodeStatus(isOnline: isOnline, nodeState: state, hasReachedElectrum: hasReachedElectrum, savings: savings)
+    }
+
+    func testAFailedLastSyncOfSavingsIsAnError() {
+        var savings = OnchainReadiness.ready
+        savings.lastSyncFailed = true
+        for state in [NodeLifecycleState.running, .starting, .initializing, .stopped, .errorStarting(cause: StartFailure())] {
+            XCTAssertEqual(bitcoinNodeStatus(state, hasReachedElectrum: true, savings: savings), .error)
+            XCTAssertEqual(bitcoinNodeStatus(state, hasReachedElectrum: false, savings: savings), .error)
+        }
+        // Savings that cannot be used say nothing about the server
+        savings.state = .unavailable(.other)
+        XCTAssertEqual(bitcoinNodeStatus(.running, hasReachedElectrum: true, savings: savings), .ready)
+        XCTAssertEqual(bitcoinNodeStatus(.running, hasReachedElectrum: true, savings: OnchainReadiness()), .ready)
+    }
+
+    @MainActor
+    func testTheServerScreenSaysConnectedAsAppStatusDoes() {
+        var failed = OnchainReadiness.ready
+        failed.lastSyncFailed = true
+        var closed = failed
+        closed.state = .unavailable(.storage)
+        for (savings, expected) in [(OnchainReadiness.ready, true), (OnchainReadiness(), true), (failed, false), (closed, true)] {
+            XCTAssertEqual(SettingsViewModel.isElectrumConnected(isNodeRunning: true, savings: savings), expected)
+            XCTAssertFalse(SettingsViewModel.isElectrumConnected(isNodeRunning: false, savings: savings))
+        }
     }
 
     func testBitcoinNodeIsNotConnectingWhileTheNodeIsBuiltAgainstAServerItReachedBefore() {

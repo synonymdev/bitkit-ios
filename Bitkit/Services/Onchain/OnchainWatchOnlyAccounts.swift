@@ -12,8 +12,7 @@ protocol OnchainWatchOnlyWallet: Sendable {
 
 extension OnchainWalletService: OnchainWatchOnlyWallet {}
 
-/// Loads the tracked watch-only accounts into the bitkit-core wallet. Not in use yet: `WatchOnlyAccountManager` loads
-/// them into ldk-node until the app switches.
+/// Loads the tracked watch-only accounts into the bitkit-core wallet. ldk-node gets none.
 final class OnchainWatchOnlyAccounts: WatchOnlyAccountTracker {
     private static let context = "OnchainWatchOnlyAccounts"
 

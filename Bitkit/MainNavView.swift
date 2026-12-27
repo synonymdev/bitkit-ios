@@ -839,8 +839,10 @@ struct MainNavView: View {
                     return
                 }
 
-                await wallet.waitForNodeToRun()
-                try await Task.sleep(nanoseconds: Self.nodeReadyDelayNanoseconds)
+                if AppViewModel.requiresLightningNode(pasted: uri) {
+                    await wallet.waitForNodeToRun()
+                    try await Task.sleep(nanoseconds: Self.nodeReadyDelayNanoseconds)
+                }
                 try await app.handleScannedData(
                     uri,
                     alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats

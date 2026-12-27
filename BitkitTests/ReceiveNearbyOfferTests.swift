@@ -9,13 +9,20 @@ final class ReceiveNearbyOfferTests: XCTestCase {
         XCTAssertFalse(ReceiveQr.showsRequest(needsInvoiceRefresh: false, isReceiveUnavailable: true))
     }
 
-    func testReceiveUsesACachedBitcoinAddressUntilTheNodeOrSparkIsAvailable() {
-        XCTAssertNil(ReceiveQr.RequestSource(isNodeRunning: false, canReceiveWithSpark: false, hasCachedAddress: false))
-        XCTAssertEqual(
-            ReceiveQr.RequestSource(isNodeRunning: false, canReceiveWithSpark: false, hasCachedAddress: true), .cachedBitcoin
-        )
-        XCTAssertEqual(ReceiveQr.RequestSource(isNodeRunning: false, canReceiveWithSpark: true, hasCachedAddress: true), .spark)
-        XCTAssertEqual(ReceiveQr.RequestSource(isNodeRunning: true, canReceiveWithSpark: true, hasCachedAddress: true), .node)
+    func testReceiveTakesTheFirstSourceThatCanGiveARequest() {
+        func source(node: Bool = false, spark: Bool = false, savings: Bool = false, cached: Bool = false) -> ReceiveQr.RequestSource? {
+            ReceiveQr.RequestSource(isNodeRunning: node, canReceiveWithSpark: spark, isSavingsOpen: savings, hasCachedAddress: cached)
+        }
+        XCTAssertNil(source())
+        XCTAssertEqual(source(cached: true), .cachedBitcoin)
+        // The address savings give is saved, which must not ask for a second request
+        XCTAssertEqual(source(savings: true), .savings)
+        XCTAssertEqual(source(savings: true, cached: true), .savings)
+        XCTAssertEqual(source(spark: true, savings: true, cached: true), .spark)
+        XCTAssertEqual(source(node: true, spark: true, savings: true, cached: true), .node)
+        for source in [ReceiveQr.RequestSource.node, .spark, .savings, .cachedBitcoin] {
+            XCTAssertEqual(source.hasLightning, source == .node || source == .spark, "\(source)")
+        }
     }
 
     func testUsdtRequestIsNotOfferedBehindTheConnectionIssuesScreen() {

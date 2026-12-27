@@ -76,6 +76,11 @@ class SheetViewModel: ObservableObject {
         pendingSheet?.id
     }
 
+    /// The sheet that is shown, or is about to be once the one before it has closed.
+    var shownOrPendingSheet: SheetConfiguration? {
+        pendingSheet ?? activeSheetConfiguration
+    }
+
     /// Deferred replacements that have not run yet, by id. An owner can cancel its own with `cancelReplacement`.
     private var pendingReplacements: Set<Int> = []
     private var nextReplacementID = 0

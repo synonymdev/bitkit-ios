@@ -1059,6 +1059,7 @@
 "settings__adv__monitored_address_types" = "Sledované typy adres";
 "settings__adv__addr_type_failed_title" = "Nezdařilo se";
 "settings__adv__addr_type_change_failed_desc" = "Typ adresy se nepodařilo změnit. Zkuste to prosím znovu.";
+"settings__adv__addr_type_node_starting" = "Lightning uzel se právě spouští. Zkuste to prosím za chvíli znovu.";
 "settings__adv__addr_type_applying" = "Použití změn…";
 "settings__adv__addr_type_changed_title" = "Typ adresy změněn";
 "settings__adv__addr_type_changed_desc" = "Nyní se používají adresy {type}.";
@@ -1891,6 +1892,8 @@
 "wallet__send_retry_not_sent" = "Tento pokus nebyl odeslán. Vaše první platba ještě může projít. Než zaplatíte jinak, zkontrolujte to znovu.";
 "wallet__send_fee_increased_title" = "Síťový poplatek se změnil";
 "wallet__send_fee_increased" = "Síťový poplatek je nyní {amount}, tedy vyšší, než bylo původně zobrazeno. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.";
+"wallet__send_amount_changed_title" = "Částka se změnila";
+"wallet__send_amount_changed" = "Z úspor lze nyní odeslat {amount}, ne částku, která byla původně zobrazena. Nic nebylo odesláno. Pro potvrzení přejeďte znovu.";
 "wallet__send_fee_candidate_unavailable" = "Transakci, kterou jste zkontrolovali, už nelze odeslat. Nic nebylo odesláno. Zkontrolujte platbu a zkuste to znovu.";
 "wallet__send_max_still_scanning" = "Bitkit stále kontroluje vaše dřívější platby. Pokud najde další úspory, můžete je odeslat později.";
 "wallet__onchain_cancel_wait" = "Vaše bitcoiny jsou v bezpečí. Bitkit kontroluje vaše dřívější platby. Nechte aplikaci otevřenou a po dokončení tuto platbu zrušte.";

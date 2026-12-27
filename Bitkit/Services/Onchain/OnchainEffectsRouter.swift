@@ -50,6 +50,7 @@ actor OnchainEffectsRouter {
         var hasUnlisted = false
         var hasNews = false
         var changesWallet = false
+        var hasSynced = false
     }
 
     private let actions: Actions
@@ -98,7 +99,8 @@ actor OnchainEffectsRouter {
         )
     }
 
-    /// A sync or scan ended: the wallet may know now what became of a send, also without an event.
+    /// A sync or scan ended, or the wallet can send now: it may know what became of a send, also without an event, and its
+    /// balance is read again.
     nonisolated func requestSettle() {
         queue.yield(.synced)
     }
@@ -122,7 +124,7 @@ actor OnchainEffectsRouter {
             collected.hasUnlisted = true
             collected.hasNews = true
         case .synced:
-            break
+            collected.hasSynced = true
         }
         let at = now()
         lastAt = at
@@ -146,8 +148,10 @@ actor OnchainEffectsRouter {
 
     private func start(_ work: Collected) {
         run(.settle, work.listed) { [actions] in await actions.settle($0) }
+        if work.changesWallet || work.hasSynced {
+            run(.balance, []) { [actions] _ in await actions.refreshBalance() }
+        }
         guard work.changesWallet else { return }
-        run(.balance, []) { [actions] _ in await actions.refreshBalance() }
         if !work.addresses.isEmpty {
             run(.receiveAddress, work.addresses) { [actions] in await actions.refreshReceiveAddress($0) }
         }

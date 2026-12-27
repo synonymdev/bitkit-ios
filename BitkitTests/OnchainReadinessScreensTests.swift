@@ -100,6 +100,87 @@ final class OnchainReadinessScreensTests: XCTestCase {
         XCTAssertFalse(maximum.refusalChanged(isRefused: false))
     }
 
+    /// Too many coins for one transaction say nothing of a payment that needs a few of them.
+    func testAMaximumWithoutAPriceTurnsOnlyTheMaximumOff() {
+        var send = SavingsMaximum()
+        _ = send.refusalChanged(isRefused: true)
+        send.failed()
+        XCTAssertEqual(send.available(balanceSats: 5000), 0, "savings are still refused")
+        XCTAssertFalse(send.hasFailed)
+        _ = send.refusalChanged(isRefused: false)
+        send.failed()
+        XCTAssertTrue(send.hasFailed)
+        XCTAssertEqual(send.available(balanceSats: 5000), 5000)
+        send.calculated(4900)
+        XCTAssertFalse(send.hasFailed)
+    }
+
+    func testAFeeThatSavingsCannotPriceStaysUnknown() {
+        XCTAssertNil(SendFeeRate.feeWithoutPrice(satsPerVByte: 3, isHardwarePayment: false))
+        XCTAssertEqual(SendFeeRate.feeWithoutPrice(satsPerVByte: 3, isHardwarePayment: true), 750)
+    }
+
+    @MainActor
+    func testATransferWithoutAPriceShowsDashesAndNoZero() {
+        func rows(_ quote: SparkTransferQuote?, isLoading: Bool = false) -> [FeeDisplayRow] {
+            let fees = SpendingConfirmFees(quote: quote, speed: .later, isLoading: isLoading)
+            return [fees.networkFeeRow, fees.serviceFeeRow, fees.amountRow, fees.totalRow]
+        }
+        XCTAssertEqual(rows(nil).map(\.showsDash), [true, true, true, true])
+        XCTAssertEqual(rows(nil, isLoading: true).map(\.showsDash), [false, false, false, false], "It shimmers")
+        let quote = SparkTransferQuote(
+            address: "bcrt1qspark", satsPerVbyte: 3, networkFeeSats: 300, depositSats: 5000,
+            claimFees: SparkClaimFees(instantMaxSats: 100, laterSats: 50)
+        )
+        XCTAssertEqual(rows(quote).map(\.amount), [300, 50, 4950, 5300])
+        XCTAssertEqual(rows(quote).map(\.showsDash), [false, false, false, false])
+    }
+
+    func testASpeedWithoutAPriceIsOffOnlyAboveTheBalance() {
+        func covers(_ amount: UInt64, fee: UInt64? = nil, maximum: UInt64? = nil) -> Bool {
+            SendFeeRate.covers(amountSats: amount, feeSats: fee, maximumSats: maximum, balanceSats: 5000)
+        }
+        XCTAssertTrue(covers(5000))
+        XCTAssertFalse(covers(5001))
+        XCTAssertTrue(covers(4700, fee: 300))
+        XCTAssertFalse(covers(4701, fee: 300))
+        XCTAssertTrue(covers(4600, fee: 900, maximum: 4600))
+        XCTAssertFalse(covers(4601, maximum: 4600))
+    }
+
+    func testATapOnTheAvailableAmountAsksAgainWhileTheMaximumHasNoPrice() {
+        XCTAssertEqual(SendAmountView.availableTap(isMaximumOn: true, availableSats: 4900), .fill(4900))
+        XCTAssertEqual(SendAmountView.availableTap(isMaximumOn: false, availableSats: 5000), .askAgain)
+    }
+
+    func testTwoCoinsOfOneTransactionArePickedOnTheirOwn() {
+        let txid = String(repeating: "a", count: 64)
+        let first = OnchainUtxo(outpoint: OnchainOutpoint(txid: txid, vout: 0), valueSats: 1000)
+        let second = OnchainUtxo(outpoint: OnchainOutpoint(txid: txid, vout: 1), valueSats: 7000)
+        let coins = [first, second]
+
+        XCTAssertEqual(SendUtxoSelectionView.picked([second.outpoint], from: coins), [second])
+        XCTAssertEqual(SendUtxoSelectionView.picked([first.outpoint], from: coins), [first])
+        XCTAssertEqual(SendUtxoSelectionView.picked([first.outpoint, second.outpoint], from: coins), coins)
+        XCTAssertEqual(SendUtxoSelectionView.picked([], from: coins), [])
+    }
+
+    func testATransferWithoutAMaximumStillTakesATypedAmount() {
+        var transfer = SpendingAmountLimit()
+        XCTAssertFalse(transfer.allows(1, spendableSats: 5000), "nothing was calculated yet")
+        transfer.failed()
+        XCTAssertNil(transfer.maximumSats)
+        XCTAssertTrue(transfer.allows(5000, spendableSats: 5000))
+        XCTAssertFalse(transfer.allows(5001, spendableSats: 5000))
+        XCTAssertFalse(transfer.allows(0, spendableSats: 5000))
+        XCTAssertFalse(transfer.isMaximum(5000))
+        transfer.calculated(4900)
+        XCTAssertTrue(transfer.allows(4900, spendableSats: 5000))
+        XCTAssertFalse(transfer.allows(4901, spendableSats: 5000))
+        XCTAssertTrue(transfer.isMaximum(4900))
+        XCTAssertFalse(transfer.isMaximum(4899))
+    }
+
     func testWithoutAFeeRateTheBalanceStandsInSoThatContinueCanLoadIt() {
         var maximum = SavingsMaximum()
         _ = maximum.refusalChanged(isRefused: true)

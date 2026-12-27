@@ -63,6 +63,9 @@ final class SparkTransferActivityTests: XCTestCase {
             "The balance read 0 while stale"
         )
         XCTAssertNil(SparkManager.keptBalanceSats(read: 0, lastShown: 9000, isStale: false, withdrewAll: false, isExiting: false))
+        XCTAssertEqual(SparkManager.lastShownSats(isReady: false, shown: 0, saved: 9000), 9000)
+        XCTAssertEqual(SparkManager.lastShownSats(isReady: true, shown: 0, saved: 9000), 0)
+        XCTAssertEqual(SparkManager.lastShownSats(isReady: false, shown: 0, saved: nil), 0)
         XCTAssertNil(SparkManager.keptBalanceSats(read: 4000, lastShown: 9000, isStale: true, withdrewAll: false, isExiting: false))
         XCTAssertNil(SparkManager.keptBalanceSats(read: 0, lastShown: 0, isStale: true, withdrewAll: false, isExiting: false))
     }

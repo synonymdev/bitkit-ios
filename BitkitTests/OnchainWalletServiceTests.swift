@@ -596,6 +596,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertFalse(during)
         hold.release()
         try await change.value
+        settings.electrumUrl = "ssl://new.example:50002"
         let after = try await service.runOwedScan()
         XCTAssertTrue(after)
     }
@@ -617,6 +618,7 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         let askedNewServer = try await service.setElectrumServer("ssl://new.example:50002")
         XCTAssertTrue(askedNewServer)
+        settings.electrumUrl = "ssl://new.example:50002"
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("setServer") || $0 == "sync" }.suffix(2), ["setServer ssl://new.example:50002", "sync"])
 
         // bitkit-core ends the scan, which stays owed and can start again
@@ -630,6 +632,20 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.fullScanError = nil
         let again = try await service.runOwedScan()
         XCTAssertTrue(again)
+    }
+
+    func testAnAddressDoesNotWaitForARunningSync() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let hold = Hold()
+        wallet.syncHold = hold
+        let service = try XCTUnwrap(service)
+        let sync = Task { try await service.sync() }
+        await hold.waitUntilReached()
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 0)
+        hold.release()
+        try await sync.value
     }
 
     func testAScanRunsOnWhenItsCallerIsCancelled() async throws {
@@ -1606,6 +1622,15 @@ final class OnchainWalletServiceTests: XCTestCase {
 
     // MARK: - Logs
 
+    func testNoTransactionAndNoAddressReachesTheLogInAnError() {
+        let txid = String(repeating: "0Fa1", count: 16)
+        XCTAssertEqual(
+            OnchainWalletService.redacted("\(txid):1 to bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080 failed at \(FakeOnchainWallet.xpub)"),
+            "<txid>:1 to <address> failed at <key>"
+        )
+        XCTAssertEqual(OnchainWalletService.redacted("server 10.0.0.1:50001 timed out"), "server 10.0.0.1:50001 timed out")
+    }
+
     func testNoSecretReachesTheLog() async throws {
         let passphrase = "correct horse battery staple"
         settings.passphrase = passphrase
@@ -2350,7 +2375,88 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(wallet.electrumUrl, settings.electrumUrl)
     }
 
+    // MARK: - The server the settings name
+
+    /// A replayed or restored setting names another server than the wallet has.
+    func testASyncMovesTheWalletToTheServerOfTheSettings() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let old = settings.electrumUrl
+        settings.electrumUrl = "ssl://new.example:50002"
+
+        wallet.syncError = OnchainWalletError.Connection(reason: "")
+        do {
+            try await service.sync()
+            XCTFail("no error")
+        } catch OnchainWalletError.Connection {}
+        XCTAssertEqual(wallet.electrumUrl, old)
+        XCTAssertEqual(wallet.serverCalls, ["setServer ssl://new.example:50002", "sync", "setServer \(old)"], "nothing more is asked of the old one")
+
+        wallet.syncError = nil
+        try await service.sync()
+        XCTAssertEqual(wallet.electrumUrl, "ssl://new.example:50002")
+        XCTAssertEqual(wallet.serverCalls.suffix(2), ["setServer ssl://new.example:50002", "sync"])
+
+        // On the server of the settings it is a sync as before
+        try await service.sync()
+        XCTAssertEqual(wallet.serverCalls.suffix(2), ["sync", "sync"])
+    }
+
+    func testNoScanStartsOnAServerTheSettingsDoNotName() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        settings.electrumUrl = "ssl://new.example:50002"
+        let before = try await service.runOwedScan()
+        XCTAssertFalse(before)
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
+        try await service.sync()
+        let after = try await service.runOwedScan()
+        XCTAssertTrue(after)
+    }
+
+    /// The settings screen moves the wallet first and saves the server when the node took it too.
+    func testASyncDoesNotUndoAChoiceThatIsNotSavedYet() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let service = try XCTUnwrap(service)
+        let old = settings.electrumUrl
+        try await service.whileChoosingServer {
+            try await service.setElectrumServer("ssl://new.example:50002")
+            try await service.sync()
+            XCTAssertEqual(wallet.electrumUrl, "ssl://new.example:50002")
+        }
+        // Not saved: the next sync takes it back
+        try await service.sync()
+        XCTAssertEqual(wallet.electrumUrl, old)
+    }
+
     // MARK: - Calls that forward
+
+    func testTheListedTransactionsHaveTheirHeights() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        func listed(_ txid: String, _ isConfirmed: Bool, _ height: UInt32?) -> OnchainWalletTransaction {
+            OnchainWalletTransaction(
+                txid: txid, amountSats: 0, feeSats: nil, isConfirmed: isConfirmed, confirmationHeight: height, confirmationBlockHash: nil,
+                confirmationTime: nil, firstSeen: nil, lastSeen: nil
+            )
+        }
+        wallet.listedTransactions = [listed("AA", true, 7), listed("bb", false, nil), listed("cc", false, 9)]
+        let transactions = try await service.listedTransactions()
+        XCTAssertEqual(transactions, ["aa": 7, "bb": 0, "cc": 0])
+    }
+
+    func testTheTipIsUnknownBeforeTheFirstSync() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let before = try await service.tipHeight()
+        XCTAssertNil(before)
+        wallet.tipHeight = 120
+        let after = try await service.tipHeight()
+        XCTAssertEqual(after, 120)
+    }
 
     func testBalancesComeFromTheWallet() async throws {
         let wallet = core.willOpen()
@@ -2387,20 +2493,18 @@ final class OnchainWalletServiceTests: XCTestCase {
         let coins = try await service.spendableOutputs()
         let selected = try await service.selectUtxos(targetSats: 500, satsPerVByte: 2, algorithm: .oldestFirst, from: [coin])
         let total = try await service.totalFee(address: "bcrt1qto", amountSats: 900, satsPerVByte: 3, utxos: nil)
-        let sendAll = try await service.sendAllFee(address: "bcrt1qto", satsPerVByte: 4)
         let quote = try await service.quoteSendAll(address: "bcrt1qto", satsPerVByte: 5, utxos: [coin])
         let cpfp = try await service.cpfpFeeRate(parentTxid: coin.txid)
 
         XCTAssertEqual(coins, [OnchainUtxo(outpoint: coin, valueSats: 1000)])
         XCTAssertEqual(selected, [OnchainUtxo(outpoint: coin, valueSats: 1000)])
         XCTAssertEqual(total, 750)
-        XCTAssertEqual(sendAll, 1000)
         XCTAssertEqual(quote, Bitkit.OnchainSendAllQuote(feeSats: 1250, recipientAmountSats: 5000, leftOutInputs: 2, leftOutSats: 300))
         XCTAssertEqual(cpfp, 3, "501 sat/kwu is rounded up to a whole sat/vB")
         XCTAssertEqual(
-            wallet.calls.suffix(6),
+            wallet.calls.suffix(5),
             [
-                "spendable", "select 500 @500 oldestFirst [\(coin.txid):1]", "totalFee bcrt1qto 900 @750 nil", "sendAllFee bcrt1qto @1000 nil",
+                "spendable", "select 500 @500 oldestFirst [\(coin.txid):1]", "totalFee bcrt1qto 900 @750 nil",
                 "quoteSendAll bcrt1qto @1250 [\(coin.txid):1]", "cpfpRate \(coin.txid) urgent",
             ]
         )
@@ -2835,6 +2939,12 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         lock.withLock { storedCalls }
     }
 
+    var serverCalls: [String] {
+        calls.filter { $0.hasPrefix("setServer") || $0 == "sync" }
+    }
+
+    var tipHeight: UInt32 = 0
+
     // The events are kept out of `calls`, so that the tests of the other calls read as they did before the pump
 
     private var storedEvents: [OnchainWalletEvent] = []
@@ -3038,7 +3148,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func status() async throws -> OnchainWalletStatus {
-        try call("status") { OnchainWalletStatus(tipHeight: 0, tipHash: "", latestSyncTimestamp: nil, electrumUrl: $0.electrumUrl) }
+        try call("status") { OnchainWalletStatus(tipHeight: tipHeight, tipHash: "", latestSyncTimestamp: nil, electrumUrl: $0.electrumUrl) }
     }
 
     func stop() async throws {
@@ -3273,10 +3383,6 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func calculateTotalFee(address: String, amountSats: UInt64, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> UInt64 {
         try call("totalFee \(address) \(amountSats) @\(feeRate.satPerKwu) \(Self.label(utxosToSpend))") { _ in feeRate.satPerKwu }
-    }
-
-    func calculateSendAllFee(address: String, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> UInt64 {
-        try call("sendAllFee \(address) @\(feeRate.satPerKwu) \(Self.label(utxosToSpend))") { _ in feeRate.satPerKwu }
     }
 
     func quoteSendAll(address: String, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> BitkitCore.OnchainSendAllQuote {

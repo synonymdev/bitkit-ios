@@ -14,6 +14,7 @@ struct SendFeeCustom: View {
     @State private var feeRate: UInt32 = 1
     @State private var maxFee: UInt32 = 999
     @State private var minFee: UInt32 = 1
+    /// 0 while it is not known.
     @State private var transactionFee: UInt64 = 0
     @State private var isPresetSelected = true
 
@@ -48,7 +49,7 @@ struct SendFeeCustom: View {
                     .presetSelection(isPresetSelected)
                     .padding(.bottom, 16)
 
-                if isValid {
+                if isValid, transactionFee > 0 {
                     BodyMText(totalFeeText)
                         .padding(.bottom, 32)
                 }
@@ -120,7 +121,7 @@ struct SendFeeCustom: View {
                     address: address,
                     amountSats: amountSats,
                     satsPerVByte: feeRate,
-                    utxosToSpend: wallet.selectedUtxos
+                    utxosToSpend: wallet.coins(atRate: feeRate, algorithm: settings.coinSelectionAlgorithm)
                 )
             }
 
@@ -129,10 +130,8 @@ struct SendFeeCustom: View {
             }
         } catch {
             Logger.error("Failed to calculate actual fee: \(error)")
-            // Fall back to estimated calculation
             await MainActor.run {
-                let estimatedTxSize: UInt64 = 250 // vbytes - typical transaction size
-                transactionFee = UInt64(feeRate) * estimatedTxSize
+                transactionFee = SendFeeRate.feeWithoutPrice(satsPerVByte: feeRate, isHardwarePayment: hwSend.isActive) ?? 0
             }
         }
     }

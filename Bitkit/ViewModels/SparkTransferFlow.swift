@@ -370,7 +370,9 @@ final class SparkTransferFlow {
     func refreshQuote(
         wallet: WalletViewModel,
         feeEstimatesManager: FeeEstimatesManager,
-        hwWalletManager: HwWalletManager? = nil
+        hwWalletManager: HwWalletManager? = nil,
+        depositAddress: () async throws -> String = { try await SparkManager.shared.depositAddress() },
+        claimFees: (UInt64) async throws -> SparkClaimFees = { try await SparkManager.shared.depositClaimFees(amountSats: $0) }
     ) async -> SparkTransferQuote? {
         quoteRequestId += 1
         let requestId = quoteRequestId
@@ -385,7 +387,7 @@ final class SparkTransferFlow {
             }
         }
         do {
-            let address = try await SparkManager.shared.depositAddress()
+            let address = try await depositAddress()
             guard let feeRates = await feeEstimatesManager.getEstimates(refresh: true) else {
                 throw AppError(message: t("lightning__spending_confirm__error_quote"), debugMessage: "No fee estimates")
             }
@@ -401,17 +403,22 @@ final class SparkTransferFlow {
                 )
                 depositSats = amountSats
             } else if isMaxAmount {
-                networkFeeSats = try await wallet.estimateSendAllFee(address: address, satsPerVByte: rate)
-                depositSats = UInt64(max(0, wallet.spendableOnchainBalanceSats)).saturatingSub(networkFeeSats)
+                let maximum = try await wallet.quoteSendAll(address: address, satsPerVByte: rate)
+                networkFeeSats = maximum.feeSats
+                depositSats = maximum.recipientAmountSats
             } else {
                 // A fixed amount's coin selection can need more fee than its quote, so after a refusal it shows at least that.
                 networkFeeSats = try await max(
                     wallet.calculateTotalFee(address: address, amountSats: amountSats, satsPerVByte: rate),
                     fixedFeeFloorSats
                 )
+                // bitkit-core prices an amount that lacks only its fee as a send of everything, which delivers less
+                guard await wallet.maximumOfPricedPayment(address: address, satsPerVByte: rate) >= amountSats else {
+                    throw AppError(message: t("lightning__spending_confirm__error_quote"), debugMessage: "Savings do not cover the fee")
+                }
                 depositSats = amountSats
             }
-            let claimFees = try await SparkManager.shared.depositClaimFees(amountSats: depositSats)
+            let claimFees = try await claimFees(depositSats)
             let fresh = SparkTransferQuote(
                 address: address,
                 satsPerVbyte: rate,
@@ -636,7 +643,7 @@ final class SparkTransferFlow {
                     await operations.sleep(Self.pollInterval)
                 }
             }
-            Logger.warn("Gave up clearing the early claim cap of Spark deposit \(offer.txid)", context: "SparkTransferFlow")
+            Logger.warn("Gave up clearing the early claim cap of a Spark deposit", context: "SparkTransferFlow")
         }
     }
 
@@ -740,7 +747,7 @@ final class SparkTransferFlow {
                     isClaimLeftToSpark = true
                 }
             } catch {
-                Logger.warn("Failed to claim Spark deposit \(txid) early: \(error)", context: "SparkTransferFlow")
+                Logger.warn("Failed to claim a Spark deposit early: \(error)", context: "SparkTransferFlow")
             }
             await operations.refresh()
             await operations.sleep(Self.pollInterval)
@@ -748,13 +755,13 @@ final class SparkTransferFlow {
         guard !Task.isCancelled else { return }
         // A deposit Spark listed whose early claim never came is waiting for its confirmations, not unseen.
         guard offers[txid] == nil else {
-            Logger.info("No early claim for Spark deposit \(txid) within the polling window", context: "SparkTransferFlow")
+            Logger.info("No early claim for a Spark deposit within the polling window", context: "SparkTransferFlow")
             // Shown at the normal speed, so Spark no longer claims it early at the approved fee.
             releaseEarlyClaimCap(txid: txid)
             setClaimState(.unavailable, for: txid)
             return
         }
-        Logger.warn("Spark did not list deposit \(txid) in time", context: "SparkTransferFlow")
+        Logger.warn("Spark did not list a deposit in time", context: "SparkTransferFlow")
         setClaimState(.notSeen, for: txid)
     }
 }
@@ -770,17 +777,56 @@ enum SparkFundingRecovery {
         !confirmScreenOpen
     }
 
-    /// Lists the deposit as a transfer and tells Spark about it, so it shows as pending and is claimed.
-    static func handOff(txid: String, amountSats: UInt64) async {
-        await CoreService.shared.activity.markOnchainActivityAsTransfer(txId: txid)
-        await SparkManager.shared.onDepositBroadcast(txid: txid, amountSats: amountSats)
+    /// Stores the deposit as a transfer that a later launch shows as pending, whether or not this one gets to tell Spark.
+    /// On the main actor like every other change of the stored deposits, so that none replaces another. The mark of the
+    /// activity is made again by `handOff`. Nothing is stored while a wipe runs, or
+    /// when one began since `generation` was read.
+    @MainActor
+    static func keep(
+        txid: String,
+        amountSats: UInt64,
+        generation: Int,
+        limit: Duration = .seconds(3),
+        deposits: SparkSentDeposits = SparkSentDeposits(),
+        allowsWork: @MainActor () -> Bool = { WipeCoordinator.shared.allowsWalletWork },
+        markTransfer: @escaping @Sendable (String) async -> Void = { await CoreService.shared.activity.markOnchainActivityAsTransfer(txId: $0) }
+    ) async {
+        guard allowsWork(), generation == SparkManager.shared.walletGeneration else { return }
+        deposits.record(txid: txid, amountSats: amountSats)
+        await mark(txid, within: limit, markTransfer)
+    }
+
+    /// The payment is out, so the mark holds nothing up for longer than `limit`. It goes on after that.
+    private static func mark(_ txid: String, within limit: Duration, _ markTransfer: @escaping @Sendable (String) async -> Void) async {
+        let mark = Task { await markTransfer(txid) }
+        if await mark.value(within: limit) == nil {
+            Logger.warn("A Spark funding is not marked as a transfer yet", context: "SparkTransferFlow")
+        }
+    }
+
+    /// Lists the deposit as a transfer and tells Spark about it, so it shows as pending and is claimed. False when a wipe
+    /// began meanwhile, or since `generation` was read: nothing is kept then.
+    @discardableResult
+    static func handOff(
+        txid: String,
+        amountSats: UInt64,
+        generation: Int? = nil,
+        limit: Duration = .seconds(3),
+        markTransfer: @escaping @Sendable (String) async -> Void = { await CoreService.shared.activity.markOnchainActivityAsTransfer(txId: $0) },
+        tellSpark: (String, UInt64, Int) async -> Bool = { txid, amountSats, generation in
+            await MainActor.run { SparkManager.shared.onDepositBroadcast(txid: txid, amountSats: amountSats, generation: generation) }
+        }
+    ) async -> Bool {
+        let current = await SparkManager.shared.walletGeneration
+        await mark(txid, within: limit, markTransfer)
+        return await tellSpark(txid, amountSats, generation ?? current)
     }
 
     /// Hands a recovered Spark funding to Spark and returns true, so the caller leaves the funding flow whose confirm
     /// screen would offer the sent transfer again; false for any other resolution.
     static func follow(
         _ resolution: OnchainSendLocalResolution,
-        handOff: (String, UInt64) async -> Void = { await handOff(txid: $0, amountSats: $1) }
+        handOff: (String, UInt64) async -> Void = { _ = await handOff(txid: $0, amountSats: $1) }
     ) async -> Bool {
         guard resolution.isSparkFunding else { return false }
         await handOff(resolution.txid, resolution.amountSats)

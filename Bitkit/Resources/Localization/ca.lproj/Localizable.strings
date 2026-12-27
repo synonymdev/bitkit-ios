@@ -1008,6 +1008,7 @@
 "settings__adv__monitored_address_types" = "Tipus d'adreça supervisats";
 "settings__adv__addr_type_failed_title" = "Error";
 "settings__adv__addr_type_change_failed_desc" = "No s'ha pogut canviar el tipus d'adreça. Torna-ho a provar.";
+"settings__adv__addr_type_node_starting" = "El node Lightning s'està iniciant. Torna-ho a provar d'aquí a un moment.";
 "settings__adv__addr_type_applying" = "Aplicant els canvis…";
 "settings__adv__addr_type_changed_title" = "Tipus d'adreça canviat";
 "settings__adv__addr_type_changed_desc" = "Ara s'utilitzen adreces {type}.";
@@ -1765,6 +1766,8 @@
 "wallet__send_retry_not_sent" = "Aquest intent no s'ha enviat. El teu primer pagament encara es pot completar. Torna-ho a comprovar abans de pagar d'una altra manera.";
 "wallet__send_fee_increased_title" = "La tarifa de xarxa ha canviat";
 "wallet__send_fee_increased" = "La tarifa de xarxa ara és de {amount}, més alta que la mostrada inicialment. No s'ha enviat res. Torna a desplaçar per confirmar.";
+"wallet__send_amount_changed_title" = "L'import ha canviat";
+"wallet__send_amount_changed" = "Els estalvis ara poden enviar {amount}, no el que es va mostrar inicialment. No s'ha enviat res. Torna a desplaçar per confirmar.";
 "wallet__send_fee_candidate_unavailable" = "La transacció que has revisat ja no es pot enviar. No s'ha enviat res. Revisa el pagament i torna-ho a provar.";
 "wallet__send_max_still_scanning" = "Bitkit encara està comprovant els teus pagaments anteriors. Si troba més estalvis, els podràs enviar més tard.";
 "wallet__onchain_cancel_wait" = "Els teus bitcoins estan segurs. Bitkit està comprovant els teus pagaments anteriors. Mantén l'aplicació oberta i cancel·la aquest pagament quan acabi.";

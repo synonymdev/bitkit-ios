@@ -70,11 +70,11 @@ final class OnchainEffectsRouterTests: XCTestCase {
         XCTAssertEqual(log.sorted, ["balance", "reconcile", "settle", "used"])
     }
 
-    func testASyncWithoutEventsOnlySettles() async {
+    func testASyncWithoutEventsSettlesAndReadsTheBalance() async {
         let router = makeRouter()
         router.requestSettle()
         await clock.advance(0.25)
-        XCTAssertEqual(log.calls, ["settle"])
+        XCTAssertEqual(log.sorted, ["balance", "settle"])
     }
 
     func testASettleThatWaitsHoldsBackNothingAndRunsOnceMoreAfterwards() async {
@@ -258,7 +258,7 @@ final class RouterClock: @unchecked Sendable {
 }
 
 /// The same events for the same seed.
-private struct EventGenerator: RandomNumberGenerator {
+struct EventGenerator: RandomNumberGenerator {
     private var state: UInt64
 
     init(seed: UInt64) {

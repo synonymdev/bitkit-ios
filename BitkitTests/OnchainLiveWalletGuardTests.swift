@@ -19,9 +19,16 @@ final class OnchainLiveWalletGuardTests: XCTestCase {
         XCTAssertFalse(OnchainWalletStarterEnvironment.live.allowsWork())
     }
 
-    /// Opened, it would write a store and refuse the sends of the wallet the app uses.
-    func testTheAppDoesNotStartTheWalletYet() async {
+    /// The host app connects the wallet at launch, but a test never opens the one on this phone.
+    func testTheHostAppNeverOpensTheWallet() async {
         await OnchainWalletStarter.shared.retry()
-        XCTAssertEqual(OnchainWalletStarter.shared.readiness, OnchainReadiness())
+        XCTAssertFalse(OnchainWalletStarter.shared.readiness.isOpen)
+        let index = await OnchainWalletService.shared.openWalletIndex
+        XCTAssertNil(index)
+    }
+
+    func testTheAppUsesTheOnchainWalletForWatchOnlyAccounts() {
+        _ = OnchainWalletWiring.shared
+        XCTAssertTrue(Bitkit.WatchOnlyAccountManager.shared.tracker is OnchainWatchOnlyAccounts)
     }
 }

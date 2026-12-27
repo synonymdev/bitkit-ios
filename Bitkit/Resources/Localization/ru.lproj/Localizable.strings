@@ -1056,6 +1056,7 @@
 "settings__adv__monitored_address_types" = "Отслеживаемые Типы Адресов";
 "settings__adv__addr_type_failed_title" = "Ошибка";
 "settings__adv__addr_type_change_failed_desc" = "Не удалось изменить тип адреса. Пожалуйста, попробуйте снова.";
+"settings__adv__addr_type_node_starting" = "Узел Lightning запускается. Повторите попытку чуть позже.";
 "settings__adv__addr_type_applying" = "Применение изменений…";
 "settings__adv__addr_type_changed_title" = "Тип Адреса Изменён";
 "settings__adv__addr_type_changed_desc" = "Теперь используются адреса {type}.";
@@ -1884,6 +1885,8 @@
 "wallet__send_retry_not_sent" = "Эта попытка не была отправлена. Ваш первый платёж ещё может пройти. Проверьте ещё раз, прежде чем платить другим способом.";
 "wallet__send_fee_increased_title" = "Комиссия сети изменилась";
 "wallet__send_fee_increased" = "Комиссия сети теперь {amount} — выше, чем было показано сначала. Ничего не отправлено. Проведите ещё раз для подтверждения.";
+"wallet__send_amount_changed_title" = "Сумма изменилась";
+"wallet__send_amount_changed" = "Из сбережений теперь можно отправить {amount}, а не сумму, показанную сначала. Ничего не отправлено. Проведите ещё раз для подтверждения.";
 "wallet__send_fee_candidate_unavailable" = "Проверенную транзакцию больше нельзя отправить. Ничего не отправлено. Проверьте платёж и попробуйте снова.";
 "wallet__send_max_still_scanning" = "Bitkit ещё проверяет ваши прошлые платежи. Если найдутся другие сбережения, вы сможете отправить их позже.";
 "wallet__onchain_cancel_wait" = "Ваши биткоины в безопасности. Bitkit проверяет ваши прошлые платежи. Не закрывайте приложение и отмените этот платёж, когда проверка завершится.";

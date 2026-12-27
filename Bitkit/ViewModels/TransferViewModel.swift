@@ -357,6 +357,7 @@ class TransferViewModel: ObservableObject {
     func fundSpark(address: String, amountSats: UInt64, satsPerVbyte: UInt32, txFee: UInt64, isMaxAmount: Bool) async throws -> String {
         let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
         let attempts = OnchainSendAttemptService.shared
+        let generation = SparkManager.shared.walletGeneration
         let result = try await attempts.send(
             using: OnchainWallets.sending,
             address: address,
@@ -374,9 +375,11 @@ class TransferViewModel: ObservableObject {
             isSparkFunding: true
         )
         let txid = try Self.fundedTxid(result)
-        _ = try? await attempts.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: txid)
-        await SparkFundingRecovery.handOff(txid: txid, amountSats: amountSats)
-        Logger.info("Funded Spark wallet with \(amountSats) sats in \(txid)", context: "TransferViewModel")
+        let resolution = try? await attempts.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: txid)
+        // The caller follows the claim, which would keep the deposit too
+        guard await SparkFundingRecovery.handOff(txid: txid, amountSats: resolution?.amountSats ?? amountSats, generation: generation)
+        else { throw CancellationError() }
+        Logger.info("Funded Spark wallet with \(amountSats) sats", context: "TransferViewModel")
         await onBalanceRefresh?()
         return txid
     }

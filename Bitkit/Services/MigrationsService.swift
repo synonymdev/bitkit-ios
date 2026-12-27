@@ -1640,7 +1640,7 @@ extension MigrationsService {
                 remaining.removeValue(forKey: txId)
                 applied += 1
             } catch {
-                Logger.error("Failed to mark tx \(txId) as transfer: \(error)", context: "Migration")
+                Logger.error("Failed to mark a transaction as transfer: \(error)", context: "Migration")
             }
         }
 
@@ -1685,7 +1685,7 @@ extension MigrationsService {
                     remaining.removeValue(forKey: oldTxId)
                     applied += 1
                 } catch {
-                    Logger.error("Failed to apply CPFP boost for parent \(oldTxId) / child \(newTxId): \(error)", context: "Migration")
+                    Logger.error("Failed to apply CPFP boost: \(error)", context: "Migration")
                 }
             } else if var newOnchain {
                 if !newOnchain.boostTxIds.contains(oldTxId) {
@@ -1699,7 +1699,7 @@ extension MigrationsService {
                     remaining.removeValue(forKey: oldTxId)
                     applied += 1
                 } catch {
-                    Logger.error("Failed to apply RBF boost for tx \(newTxId): \(error)", context: "Migration")
+                    Logger.error("Failed to apply RBF boost: \(error)", context: "Migration")
                 }
             }
         }
@@ -1756,7 +1756,7 @@ extension MigrationsService {
                     ActivityTags(walletId: WalletScope.default, activityId: resolvedId, tags: tagList),
                 ])
             } catch {
-                Logger.error("Failed to apply pending tag for \(activityId): \(error)", context: "Migration")
+                Logger.error("Failed to apply a pending tag: \(error)", context: "Migration")
                 unapplied.insert(activityId)
             }
         }
@@ -1819,7 +1819,7 @@ extension MigrationsService {
                     try await CoreService.shared.activity.update(id: onchain.id, activity: .onchain(onchain))
                     updatedCount += 1
                 } catch {
-                    Logger.error("Failed to update onchain metadata for \(txId): \(error)", context: "Migration")
+                    Logger.error("Failed to update onchain metadata: \(error)", context: "Migration")
                 }
             } else {
                 let timestampSecs = UInt64(item.timestamp / 1000)
@@ -1858,7 +1858,7 @@ extension MigrationsService {
                         await applyBoostedParents(boostedParents, childTxId: txId)
                     }
                 } catch {
-                    Logger.error("Failed to import onchain activity from backup \(txId): \(error)", context: "Migration")
+                    Logger.error("Failed to import onchain activity from backup: \(error)", context: "Migration")
                 }
             }
         }
@@ -1881,7 +1881,7 @@ extension MigrationsService {
                 do {
                     try await CoreService.shared.activity.update(id: parentOnchain.id, activity: .onchain(parentOnchain))
                 } catch {
-                    Logger.error("Failed to mark parent \(parentTxId) as boosted for CPFP: \(error)", context: "Migration")
+                    Logger.error("Failed to mark a parent as boosted for CPFP: \(error)", context: "Migration")
                 }
             }
         }

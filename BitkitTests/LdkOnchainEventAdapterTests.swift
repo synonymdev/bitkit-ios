@@ -200,31 +200,19 @@ final class LdkOnchainEventAdapterTests: XCTestCase {
         XCTAssertNil(ToastWindowManager.shared.currentToast)
     }
 
-    /// Through the app's own event handler: the toast is there when the handler returns.
-    func testAReorgEventReachesTheUserThroughTheAppsHandler() {
-        snapshotAppDefaults(ToastWindowManager.disableAllToastsKey)
+    /// The on-chain wallet announces its own transactions, and nobody is told twice.
+    func testTheAppTellsNothingForAnOnchainEventOfTheNode() {
+        snapshotAppDefaults(ToastWindowManager.disableAllToastsKey, "pendingRestoreActivitySeenSince")
         UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
+        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1_700_000_000
         let app = AppViewModel()
         ToastWindowManager.shared.currentToast = nil
 
         app.handleNodeEvent(Bitkit.NodeEvent(ldk: .onchainTransactionReorged(txid: txid)))
-
-        XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "TransactionUnconfirmedToast")
-        ToastWindowManager.shared.currentToast = nil
-    }
-
-    /// Through the app's own event handler: a restore keeps the payment with what its event said, and tells nothing.
-    func testAReceiveDuringARestoreIsKeptWithItsBlock() {
-        snapshotAppDefaults("pendingRestoreActivitySeenSince")
-        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 1_700_000_000
-        let app = AppViewModel()
-
         app.handleNodeEvent(Bitkit.NodeEvent(ldk: confirmed()))
 
-        XCTAssertEqual(app.restoreHeldReceives.map(\.txid), [txid])
-        XCTAssertEqual(app.restoreHeldReceives.first?.amountSats, 1000)
-        XCTAssertEqual(app.restoreHeldReceives.first?.blockHeight, 900)
-        XCTAssertEqual(app.restoreHeldReceives.first?.confirmationTime, 1_790_000_000)
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        XCTAssertTrue(app.restoreHeldReceives.isEmpty)
     }
 
     func testAReceiveIsHeldWhenTheViewModelIsGone() throws {
@@ -237,28 +225,13 @@ final class LdkOnchainEventAdapterTests: XCTestCase {
         XCTAssertTrue(checks.holdsReceive(txid, 1000, nil, nil), "Nobody is left to show the sheet")
     }
 
-    func testAListedOrUnlistedTransactionRefreshesTheBalance() async throws {
+    func testAnOnchainChangeIsPublishedWithoutTheNode() async {
         snapshotAppDefaultsDomain()
-        for unlists in [false, true] {
-            let reader = FakeOnchainReader()
-            reader.set(total: 1000, spendable: 900)
-            let wallet = WalletViewModel.reading(from: reader)
-            // Both are kept in the preferences, where the first pass left what the second one waits for
-            wallet.totalOnchainSats = 0
-            wallet.spendableOnchainBalanceSats = 0
-            reader.set(total: 7000, spendable: 6000)
-
-            if unlists {
-                wallet.onchainEventEffects.unlisted(txid)
-            } else {
-                wallet.onchainEventEffects.listed(txid, false, false, [])
-            }
-
-            for _ in 0 ..< 500 where wallet.spendableOnchainBalanceSats != 6000 || wallet.totalOnchainSats != 7000 {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            XCTAssertEqual(wallet.totalOnchainSats, 7000)
-            XCTAssertEqual(wallet.spendableOnchainBalanceSats, 6000)
-        }
+        let reader = FakeOnchainReader()
+        let wallet = WalletViewModel.reading(from: reader)
+        reader.reading = OnchainBalanceReading(node: nil, onchain: OnchainBalance(totalSats: 7000, spendableSats: 6000))
+        await wallet.onchainRouterActions(notice: { _ in }).refreshBalance()
+        XCTAssertEqual(wallet.totalOnchainSats, 7000)
+        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 6000)
     }
 }
