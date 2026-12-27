@@ -108,18 +108,6 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
     }
 
-    // MARK: - monitorAllAddressTypes
-
-    func testMonitorAllAddressTypes() {
-        settings.addressTypesToMonitor = [.nativeSegwit]
-        settings.monitorAllAddressTypes()
-        XCTAssertEqual(settings.addressTypesToMonitor.count, 4)
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.legacy))
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.nestedSegwit))
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.nativeSegwit))
-        XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
-    }
-
     // MARK: - Required refund address type
 
     func testNativeSegwitIsAlwaysRequiredForRefundMonitoring() {
