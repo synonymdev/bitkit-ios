@@ -7,7 +7,9 @@ import XCTest
 
 final class PubkySessionServiceTests: XCTestCase {
     private static let rawPublicKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey, .paykitEnrollment, .paykitWalletBackup]
+    private static let storedKeys: [KeychainEntryType] = [
+        .paykitSession, .pubkySecretKey, .paykitEnrollment, .paykitWalletBackup, .paykitDeletedProfileBackups,
+    ]
 
     // The service writes the device's own keychain entries, so the ones there before a test come back after it.
     private var savedKeychain: [(KeychainEntryType, Data?)] = []
@@ -2338,6 +2340,57 @@ final class PubkySessionServiceTests: XCTestCase {
                 requests.map { request in restored.first { $0.id == request.id }?.status }, [sent, sent, sending, sending], name
             )
             try FileManager.default.removeItem(at: Env.paykitStorage)
+        }
+    }
+
+    /// The same pubky made again then gets a new app here. A lost account starts again only from its app.
+    func testADeletedProfilesAppNeverComesBackHereUnlessAnotherPhoneHasItOrItsAccountWasLost() async throws {
+        try isolatePaykitStorage()
+        defer {
+            PaykitWalletPause.shared.set(false)
+            PaykitAccountLoss.shared.reset()
+            PaykitPaymentWaits.setClosing(false)
+        }
+        PaykitAccountLoss.shared.reset()
+        let key = String(repeating: "0a", count: 32)
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(key)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(key.utf8))
+        let copy = PaykitStoreBackup.Store(appId: Data([4]), cursor: .init(generation: 1, sequence: 7), data: Data([5]))
+        let loss = AccountLoss(dispatchOrigin: "https://lost.example", generation: 1, reason: .dataLost)
+        func lose(_ find: (Int) -> Void) {
+            find(PaykitAccountLoss.shared.version)
+        }
+        typealias Wallet = PaykitWalletPauseTests.LeavingWallet
+        // Nil for a wallet that never opened, so its app was never asked to leave.
+        let cases: [(name: String, wallet: Wallet?, before: () -> Void, isOver: Bool)] = [
+            ("pending", Wallet(pause: .success(nil), outcome: .success(.pending)), {}, true),
+            ("left", Wallet(pause: .success(nil)), {}, true),
+            ("failed", Wallet(pause: .success(nil), outcome: .failure(WalletError.Closed)), {}, true),
+            ("never opened", nil, {}, true),
+            ("taken over", Wallet(pause: .success(nil), outcome: .success(.takenOver)), {}, false),
+            ("paused", nil, { PaykitWalletPause.shared.set(true) }, false),
+            ("lost", nil, { lose { PaykitAccountLoss.shared.found(.lost(nil), at: $0) } }, false),
+            ("its signer stopped", nil, { lose { PaykitAccountLoss.shared.signerFound(isStopped: true, at: $0) } }, false),
+            ("lost, as only its store tells", Wallet(pause: .success(nil), outcome: .success(.pending), loss: loss), {}, false),
+            ("pending after a lost one", Wallet(pause: .success(nil), outcome: .success(.pending)), {}, true),
+        ]
+        for (name, wallet, before, isOver) in cases {
+            try Keychain.delete(key: .paykitDeletedProfileBackups)
+            var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+            state.appId = Data([4])
+            try KeychainPaykitEnrollmentStateStore().save(state)
+            try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+            PaykitStoreBackups(directory: Env.paykitStorage).restored(copy)
+            before()
+            if let wallet {
+                await PaykitWalletService.operations.leave(wallet)
+            }
+
+            await PaykitWalletService.shared.deleteApp { _, _, _ in }
+
+            XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path), name)
+            let restored = try await PaykitWalletService.restorableBackup(of: PaykitWalletContacts.peer(identity)) { _ in copy }
+            XCTAssertEqual(restored, isOver ? nil : copy, name)
         }
     }
 

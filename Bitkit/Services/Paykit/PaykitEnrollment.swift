@@ -166,6 +166,8 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
     /// Throws once this wallet or its sign-in has ended, so that no start of the account is made for it any more.
     var checkStillWanted: () throws -> Void = {}
+    /// Told of a backup whose app this phone goes on with.
+    var onRestored: (PaykitStoreBackup.Store) -> Void = { _ in }
 
     /// Opens the app this device enrolled before, or enrolls it. Only an enrollment can take over signing, so of two
     /// devices with the same identity the one set up last signs, and the other never takes that back when it opens.
@@ -375,6 +377,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             Logger.warn("Paykit's backup not restored: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
             return nil
         }
+        onRestored(backup)
         try await save(state, opened: wallet)
         return wallet
     }
@@ -397,6 +400,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             try? stateStore.save(saved)
             throw error
         }
+        onRestored(backup)
     }
 
     /// Paykit checks a backup before it writes any of it, so every refusal is of the backup itself. A store that failed isn't one.
@@ -499,6 +503,8 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     /// Keeps that Pubky Ring removed the app, so the wallet stays closed until Ring approves another. False when the marker names another
     /// app by now. Only asked where Ring, or another app it approved, signs.
     var keepsRemoval: (_ appId: Data, _ adopted: (sourceApp: String, pubky: String)) async throws -> Bool = PaykitWalletService.keepRestoredRemoval
+    /// Forgets the enrollment of a marker without an app, which Paykit refused as another installation signs.
+    var endRefused: (PaykitEnrollmentState) throws -> Void = { _ in }
     /// Clears the way for the next app of the pubky, in the place of `endedApp`, which was removed or left.
     let removeStore: (_ endedApp: Data?) throws -> Void
 
@@ -583,9 +589,21 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     }
 
     /// Keeps Paykit's answer that Pubky Ring, or another app it approved, signs for the identity, so only its approval lets Bitkit in.
+    /// Where the pubky was made in Bitkit, another phone signs, whose copy of the wallet can be stored later. So an enrollment that no
+    /// app came of or before ends, and the next opening looks for that copy again.
     private func keepingSigner(_ store: PaykitEnrollmentStateStore, _ open: () async throws -> Steps.Wallet) async throws -> Steps.Wallet {
         do {
             return try await open()
+        } catch WalletError.NotSigner where adopted == nil {
+            do {
+                if let marker = try store.load(), marker.isFirst {
+                    try endRefused(marker)
+                }
+            } catch {
+                // The next opening is refused again, and ends it then.
+                Logger.warn("A refused Paykit enrollment not ended: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+            }
+            throw WalletError.NotSigner
         } catch where adopted != nil && PaykitWalletService.isManagedElsewhere(error) {
             guard try store.waitForRing() else {
                 // The answer counts, whether or not it can be kept: the next start gets it again.
