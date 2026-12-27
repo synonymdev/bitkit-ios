@@ -259,6 +259,22 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(starter.readiness.lastSyncAt, clock.now)
     }
 
+    func testAChangeDuringASyncThatFailsWaitsForTheTimer() async {
+        let starter = await startedStarter()
+        let hold = Hold()
+        wallet.syncHold = hold
+        wallet.syncError = OnchainWalletError.Connection(reason: "")
+        starter.requestSync()
+        await hold.waitUntilReached()
+        starter.requestSync(afterChange: true)
+        wallet.syncHold = nil
+        hold.release()
+        await clock.settle()
+        XCTAssertEqual(wallet.count("sync"), 2)
+        await clock.advance(10)
+        XCTAssertEqual(wallet.count("sync"), 3)
+    }
+
     func testASyncThatFindsAScanRunningIsNoFailure() async {
         let starter = await startedStarter()
         wallet.syncError = OnchainScanRunning()
