@@ -25,6 +25,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         log = CallLog()
         core = FakeOnchainCore(log: log)
         settings = FakeSettings(directory: directory, log: log)
+        try settings.markCreated()
         floorStore = OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors/floors.json") })
         service = makeService()
     }
@@ -34,7 +35,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
     }
 
     private func makeService() -> OnchainWalletService {
-        OnchainWalletService(core: core.seam, environment: settings.seam, floorStore: floorStore)
+        OnchainWalletService(core: core.seam, environment: settings.seam, floorStore: floorStore, createdMark: settings.createdMark)
     }
 
     private func floorsUrl() -> URL {
@@ -61,11 +62,12 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         keys(nativeSegwit, taproot, nestedSegwit, legacy)
     }
 
-    /// Opens a seed that was used before: the caller asks for a gap.
+    /// Opens a seed that was used before and not created here.
     @discardableResult
-    private func openUsedSeed(gap: UInt32 = 20) async throws -> FakeOnchainWallet {
+    private func openUsedSeed() async throws -> FakeOnchainWallet {
         let wallet = core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: gap)
+        try settings.forgetCreation()
+        let result = try await service.open(walletIndex: 0)
         XCTAssertTrue(result.importPending)
         return wallet
     }
@@ -112,7 +114,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
     func testANewWalletOwesNoImportAndReadsNothing() async throws {
         let wallet = core.willOpen()
 
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertFalse(result.importPending)
         let pending = try await service.isImportPending()
@@ -130,7 +132,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
     func testARereadAlsoReadsForAWalletThatOwesNoImport() async throws {
         // A wallet created while ldk-node is still in the app: the node reveals addresses of its own
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         let first = try await service.newAddress(account: nil)
         XCTAssertEqual(first.index, 0)
         settings.ldkIndexes = [index("native_segwit", 3)]
@@ -222,7 +224,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
     func testAnEmptyAnswerAfterTheRecoveryScanOwesNoSecondOne() async throws {
         settings.ldkReadError = URLError(.timedOut)
-        let wallet = try await openUsedSeed(gap: 1000)
+        let wallet = try await openUsedSeed()
         try await service.sync()
         XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         await assertImportPending()
@@ -237,16 +239,12 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
     }
 
-    func testAWalletLdkNodeRanOwesTheImportWhateverTheCallerPasses() async throws {
+    func testAWalletLdkNodeRanOwesTheImportAndTheWidestScan() async throws {
         settings.ldkNodeRan = true
         settings.ldkIndexes = [index("native_segwit", 30)]
-        let wallet = core.willOpen()
+        let wallet = try await openUsedSeed()
 
-        // No gap: the caller takes the wallet for a new one
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
-
-        XCTAssertTrue(result.importPending)
-        XCTAssertEqual(result.owedScanStopGap, 1000)
+        XCTAssertEqual(try record().requiredGap, 1000)
         await assertImportPending()
         try await service.sync()
         XCTAssertEqual(settings.ldkReads.count, 1)
@@ -254,36 +252,39 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 31)
 
-        // Only the first open asks the device: the record knows from then on
+        // The record knows what is owed from then on
         try await service.stop()
         settings.ldkNodeRan = false
         core.willOpen()
-        let reopened = try await service.open(walletIndex: 0, requiredGap: nil)
+        let reopened = try await service.open(walletIndex: 0)
         XCTAssertFalse(reopened.importPending)
         XCTAssertNil(reopened.owedScanStopGap)
     }
 
     func testAnOpenThatDiedKeepsWhatTheDeviceSaidAboutLdkNode() async throws {
+        try settings.forgetCreation()
         settings.ldkNodeRan = true
         core.willFail(.Internal(reason: "disk"))
         do {
-            _ = try await service.open(walletIndex: 0, requiredGap: nil)
+            _ = try await service.open(walletIndex: 0)
             XCTFail("opened")
         } catch {}
         // ldk-node's files are gone by the next try, as after a removal of the node
         settings.ldkNodeRan = false
         core.willOpen()
 
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertTrue(result.importPending)
         XCTAssertEqual(result.owedScanStopGap, 1000)
+        XCTAssertTrue(try record().nodeIndexCurrent)
     }
 
     func testTheReadIsForTheWalletIndexThatIsOpen() async throws {
         settings.ldkIndexes = [index("native_segwit", 5)]
         core.willOpen()
-        _ = try await service.open(walletIndex: 1, requiredGap: 20)
+        try settings.forgetCreation(walletIndex: 1)
+        _ = try await service.open(walletIndex: 1)
 
         try await service.sync()
 
@@ -296,7 +297,8 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // What the app's reader answers for a wallet index other than 0
         settings.ldkReadError = OnchainLdkImportError.unsupportedWallet
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 1, requiredGap: 20)
+        try settings.forgetCreation(walletIndex: 1)
+        _ = try await service.open(walletIndex: 1)
 
         try await service.sync()
 
@@ -389,7 +391,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         core.storeExists = true
         settings.ldkIndexes = [index("taproot", 12)]
         core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
 
         try await service.importLdkIndexes()
 
@@ -423,7 +425,8 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         core.willFail(.AccountXpubMismatch)
         let wallet = core.willOpen()
         wallet.addAccountErrors[2] = OnchainWalletError.AccountXpubMismatch
-        let result = try await service.open(walletIndex: 0, requiredGap: 20)
+        try settings.forgetCreation()
+        let result = try await service.open(walletIndex: 0)
         XCTAssertEqual(result.failedAccounts.count, 1)
 
         try await service.sync()
@@ -515,7 +518,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
     func testAnAccountAddedToANewWalletWithItsAddressesRevealedHandsOutTheNextOne() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         let account = OnchainAccount(addressType: .taproot, accountIndex: 2)
 
         try await service.addAccount(account, xpub: "xpub-2", revealToIndex: 999)
@@ -565,7 +568,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
     // MARK: - While it is pending
 
     func testAVssServerThatCannotBeReachedBlocksOnlyNewAddresses() async throws {
-        try floorStore.seed(floors: [nativeSegwit: 5])
+        try floorStore.seed(floors: [nativeSegwit: 5], requiredGap: 1000, importOwed: true)
         core.storeExists = true
         settings.ldkReadError = URLError(.notConnectedToInternet)
         let wallet = try await openUsedSeed()
@@ -573,7 +576,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         // The sync does not fail for it, and its scan runs
         try await service.sync()
-        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         let balance = try await service.balance()
         XCTAssertEqual(balance.totalSats, 1000)
         _ = try await service.spendableOutputs()
@@ -633,7 +636,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // And a new open tries at its first sync
         try await service.stop()
         core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         try await service.sync()
         XCTAssertEqual(settings.ldkReads.count, 5)
     }
@@ -667,7 +670,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         try await service.sync()
 
         XCTAssertEqual(settings.ldkReads.count, 1)
-        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         XCTAssertEqual(try record().imported, [])
         await assertImportPending()
 
@@ -699,7 +702,8 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // A used seed stays one that owed the import. Its scans leave taproot out, so that account keeps owing one.
         let reopened = core.willOpen()
         reopened.scanSkips = [.init(addressType: .taproot, accountIndex: 0)]
-        _ = try await service.open(walletIndex: 0, requiredGap: 1000)
+        try floorStore.update(walletIndex: 0) { $0.map { $0.unscanned(self.nativeSegwit).unscanned(self.taproot) } }
+        _ = try await service.open(walletIndex: 0)
         for round in 1 ... 3 {
             try await service.sync()
             XCTAssertEqual(scans(reopened).count, round, "one scan for each sync")
@@ -722,7 +726,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         XCTAssertEqual(settings.ldkReads.count, 1)
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 6, taproot.floorKey: 2])
-        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 7)
         await assertScanOwed(taproot)
@@ -833,8 +837,9 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         await hold.waitUntilReached()
 
         try await service.wipe(walletIndex: 0)
+        try settings.markCreated()
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
         XCTAssertFalse(result.importPending)
         let start = Date()
         try await service.sync()
@@ -879,7 +884,6 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertTrue(reveals(wallet).isEmpty)
         XCTAssertEqual(try record().floors, [:])
         XCTAssertEqual(try record().imported, [])
-        XCTAssertEqual(try record().requiredGap, 20)
     }
 
     func testAStoreThatCannotBeReadIsLeftToTheRecoveryScan() async throws {
@@ -887,7 +891,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         settings.addAccount(index: 2)
         settings.ldkIndexes = (mainSuffixes + ["native_segwit_2"]).map { unreadable($0) }
         // What the wallet handed out itself stays its floor
-        try floorStore.seed(floors: [taproot: 7])
+        try floorStore.seed(floors: [taproot: 7], requiredGap: 1000, importOwed: true)
         core.storeExists = true
         let wallet = try await openUsedSeed()
 
@@ -934,7 +938,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         try floorStore.seed(floors: [nativeSegwit: 5], requiredGap: 50)
         core.storeExists = true
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         await assertScanOwed()
 
         // Above the floor it would hand addresses to payers, as `newAddress` does
@@ -975,7 +979,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertTrue(settings.ldkReads.isEmpty)
         XCTAssertTrue(reveals(wallet).isEmpty)
         XCTAssertEqual(try record().floors, [:])
-        XCTAssertEqual(try record().requiredGap, 20, "it can pass, so no recovery scan stands in")
+        XCTAssertEqual(try record().imported, [], "it can pass, so no recovery scan stands in")
         await assertImportPending()
 
         // The same seed again: an empty passphrase is none
@@ -1003,7 +1007,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(settings.ldkReads.count, 1)
     }
 
-    func testAnAccountThatIsAbsentBesideOthersRevealedNothingAndOwesNoRecoveryScan() async throws {
+    func testAnAccountThatIsAbsentBesideOthersRevealedNothing() async throws {
         settings.addressTypes = (.nativeSegwit, [.taproot])
         // Taproot, nested segwit and legacy are absent; ldk-node's store is there
         settings.ldkIndexes = [index("native_segwit", 30)]
@@ -1011,8 +1015,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         try await service.sync()
 
-        XCTAssertEqual(try record().requiredGap, 20)
-        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         XCTAssertEqual(try record().imported, mainKeys)
         let first = try await service.newAddress(account: taproot)
         XCTAssertEqual(first.index, 0)
@@ -1023,7 +1026,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         settings.ldkIndexes = [index("native_segwit", nil)]
         let wallet = try await openUsedSeed()
         try await service.sync()
-        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 0)
     }
@@ -1060,7 +1063,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         settings.addAccount(index: 1)
         settings.ldkIndexes = [index("native_segwit", UInt32(Int32.max)), index("native_segwit_1", UInt32.max)]
         core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
 
         try await service.importLdkIndexes()
 
@@ -1094,7 +1097,6 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         XCTAssertEqual(wallet.revealed[OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0)], 100_000)
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 100_000])
-        XCTAssertEqual(try record().requiredGap, 20)
     }
 
     // MARK: - Repeats
@@ -1111,7 +1113,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         XCTAssertEqual(settings.ldkReads.count, 1)
         XCTAssertEqual(try record(), before)
-        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         XCTAssertEqual(self.reveals(wallet), reveals)
     }
 
@@ -1126,7 +1128,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         core.storeExists = true
         settings.ldkIndexes = [index("native_segwit", 40)]
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         await assertImportPending()
         let reveals = reveals(wallet)
 
@@ -1162,7 +1164,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
     func testARereadThatLearnsNothingChangesNothingOnAWalletThatOwesNoImport() async throws {
         settings.addressTypes = (.nativeSegwit, [.taproot])
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         _ = try await service.newAddress(account: nil)
         let before = try record()
 
@@ -1193,8 +1195,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         try await service.importLdkIndexes(reread: true)
 
         XCTAssertEqual(try record(), before)
-        XCTAssertEqual(try record().requiredGap, 20)
-        XCTAssertEqual(scans(wallet), ["fullScan(20)"])
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
         let address = try await service.newAddress(account: taproot)
         XCTAssertEqual(address.index, 5)
     }
@@ -1230,7 +1231,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // A store that answers nothing at a reread says nothing new about accounts that were imported
         settings.ldkIndexes = []
         try await service.importLdkIndexes(reread: true)
-        XCTAssertEqual(try record().requiredGap, 20)
+        XCTAssertEqual(try record().requiredGap, 1000)
         XCTAssertEqual(try record().scanned, before.scanned)
         _ = try await service.newAddress(account: nil)
     }
@@ -1323,12 +1324,12 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         let read = Task { try await dead.importLdkIndexes() }
         await hold.waitUntilReached()
 
-        // The next start, with no request from the caller
+        // The next start
         settings.ldkReadHold = nil
         settings.ldkIndexes = [index("native_segwit", 6)]
         service = makeService()
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertTrue(result.importPending)
         await assertImportPending()
@@ -1357,7 +1358,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         service = makeService()
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         await assertScanOwed()
         try await service.importLdkIndexes(reread: true)
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 9])
@@ -1384,7 +1385,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // The store has the addresses and the record does not: the import runs again and the store ignores it
         service = makeService()
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
         XCTAssertTrue(result.importPending)
         await assertImportPending()
         try await service.sync()
@@ -1417,8 +1418,9 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         // A wallet created after the wipe
         settings.ldkReadHold = nil
+        try settings.markCreated()
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
         XCTAssertFalse(result.importPending)
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 0)
@@ -1436,7 +1438,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // The wallet is stopped and opened again while the read is on the network
         settings.ldkReadHold = nil
         let second = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         hold.release()
         _ = try? await read.value
 
@@ -1472,7 +1474,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 8])
     }
 
-    func testAWalletCreatedAfterAWipeOwesNothingOnceLdkNodesFilesAreGone() async throws {
+    func testAWalletCreatedAfterAWipeOwesNothing() async throws {
         settings.ldkNodeRan = true
         settings.ldkIndexes = [index("native_segwit", 30)]
         try await openUsedSeed()
@@ -1481,9 +1483,9 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // The app's wipe removes ldk-node's directory with the rest of the wallet
         try await service.wipe(walletIndex: 0)
         settings.ldkNodeRan = false
-        core.storeExists = false
+        try settings.markCreated()
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertFalse(result.importPending)
         XCTAssertNil(result.owedScanStopGap)
@@ -1492,13 +1494,14 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(settings.ldkReads.count, 1)
     }
 
-    func testAWalletCreatedBesideLeftoverFilesOfLdkNodeOwesTheImport() async throws {
-        // A wipe that left ldk-node's directory behind: the new wallet cannot be told from one ldk-node ran
+    func testAWalletCreatedBesideLeftoverFilesOfLdkNodeOwesNothing() async throws {
+        // A wipe that left ldk-node's directory behind says nothing about a seed that was made after it
         settings.ldkNodeRan = true
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
-        XCTAssertTrue(result.importPending)
-        XCTAssertEqual(result.owedScanStopGap, 1000)
+        let result = try await service.open(walletIndex: 0)
+        XCTAssertFalse(result.importPending)
+        XCTAssertNil(result.owedScanStopGap)
+        XCTAssertFalse(try record().nodeIndexCurrent)
     }
 
     func testALostStoreKeepsWhatWasImported() async throws {
@@ -1510,7 +1513,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         // The store is gone, the record is not
         core.storeExists = false
         let wallet = core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertFalse(result.importPending)
         XCTAssertEqual(result.owedScanStopGap, 1000)
@@ -1530,7 +1533,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
 
         try Data("not json".utf8).write(to: floorsUrl())
         let wallet = core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertTrue(result.importPending)
         await assertImportPending()
@@ -1569,7 +1572,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         settings.ldkIndexes = [index("native_segwit", 30)]
         let wallet = core.willOpen()
 
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertTrue(result.importPending)
         XCTAssertEqual(result.owedScanStopGap, 1000)
@@ -1585,9 +1588,10 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertEqual(address.index, 31)
     }
 
-    func testARecordWithoutATagOrFloorsKeepsItsImport() async throws {
+    func testARecordWithoutATagSaysNothingOfWhatWasScannedOrImported() async throws {
+        try settings.forgetCreation()
         try floorStore.update(walletIndex: 0) { _ in
-            var floors = OnchainWalletFloors(requiredGap: 20, importOwed: true)
+            var floors = OnchainWalletFloors(requiredGap: 1000, importOwed: true)
             floors.scanned = self.keys(self.nativeSegwit)
             floors.imported = self.mainKeys
             return floors
@@ -1595,12 +1599,10 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         core.storeExists = true
         core.willOpen()
 
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
-        XCTAssertFalse(result.importPending)
-        XCTAssertNil(result.owedScanStopGap)
-        _ = try await service.newAddress(account: nil)
-        XCTAssertTrue(settings.ldkReads.isEmpty)
+        XCTAssertTrue(result.importPending)
+        XCTAssertEqual(result.owedScanStopGap, 1000)
     }
 
     func testTheRecordOfAnotherSeedGivesItsImportToNoOne() async throws {
@@ -1627,7 +1629,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         core.storeExists = false
         core.willOpen()
 
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertFalse(result.importPending)
         XCTAssertFalse(try record().importOwed)
@@ -1640,11 +1642,12 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         let hold = Hold()
         core.willOpen(hold: hold)
         let dead = makeService()
-        let open = Task { try await dead.open(walletIndex: 0, requiredGap: 20) }
+        try settings.forgetCreation()
+        let open = Task { try await dead.open(walletIndex: 0) }
         await hold.waitUntilReached()
 
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: nil)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertTrue(result.importPending)
         XCTAssertTrue(try record().importOwed)
@@ -1652,14 +1655,14 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         _ = try? await open.value
     }
 
-    func testTheImportStaysDoneWhenTheCallerAsksForAGapAgain() async throws {
+    func testTheImportStaysDoneAtALaterOpen() async throws {
         settings.ldkIndexes = [index("native_segwit", 30)]
         try await openUsedSeed()
         try await service.sync()
         try await service.stop()
 
         core.willOpen()
-        let result = try await service.open(walletIndex: 0, requiredGap: 20)
+        let result = try await service.open(walletIndex: 0)
 
         XCTAssertFalse(result.importPending)
         XCTAssertNil(result.owedScanStopGap)

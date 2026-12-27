@@ -1283,10 +1283,12 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         let log = CallLog()
         core = FakeOnchainCore(log: log)
         settings = FakeSettings(directory: directory, log: log)
+        try settings.markCreated()
         activities = FakeActivityStore(now: Date(timeIntervalSince1970: 1_800_000_000))
         service = OnchainWalletService(
             core: core.seam, environment: settings.seam,
             floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors/floors.json") }),
+            createdMark: settings.createdMark,
             pump: OnchainEventPump(environment: activities.environment)
         )
     }
@@ -1302,7 +1304,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.addEvents([Events.received(1), Events.confirmed(1)])
         await service.setEventEffects(activities.effects)
 
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
 
         XCTAssertFalse(wallet.calls.contains("sync"))
         XCTAssertTrue(wallet.pendingEvents.isEmpty)
@@ -1312,7 +1314,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testASyncAppliesWhatItFound() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         wallet.syncEvents = [Events.received(1)]
 
         try await service.sync()
@@ -1323,7 +1325,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testASyncThatFailsStillAppliesWhatItStored() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         wallet.syncEvents = [Events.received(1)]
         wallet.syncError = OnchainWalletError.Connection(reason: "down")
 
@@ -1339,7 +1341,8 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     func testWhatASyncFoundShowsBeforeTheOwedScanEnds() async throws {
         settings.ldkIndexes = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 3, unidentifiedIndex: nil)]
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: 1000)
+        try settings.forgetCreation()
+        _ = try await service.open(walletIndex: 0)
         wallet.syncEvents = [Events.confirmed(1, history: true)]
         wallet.fullScanEvents = [Events.confirmed(2, history: true)]
         let hold = Hold()
@@ -1360,7 +1363,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testAFullScanAppliesWhatItFoundAlsoWhenItFails() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         wallet.fullScanEvents = [Events.confirmed(1, history: true)]
         try await service.fullScan()
         XCTAssertNotNil(activities.activity(1))
@@ -1376,7 +1379,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testAServerChangeAppliesWhatItsSyncFound() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         wallet.syncEvents = [Events.received(1)]
 
         try await service.setElectrumServer("ssl://other.example:50002")
@@ -1386,7 +1389,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testEventsThatCannotBeAppliedDoNotFailTheSyncAndAreTriedAgain() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         wallet.syncEvents = [Events.received(1)]
         activities.isDatabaseDown = true
 
@@ -1414,7 +1417,8 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     private func openUsedSeed() async throws -> FakeOnchainWallet {
         settings.ldkIndexes = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 3, unidentifiedIndex: nil)]
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: 1000)
+        try settings.forgetCreation()
+        _ = try await service.open(walletIndex: 0)
         // Left by the released version: one pending payment the wallet lists, one whose transaction is gone
         activities.insert(1, seenAt: 5, confirmed: false)
         activities.insert(2, seenAt: 5, confirmed: false)
@@ -1441,7 +1445,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         // Also after the app was closed
         try await service.stop()
         let reopened = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         try await service.sync()
         XCTAssertEqual(activities.activity(3)?.doesExist, true)
         XCTAssertFalse(reopened.eventCalls.contains("transactions"))
@@ -1511,7 +1515,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
         let reopened = core.willOpen()
         reopened.listedTxids = [Events.txid(1)]
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
         try await service.sync()
 
@@ -1523,7 +1527,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testAWalletThatIsNewHidesNothing() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         activities.insert(1, seenAt: 5, confirmed: false)
 
         try await service.sync()
@@ -1562,7 +1566,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testAWipeWhoseRecordCannotBeRemovedStillForgetsTheFailures() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         wallet.addEvents([Events.received(1)])
         activities.poison = [Events.txid(1)]
         do {
@@ -1627,7 +1631,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.listEventsHold = hold
 
         let service = try XCTUnwrap(service)
-        let opening = Task { try await service.open(walletIndex: 0, requiredGap: nil) }
+        let opening = Task { try await service.open(walletIndex: 0) }
         await hold.waitUntilReached()
         opening.cancel()
         wallet.listEventsHold = nil
@@ -1652,7 +1656,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     /// in a task of its own.
     func testAnEffectThatNeedsTheWalletDuringAWipeHoldsNothingUp() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         let service = try XCTUnwrap(service)
         let hold = Hold()
         wallet.acknowledgeHold = hold
@@ -1680,7 +1684,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
     func testAWipeForgetsTheFailuresOfTheStoreItDeletes() async throws {
         let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0, requiredGap: nil)
+        _ = try await service.open(walletIndex: 0)
         wallet.addEvents([Events.received(1)])
         activities.poison = [Events.txid(1)]
         do {

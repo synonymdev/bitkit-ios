@@ -22,13 +22,13 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts a full scan with at least `requiredGap` has covered. Without a `requiredGap` no account needs a
     /// scan and this is not read.
     var scanned: Set<String> = []
-    /// What the caller of an open asked `requiredGap` to be, on disk from before the store is opened until the open
-    /// ends, so that it is still owed when the app dies in between.
+    /// The gap this open asks for unless the record turns out to be of the wallet that opens. It is computed again at
+    /// every open, and on disk from before the store is opened until the record is adopted.
     var requestedGap: UInt32?
     /// Names the seed and network the record belongs to, without giving either away. A record of another wallet,
     /// left by a wipe that did not finish, is dropped and not applied.
     var walletTag: String?
-    /// Set for good once ldk-node may have run this seed: a caller asked for a gap at an open, or the record was lost.
+    /// Set for good once ldk-node may have run this seed: it was not created here, or the record was lost.
     /// ldk-node handed out addresses the new store knows nothing of, so an account hands out none until the indexes
     /// ldk-node revealed are in `floors`. Only a wipe removes it.
     var importOwed = false
@@ -38,6 +38,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Set once the unconfirmed activities the store does not list were hidden, see `OnchainEventPump.hideUnlisted`.
     /// A store that replaces a lost one does it again.
     var unlistedHidden = false
+    /// Set when this record began beside ldk-node's files, without a store and without a created mark: the app was
+    /// updated in place, and only ldk-node handed out addresses of the seed until then.
+    var nodeIndexCurrent = false
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -94,6 +97,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.requiredGap = Self.recoveryGap
         copy.scanned = []
         copy.unlistedHidden = false
+        copy.nodeIndexCurrent = false
         return copy
     }
 
@@ -207,70 +211,14 @@ final class OnchainRevealFloorStore: @unchecked Sendable {
     }
 
     private func remove(_ walletIndex: Int) throws {
-        let url = fileUrl(walletIndex)
-        var removed = false
-        for file in [url, url.appendingPathExtension("tmp")] {
-            do {
-                try FileManager.default.removeItem(at: file)
-                removed = true
-            } catch CocoaError.fileNoSuchFile {
-                continue
-            }
-        }
-        if removed {
-            try Self.flushDirectory(url.deletingLastPathComponent())
-        }
+        try OnchainDurableFile.remove(fileUrl(walletIndex))
     }
 
-    /// The new content is on disk under another name before it takes the place of the old one, so a crash or a power
-    /// cut leaves one of the two whole. A file cut short would lose every floor.
+    /// A file cut short would lose every floor.
     private func write(_ file: OnchainWalletFloors, _ walletIndex: Int) throws {
-        let url = fileUrl(walletIndex)
-        try OnchainWalletStorage.prepareDirectory(url.deletingLastPathComponent(), isBackedUp: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let data = try encoder.encode(file)
-
-        let temporaryUrl = url.appendingPathExtension("tmp")
-        let descriptor = Darwin.open(temporaryUrl.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
-        guard descriptor >= 0 else { throw Self.posixError() }
-        do {
-            try data.withUnsafeBytes { buffer in
-                var offset = 0
-                while offset < buffer.count {
-                    let written = Darwin.write(descriptor, buffer.baseAddress?.advanced(by: offset), buffer.count - offset)
-                    if written < 0, errno == EINTR {
-                        continue
-                    }
-                    guard written > 0 else { throw Self.posixError() }
-                    offset += written
-                }
-            }
-            // fsync leaves the data in the drive's cache on Apple systems. F_FULLFSYNC writes it out.
-            guard fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0 else { throw Self.posixError() }
-        } catch {
-            close(descriptor)
-            unlink(temporaryUrl.path)
-            throw error
-        }
-        guard close(descriptor) == 0, rename(temporaryUrl.path, url.path) == 0 else {
-            let error = Self.posixError()
-            unlink(temporaryUrl.path)
-            throw error
-        }
-        try Self.flushDirectory(url.deletingLastPathComponent())
-    }
-
-    /// A new name is only on disk once its directory is. Without this a power cut could bring the old file back.
-    private static func flushDirectory(_ url: URL) throws {
-        let descriptor = Darwin.open(url.path, O_RDONLY)
-        guard descriptor >= 0 else { throw posixError() }
-        defer { close(descriptor) }
-        guard fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0 else { throw posixError() }
-    }
-
-    private static func posixError() -> Error {
-        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        try OnchainDurableFile.write(encoder.encode(file), to: fileUrl(walletIndex), isBackedUp: true)
     }
 }
 
@@ -294,5 +242,6 @@ extension OnchainWalletFloors {
             imported: container.decodeIfPresent(Set<String>.self, forKey: .imported) ?? []
         )
         unlistedHidden = try container.decodeIfPresent(Bool.self, forKey: .unlistedHidden) ?? false
+        nodeIndexCurrent = try container.decodeIfPresent(Bool.self, forKey: .nodeIndexCurrent) ?? false
     }
 }

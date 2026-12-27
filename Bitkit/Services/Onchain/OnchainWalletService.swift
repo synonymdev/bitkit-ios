@@ -46,6 +46,7 @@ actor OnchainWalletService: OnchainBackend {
     private let core: OnchainWalletCore
     private let environment: OnchainWalletEnvironment
     private let floorStore: OnchainRevealFloorStore
+    private let createdMark: OnchainCreatedMark
     /// The one reader of the wallet's events. Nothing else lists, applies or acknowledges them.
     private let pump: OnchainEventPump
 
@@ -87,11 +88,13 @@ actor OnchainWalletService: OnchainBackend {
         core: OnchainWalletCore = .live(),
         environment: OnchainWalletEnvironment = .live,
         floorStore: OnchainRevealFloorStore = OnchainRevealFloorStore(),
+        createdMark: OnchainCreatedMark = OnchainCreatedMark(),
         pump: OnchainEventPump = OnchainEventPump()
     ) {
         self.core = core
         self.environment = environment
         self.floorStore = floorStore
+        self.createdMark = createdMark
         self.pump = pump
     }
 
@@ -103,13 +106,16 @@ actor OnchainWalletService: OnchainBackend {
     /// out and reported, so that they cannot keep the wallet closed. A store of another seed or network is an error
     /// and stays where it is.
     ///
-    /// `requiredGap` is for a seed that was used before this store existed, a restored one or one that ldk-node ran:
-    /// no account hands out an address until a full scan with this stop gap has covered it. `nil` is for a wallet that
-    /// is new. The gap is kept until the wallet is wiped, so a later `nil` does not lower it. bitkit-core takes 1 to
-    /// 1000, and other values are brought into that range.
-    func open(walletIndex: Int, requiredGap: UInt32?) async throws -> OnchainWalletOpenResult {
-        let requestedGap = requiredGap.map(OnchainWalletFloors.clamped)
-        let result = try await storeTurn.withTurn { try await openLocked(walletIndex: walletIndex, requestedGap: requestedGap) }
+    /// What the wallet owes is found out here and not told by the caller:
+    ///
+    /// - A record that an earlier open of this seed wrote says what is owed.
+    /// - Without one, a seed with a matching `OnchainCreatedMark` is new and owes nothing.
+    /// - Every other seed was used before, here or on another phone: it was restored, ldk-node ran it, or the record
+    ///   was lost. It owes the import and a full scan with `OnchainWalletFloors.recoveryGap`, for good until a wipe.
+    ///
+    /// The mark goes before the wallet is handed over, so before the first address can leave.
+    func open(walletIndex: Int) async throws -> OnchainWalletOpenResult {
+        let result = try await storeTurn.withTurn { try await openLocked(walletIndex: walletIndex) }
         // What the last session stored and did not get to apply
         await drainEventsLogged()
         return result
@@ -120,8 +126,8 @@ actor OnchainWalletService: OnchainBackend {
         try await storeTurn.withTurn { try await stopLocked() }
     }
 
-    /// Stops the wallet of `walletIndex` if it is open, then deletes its store and its floor record. A wipe that
-    /// failed part of the way can be called again.
+    /// Stops the wallet of `walletIndex` if it is open, then deletes its created mark, its store and its floor record.
+    /// A wipe that failed part of the way can be called again.
     func wipe(walletIndex: Int) async throws {
         try await storeTurn.withTurn {
             if opened?.walletIndex == walletIndex {
@@ -129,6 +135,7 @@ actor OnchainWalletService: OnchainBackend {
             }
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             await stopUnstopped()
+            try createdMark.delete(walletIndex: walletIndex)
             try await core.deleteStore(environment.storeUrl(walletIndex).path)
             // The events went with the store, and a new store counts its events from the start again. Before the
             // floor record, whose removal can fail
@@ -908,29 +915,21 @@ actor OnchainWalletService: OnchainBackend {
         try requireOpen().wallet
     }
 
-    private func openLocked(walletIndex: Int, requestedGap: UInt32?) async throws -> OnchainWalletOpenResult {
+    private func openLocked(walletIndex: Int) async throws -> OnchainWalletOpenResult {
         // A failed stop is kept in `unstopped` and tried again when the store turns out to be in use
         try? await stopLocked()
         let request = try openRequest(walletIndex: walletIndex)
-        let requestBefore = try markLostStore(request, requestedGap: requestedGap)
-        do {
-            return try await openMarked(request)
-        } catch {
-            // The request of an open that failed is not left for whatever wallet opens next. One that was there
-            // before, from an open that died, stays.
-            _ = try? floorStore.update(walletIndex: walletIndex) {
-                var floors = $0
-                floors?.requestedGap = requestBefore
-                return floors
-            }
-            throw error
-        }
+        try markLostStore(request)
+        return try await openMarked(request)
     }
 
     private func openMarked(_ request: OpenRequest) async throws -> OnchainWalletOpenResult {
         let walletIndex = request.walletIndex
         let store = try await openStore(request)
         do {
+            // Before the record is adopted and any address can leave. A mark that stayed would call the wallet new
+            // again after it was used.
+            try createdMark.delete(walletIndex: walletIndex)
             var failedAccounts = request.unsupportedAccounts
             if store.accountsLeftOut {
                 failedAccounts += await addAccountsOneByOne(store.wallet, request.accounts)
@@ -1008,6 +1007,7 @@ actor OnchainWalletService: OnchainBackend {
             walletIndex: walletIndex,
             mnemonic: mnemonic,
             passphrase: passphrase,
+            isCreatedHere: createdMark.matches(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: passphrase),
             config: Self.walletConfig(environment.addressTypes()),
             accounts: accounts,
             unsupportedAccounts: unsupportedAccounts,
@@ -1083,16 +1083,17 @@ actor OnchainWalletService: OnchainBackend {
     /// Written before the store is opened: afterwards a new store looks like the one that was lost. bitkit-core opens
     /// a missing or empty store file as a new store, without an error.
     ///
-    /// The gap the caller asks for is written here too, apart from the rest, so that it is still owed when the app
-    /// dies before the open ends. Returns the request that was there before.
-    private func markLostStore(_ request: OpenRequest, requestedGap: UInt32?) throws -> UInt32? {
+    /// The gap a seed that is not new owes is written here too, apart from the rest, because whether the record is of
+    /// this wallet is known only once it is open. It is set at every open, so none is left over from an earlier one.
+    private func markLostStore(_ request: OpenRequest) throws {
         let storeExists = core.storeExists(request.storePath)
         let walletIndex = request.walletIndex
-        var requestBefore: UInt32?
         try floorStore.update(walletIndex: walletIndex) { floors in
-            requestBefore = floors?.requestedGap
             var marked: OnchainWalletFloors
-            if let floors, storeExists || !floors.isOfAStore {
+            if let floors, floors.walletTag == nil, request.isCreatedHere, !storeExists {
+                // No open of this seed ended, and nothing of it is there that could be lost
+                marked = OnchainWalletFloors()
+            } else if let floors, storeExists || !floors.isOfAStore {
                 marked = floors
             } else if let floors {
                 // The record is of a wallet that had a store, and the store is gone or empty. What took it may have
@@ -1106,16 +1107,11 @@ actor OnchainWalletService: OnchainBackend {
             } else {
                 // The first open. The empty record says that the store which follows is new.
                 marked = OnchainWalletFloors()
-                if environment.ldkNodeRan(walletIndex) {
-                    // Not new, whatever the caller says: ldk-node ran this wallet and handed out addresses
-                    Logger.info("First on-chain open of wallet \(walletIndex), which ldk-node ran", context: Self.context)
-                    marked = marked.requireGap(OnchainWalletFloors.recoveryGap).oweImport()
-                }
+                marked.nodeIndexCurrent = !request.isCreatedHere && environment.ldkNodeRan(walletIndex)
             }
-            marked.requestedGap = [requestBefore, requestedGap].compactMap { $0 }.max()
+            marked.requestedGap = request.isCreatedHere ? nil : OnchainWalletFloors.recoveryGap
             return marked
         }
-        return requestBefore
     }
 
     /// The only place that deletes a store because of an error. That the store is lost is written before it goes, so
@@ -1142,13 +1138,14 @@ actor OnchainWalletService: OnchainBackend {
 
     // MARK: - Floors
 
-    /// The record gets the tag of the wallet that opened. A record with another tag is of another seed or network: a
-    /// wipe removed that wallet's store and not its record. Its floors, its scans and its gap say nothing about this
-    /// wallet. The requested gap is taken over whatever the tag: it was asked for at this open, or at one that died,
-    /// and a scan too many is safe. A record with floors and no tag is not one this service wrote, and whose
-    /// floors they are is not known: they are dropped, and the wallet owes the recovery scan as after a lost store.
-    /// What was imported went with those floors, so the import is owed again too. A caller asks for a gap when the
-    /// seed was used before, and then ldk-node may have run it: the import is owed with the gap.
+    /// The record gets the tag of the wallet that opened. A record that has it already is this wallet's: what it owes
+    /// is owed, and the requested gap is discarded. For any other record the request is applied, with the import: the
+    /// seed was used before and not created here, so ldk-node may have run it.
+    ///
+    /// A record with another tag is of another seed or network: a wipe removed that wallet's store and not its record.
+    /// Its floors, its scans and its gap say nothing about this wallet. A record with floors and no tag is not one this
+    /// service wrote, and whose floors they are is not known: they are dropped, and the wallet owes the recovery scan
+    /// as after a lost store.
     private func adoptFloors(_ wallet: any OnchainWalletHandle, walletIndex: Int) async throws -> OnchainWalletFloors {
         let tag = try await Self.walletTag(wallet)
         let adopted = try floorStore.update(walletIndex: walletIndex) { floors in
@@ -1164,7 +1161,10 @@ actor OnchainWalletService: OnchainBackend {
             var kept = (own ?? OnchainWalletFloors()).withoutFloorsAbove(Self.maxIndex)
             kept.walletTag = tag
             kept.requestedGap = nil
-            guard let requestedGap = floors?.requestedGap else { return kept }
+            guard floors?.walletTag != tag, let requestedGap = floors?.requestedGap else { return kept }
+            // Nothing a record says that no open of this wallet finished counts as scanned or imported
+            kept.scanned = []
+            kept.imported = []
             return kept.requireGap(requestedGap).oweImport()
         }
         return adopted ?? .lost
@@ -1399,6 +1399,8 @@ private struct OpenRequest: CustomReflectable {
     let walletIndex: Int
     let mnemonic: String
     let passphrase: String?
+    /// The created mark is of this seed: no address of it was handed out on this installation.
+    let isCreatedHere: Bool
     let config: OnchainWalletConfig
     let accounts: [Account]
     let unsupportedAccounts: [OnchainAccountLoadFailure]
@@ -1564,12 +1566,9 @@ struct OnchainWalletEnvironment: Sendable {
     var electrumUrl: @Sendable () -> String
     var storeUrl: @Sendable (_ walletIndex: Int) -> URL
     var prepareStoreDirectory: @Sendable (URL) throws -> Void
-    /// Whether anything on the device says that ldk-node ran this wallet. A wallet without a floor record that it
-    /// is true for owes the import and the recovery scan at its first open, whatever the caller of `open` passes. It
-    /// must never be true because of something the bitkit-core wallet wrote.
-    ///
-    /// The app's value is "ldk-node's directory of the wallet holds a file". So a wallet wipe has to remove that
-    /// directory before the next wallet is opened at the index, or the new wallet is taken for one ldk-node ran.
+    /// Whether anything on the device says that ldk-node ran this wallet. It only tells an update in place from a
+    /// restored seed, see `OnchainWalletFloors.nodeIndexCurrent`, and must never be true because of something the
+    /// bitkit-core wallet wrote. The app's value is "ldk-node's directory of the wallet holds a file".
     var ldkNodeRan: @Sendable (_ walletIndex: Int) -> Bool
     var readLdkIndexes: OnchainLdkIndexReader
     /// How long the import waits for the VSS server, in seconds.
@@ -1626,6 +1625,10 @@ enum OnchainWalletStorage {
 
     static func revealFloorsUrl(walletIndex: Int) -> URL {
         walletUrl(walletIndex).appendingPathComponent("onchain-floors").appendingPathComponent("reveal-floors.json")
+    }
+
+    static func createdMarkUrl(walletIndex: Int) -> URL {
+        walletUrl(walletIndex).appendingPathComponent("onchain-created").appendingPathComponent("mark")
     }
 
     /// The events `OnchainEventPump` could not apply.
