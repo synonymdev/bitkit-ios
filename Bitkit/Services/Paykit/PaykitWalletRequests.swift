@@ -1529,6 +1529,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var answer = "error"
         defer { Logger.info("Paykit answered a payment: \(answer)", context: Self.context) }
         var attemptId: String?
+        // However it ended, the call's own answer tells it now.
+        defer {
+            if let attemptId {
+                journal.stopWaiting(for: attemptId)
+            }
+        }
         var result: PaykitPayResult
         do {
             result = try await decide(wallet: wallet, isShown: isShown, hasBegun: { attemptId != nil }) {

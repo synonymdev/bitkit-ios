@@ -4348,6 +4348,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(paidAfterReview.count, 3)
     }
 
+    func testNothingWaitsForAnAttemptOnceItsPaymentHasAnAnswer() async throws {
+        let contact = try key(1)
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore([openAttempt]))
+        let host = host(destinations: destinations, canPayWithoutRequest: true, journal: journal)
+        let answers: [Result<PaymentResult, Error>] = [
+            .success(PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: [])),
+            .success(PaymentResult(decision: .outcome(outcome: .failed(attemptId: "a1", reason: "no route")), publicFailures: [])),
+            .failure(WalletError.Storage(failure: .Unknown)),
+        ]
+        await destinations.set(begins: "a1")
+        for answer in answers {
+            await destinations.set(answer: answer)
+            _ = try await host.payContact(contact.publicKey, plan: reviewedPlan(contact, host))
+            XCTAssertEqual(journal.waiting.keys.sorted(), [], "\(answer)")
+        }
+    }
+
     /// Neither the one that ended before the store was removed, nor the one that ends after that.
     @MainActor
     func testTheNextStoreKnowsNothingOfTheContactsPaidBefore() async throws {
