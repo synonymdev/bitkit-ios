@@ -168,7 +168,9 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     /// Takes the payment list back, then removes the reply grant and, last, the kept peer, each only when it applies: a
     /// delete cut short leaves the contact listed, so deleting it again finishes it. Neither side could write about a
     /// subscription that still runs, so it has to end first.
-    func removeContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
+    func removeContact(
+        publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool, onRemoving: @escaping @Sendable () -> Void = {}
+    ) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         try await PaykitContactsError.requireNoActiveSubscription(subscriptionEnds(publicKey))
@@ -179,12 +181,16 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             await lists.contactRemoved(publicKey, wallet: wallet)
             do {
                 let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
+                if allowed?.kept != true {
+                    onRemoving()
+                }
                 if allowed?.reply != nil {
                     // Noted by itself, as the next step can fail for good.
                     try await notingRemoval(of: peer) { try await wallet.removeReply(peer: peer) }
                 }
                 try await notingRemoval(of: peer) {
                     if allowed?.kept == true {
+                        onRemoving()
                         try await wallet.removeKeptPeer(peer: peer)
                     }
                 }
