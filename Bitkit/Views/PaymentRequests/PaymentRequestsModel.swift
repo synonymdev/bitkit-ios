@@ -244,9 +244,10 @@ final class PaymentRequestsModel {
         }
     }
 
-    /// Why the review of `request`, which is over, closes. One the wallet no longer lists expired when its expiry passed.
+    /// Why the review of `request`, which is over, closes. One the wallet no longer lists, or can't read, expired when its expiry passed.
     func obstacleClosingReview(of request: PaykitIncomingRequest) -> PaymentRequestObstacle {
-        if !incoming.contains(where: { $0.id == request.id }), request.isExpired(at: now()) {
+        let listed = incoming.first { $0.id == request.id }
+        if listed?.isPastExpiry ?? request.isExpired(at: now()) {
             noteReportedExpiry(of: request.id)
             return .expired
         }
@@ -324,10 +325,11 @@ final class PaymentRequestsModel {
     }
 
     /// Whether the request can't be paid any more, so its review closes: also once the wallet doesn't list it, as when its
-    /// subscription turned unavailable, and once another payment may have paid it. The review's own payment ends the review itself.
+    /// subscription turned unavailable, once another payment may have paid it, and past its expiry while its record can't be read. The
+    /// review's own payment ends the review itself.
     func isOver(_ id: PaykitIncomingRequest.ID) -> Bool {
         guard let request = incoming.first(where: { $0.id == id }) else { return lists.readAt.value != .distantPast }
-        return request.isOver || request.status == .mayBePaid && !host.requestsBeingPaid.contains(id)
+        return request.isOver || request.isPastExpiry || request.status == .mayBePaid && !host.requestsBeingPaid.contains(id)
     }
 
     /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load
@@ -432,13 +434,18 @@ final class PaymentRequestsModel {
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
-            do {
-                if error is Swift.DecodingError {
-                    // No later load gets past the damaged file.
-                    _ = try? await lists.isHistoryLoading.take(incoming.isEmpty ? host.isHistoryLoading() : false, of: load)
+            var failures = [error]
+            if error is Swift.DecodingError {
+                // No later load gets past the damaged file.
+                do {
+                    try await lists.isHistoryLoading.take(incoming.isEmpty ? host.isHistoryLoading() : false, of: load)
+                } catch {
+                    failures.append(error)
                 }
+            }
+            do {
                 // The payments of Bitkit 3.2 don't need what failed.
-                isRepeated = try await !takeLegacyPayments(of: load) || PaykitListRead.isRepeated(after: error)
+                isRepeated = try await !takeLegacyPayments(of: load) || failures.contains(where: PaykitListRead.isRepeated)
                 guard load == loads else { return false }
                 listRead = listRead.after(error)
                 legacyImport = importProgress(after: progress)
@@ -578,7 +585,7 @@ final class PaymentRequestsModel {
     private func scheduleNextExpiration() {
         nextExpiration?.cancel()
         nextExpiration = nil
-        guard let next = pending.compactMap(\.actionable).filter({ !$0.mayBeBehind }).compactMap(\.expiresAt).min() else { return }
+        guard let next = pending.compactMap(\.actionable).filter({ !$0.isPastExpiry }).compactMap(\.expiresAt).min() else { return }
         let delay = max(0, next.timeIntervalSince(now()))
         nextExpiration = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -598,9 +605,8 @@ final class PaymentRequestsModel {
         let lastTry = max(readAt, started)
         let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
             .compactMap { $0.recurrence.nextPeriod(after: lastTry) }
-        let deadlines = lists.sent.value.filter {
-            readAt != .distantPast && $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: readAt))
-        }.compactMap(\.expiresAt).filter { $0 > lastTry }
+        let deadlines = lists.sent.value.filter { $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: lastTry)) }
+            .compactMap(\.expiresAt).filter { $0 > lastTry }
         let renewal = (periods.map(\.startDate) + deadlines).min().map { max(0, $0.timeIntervalSince(now())) }
         guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in

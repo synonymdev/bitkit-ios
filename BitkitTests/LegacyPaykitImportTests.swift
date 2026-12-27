@@ -1247,6 +1247,9 @@ final class LegacyPaykitImportTests: XCTestCase {
         let legacyImport = start()
         now += 24 * 3600 - 0.3
         XCTAssertEqual(legacyImport.progress(), .due, "After a start of the app")
+        isLocked.withLock { $0 = true }
+        XCTAssertEqual(legacyImport.progress(), .unreached, "The keychain can't be read for a moment")
+        isLocked.withLock { $0 = false }
 
         let news = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
         await fulfillment(of: [news], timeout: 2)

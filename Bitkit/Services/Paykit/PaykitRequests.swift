@@ -148,7 +148,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// decides once nothing waits any more.
     var isCancelKept: Bool?
 
-    /// Whether its record may still have to be loaded from the homeserver, so `status` may be out of date. Only shown, never stored.
+    /// Whether its record may still have to be loaded from the homeserver, or can't be read now, so `status` may be out of date. Only
+    /// shown, never stored.
     var isRecordUnloaded: Bool?
 
     /// When it expires as its terms say it, in Unix milliseconds. A damaged time counts as none.

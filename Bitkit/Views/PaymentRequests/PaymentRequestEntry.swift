@@ -105,9 +105,9 @@ enum PaymentRequestEntry: Identifiable {
         return request
     }
 
-    /// False for a USDT request on a build without USDT, which can only be dismissed.
+    /// False for a request past its expiry, and for a USDT one on a build without USDT, which can only be dismissed.
     var canPay: Bool {
-        actionable.map { !$0.isUsdt || Env.isUsdtEnabled } ?? false
+        actionable.map { !$0.isPastExpiry && (!$0.isUsdt || Env.isUsdtEnabled) } ?? false
     }
 
     /// Whether it still waits on someone: the user to pay an incoming one, the payer to pay a sent one.
