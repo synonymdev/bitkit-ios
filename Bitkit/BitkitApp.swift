@@ -115,15 +115,17 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         let userInfo = notification.request.content.userInfo
 
         Logger.debug("🔔 AppDelegate: willPresent notification called")
-        Logger.debug("🔔 AppDelegate: UserInfo: \(userInfo)")
-        Logger.debug("🔔 AppDelegate: Notification content: \(notification.request.content)")
 
         completionHandler(Self.foregroundPresentationOptions(for: userInfo))
     }
 
     /// The app already opens a due subscription payment while in the foreground, so its notification stays silent.
     static func foregroundPresentationOptions(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
-        guard userInfo["bitkit_action"] as? String != PaykitSubscriptionReminders.action else { return [] }
+        guard userInfo["bitkit_action"] as? String != PaykitSubscriptionReminders.action,
+              userInfo[PaykitPushContext.requestKey] == nil else { return [] }
+        if Env.paykitPushRelayOrigin != nil, PaykitPushWake.isRelayAlert(userInfo) {
+            return []
+        }
         return [.banner, .badge, .sound]
     }
 
@@ -135,7 +137,13 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
     ) {
         let userInfo = response.notification.request.content.userInfo
 
-        if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
+        if userInfo[PaykitPushContext.requestKey] != nil {
+            if Env.paykitPushRelayOrigin != nil, response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+               let tap = PaykitPushTap(userInfo: userInfo)
+            {
+                Task { @MainActor in PaykitPushTap.Pending.shared.tap = tap }
+            }
+        } else if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
             Task { @MainActor in SparkExitManager.shared.opensProgress = true }
         } else if userInfo["bitkit_action"] as? String == PaykitSubscriptionReminders.action {
             let due = PaykitSubscriptionReminders.Reminder(userInfo: userInfo)

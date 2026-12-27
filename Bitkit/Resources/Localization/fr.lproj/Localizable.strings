@@ -2254,3 +2254,5 @@
 "onboarding__connection_settings" = "Paramètres de connexion";
 "onboarding__connection_saved" = "Enregistré. Réessayez pour poursuivre la restauration.";
 "wallet__balance_updating" = "Mise à jour du solde…";
+"notification__payment_request__body" = "{name} demande un paiement. Ouvrez Bitkit pour le régler.";
+"notification__payment_request__title" = "Nouvelle demande de paiement";

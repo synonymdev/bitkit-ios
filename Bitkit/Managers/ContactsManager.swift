@@ -271,6 +271,18 @@ class ContactsManager: ObservableObject {
         }
     }
 
+    /// The extension needs only the names of this session's contacts.
+    func pushNames(of identity: String) -> [String: String] {
+        guard PubkyPublicKeyFormat.matches(listOwner, identity) else { return [:] }
+        var names = [String: String]()
+        for contact in contacts where !contact.displayName.isEmpty {
+            if let key = PubkyPublicKeyFormat.normalized(contact.publicKey) {
+                names[key] = contact.displayName
+            }
+        }
+        return names
+    }
+
     /// What the contacts' public files told about each, absent until a contact was checked. One that had an app when last
     /// checked, in this session or before, is reachable until a check tells otherwise.
     @Published private(set) var paymentRequestReach: [String: PaykitRequestReach] = [:]

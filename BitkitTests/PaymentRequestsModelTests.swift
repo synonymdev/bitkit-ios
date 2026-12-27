@@ -189,6 +189,55 @@ final class PaymentRequestsModelTests: XCTestCase {
         )
     }
 
+    private func tapped(_ id: PaykitIncomingRequest.ID) throws -> PaykitPushTap.Pending {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PaykitPushContext.Store(directory: directory)
+        let context = PaykitPushContext(identity: "identity", appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
+        try store.save(context)
+        XCTAssertEqual(store.claimFirst([id], for: context), id)
+        let pending = PaykitPushTap.Pending()
+        pending.tap = try XCTUnwrap(PaykitPushTap(userInfo: [
+            PaykitPushContext.requestKey: PaykitShownRequests.text(id),
+            PaykitPushContext.identityKey: context.identity,
+        ], store: store))
+        return pending
+    }
+
+    func testNotificationWaitsForUnlockAndRechecksIdentityAfterReadingBeforeOpeningOnlyTheTappedRequest() async throws {
+        let pending = try tapped(received(1).id)
+        host.incoming = [received(2), received(1)]
+        var unlocked = false
+        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { XCTFail("The tap has not ended") })
+        XCTAssertEqual(host.reads, 0)
+        unlocked = true
+        host.beforePeriods = { unlocked = false }
+        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { XCTFail("The tap has not ended") })
+        XCTAssertNil(model.opening)
+        XCTAssertNotNil(pending.tap)
+        host.beforePeriods = nil
+        unlocked = true
+        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { XCTFail("The tap has not ended") })
+        XCTAssertNil(pending.tap)
+        XCTAssertTrue(model.isOpening(received(1).id))
+    }
+
+    func testOldNotificationNeverOpensADifferentRequestOrOneNoLongerPayable() async throws {
+        for status: OneTimeRequestStatus in [.paid, .cancelled, .expired, .blocked, .held, .beingPaidHere, .mayBePaid] {
+            let pending = try tapped(received(1).id)
+            host.incoming = [received(2), received(1, status: status)]
+            var resumes = 0
+            await model.openNotified(of: pending, canOpen: { true }, onEnded: {
+                XCTAssertNil(pending.tap)
+                resumes += 1
+            })
+            XCTAssertEqual(resumes, 1, "The ordinary presenter can check the other waiting request")
+            XCTAssertNil(pending.tap)
+            XCTAssertNil(model.opening)
+        }
+    }
+
     func testTheListsSplitWhatWaitsFromWhatEndedNewestFirst() async {
         let (older, newer, paid) = (sent(200), sent(100), sent(50, status: .paid))
         host.sent = [older, paid, newer]

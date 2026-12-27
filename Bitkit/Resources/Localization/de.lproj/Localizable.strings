@@ -2240,3 +2240,5 @@
 "onboarding__connection_settings" = "Verbindungseinstellungen";
 "onboarding__connection_saved" = "Gespeichert. Versuche es erneut, um die Wiederherstellung fortzusetzen.";
 "wallet__balance_updating" = "Kontostand wird aktualisiert…";
+"notification__payment_request__body" = "{name} fordert eine Zahlung an. Öffne Bitkit, um sie zu bezahlen.";
+"notification__payment_request__title" = "Neue Zahlungsanforderung";

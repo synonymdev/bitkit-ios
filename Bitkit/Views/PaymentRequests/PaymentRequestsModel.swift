@@ -301,6 +301,17 @@ final class PaymentRequestsModel {
         }
     }
 
+    /// A request alert may be hours old. Only the exact request, checked again after unlocking, can open a review.
+    func openNotified(of pending: PaykitPushTap.Pending, canOpen: () -> Bool, onEnded: () -> Void) async {
+        guard let tap = pending.tap, canOpen(), await load(), isCheckedRead, pending.tap == tap, canOpen() else { return }
+        pending.tap = nil
+        guard let request = incoming.first(where: { $0.id == tap.id }), request.status == .payable,
+              request.isAskedFor, !request.isBeingPaidAutomatically, !request.mayBeBehind,
+              !request.awaitsAutomaticPayment, !request.isExpired(at: now()),
+              obstacle(toPaying: tap.id, opensByItself: true) == nil else { return onEnded() }
+        open(request)
+    }
+
     /// Opens the payment a tapped subscription reminder was for once the list has it. The tap waits while `canOpen` doesn't
     /// hold, or the wallet or the payments to check can't be read; one paid or ended meanwhile opens nothing.
     func openDue(of tap: PaykitSubscriptionReminders.Tap, canOpen: () -> Bool, onEnded: () -> Void) async {

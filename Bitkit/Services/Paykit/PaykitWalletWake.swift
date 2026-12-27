@@ -18,6 +18,33 @@ struct PaykitWakeRead {
     /// A contact's message waits until Paykit has looked them up.
     let awaitsContacts: Bool
     let isKeyRotated: Bool
+    var incomplete = false
+}
+
+/// A notification may expire even while the SDK is loading or waiting on a network call.
+/// Revoke its store before handing the alert back to iOS, and refuse any subsequent retry.
+final class PaykitNotificationStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var store: PaykitWalletStore?
+    private var ended = false
+
+    func open(in directory: URL) throws -> PaykitWalletStore {
+        try lock.withLock {
+            guard !ended else { throw CancellationError() }
+            store?.revoke()
+            let opened = try PaykitWalletStore(directory: directory)
+            store = opened
+            return opened
+        }
+    }
+
+    func end() {
+        lock.withLock {
+            ended = true
+            store?.revoke()
+            store = nil
+        }
+    }
 }
 
 /// Opens the installed Paykit wallet for a push wake, from the app or the notification extension, through the app group
@@ -27,6 +54,13 @@ struct PaykitWakeRead {
 struct PaykitWalletWake {
     /// How many receives a wake reads at most before it lists the requests.
     static let maxReceives = 5
+
+    private let forNotification: Bool
+
+    /// The wake reads without the app's pre-read Allowance check. One mark covers all reads while it owns the wallet.
+    static func missedAllowanceCheck(in directory: URL) -> URL {
+        directory.appendingPathComponent("allowance-check-needed")
+    }
 
     /// Whether Paykit may open at all: the flag is on and the network has a Dispatch.
     var isEnabled: () -> Bool = { PaykitFeatureFlags.isUIEnabled && Env.paykitDispatchOrigin != nil }
@@ -42,10 +76,11 @@ struct PaykitWalletWake {
 
     /// `includesUsdt` is the app's own `Env.isUsdtEnabled`, passed in since a notification extension's bundle lacks the
     /// USDT settings it reads.
-    init(homeserver: @escaping () -> WalletHomeserver, includesUsdt: Bool) {
+    init(homeserver: @escaping () -> WalletHomeserver, includesUsdt: Bool, notificationStore: PaykitNotificationStore? = nil) {
+        forNotification = notificationStore != nil
         load = { directory, appId in
             let host = try WalletHost(
-                store: PaykitWalletStore(directory: directory),
+                store: notificationStore?.open(in: directory) ?? PaykitWalletStore(directory: directory),
                 homeserver: homeserver(),
                 method: PaykitWakePaymentMethod(),
                 declaration: PaykitWakePaymentMethod.declaration,
@@ -53,14 +88,15 @@ struct PaykitWalletWake {
                 // As in the app: a receive under a host that doesn't publish signs the public endpoints away.
                 config: WalletConfig(publishesRecord: true)
             )
-            return try await PaykitWakeNativeWallet(wallet: host.load(appId: appId))
+            return try await PaykitWakeNativeWallet(wallet: host.load(appId: appId), forNotification: notificationStore != nil)
         }
     }
 
     init(
         isEnabled: @escaping () -> Bool, identity: @escaping () -> String?, directory: URL, enrollment: PaykitEnrollmentStateStore,
-        load: @escaping (URL, Data) async throws -> PaykitWakeWallet
+        forNotification: Bool = false, load: @escaping (URL, Data) async throws -> PaykitWakeWallet
     ) {
+        self.forNotification = forNotification
         self.isEnabled = isEnabled
         self.identity = identity
         self.directory = directory
@@ -78,7 +114,8 @@ struct PaykitWalletWake {
         return appId
     }
 
-    /// The payable requests, nil when Paykit is off, the wallet isn't installed for the identity, another process holds
+    /// The payable requests. A notification needs all states to clear settled alerts, and only after a full read.
+    /// Nil when Paykit is off, the wallet isn't installed for the identity, another process holds
     /// it (`InUse`), or it fails to open or read. The wallet is always shut down before this returns.
     /// Stops early, shut down and with nil, once `isCurrent` turns false, as at a wipe or shutdown in the app.
     func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> [PaykitIncomingRequest]? {
@@ -91,7 +128,10 @@ struct PaykitWalletWake {
             return nil
         }
         do {
+            // Fail closed before receive can judge a request. Another wake, or a crash, must not erase the missed check.
+            try Data().write(to: Self.missedAllowanceCheck(in: directory), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             var hasLookedUp = false
+            var complete = false
             for round in 1 ... Self.maxReceives {
                 guard isCurrent(), !Task.isCancelled else { break }
                 let read = try await wallet.receive()
@@ -99,13 +139,14 @@ struct PaykitWalletWake {
                     // The app may not run now, so its next opening finds the store not backed up.
                     try? FileManager.default.removeItem(at: PaykitWalletStore.backedUpUrl(in: directory))
                 }
+                complete = !read.more && !read.incomplete
                 guard !read.more else { continue }
                 // The message the wake is for can be one that waits. Only another read takes it.
                 guard read.awaitsContacts, !hasLookedUp, round < Self.maxReceives else { break }
                 hasLookedUp = true
                 await wallet.lookUpContacts()
             }
-            guard isCurrent(), !Task.isCancelled else {
+            guard !forNotification || complete, isCurrent(), !Task.isCancelled else {
                 await wallet.shutdown()
                 return nil
             }
@@ -114,11 +155,22 @@ struct PaykitWalletWake {
                 return PaykitIncomingRequest(request, payee: payee)
             }
             await wallet.shutdown()
-            return requests.filter { $0.status == .payable }
+            return forNotification ? requests : requests.filter { $0.status == .payable }
         } catch {
             Logger.warn("Paykit wake read failed: \(Self.describe(error))", context: "PaykitWalletWake")
             await wallet.shutdown()
             return nil
+        }
+    }
+
+    /// The extension cannot decide which requests to pay automatically. Leave those to the app.
+    static func notificationRequests(_ requests: [OneTimeRequest], allowances: AllowanceList) -> [OneTimeRequest] {
+        let known = allowances.complete && allowances.leftOut == allowances.neverOpen
+        let peers = Set(allowances.entries.filter {
+            $0.role != .allowee && ![.rejected, .ended, .conflicted].contains($0.status)
+        }.map(\.counterparty))
+        return requests.filter {
+            $0.status != .open || $0.manualOnly || PaykitBitcoin.sats($0.amount) == nil || (known && !peers.contains($0.id.payee))
         }
     }
 
@@ -166,11 +218,19 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     private static let lookUpLimit: Duration = .seconds(10)
 
     let wallet: NativeWallet
+    let forNotification: Bool
 
     func receive() async throws -> PaykitWakeRead {
         let report = try await wallet.receive()
         return PaykitWakeRead(
-            more: report.more && !report.stopped, awaitsContacts: report.sendersAwaited > 0, isKeyRotated: report.isKeyRotated
+            more: report.more && !report.stopped, awaitsContacts: report.sendersAwaited > 0, isKeyRotated: report.isKeyRotated,
+            incomplete: report.stopped || report.accountGone || report.recordsUnlisted != nil || report.scopeKeysAwaited
+                || report.sendersAwaited > 0 || report.events.contains {
+                    switch $0.data {
+                    case .delivery(.keptBatchesWaiting), .inbox(.protocolDeferred): true
+                    default: false
+                    }
+                }
         )
     }
 
@@ -190,7 +250,13 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     func requests() async throws -> [OneTimeRequest] {
         let list = try await wallet.requests()
         guard list.complete else { throw NotListed() }
-        return list.entries
+        guard forNotification else { return list.entries }
+        guard list.leftOut == 0, try await wallet.paused() == nil else { throw NotListed() }
+        // A restored request may not itself carry the blocked status.
+        let blocked = try await Set(wallet.blockedCounterparties())
+        let visible = list.entries.filter { !blocked.contains($0.id.payee) }
+        guard visible.contains(where: { $0.status == .open && !$0.manualOnly }) else { return visible }
+        return try await PaykitWalletWake.notificationRequests(visible, allowances: wallet.allowances())
     }
 
     func shutdown() async {

@@ -1,0 +1,165 @@
+@testable import Bitkit
+import Foundation
+import Paykit
+import UserNotifications
+import XCTest
+
+@MainActor
+final class PaykitPushRegistrationTests: XCTestCase {
+    private let store = PaykitPushContext.Store(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+
+    override func setUp() async throws {
+        let directory = store.directory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+    }
+
+    private func context(app: UInt8 = 1, name: String = "Alice") -> PaykitPushContext {
+        PaykitPushContext(
+            identity: "pubky" + String(repeating: "y", count: 52), appId: Data([app]), includesUsdt: false,
+            names: ["contact": name], title: "Request", body: "{name}"
+        )
+    }
+
+    func testRefreshesContextButRegistersOncePerTokenAndInstallationEachLaunch() async throws {
+        let first = PaykitPushRegistration(store: store)
+        let attempt = PaykitOpenAttempt()
+        var calls = [String]()
+        try await first.register(context(), token: "old", attempt: attempt) { calls.append("initial") }
+        try await first.register(context(name: "Bob"), token: "old", attempt: attempt) { XCTFail("Renaming a contact needs no push call") }
+        XCTAssertEqual(store.load(), context(name: "Bob"))
+        try await first.register(context(), token: "new", attempt: attempt) { calls.append("refresh") }
+        try await first.register(context(app: 2), token: "new", attempt: attempt) { calls.append("replacement") }
+        let second = PaykitPushRegistration(store: store)
+        try await second.register(context(app: 2), token: "new", attempt: attempt) { calls.append("launch") }
+        XCTAssertEqual(calls, ["initial", "refresh", "replacement", "launch"])
+    }
+
+    func testFailedWithdrawalSurvivesRestartWithoutNamesOrRequestsUntilSameInstallationCanRetry() async throws {
+        let registration = PaykitPushRegistration(store: store)
+        let attempt = PaykitOpenAttempt()
+        var calls = 0
+        try await registration.register(context(), token: "token", attempt: attempt) {
+            calls += 1
+            throw URLError(.notConnectedToInternet)
+        }
+        try await registration.register(context(), token: "token", attempt: attempt) { calls += 1 }
+        XCTAssertEqual(calls, 2)
+        let id = PaykitIncomingRequest.ID(request: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)))
+        XCTAssertEqual(store.claimFirst([id], for: context()), id)
+        await registration.withdraw(context().installation) {
+            XCTAssertNil(self.store.load())
+            throw URLError(.notConnectedToInternet)
+        }
+        XCTAssertNil(store.load())
+        attempt.end(identityLeaves: true)
+        do {
+            try await registration.register(context(), token: "token", attempt: attempt) { XCTFail("Attempt ended") }
+            XCTFail("An ended wallet may not reenable notifications")
+        } catch is CancellationError {}
+        XCTAssertNil(store.load())
+
+        let reopened = PaykitPushContext.Store(directory: store.directory)
+        let restarted = PaykitPushRegistration(store: reopened)
+        let old = context().installation
+        XCTAssertTrue(reopened.owesWithdrawal(old))
+        let saved = try String(contentsOf: store.directory.appendingPathComponent("push.json"), encoding: .utf8)
+        XCTAssertFalse(saved.contains("Alice"))
+        XCTAssertFalse(saved.contains(PaykitShownRequests.text(id)))
+        var ready = await restarted.finishWithdrawal(old) { throw URLError(.timedOut) }
+        XCTAssertFalse(ready)
+        XCTAssertTrue(reopened.owesWithdrawal(old))
+        try await restarted.register(context(app: 2), token: "new", attempt: PaykitOpenAttempt()) {}
+        for other in [context(app: 2).installation, .init(identity: "another", appId: old.appId)] {
+            ready = await restarted.finishWithdrawal(other) { XCTFail("Another installation cannot withdraw it") }
+            XCTAssertTrue(ready)
+        }
+        XCTAssertTrue(reopened.owesWithdrawal(old))
+        var sent = 0
+        ready = await restarted.finishWithdrawal(old) { sent += 1 }
+        XCTAssertTrue(ready)
+        XCTAssertFalse(reopened.owesWithdrawal(old))
+        XCTAssertEqual(reopened.load(), context(app: 2))
+        _ = await restarted.finishWithdrawal(old) { sent += 1 }
+        XCTAssertEqual(sent, 1)
+    }
+
+    func testDeniedPermissionStopsWakesAndTapsEvenWhenTheWalletCannotOpenToWithdraw() async throws {
+        let registration = PaykitPushRegistration(store: store)
+        let attempt = PaykitOpenAttempt()
+        try await registration.register(context(), token: "token", attempt: attempt) {}
+        let request = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
+        let id = PaykitIncomingRequest.ID(request: request)
+        XCTAssertEqual(store.claimFirst([id], for: context()), id)
+        registration.suspend()
+        XCTAssertNil(store.load())
+        XCTAssertNil(store.notified(PaykitShownRequests.text(id), identity: context().identity))
+        let restarted = PaykitPushRegistration(store: .init(directory: store.directory))
+        XCTAssertTrue(store.owesWithdrawal(context().installation))
+        XCTAssertThrowsError(try store.save(context()), "No registration over an unfinished withdrawal")
+        var calls = 0
+        let ready = await restarted.finishWithdrawal(context().installation) { calls += 1 }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(calls, 1)
+        var resumed = false
+        try await restarted.register(context(), token: "token", attempt: attempt) { resumed = true }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(store.load(), context())
+    }
+
+    func testSignOutWaitsForRegistrationThatHasReachedTheRelay() async throws {
+        let registration = PaykitPushRegistration(store: store)
+        let attempt = PaykitOpenAttempt()
+        let started = expectation(description: "Registration started")
+        let (replies, reply) = AsyncStream<Void>.makeStream()
+        var calls = [String]()
+        let sending = Task {
+            try await registration.register(context(), token: "token", attempt: attempt) {
+                started.fulfill()
+                for await _ in replies {
+                    break
+                }
+                calls.append("registered")
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        attempt.end(identityLeaves: true)
+        let leaving = Task { await registration.withdraw(context().installation) { calls.append("withdrew") } }
+        let limit = ContinuousClock.now.advanced(by: .seconds(5))
+        while store.load() != nil, ContinuousClock.now < limit {
+            await Task.yield()
+        }
+        XCTAssertNil(store.load())
+        XCTAssertTrue(calls.isEmpty)
+        reply.yield()
+        try await sending.value
+        await leaving.value
+        XCTAssertEqual(calls, ["registered", "withdrew"])
+        XCTAssertNil(store.load())
+    }
+
+    func testTapRequiresANotifiedRequestForThisInstallationAndSurvivesContactChanges() throws {
+        let request = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
+        let id = PaykitIncomingRequest.ID(request: request)
+        let period = PaykitIncomingRequest.ID(request: request, periodStart: 4)
+        let info = [PaykitPushContext.requestKey: PaykitShownRequests.text(id), PaykitPushContext.identityKey: context().identity]
+        try store.save(context())
+        XCTAssertNil(PaykitPushTap(userInfo: info, store: store))
+        XCTAssertEqual(store.claimFirst([period, id], for: context()), id)
+        try store.save(context(name: "Bob"))
+        XCTAssertNil(store.claimFirst([id], for: context(name: "Bob")))
+        XCTAssertEqual(PaykitPushTap(userInfo: info, store: store)?.id, id)
+        XCTAssertEqual(AppDelegate.foregroundPresentationOptions(for: info), [])
+        var another = info
+        another[PaykitPushContext.identityKey] = "another"
+        XCTAssertNil(PaykitPushTap(userInfo: another, store: store))
+        store.forgetNotified([id], for: context(name: "Bob"))
+        XCTAssertNil(PaykitPushTap(userInfo: info, store: store))
+        XCTAssertEqual(store.claimFirst([id], for: context(name: "Bob")), id)
+        try store.save(context(app: 2))
+        try store.suspend(context(name: "Bob").installation)
+        XCTAssertEqual(store.load(), context(app: 2))
+        XCTAssertNil(store.claimFirst([id], for: context(name: "Bob")))
+        XCTAssertNil(PaykitPushTap(userInfo: info, store: store))
+    }
+}

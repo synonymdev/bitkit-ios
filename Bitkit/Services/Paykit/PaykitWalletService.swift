@@ -549,6 +549,7 @@ final class PaykitWalletService: Sendable {
             await Self.backUpLastChanges(in: cleanup)
         }, then: {
             if identityLeaves {
+                PaykitPushContext.suspend(identity: identity)
                 Self.endRingSession(of: identity)
             }
             if appLeaves {
@@ -618,7 +619,10 @@ final class PaykitWalletService: Sendable {
     /// read schedules them again.
     private static func forgetReminders() async {
         await PaykitSubscriptionReminders.removeAll()
-        await MainActor.run { PaykitSubscriptionReminders.Tap.shared.due = nil }
+        await MainActor.run {
+            PaykitSubscriptionReminders.Tap.shared.due = nil
+            PaykitPushTap.Pending.shared.tap = nil
+        }
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
@@ -922,14 +926,17 @@ final class PaykitWalletService: Sendable {
             // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
             openSigningWallet.withLock { $0 }?.close()
             _ = await withDeadline(listWithdrawalLimit) {
+                async let withdrawal: Void = PaykitPushRegistration.shared.leave(wallet: wallet)
                 let followDeliveries = { @Sendable in await PaykitWalletRequests.shared.followDeliveries(wallet) }
                 // The limit can end the rest.
                 await PaykitContactLists.shared.withdrawAll(wallet, partSent: followDeliveries)
                 await followDeliveries()
+                await withdrawal
             }
         },
         leaving: {
             // Neither its requests nor its contacts' names show from here on, however long the rest takes.
+            PaykitPushContext.suspend(identity: openWalletIdentity)
             feedReads.closed()
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
             NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
@@ -1053,9 +1060,14 @@ final class PaykitWalletService: Sendable {
     /// leaves for good, since only the wallet knows whether another phone took over. One that Pubky Ring removed has left.
     static func opensOnceMore(
         _ enrollment: PaykitEnrollmentState, of identity: String, appLeaves: Bool,
-        endpoints: PaykitPublicEndpoints = .shared, lists: PaykitContactListFile = .live
+        push: PaykitPushContext.Store? = PaykitPushContext.store, endpoints: PaykitPublicEndpoints = .shared, lists: PaykitContactListFile = .live
     ) async -> Bool {
         guard let appId = enrollment.appId else { return false }
+        if !enrollment.isRemoved, let key = PubkyPublicKeyFormat.normalized(identity),
+           push?.mayBeRegistered(.init(identity: key, appId: appId)) == true
+        {
+            return true
+        }
         if appLeaves, !enrollment.isRemoved {
             return true
         }
