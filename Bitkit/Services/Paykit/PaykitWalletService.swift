@@ -404,6 +404,7 @@ final class PaykitWalletService: Sendable {
 
     /// The app came back to the front or online, where payments may have ended meanwhile and contacts can be reached again.
     static func returned() {
+        PaykitWalletRequests.shared.returned()
         PaykitPaymentResumes.shared.returned()
         sendPasses.ask()
         // Pubky Ring may have started the account again, which only a read tells.
@@ -2032,8 +2033,9 @@ final class PaykitWalletService: Sendable {
             let contactChanges = await PaykitContactLists.shared.contactChanges
             do {
                 var wholeRead: Int?
-                let report = try await PaykitWalletRequests.shared.reading(wallet) {
+                let report = try await PaykitWalletRequests.shared.reading(wallet) { onAnswer in
                     try await wallet.readFeed { report in
+                        onAnswer()
                         if feedStep(of: report) == .waitForMore, !report.hasDeferred {
                             wholeRead = resumes.feedAnswered()
                         }
