@@ -121,9 +121,9 @@ struct PaykitSend {
             // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
             await effects.link(payment.attempt, to: context.publicKey)
         }
-        // Send shows how a payment ended, but not that it may have been paid already.
+        // Send shows how a payment ended, but not that it may have been paid already. Paykit can doubt one that the app saw settle.
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt),
-           !isShown() || notice == .needsCheck, await !isOnlyUnwritten(outcome, isShown: isShown())
+           notice == .needsCheck ? await !effects.isPaidInApp(PaykitOutcomeRank.attemptId(outcome)) : !isShown()
         {
             await effects.notify(notice)
         }
@@ -134,16 +134,6 @@ struct PaykitSend {
     func tellUnsent() async {
         guard context.incomingPaymentRequest == nil else { return }
         await effects.notify(.contactPaymentFailed)
-    }
-
-    /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next
-    /// screen on, so before that its method's word counts. That screen goes on to show it as sent.
-    private func isOnlyUnwritten(_ outcome: PaymentOutcome, isShown: Bool) async -> Bool {
-        guard PaykitOutcomeRank(outcome) == .needsCheck else { return false }
-        if isShown, case .paidOutcomeUnwritten = outcome {
-            return true
-        }
-        return await effects.isPaidInApp(PaykitOutcomeRank.attemptId(outcome))
     }
 
     /// Paykit can throw why it refused a payment instead of returning it. For USDT, whose review stays open on any error, both end

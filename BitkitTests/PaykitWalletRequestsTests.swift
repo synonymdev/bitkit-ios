@@ -1989,7 +1989,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             XCTAssertEqual(host.requestsBeingPaid, [request.id], "Never offered again: \(decision)")
             let applied = await effects.applied
-            XCTAssertEqual(applied.last?.outcome, paid, "\(decision)")
+            XCTAssertEqual(applied.last.map { PaykitOutcomeRank($0.outcome) }, .paid, "\(decision)")
             XCTAssertEqual(applied.filter { !$0.isShown }, [], "\(decision)")
         }
     }

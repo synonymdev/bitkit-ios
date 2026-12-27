@@ -123,6 +123,20 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(ledger.saved, ["a1": .paid])
     }
 
+    /// Its method can know that it paid long before Paykit has written that down.
+    func testAPaymentToldAsFailedIsPaidAsSoonAsItsMethodSaysSo() async throws {
+        let unwritten = PaymentOutcome.paidOutcomeUnwritten(attemptId: "a1")
+        let ledger = PaykitMemoryLedger()
+        let recorder = Recorder()
+
+        try await outcomes(ledger, recorder).handle([failed, unwritten, failed, paid])
+
+        XCTAssertEqual(recorder.events, [
+            .apply(failed), .acknowledge(failed), .apply(unwritten), .acknowledge(unwritten), .acknowledge(failed), .acknowledge(paid),
+        ])
+        XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
     func testRestoredDuplicatesAreActedOnOnce() async throws {
         let ledger = PaykitMemoryLedger()
         let recorder = Recorder()
@@ -226,7 +240,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let cases: [(PaymentOutcome, PaykitOutcomeRank)] = [
             (paid, .paid),
             (.paidUnreported(attemptId: "a1"), .paid),
-            (.paidOutcomeUnwritten(attemptId: "a1"), .needsCheck),
+            (.paidOutcomeUnwritten(attemptId: "a1"), .paid),
             (.recordHeld(attemptId: "a1"), .paid),
             (.recordDivergent(attemptId: "a1", record: Data([1])), .needsCheck),
             (failed, .failed),
@@ -268,15 +282,15 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
         XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1")
 
-        try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
-        XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1", "Its outcome isn't written yet")
+        try await effects.apply(.recordDivergent(attemptId: "a1", record: Data([1])), payment: nil, attempt: attempt, isShown: false)
+        XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1", "Its record isn't confirmed yet")
 
-        try await effects.apply(paid, payment: nil, attempt: attempt, isShown: false)
+        try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
         XCTAssertTrue(checks.all().isEmpty)
         XCTAssertEqual(notices.notices, [.needsCheck, .needsCheck, .paid])
     }
 
-    /// Paykit can't write how a payment ended while its service is away, though the app saw the payment settle.
+    /// Paykit can still doubt a payment that the app saw settle.
     @MainActor
     func testAPaymentTheAppKnowsAsPaidKeepsItsCheckWithoutTheNotice() async throws {
         let context = ContactPaymentContext(publicKey: "contact", destinations: [])
@@ -288,7 +302,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
             await app.followPendingPayment("abcd", attemptId: "a1", context: context) { end }
 
-            try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
+            try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
 
             XCTAssertEqual(notices.notices, isPaid == true ? [] : [.needsCheck], "\(String(describing: isPaid))")
             XCTAssertEqual(checks.all().map(\.attemptId), ["a1"])
