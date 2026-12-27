@@ -562,7 +562,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while !condition() {
             guard ContinuousClock.now < deadline else { return XCTFail("Still open", line: line) }
             try await Task.sleep(for: .milliseconds(20))

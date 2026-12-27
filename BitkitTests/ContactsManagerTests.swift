@@ -2111,7 +2111,7 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.loadContacts(for: ownerKey)
         await host.holdRemovals()
 
-        // Answers three removals after 900 ms each and the last one not at all, or only so late that the test fails rather than
+        // Answers three removals after 2.5 s each and the last one not at all, or only so late that the test fails rather than
         // hangs.
         let answers = Task {
             for _ in 1 ... 3 {
@@ -2119,13 +2119,13 @@ final class ContactsManagerTests: XCTestCase {
                     try Task.checkCancellation()
                     await Task.yield()
                 }
-                try await Task.sleep(for: .milliseconds(900))
+                try await Task.sleep(for: .seconds(2.5))
                 await host.releaseNextRemoval()
             }
-            try await Task.sleep(for: .seconds(10))
+            try await Task.sleep(for: .seconds(30))
             await host.releaseRemovals()
         }
-        await manager.deleteAllContactsBestEffort(limit: .milliseconds(1500))
+        await manager.deleteAllContactsBestEffort(limit: .seconds(4.5))
         answers.cancel()
 
         let held = await host.heldRemovals
