@@ -86,4 +86,29 @@ final class AppResetTests: XCTestCase {
         }
         XCTAssertNil(try Keychain.loadString(key: .bip39Mnemonic(index: 0)))
     }
+
+    /// A wipe cut short runs this step again at the next launch, before a wallet can be created or restored.
+    func testTheSettingsStepForgetsTheReceiveAddressTheRequestAndTheAddressTypes() async throws {
+        snapshotAppDefaultsDomain()
+        let app = AppViewModel()
+        let wallet = WalletViewModel()
+        let session = SessionManager()
+        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: HwWalletManager())
+        let defaults = UserDefaults.standard
+        defaults.set("bcrt1pold", forKey: "onchainAddress")
+        defaults.set("bitcoin:bcrt1pold", forKey: "bip21")
+        SettingsViewModel.shared.selectedAddressType = .taproot
+        SettingsViewModel.shared.addressTypesToMonitor = [.nativeSegwit, .taproot]
+
+        let steps = try XCTUnwrap(AppReset.attached())
+        // It ends with checks of the Paykit state, which other tests may have left
+        try? await steps.run(.resetSettings)
+
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress") ?? "", "")
+        XCTAssertEqual(defaults.string(forKey: "bip21") ?? "", "")
+        XCTAssertEqual(SettingsViewModel.shared.selectedAddressType, .nativeSegwit)
+        XCTAssertEqual(SettingsViewModel.shared.addressTypesToMonitor, [.nativeSegwit])
+        XCTAssertNotEqual(defaults.string(forKey: "selectedAddressType"), "taproot")
+        withExtendedLifetime((app, wallet, session)) {}
+    }
 }
