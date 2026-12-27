@@ -184,6 +184,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/channel-toast.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/payment-observation.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/simulator-readiness.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/recovery-sheet.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -273,6 +274,14 @@ jobs:
         timeout-minutes: 10
         run: |
           defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          hub=com.apple.dt.Devices
+          prefs="$HOME/Library/Containers/$hub/Data/Library/Preferences/$hub"
+          mkdir -p "$(dirname "$prefs")"
+          defaults write "$prefs" alwaysSimulateHardwareKeyboard -bool false
+          test "$(defaults read "$prefs" alwaysSimulateHardwareKeyboard)" = 0
+          test "$(defaults read com.apple.iphonesimulator ConnectHardwareKeyboard)" = 0
+          echo "Simulator and DeviceHub hardware keyboard disabled before boot"
           udid=$(xcrun simctl list devices available -j | jq -er \
             --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
             --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
