@@ -156,6 +156,7 @@ class WalletViewModel: ObservableObject {
     private let lightningService: LightningService
     private let onchainBackend: any OnchainBackend
     private let onchainReader: any OnchainReader
+    private let onchainAttemptService: OnchainSendAttemptService
     /// When the on-chain wallet last synced, taken with `nodeStatus`.
     private var onchainLastSyncTime: UInt64?
     private let receiveAddressReservations: PrivatePaykitAddressReservationStore
@@ -239,6 +240,7 @@ class WalletViewModel: ObservableObject {
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
         self.onchainBackend = onchainBackend
+        self.onchainAttemptService = onchainAttemptService
         let onchainReader = onchainReader ?? OnchainWallets.reading(node: lightningService)
         self.onchainReader = onchainReader
         self.receiveAddressReservations = receiveAddressReservations
@@ -271,18 +273,9 @@ class WalletViewModel: ObservableObject {
             }
         }
         let onchainObservation: @Sendable (String) async -> Void = { txid in
-            let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
-            do {
-                // The wallet says which transaction is the payment; the event only says that something changed.
-                let settled = try await onchainAttemptService.settle(using: onchainBackend)
-                let observed = try await onchainAttemptService.acceptedTransaction(observed: txid, walletId: walletId)
-                guard let winner = settled ?? observed else { return }
-                _ = try await onchainAttemptService.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: winner)
-                _ = try await onchainAttemptService.resumeAcceptedTransfer(walletId: walletId)
-                await PaykitPaymentProofService.shared.reconcile()
-            } catch {
-                Logger.warn("Observed payment local follow-up remains guarded: \(error)", context: "WalletViewModel")
-            }
+            await Self.settleOnchainSend(
+                listed: [txid], attempts: onchainAttemptService, wallet: onchainBackend, walletIndex: lightningService.currentWalletIndex
+            )
         }
         lightningService.onchainTransactionReceived = { await onchainObservation($0) }
         lightningService.onchainTransactionConfirmed = { await onchainObservation($0) }
@@ -1565,6 +1558,55 @@ class WalletViewModel: ObservableObject {
     func clearNetworkGraph() async throws {
         try await VssBackupClient.shared.deleteLdkNetworkGraph()
         try await lightningService.deleteNetworkGraph()
+    }
+
+    /// Records what became of the open send attempt after the wallet listed `listed`, and finishes the local work of one
+    /// that was paid.
+    nonisolated static func settleOnchainSend(
+        listed: Set<String>, attempts: OnchainSendAttemptService, wallet: any OnchainSendWallet, walletIndex: Int
+    ) async {
+        let walletId = OnchainSendAttemptService.walletId(index: walletIndex)
+        do {
+            // The wallet says which transaction is the payment; the event only says that something changed.
+            let settled = try await attempts.settle(using: wallet)
+            let observed = try await attempts.acceptedTransaction(observed: listed, walletId: walletId)
+            guard let winner = settled ?? observed else { return }
+            _ = try await attempts.resumeAcceptedOrdinarySend(walletId: walletId, observedTxid: winner)
+            _ = try await attempts.resumeAcceptedTransfer(walletId: walletId)
+            await PaykitPaymentProofService.shared.reconcile()
+        } catch {
+            Logger.warn("Observed payment local follow-up remains guarded: \(error)", context: "WalletViewModel")
+        }
+    }
+
+    /// What this view model does for the bitkit-core wallet's events. `notice` is the app view model's.
+    func onchainRouterActions(notice: @escaping @Sendable (OnchainEventNotice) async -> Void) -> OnchainEffectsRouter.Actions {
+        let attempts = onchainAttemptService
+        let backend = onchainBackend
+        return OnchainEffectsRouter.Actions(
+            settle: { await Self.settleOnchainSend(listed: $0, attempts: attempts, wallet: backend, walletIndex: backend.currentWalletIndex) },
+            refreshBalance: { [weak self] in await self?.refreshAndSyncState() },
+            refreshReceiveAddress: { [weak self] in await self?.refreshReceiveRequest(ifPaid: $0) },
+            replacePaidContactAddresses: { [weak self] in await self?.replaceContactAddresses(among: $0) },
+            replaceUsedContactAddresses: { [weak self] in await self?.replaceContactAddresses(among: nil) },
+            reconcilePaykit: {
+                guard PaykitFeatureFlags.isUIEnabled else { return }
+                await PaykitReceiptService.shared.reconcile()
+                await PaykitPaymentProofService.shared.reconcile()
+            },
+            notice: notice
+        )
+    }
+
+    /// The address on the receive screen is not shown again once it was paid.
+    private func refreshReceiveRequest(ifPaid addresses: Set<String>) async {
+        guard addresses.contains(onchainAddress) else { return }
+        try? await refreshBip21(reportsError: false)
+    }
+
+    private func replaceContactAddresses(among addresses: Set<String>?) async {
+        guard isPaykitUIActive else { return }
+        await updatePrivatePaykit(receivedAddresses: addresses.map(Array.init))
     }
 
     /// What the wallet does when the on-chain wallet's transactions change. Only `listed` and `unlisted` are set here;

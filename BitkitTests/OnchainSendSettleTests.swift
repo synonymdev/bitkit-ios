@@ -72,6 +72,36 @@ final class OnchainSendSettleTests: XCTestCase {
         }
     }
 
+    func testSettleWritesNothingBeforeTheWalletLookedEverywhereOnce() async throws {
+        let before = attempt(.ordinary, .pending)
+        let store = MemoryAttemptStore()
+        try store.save([before])
+        let isComplete = CompleteFlag()
+        let service = OnchainSendAttemptService(
+            store: store, localFollowup: RecordingFollowup(), winningFee: { _ in nil }, isWalletComplete: { isComplete.value }
+        )
+        let wallet = PreparedAttemptNodeMock()
+        for status in [OnchainBroadcastStatus.unknown, .dropped, .unlisted, .accepted(txid: original, feeSats: 1)] {
+            wallet.status = status
+            let settled = try await service.settle(using: wallet)
+            XCTAssertNil(settled)
+            XCTAssertEqual(store.snapshot(), [before])
+        }
+        isComplete.value = true
+        let settled = try await service.settle(using: wallet)
+        XCTAssertEqual(settled, original)
+    }
+
+    func testAnAcceptedPaymentIsFoundAmongManyListedTransactions() async throws {
+        let (service, _) = try journal([attempt(.ordinary, .accepted)])
+        let found = try await service.acceptedTransaction(observed: [second, original.uppercased()], walletId: walletId)
+        XCTAssertEqual(found, original)
+        let other = try await service.acceptedTransaction(observed: [second, third], walletId: walletId)
+        XCTAssertNil(other)
+        let none = try await service.acceptedTransaction(observed: [], walletId: walletId)
+        XCTAssertNil(none)
+    }
+
     func testSettleAddsATransactionTheJournalDidNotKnow() async throws {
         let (service, store) = try journal([attempt()])
         let wallet = PreparedAttemptNodeMock()
@@ -1132,4 +1162,8 @@ private struct ChangedCoinsWallet: TestSendWallet {
     func broadcastStatus(txids _: [String]) async throws -> OnchainBroadcastStatus {
         status
     }
+}
+
+private final class CompleteFlag: @unchecked Sendable {
+    var value = false
 }

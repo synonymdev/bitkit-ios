@@ -441,6 +441,7 @@ actor OnchainSendAttemptService {
 
     private let localFollowup: any OnchainSendLocalFollowupHandling
     private let winningFee: (OnchainSendAttempt) async throws -> UInt64?
+    private let isWalletComplete: @Sendable () async -> Bool
     private let store: any OnchainSendAttemptStoring
     private var knownAttempt: OnchainSendAttempt?
     private var heldCandidate: HeldCandidate?
@@ -455,8 +456,10 @@ actor OnchainSendAttemptService {
     init(
         store: any OnchainSendAttemptStoring = OnchainSendAttemptStore(),
         localFollowup: any OnchainSendLocalFollowupHandling = OnchainSendLocalFollowup(),
-        winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64? = OnchainSendLocalFollowup.walletFee
+        winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64? = OnchainSendLocalFollowup.walletFee,
+        isWalletComplete: @escaping @Sendable () async -> Bool = { await OnchainWallets.isComplete }
     ) {
+        self.isWalletComplete = isWalletComplete
         self.localFollowup = localFollowup
         self.winningFee = winningFee
         self.store = store
@@ -1413,10 +1416,14 @@ actor OnchainSendAttemptService {
 
     /// The transaction an event named, when it is the accepted payment whose follow-up is still owed.
     func acceptedTransaction(observed txid: String, walletId: String) throws -> String? {
+        try acceptedTransaction(observed: [txid], walletId: walletId)
+    }
+
+    func acceptedTransaction(observed txids: Set<String>, walletId: String) throws -> String? {
         guard let attempt = try currentAttempt(), attempt.walletId == walletId, attempt.status == .accepted, attempt.blocksNewSend,
-              attempt.txid?.caseInsensitiveCompare(txid) == .orderedSame
+              let txid = attempt.txid, txids.contains(where: { $0.caseInsensitiveCompare(txid) == .orderedSame })
         else { return nil }
-        return attempt.txid
+        return txid
     }
 
     /// Whether `txid` is a transaction of the payment that has no outcome yet. Such a transaction is not boosted from
@@ -1431,7 +1438,8 @@ actor OnchainSendAttemptService {
     ///
     /// It never concludes that nothing was sent and never removes an attempt: only a live `broadcast` can tell that.
     /// While a send, retry or cancel of this process is at work on the attempt it writes nothing, since that call
-    /// records its own outcome.
+    /// records its own outcome. Nor before the wallet has looked everywhere once: until then it does not list
+    /// transactions another wallet sent from the seed.
     @discardableResult
     func settle(using wallet: any OnchainSendWallet) async throws -> String? {
         try await settleNow(using: wallet, flight: nil)
@@ -1439,7 +1447,8 @@ actor OnchainSendAttemptService {
 
     /// `flight` is the attempt a retry of this process is at work on, nil for a caller that is none.
     private func settleNow(using wallet: any OnchainSendWallet, flight: UUID?) async throws -> String? {
-        guard nativeDispatchInProgress == flight, let attempt = try currentAttempt(), attempt.status != .accepted,
+        guard await isWalletComplete(),
+              nativeDispatchInProgress == flight, let attempt = try currentAttempt(), attempt.status != .accepted,
               attempt.txid != nil, attempt.walletId == Self.walletId(index: wallet.currentWalletIndex)
         else { return nil }
         let status = try await wallet.broadcastStatus(txids: attempt.orderedCandidates)

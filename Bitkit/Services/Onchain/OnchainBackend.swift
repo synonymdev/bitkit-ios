@@ -282,6 +282,11 @@ enum OnchainWallets {
         LdkOnchainBackend.shared
     }
 
+    /// The wallet has looked once everywhere the seed can have been paid or spent. ldk-node's answers stand as they are.
+    static var isComplete: Bool {
+        get async { true }
+    }
+
     /// Where the numbers come from that the app reads without a call to the wallet.
     static var reading: any OnchainReader {
         reading(node: .shared)

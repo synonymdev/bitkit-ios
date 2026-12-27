@@ -2100,6 +2100,23 @@ extension AppViewModel {
         )
     }
 
+    /// A notice of the bitkit-core wallet. The event pump decided that the payment is news and stored that it was told,
+    /// so nothing is asked here again.
+    func showWalletNotice(_ notice: OnchainEventNotice) {
+        if case let .received(txid, sats) = notice {
+            presentOnchainReceived(txid: txid, sats: sats)
+        } else {
+            showOnchainNotice(notice)
+        }
+    }
+
+    /// The one place that shows the received sheet for the bitkit-core wallet, also while the app is not in front: the
+    /// sheet is there when it returns.
+    func presentOnchainReceived(txid: String, sats: UInt64) {
+        guard sats > 0 else { return }
+        sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
+    }
+
     func showOnchainNotice(_ notice: OnchainEventNotice) {
         switch notice {
         case let .received(txid, sats):

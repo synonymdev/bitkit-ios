@@ -123,6 +123,7 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertFalse(isOpen)
         XCTAssertEqual(wallet.count("aside"), 2)
         XCTAssertEqual(starter.readiness.state, .unavailable(.otherWallet))
+        wallet.openErrors = [OnchainWalletOpenError.storeOfAnotherWallet]
         await starter.ensureOpen()
         XCTAssertEqual(wallet.count("aside"), 2)
     }

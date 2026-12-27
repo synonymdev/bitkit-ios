@@ -162,8 +162,12 @@ struct OnchainEventPumpEnvironment: Sendable {
         writeDetails: { try await CoreService.shared.activity.writeTransactionDetailsAgain(of: $1, walletId: $0) },
         activity: { try await CoreService.shared.activity.getOnchainActivityByTxId(txid: $1, walletId: $0) },
         markSeen: { try await CoreService.shared.activity.markAnnounced($0) },
-        attributeContact: {
-            await CoreService.shared.activity.attributeOnchainReceiptContact(txid: $1, address: $2, outputAddresses: $3, walletId: $0)
+        attributeContact: { walletId, txid, address, outputAddresses in
+            await OnchainContactAttribution.shared.run {
+                await CoreService.shared.activity.attributeOnchainReceiptContact(
+                    txid: txid, address: address, outputAddresses: outputAddresses, walletId: walletId
+                )
+            }
         },
         closedChannelFundings: { await CoreService.shared.activity.closedChannelFundings() },
         sparkWithdrawalTxids: { await MainActor.run { SparkManager.shared.withdrawalTxids } },
