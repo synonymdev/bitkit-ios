@@ -37,4 +37,10 @@ jobs:
           "$RUNNER_TEMP/swiftformat/swiftformat_linux" --version
 
       - name: Lint Swift formatting
-        run: swiftformat_linux --lint --reporter github-actions-log .
+        run: |
+          swiftformat_linux --lint --reporter github-actions-log . || {
+            status=$?
+            if [ "$status" -ne 139 ]; then exit "$status"; fi
+            echo "::warning::SwiftFormat crashed. Running the full check again without the cache."
+            swiftformat_linux --lint --reporter github-actions-log --cache ignore .
+          }
