@@ -19,8 +19,9 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     private let sessionSecret: (String) async -> String?
     private let restoredSessionSecret: (String) async -> String?
     private let deleteOwnFile: (_ secret: String, _ path: String) async throws -> Void
-    private let getOwnFile: (_ secret: String, _ path: String) async throws -> Data?
-    private let getPublicFile: (_ uri: String) async throws -> Data?
+    private let getOwnFile: (_ secret: String, _ path: String, _ timeoutMs: UInt64?) async throws -> Data?
+    private let getPublicFile: (_ uri: String, _ timeoutMs: UInt64) async throws -> Data?
+    private let now: () -> ContinuousClock.Instant
 
     init(
         sessionSecret: @escaping (String) async -> String?,
@@ -28,33 +29,42 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         deleteOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Void = {
             try await pubkySessionDelete(sessionSecret: $0, path: $1)
         },
-        getOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Data? = {
-            try await pubkySessionGet(sessionSecret: $0, path: $1, maxBytes: PaykitHomeserver.maxReadBytes)
+        getOwnFile: @escaping (_ secret: String, _ path: String, _ timeoutMs: UInt64?) async throws -> Data? = {
+            try await pubkySessionGet(sessionSecret: $0, path: $1, maxBytes: PaykitHomeserver.maxReadBytes, timeoutMs: $2)
         },
-        getPublicFile: @escaping (_ uri: String) async throws -> Data? = {
-            try await fetchPubkyFileBounded(uri: $0, maxBytes: PaykitHomeserver.maxReadBytes)
-        }
+        getPublicFile: @escaping (_ uri: String, _ timeoutMs: UInt64) async throws -> Data? = {
+            try await fetchPubkyFileBounded(uri: $0, maxBytes: PaykitHomeserver.maxReadBytes, timeoutMs: $1)
+        },
+        now: @escaping () -> ContinuousClock.Instant = { .now }
     ) {
         self.sessionSecret = sessionSecret
         self.restoredSessionSecret = restoredSessionSecret ?? sessionSecret
         self.deleteOwnFile = deleteOwnFile
         self.getOwnFile = getOwnFile
         self.getPublicFile = getPublicFile
+        self.now = now
     }
 
-    func get(identity: Data, path: String) async throws -> Data? {
+    /// Paykit gives the call up after `limitMs`, so all its reads together take no longer.
+    func get(identity: Data, path: String, limitMs: UInt64) async throws -> Data? {
+        let started = now()
+        // At least one, as bitkit-core takes no limit of zero.
+        func leftMs() -> UInt64 {
+            let passed = UInt64(started.duration(to: now()) / .milliseconds(1))
+            return limitMs > passed ? limitMs - passed : 1
+        }
         let publicKey = try Self.publicKey(identity)
         let isPublic = path.hasPrefix("/pub/")
         do {
             if let secret = await isPublic ? sessionSecret(publicKey) : restoredSessionSecret(publicKey) {
                 do {
-                    return try await getOwnFile(secret, path)
+                    return try await getOwnFile(secret, path, leftMs())
                 } catch let error as PubkyError where isPublic && Self.isSessionRefused(error) {
                     // Read publicly below.
                 }
             }
             guard isPublic else { throw HomeserverError.Unavailable }
-            return try await getPublicFile("pubky://\(publicKey)\(path)")
+            return try await getPublicFile("pubky://\(publicKey)\(path)", leftMs())
         } catch let error as HomeserverError {
             throw error
         } catch {
@@ -82,7 +92,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
             // bitkit-core fails a delete of a file that isn't there; Paykit asks that one to succeed.
             let remaining: Data?
             do {
-                remaining = try await getOwnFile(secret, path)
+                remaining = try await getOwnFile(secret, path, nil)
             } catch _ {
                 throw failure
             }
@@ -138,6 +148,9 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
         case let .InvalidInput(reason) where reason.contains(" exceeds ") && reason.hasSuffix(" bytes"):
             return .TooLarge(limit: maxReadBytes)
+        // It reports a read that ended at its own limit as any other lost connection.
+        case let .Transport(reason) where reason.contains(" exceeded its time limit of "):
+            return .Timeout
         default:
             return .Unavailable
         }

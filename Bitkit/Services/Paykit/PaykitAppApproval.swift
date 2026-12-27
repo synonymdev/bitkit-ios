@@ -34,8 +34,8 @@ final class PaykitSigningWallet: Sendable {
         var restore: @Sendable (_ identitySecret: Data) async throws -> Void
         /// Keeps the ID it signs by, which can have changed in a restore whose answer was lost.
         var keepId: @Sendable (Data) async throws -> Void
-        /// Starts the identity's account again at a server that lost it.
-        var startAccountAgain: @Sendable (_ identitySecret: Data, AccountLoss?) async throws -> Void
+        /// Starts the identity's account again at a server that lost it, or only finishes a start that was cut short.
+        var startAccountAgain: @Sendable (_ identitySecret: Data, AccountLoss?, _ isFinishing: Bool) async throws -> Void
         /// Keeps whether another installation signs for the identity.
         var noteSigner: @Sendable (_ isElsewhere: Bool) throws -> Void
     }
@@ -104,10 +104,10 @@ final class PaykitSigningWallet: Sendable {
         try await run { _ in try await signerCare.restore(identitySecret) }
     }
 
-    /// Only the user's tap calls it.
-    func startAccountAgain(identitySecret: Data, _ loss: AccountLoss?) async throws {
+    /// Only the user's tap calls it, unless it finishes the start of an earlier one.
+    func startAccountAgain(identitySecret: Data, _ loss: AccountLoss?, isFinishing: Bool = false) async throws {
         guard let signerCare else { throw WalletError.NotSigner }
-        try await run { _ in try await signerCare.startAccountAgain(identitySecret, loss) }
+        try await run { _ in try await signerCare.startAccountAgain(identitySecret, loss, isFinishing) }
     }
 
     func keepSignerId(_ signerId: Data) async {
@@ -491,6 +491,10 @@ struct PaykitAppApproval: Sendable {
             outcome = try await callSigner(signer, again: { host, identitySecret in
                 try await approveReviewed(Self.review(link, on: host, identitySecret: identitySecret), identitySecret, grants)
             }, { try await approveReviewed(app, $1, grants) })
+        } catch where PaykitWalletService.isStartUnfinished(error) {
+            // Nothing was approved. Finishing that start can outlast the user's yes, so they are asked again.
+            try await finishAccountStart(signer)
+            throw CancellationError()
         } catch let error as WalletError {
             // Only after a storage error can Paykit have kept the approval, and then resuming tells how it ended.
             guard case .Storage = error, let kept = await keptOutcome(of: shop, link: link, signer: signer) else { throw error }
@@ -564,16 +568,11 @@ struct PaykitAppApproval: Sendable {
 
     private func resumeApprovals(_ signer: PaykitAppSigner) async throws -> [ResumedAppApproval] {
         let grants = grants(signer)
-        let version = accountLoss.version
+        var version = accountLoss.version
         let resume = {
             let resumed = try await callSigner(signer) { host, identitySecret in
-                do {
-                    return try await host.resumeAppApprovals(identitySecret: identitySecret, grants: grants)
-                } catch WalletError.ApprovalRefused {
-                    // This call is refused only while a start of the account that was cut short waits to be finished.
-                    accountLoss.signerFound(isStopped: true, at: version)
-                    throw WalletError.ApprovalRefused
-                }
+                version = accountLoss.version
+                return try await host.resumeAppApprovals(identitySecret: identitySecret, grants: grants)
             }
             switch resumed.periodicWorkError {
             case nil, .SignerRestoreRequired:
@@ -651,9 +650,19 @@ struct PaykitAppApproval: Sendable {
 
     typealias SignerCall<T> = (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
 
+    /// A call that finds a start of the account cut short is made once more after that start is finished.
+    func callSigner<T>(_ signer: PaykitAppSigner, _ call: SignerCall<T>) async throws -> T {
+        do {
+            return try await callSigner(signer, again: call, call)
+        } catch where PaykitWalletService.isStartUnfinished(error) {
+            try await finishAccountStart(signer)
+        }
+        return try await callSigner(signer, again: call, call)
+    }
+
     /// A call that finds the signer's records on this phone damaged is made once more after they are restored, as `again` where
     /// the first one used something up. The user hears of it only when that fails.
-    func callSigner<T>(_ signer: PaykitAppSigner, again: SignerCall<T>? = nil, _ call: SignerCall<T>) async throws -> T {
+    private func callSigner<T>(_ signer: PaykitAppSigner, again: SignerCall<T>, _ call: SignerCall<T>) async throws -> T {
         var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         func run(_ call: SignerCall<T>) async throws -> T {
@@ -666,14 +675,13 @@ struct PaykitAppApproval: Sendable {
                 return try await run(call)
             } catch WalletError.SignerRestoreRequired {
                 try await restoreSigner(signer)
-                guard let again else { return try await run(call) }
                 return try await run(again)
             }
         } catch where PaykitWalletService.isManagedElsewhere(error) {
             signer.wallet.noteSigner(isElsewhere: true)
             accountLoss.signerIsElsewhere(at: version)
             throw error
-        } catch where PaykitWalletService.isSignerStopped(error) {
+        } catch where PaykitWalletService.isSignerStopped(error) || PaykitWalletService.isStartUnfinished(error) {
             accountLoss.signerFound(isStopped: true, at: version)
             throw error
         }
@@ -687,10 +695,24 @@ struct PaykitAppApproval: Sendable {
 
     /// Starts the identity's account again at a server that lost it, see `PaykitWalletService.startAccountAgain`.
     func startAccountAgain(_ loss: AccountLoss?) async throws {
-        let signer = try await open()
+        try await startAccountAgain(loss, isFinishing: false, signer: open())
+    }
+
+    /// Finishes a start of the account that was cut short, see `PaykitWalletService.isStartUnfinished`. The user confirmed that one
+    /// already, so nobody is asked. One that can't go on stays theirs to begin again, and one that they began meanwhile goes on.
+    private func finishAccountStart(_ signer: PaykitAppSigner) async throws {
+        // Its wallet closes with a sign-out or wipe, which ends the call this is for.
+        try await PaykitWalletService.startAccountAgain(
+            accountLoss, start: { _ in try await startAccountAgain(nil, isFinishing: true, signer: signer) }, isLeaving: { false }
+        )
+    }
+
+    private func startAccountAgain(_ loss: AccountLoss?, isFinishing: Bool, signer: PaykitAppSigner) async throws {
         var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
-        try await waitingForSigner { try await signer.wallet.startAccountAgain(identitySecret: identitySecret, loss) }
+        try await waitingForSigner {
+            try await signer.wallet.startAccountAgain(identitySecret: identitySecret, loss, isFinishing: isFinishing)
+        }
         // It may have apps left to take off the identity.
         signer.wallet.progress.resumeSoon()
     }
