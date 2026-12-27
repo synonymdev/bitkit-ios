@@ -243,13 +243,18 @@ struct PaykitWalletBackup: Codable, Equatable {
     }
 
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know. Two copies of the old
-    /// state can have one payment under two IDs, of which the earlier one counts.
+    /// state can have one payment under two IDs: of two paid ones the earlier one counts, and a paid one over a pending one.
     func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
-        var paid = Set<[String]>()
-        return (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
+        let payments = (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
             .filter { $0.kind != .failed }
             .sorted { ($0.at, $0.id) < ($1.at, $1.id) }
-            .filter { $0.paidFor.isEmpty || paid.insert([$0.contact, $0.paidFor]).inserted }
+        let paid = Set(payments.filter { $0.kind == .paid }.map { [$0.contact, $0.paidFor] })
+        var listed = Set<[String]>()
+        return payments.filter {
+            guard !$0.paidFor.isEmpty else { return true }
+            let occasion = [$0.contact, $0.paidFor]
+            return $0.kind == .paid ? listed.insert(occasion).inserted : !paid.contains(occasion)
+        }
     }
 
     /// Adds payments taken over, each in place of one with its ID that knows less, as a later run can read a newer state.

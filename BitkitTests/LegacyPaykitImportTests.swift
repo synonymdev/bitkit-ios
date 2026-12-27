@@ -385,19 +385,18 @@ final class LegacyPaykitImportTests: XCTestCase {
         ))
     }
 
-    func testAnUnresolvedAttemptBesideTheOneThatWentThroughIsNoPaymentWhateverAReceiptSays() {
+    func testAReceiptTellsNothingOfAnUnresolvedAttemptBesideTheOneThatWentThrough() {
         for period in [nil, Period.june] {
-            let attempts = [
-                attempt("automatic", for: "r", .unresolved, period: period, isAutomatic: true),
-                attempt("byHand", for: "r", .succeeded, period: period),
-            ]
-            for receipts in [[], [receipt("receipt", for: "r", period: period)]] {
-                let payments = LegacyPaykitPayment.payments(in: old(attempts: attempts, receipts: receipts))
+            let payments = LegacyPaykitPayment.payments(in: old(
+                attempts: [
+                    attempt("automatic", for: "r", .unresolved, period: period, isAutomatic: true),
+                    attempt("byHand", for: "r", .succeeded, period: period),
+                ],
+                receipts: [receipt("receipt", for: "r", period: period)]
+            ))
 
-                XCTAssertEqual(payments.map(\.id), ["byHand"])
-                XCTAssertEqual(payments.map(\.kind), [.paid])
-                XCTAssertEqual(payments.map(\.isAutoPaid), [false])
-            }
+            XCTAssertEqual(kinds(payments), ["automatic": .pending, "byHand": .paid])
+            XCTAssertFalse(payments.contains(where: \.isAutoPaid))
         }
     }
 
@@ -438,7 +437,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(stored.filter(\.isAutoPaid).map(\.id), ["period"])
     }
 
-    func testOnlyAPaymentMadeTellsWhatForARequestOrOnePeriodOfASubscription() {
+    func testAPaymentMadeTellsWhatForARequestOrOnePeriodOfASubscriptionAlsoAPendingOne() {
         let payments = LegacyPaykitPayment.payments(in: old(
             attempts: [
                 attempt("once", for: "r1", .succeeded), attempt("june", for: "r2", .succeeded, period: .june),
@@ -454,7 +453,7 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: payments.map { ($0.id, $0.paidFor) }).filter { !$0.value.isEmpty }, [
             "once": "r1", "june": "r2|1782129600000|1784721600000", "confirmed": "r2|1784721600000|1787400000000",
-            "noAttempt": "r5|1782129600000|1784721600000", "noTimes": "r7|June|July",
+            "open": "r3", "noAttempt": "r5|1782129600000|1784721600000", "noTimes": "r7|June|July",
         ])
         XCTAssertEqual(payments.count, 9)
     }
@@ -481,6 +480,43 @@ final class LegacyPaykitImportTests: XCTestCase {
                         let saved = backup.parts["legacyImport"]?.object?[identity.hex]?.object?["rows"]?.object
                         XCTAssertEqual(saved.map { Set($0.keys) }, Set(newer.map(\.id)), "Both stay saved")
                     }
+                }
+            }
+        }
+    }
+
+    func testAPendingPaymentShowsUntilAPaidOneForTheSameIsThereWhicheverCopyHasIt() throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        func shown(_ backup: PaykitWalletBackup) -> Set<String> {
+            Set(backup.legacyPayments(of: identity).map(\.id))
+        }
+        for period in [nil, Period.june] {
+            let older = LegacyPaykitPayment.payments(in: old(attempts: ["a", "b"].map { attempt($0, for: "r", .unresolved, period: period) }))
+            var otherContact = attempt("otherContact", for: "r", .succeeded, period: period)
+            otherContact.counterparty = Self.robin
+            let others = LegacyPaykitPayment.payments(in: old(attempts: [
+                otherContact, attempt("otherRequest", for: "r2", .succeeded, period: period),
+                attempt("otherPeriod", for: "r", .succeeded, period: Period(startsAt: Period.june.startsAt, endsAt: "2026-06-29T12:00:00Z")),
+            ]))
+            var pending = PaykitWalletBackup()
+            pending.addLegacyPayments(older, of: identity)
+            XCTAssertEqual(shown(pending), ["a", "b"], "Neither is known to be the other")
+            pending.addLegacyPayments(others, of: identity)
+            XCTAssertEqual(shown(pending), ["a", "b", "otherContact", "otherRequest", "otherPeriod"], "Only one for the same counts")
+
+            let newer = LegacyPaykitPayment.payments(in: old(attempts: [attempt("c", for: "r", .succeeded, period: period)])) + others
+            for (first, second) in [(older, newer), (newer, older)] {
+                var (here, other) = (PaykitWalletBackup(), PaykitWalletBackup())
+                here.addLegacyPayments(first, of: identity)
+                other.addLegacyPayments(second, of: identity)
+                var joined = here
+                joined.add(other)
+                here.addLegacyPayments(second, of: identity)
+
+                for backup in [joined, here] {
+                    XCTAssertEqual(shown(backup), ["c", "otherContact", "otherRequest", "otherPeriod"])
+                    let saved = backup.parts["legacyImport"]?.object?[identity.hex]?.object?["rows"]?.object
+                    XCTAssertEqual(saved?.count, 6, "All stay saved")
                 }
             }
         }

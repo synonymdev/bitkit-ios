@@ -446,8 +446,8 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// Whether `publicKey` had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it kept the
-    /// acceptance after a cancellation: better one notice too many than a subscription that ends unnoticed.
+    /// Whether `publicKey` had accepted a subscription, which no payment tells of before the first one. 3.2 also kept the acceptance
+    /// after a cancellation: better one notice too many than a subscription that ends unnoticed.
     private static func hasAcceptedSubscription(in state: [String: JSONValue], of publicKey: String) -> Bool {
         (state["subscriptions"]?.object ?? [:]).contains { identity, subscriptions in
             PubkyPublicKeyFormat.matches(publicKey, identity) && subscriptions.object?["acceptances"]?.array?.isEmpty == false

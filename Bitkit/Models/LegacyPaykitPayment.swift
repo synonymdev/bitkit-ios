@@ -25,7 +25,7 @@ struct LegacyPaykitPayment: Equatable, Identifiable {
     var note = ""
     /// Whether an Allowance paid it without asking.
     var isAutoPaid = false
-    /// For a paid one, the ID of its request, with both ends of the period for one of a subscription.
+    /// For one made, also a pending one, the ID of its request, with both ends of the period for one of a subscription.
     var paidFor = ""
 
     var date: Date {
@@ -75,14 +75,14 @@ extension LegacyPaykitPayment {
     }
 
     /// The payments of the old state: each attempt, each receipt made here, and each receipt a payee sent for a payment without
-    /// an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through. One beside an
-    /// attempt that succeeded for the same is left out.
+    /// an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through, unless another one for
+    /// the same did.
     static func payments(in old: LegacyPaykitBackup) -> [LegacyPaykitPayment] {
         let failed = old.paymentAttempts.filter { $0.outcome == .failed }
-        let succeeded = Set(old.paymentAttempts.filter { $0.outcome == .succeeded }.map(Occasion.init))
-        let attempts = old.paymentAttempts.filter { $0.outcome == .succeeded || $0.outcome == .unresolved && !succeeded.contains(Occasion($0)) }
+        let attempts = old.paymentAttempts.filter { $0.outcome != .failed }
         let attempted = Set(attempts.map(Occasion.init))
-        let receipted = Set(old.receipts.filter { !$0.preparedLocally }.map(Occasion.init))
+        let succeeded = Set(attempts.filter { $0.outcome == .succeeded }.map(Occasion.init))
+        let receipted = Set(old.receipts.filter { !$0.preparedLocally }.map(Occasion.init)).subtracting(succeeded)
         func payment(_ attempt: LegacyPaykitPaymentAttempt, _ kind: Kind) -> Self? {
             Self(
                 id: attempt.attemptId, publicKey: attempt.counterparty, value: attempt.amount, asset: attempt.asset, at: attempt.admittedAt,
@@ -142,7 +142,7 @@ extension LegacyPaykitPayment {
         else { return nil }
         self.init(
             id: id, contact: contact, amount: Amount(asset: asset, value: value), at: at, kind: kind, note: note ?? "", isAutoPaid: isAutoPaid,
-            paidFor: kind == .paid ? paidFor : ""
+            paidFor: kind == .paid || kind == .pending ? paidFor : ""
         )
     }
 
