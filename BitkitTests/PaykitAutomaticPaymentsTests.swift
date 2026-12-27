@@ -712,7 +712,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [], "The user pays it by hand, so nothing pays it a second time")
     }
 
-    func testARequestIsPaidThoughTheAnswerToItsAllowanceWaitedInTheFeed() async throws {
+    func testARequestSeenWhileTheAnswerToItsAllowanceWaitedStaysTheUsers() async throws {
         try await wallet.set(allowances: [allowance(status: .proposed)])
         let request = try request()
         await wallet.set(requests: [request])
@@ -726,7 +726,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await wallet.set(allowances: [accepted])
         await service.afterReceive(wallet, isReconciled: true).value
 
-        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+        XCTAssertEqual(payer.payments, [], "Its date doesn't tell that it was made after the acceptance")
     }
 
     func testAnAllowanceWhoseEndFailedPaysOnlyWhatIsAskedForLater() async throws {
@@ -3451,27 +3451,6 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
-    func testARequestWhoseContactsMessageWaitsIsStillPaidUnderTheAllowanceThatMessageBrings() async throws {
-        var new = try allowance(3, of: 5)
-        new.acceptanceCreatedAtMs = nowMs - 1000
-        // Offered from here, so it is listed while the contact's acceptance waits.
-        var offered = new
-        offered.status = .proposed
-        offered.acceptanceCreatedAtMs = nil
-        let service = await service(paying: [offered])
-        let request = try request(1, from: 5, madeAt: nowMs)
-        unjudged.withLock { [counterparty = new.counterparty] in $0 = [counterparty] }
-        await wallet.set(requests: [request])
-        await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
-
-        unjudged.withLock { $0 = [] }
-        await wallet.set(allowances: [new])
-        await read([request], by: service)
-        await service.payWaiting()?.value
-
-        XCTAssertEqual(payer.payments.map(\.request), [request.id])
-    }
-
     /// Paykit knows by the answer all that the read brought, so what follows it later is no new read.
     func testAReadFollowedAfterAPaymentWasHeldIsNoNewReadForIt() async throws {
         let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
@@ -3577,23 +3556,30 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await look(by: service)
     }
 
-    func testARequestIsLeftToTheUserWhateverMessageOfItsContactWaits() async throws {
+    func testWhatCameWhileAMessageOfItsContactWaitedStaysTheUsersAlsoWhenThatWasTheAcceptance() async throws {
         var new = try allowance(3, of: 5)
         new.acceptanceCreatedAtMs = nowMs
-        let request = try request(1, from: 5, madeAt: nowMs + 1000)
-        let service = await service(paying: [])
-        await wallet.set(requests: [request])
-        let contact = try peer(5).bytes
-        unjudged.withLock { _ = $0.insert(contact) }
+        var offered = new
+        offered.status = .proposed
+        offered.acceptanceCreatedAtMs = nil
+        let service = await service(paying: [offered])
+        // The contact's clock can be ahead.
+        let earlier = try request(1, from: 5, madeAt: nowMs + 1000)
+        let contact = new.counterparty
+        unjudged.withLock { $0 = [contact] }
+        await wallet.set(requests: [earlier])
         await look(by: service)
 
         unjudged.withLock { $0 = [] }
         await wallet.set(allowances: [new])
-        await read([request], by: service)
-        await read([request], by: service)
+        await read([earlier], by: service)
+        await read([earlier], by: service)
+        pass(minutes: 1)
+        let later = try request(2, from: 5, madeAt: nowMs)
+        await read([earlier, later], by: service)
         await service.payWaiting()?.value
 
-        XCTAssertEqual(payer.payments.map(\.request), [])
+        XCTAssertEqual(payer.payments.map(\.request), [later.id])
     }
 
     func testAReadIsMadeThoughItsLookCantBeNotedWhenNothingCouldBePaid() async throws {
