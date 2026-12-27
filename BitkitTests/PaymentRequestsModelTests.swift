@@ -73,8 +73,13 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         var isLoadingHistory = false
 
+        var historyFailure: Error?
+
         func isHistoryLoading() async throws -> Bool {
-            isLoadingHistory
+            if let historyFailure {
+                throw historyFailure
+            }
+            return isLoadingHistory
         }
 
         var legacyFailure: Error?
@@ -878,6 +883,39 @@ final class PaymentRequestsModelTests: XCTestCase {
         let reads = host.reads
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(host.reads, reads, "Nothing is left to read again for")
+    }
+
+    func testAListWithAPartThatCantBeReadIsReadAgainAfterAWhile() async throws {
+        model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
+        host.isLoadingHistory = true
+        await model.load()
+        host.isLoadingHistory = false
+        for part in ["requests", "older payments", "payments of 3.2"] {
+            let reads = host.reads
+            func failure(of failing: String) -> Error? {
+                part == failing ? CocoaError(.fileReadUnknown) : nil
+            }
+            host.failure = failure(of: "requests")
+            host.legacyFailure = failure(of: "payments of 3.2")
+            host.historyFailure = failure(of: "older payments")
+            await model.load()
+            for _ in 0 ..< 300 where host.reads < reads + 3 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertGreaterThanOrEqual(host.reads, reads + 3, part)
+            XCTAssertEqual(model.isHistoryLoading, part != "payments of 3.2", "The spinner ends once the look for older payments works")
+        }
+        host.legacyFailure = nil
+
+        for failure in [
+            nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, WalletError.Closed,
+        ] as [Error?] {
+            host.failure = failure
+            await model.load()
+            let reads = host.reads
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(host.reads, reads, "The app hears when that ends: \(String(describing: failure))")
+        }
     }
 
     func testAListThatCantBeReadIsReadAgainOnlyAfterAPause() async throws {

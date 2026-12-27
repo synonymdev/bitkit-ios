@@ -49,14 +49,18 @@ final class SubscriptionsModel {
 
     let underWay: PaykitActionsUnderWay
     private let host: PaykitRequestsHost
+    private let retryDelay: TimeInterval
     private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
+    @ObservationIgnored private var nextLoad: Task<Void, Never>?
 
     init(
-        host: PaykitRequestsHost = PaykitWalletRequests.shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil
+        host: PaykitRequestsHost = PaykitWalletRequests.shared, retryDelay: TimeInterval = 30, underWay: PaykitActionsUnderWay? = nil,
+        walletStarts: PaykitWalletStarts? = nil
     ) {
         self.host = host
+        self.retryDelay = retryDelay
         self.underWay = underWay ?? .shared
         self.walletStarts = walletStarts ?? .shared
     }
@@ -72,6 +76,7 @@ final class SubscriptionsModel {
         let load = loads
         listRead.loadStarts()
         var listRead = PaykitListRead.read
+        var isRepeated = false
         do {
             let list = try await host.shownSubscriptions()
             guard load == loads else { return }
@@ -91,9 +96,16 @@ final class SubscriptionsModel {
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.warn("Subscriptions not loaded: \(PaykitWalletService.describe(error))", context: "SubscriptionsModel")
             listRead = PaykitListRead(failure: error)
+            isRepeated = PaykitListRead.isRepeated(after: error)
         }
         guard load == loads else { return }
         self.listRead = listRead
+        nextLoad?.cancel()
+        nextLoad = isRepeated ? Task { [weak self, retryDelay] in
+            try? await Task.sleep(for: .seconds(retryDelay))
+            guard !Task.isCancelled else { return }
+            await self?.load()
+        } : nil
     }
 
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription

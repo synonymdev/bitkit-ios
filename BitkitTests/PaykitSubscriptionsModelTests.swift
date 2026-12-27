@@ -47,7 +47,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             away.withLock { $0 }
         }
 
-        func fail(with failure: Error, isAway: Bool) {
+        func fail(with failure: Error?, isAway: Bool) {
             self.failure = failure
             away.withLock { $0 = isAway }
         }
@@ -221,6 +221,33 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
         await model.load()
         XCTAssertEqual(model.subscriptions.map(\.id), [], "After a sign-out nothing shows")
+    }
+
+    func testSubscriptionsThatCantBeReadAreReadAgainAfterAWhile() async throws {
+        let shown = try subscription(1)
+        let host = FakeHost(subscriptions: [[shown]])
+        let model = SubscriptionsModel(host: host, retryDelay: 0.05, underWay: underWay)
+        await host.fail(with: CocoaError(.fileReadUnknown), isAway: false)
+        await model.load()
+        for _ in 0 ..< 300 where await host.reads < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await host.fail(with: nil, isAway: false)
+        for _ in 0 ..< 300 where model.subscriptions.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.subscriptions.map(\.id), [shown.id])
+
+        for failure in [
+            nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, WalletError.Closed,
+        ] as [Error?] {
+            await host.fail(with: failure, isAway: false)
+            await model.load()
+            let reads = await host.reads
+            try await Task.sleep(for: .milliseconds(200))
+            let later = await host.reads
+            XCTAssertEqual(later, reads, "The app hears when that ends: \(String(describing: failure))")
+        }
     }
 
     func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async throws {

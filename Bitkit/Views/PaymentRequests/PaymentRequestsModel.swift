@@ -137,7 +137,7 @@ final class PaymentRequestsModel {
     @ObservationIgnored private var latestLoad: Task<Bool, Never>?
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
-    @ObservationIgnored private var nextRenewal: Task<Void, Never>?
+    @ObservationIgnored private var nextLoad: Task<Void, Never>?
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
@@ -375,6 +375,7 @@ final class PaymentRequestsModel {
         let change = screenReads.change
         defer { screenReads.readEnded(change) }
         var isRead = false
+        var isRepeated = false
         // Before the payments it can bring.
         let progress = importProgress()
         do {
@@ -392,7 +393,7 @@ final class PaymentRequestsModel {
             if let refusal = list.refusal {
                 throw refusal
             }
-            let legacyProgress = try await takeLegacyPayments(progress, of: load)
+            let isLegacyRead = try await takeLegacyPayments(of: load)
             let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
             try await lists.isHistoryLoading.take(isEmpty ? host.isHistoryLoading() : false, of: load)
             if let subscriptions = await subscriptions {
@@ -401,9 +402,10 @@ final class PaymentRequestsModel {
             update()
             if lists.readAt.take(started, of: load) {
                 listRead = isInPart ? .readInPart : .read
-                legacyImport = legacyProgress
+                legacyImport = importProgress(after: progress)
             }
             isRead = true
+            isRepeated = !isLegacyRead
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard clearWithoutWallet(load) else { return false }
         } catch {
@@ -411,16 +413,16 @@ final class PaymentRequestsModel {
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
             do {
                 // The payments of Bitkit 3.2 don't need what failed.
-                let legacyProgress = try await takeLegacyPayments(progress, of: load)
+                isRepeated = try await !takeLegacyPayments(of: load) || PaykitListRead.isRepeated(after: error)
                 guard load == loads else { return false }
                 listRead = PaykitListRead(failure: error)
-                legacyImport = legacyProgress
+                legacyImport = importProgress(after: progress)
             } catch {
                 guard clearWithoutWallet(load) else { return false }
             }
         }
         scheduleNextExpiration()
-        scheduleNextRenewal(afterFailure: !isRead)
+        scheduleNextLoad(afterFailure: !isRead, isRepeated: isRepeated)
         return isRead
     }
 
@@ -435,17 +437,23 @@ final class PaymentRequestsModel {
         return true
     }
 
-    /// Shows the payments of Bitkit 3.2, or leaves those shown if they can't be read, and throws only without an open wallet. Answers
-    /// how far their import is: the `progress` before them, unless some can be in that don't show yet.
-    private func takeLegacyPayments(_ progress: LegacyPaykitImport.Progress, of load: Int) async throws -> LegacyPaykitImport.Progress {
+    /// Shows the payments of Bitkit 3.2, or leaves those shown and answers false if they can't be read. Throws only without an open
+    /// wallet.
+    private func takeLegacyPayments(of load: Int) async throws -> Bool {
         do {
             try await lists.legacy.take(host.legacyPayments(), of: load)
+            return true
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             throw PaykitRequestsError.walletUnavailable
         } catch {
             Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
+            return false
         }
-        return lists.legacy.value == nil && progress == .over ? .due : progress
+    }
+
+    /// How far the import from Bitkit 3.2 is: the `progress` before its payments were read, unless some can be in that don't show yet.
+    private func importProgress(after progress: LegacyPaykitImport.Progress) -> LegacyPaykitImport.Progress {
+        lists.legacy.value == nil && progress == .over ? .due : progress
     }
 
     /// One that isn't complete shows until the first that is. After that the last complete one stays, as no Billing Period falls due in
@@ -533,17 +541,17 @@ final class PaymentRequestsModel {
     }
 
     /// A Billing Period falls due as it starts, which changes nothing Paykit would tell of, so the requests load again then.
-    /// When that load fails, they load again after `retryDelay` until one works.
-    private func scheduleNextRenewal(afterFailure: Bool) {
-        nextRenewal?.cancel()
-        nextRenewal = nil
+    /// When that load fails, or any that `isRepeated`, they load again after `retryDelay` until one works.
+    private func scheduleNextLoad(afterFailure: Bool, isRepeated: Bool) {
+        nextLoad?.cancel()
+        nextLoad = nil
         let readAt = lists.readAt.value
         let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
             .compactMap { $0.recurrence.nextPeriod(after: readAt) }
-        guard let next = periods.map(\.startDate).min() else { return }
-        let wait = next.timeIntervalSince(now())
-        let delay = wait > 0 ? wait : afterFailure ? retryDelay : 0
-        nextRenewal = Task { [weak self] in
+        let wait = periods.map(\.startDate).min()?.timeIntervalSince(now())
+        let renewal = wait.map { $0 > 0 ? $0 : afterFailure ? retryDelay : 0 }
+        guard let delay = [renewal, isRepeated ? retryDelay : nil].compactMap(\.self).min() else { return }
+        nextLoad = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             await self?.load()
