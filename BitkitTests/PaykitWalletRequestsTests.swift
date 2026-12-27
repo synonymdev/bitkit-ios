@@ -5356,7 +5356,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await destinations.set(answer: answer)
             _ = try await host.payContact(contact.publicKey, plan: reviewedPlan(contact, host))
             XCTAssertEqual(journal.waiting.keys.sorted(), [], "\(answer)")
+            XCTAssertEqual(journal.payCounts.keys.sorted(), [], "\(answer)")
         }
+    }
+
+    func testThePaysOfAnAttemptAreCountedOnlyWhileOneRunsOrItsPaymentHasNoAnswer() throws {
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore([openAttempt]))
+        journal.payStarted("a1")
+        journal.whenPaid("a1") { _ in }
+        try journal.update("a1") { $0.state = .paid }
+        journal.payEnded("a1")
+        journal.payStarted("a1")
+        journal.payEnded("a1")
+        let pays = journal.pays(of: "a1")
+        XCTAssertFalse(pays.isRunning)
+        XCTAssertEqual(pays.changes, 4, "Paykit's own answer is still to come")
+        journal.stopWaiting(for: "a1")
+        XCTAssertEqual(journal.payCounts.keys.sorted(), [])
+
+        journal.payStarted("a2")
+        journal.whenPaid("a2") { _ in }
+        journal.stopWaiting(for: "a2")
+        XCTAssertTrue(journal.pays(of: "a2").isRunning)
+        journal.payEnded("a2")
+        XCTAssertEqual(journal.payCounts.keys.sorted(), [])
+
+        // As one that goes on after a restart, which nobody waits for.
+        journal.payStarted("a3")
+        journal.payEnded("a3")
+        XCTAssertEqual(journal.payCounts.keys.sorted(), [])
     }
 
     /// Neither the one that ended before the store was removed, nor the one that ends after that.
