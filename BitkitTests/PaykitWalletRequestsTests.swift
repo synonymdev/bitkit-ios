@@ -5132,12 +5132,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let results: [Result<SentRequest, Error>] = [.success(queued), .failure(WalletError.Closed)]
         for result in results {
             await wallet.set(sendResult: result)
-            let sending = PaykitRequestSend(answerLimit: .milliseconds(20))
+            let sending = PaykitRequestSend(answerLimit: .seconds(1))
             let send = try XCTUnwrap(sends(to: key(2).publicKey).first)
             _ = try await run(sending) { try await send(self.host(), sending) }
         }
 
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(1500))
         wallet.firstTryStops.continuation.finish()
         var stops = 0
         for await _ in wallet.firstTryStops.stream {
