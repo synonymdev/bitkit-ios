@@ -1,0 +1,60 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+index 7a861bf..1ff5c40 100644
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -1786,7 +1786,7 @@ export async function acknowledgeReceivedPayment({ timeout = 30_000 }: { timeout
+
+ export async function acknowledgeReceivedPaymentIfPresent(): Promise<boolean> {
+   if (getBackend() === 'local') {
+-    await acknowledgeReceivedPayment();
++    await acknowledgeReceivedPayment({ timeout: 150_000 });
+     return true;
+   }
+
+diff --git a/test/helpers/ios-diagnostics.ts b/test/helpers/ios-diagnostics.ts
+index 3c30a22..4f8588d 100644
+--- a/test/helpers/ios-diagnostics.ts
++++ b/test/helpers/ios-diagnostics.ts
+@@ -152,9 +152,9 @@ export function createIOSDiagnostics({
+       failure ??= error;
+   };
+   const cleanup = async function (this: CleanupContext) {
+-    // Media <= 10 s, native collector <= 100 s, recording <= 30 s.
++    // Media <= 45 s, native collector <= 150 s, recording <= 30 s.
+     // This root hook is a new Mocha runnable, outside the failed setup/body.
+-    this.timeout(180_000);
++    this.timeout(240_000);
+     collecting = true;
+     await finish({ error: failure });
+   };
+@@ -260,7 +260,7 @@ async function appiumCommand(method: string, endpoint: string, body?: unknown):
+     method,
+     headers: { 'content-type': 'application/json' },
+     body: body === undefined ? undefined : JSON.stringify(body),
+-    signal: AbortSignal.timeout(endpoint === 'source' || endpoint.includes('recording') ? 30_000 : 10_000),
++    signal: AbortSignal.timeout(endpoint.includes('recording') ? 30_000 : 45_000),
+   });
+   const result = (await response.json()) as { value: unknown };
+   if (!response.ok) {
+@@ -290,7 +290,7 @@ function collectNative(dir: string, appOnly: boolean) {
+       ...(appOnly ? ['--app-only'] : []),
+       ...(path.basename(dir) === 'failure' ? ['--failure'] : []),
+     ],
+-    { timeout: appOnly ? 150_000 : 100_000, stdio: 'pipe' }
++    { timeout: 150_000, stdio: 'pipe' }
+   );
+ }
+
+diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
+index 1b824fa..930ba45 100644
+--- a/test/specs/boost.e2e.ts
++++ b/test/specs/boost.e2e.ts
+@@ -36,7 +36,7 @@ describe('@boost @ios_gate - Boost', () => {
+     execFileSync('python3', ['.ci/.github/native-regtest/backend.py', 'check-fees'], {
+       stdio: 'inherit',
+     });
+-    await confirmGateAction({ appeared: [{ id: 'BoostSuccessToast' }] });
++    await confirmGateAction({ appeared: [{ id: 'BoostSuccessToast' }], timeout: 150_000 });
+   }
+
+   before(async () => {

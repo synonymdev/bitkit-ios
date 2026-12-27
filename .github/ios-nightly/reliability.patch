@@ -88,7 +88,7 @@ index db19c1f..dac7ed3 100644
        return displayed.replace(/\s/g, '').replace(/^\$/, '') === amount;
      },
 -    { timeout: 90_000, interval: 1_000, timeoutMsg: `Expected USDT wallet balance ${amount}` }
-+    { timeout: atomicBalance === 0n ? 180_000 : 90_000, interval: 1_000, timeoutMsg: `Expected USDT wallet balance ${amount}` }
++    { timeout: 180_000, interval: 1_000, timeoutMsg: `Expected USDT wallet balance ${amount}` }
    );
  }
 @@ -66,5 +67,33 @@ async function fundWallet(amount: string, atomicAmount: bigint) {

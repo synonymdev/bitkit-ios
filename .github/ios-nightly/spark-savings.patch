@@ -1,0 +1,45 @@
+diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
+index 48cdf22..9ceed43 100644
+--- a/test/specs/spark.e2e.ts
++++ b/test/specs/spark.e2e.ts
+@@ -6,12 +6,14 @@ import {
+   completeOnboarding,
+   dragOnElement,
+   elementById,
++  elementsById,
+   elementByText,
+   enterAmount,
+   expectSavingsBalance,
+   expectSpendingBalance,
+   expectTextWithin,
+   formatSats,
++  getAccessibleText,
+   getAddressFromQRCode,
+   getAmountUnder,
+   getClipboardPlaintext,
+@@ -427,7 +429,24 @@ describeSpark('Spark on local regtest', () => {
+     // The copy toast covers the drawer button.
+     await elementByText('Copied To Clipboard').waitForDisplayed({ reverse: true, timeout: 10_000 });
+     await doNavigationClose();
+-    const savingsAddress = await getReceiveAddress('bitcoin');
++    await tapAndExpect({ id: 'Receive' }, { anyVisible: [{ id: 'Tab-savings' }] });
++    await tap('Tab-savings');
++    let savingsAddress = '';
++    await browser.waitUntil(async () => {
++      const codes = elementsById('QRCode');
++      const count = await codes.length;
++      for (let index = 0; index < count; index++) {
++        const code = codes[index];
++        if (!(await code.isDisplayed().catch(() => false))) continue;
++        const [uri, query] = (await getAccessibleText(code)).split('?', 2);
++        const address = uri.replace(/^bitcoin:/i, '');
++        if (!/^bcrt1[02-9ac-hj-np-z]+$/i.test(address)) continue;
++        if (new URLSearchParams(query).has('lightning')) continue;
++        savingsAddress = address;
++        return true;
++      }
++      return false;
++    }, { timeout: 90_000, interval: 500, timeoutMsg: 'Expected a regtest Savings QR code' });
+     await swipeFullScreen('down');
+     const fundingTxid = await fundSpark('spark_4', savingsAddress, fundingSats);
+     await waitForSparkTransaction(fundingTxid, /^in the mempool$/);
