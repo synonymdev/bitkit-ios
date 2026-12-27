@@ -658,7 +658,8 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(host.reads, reads, "The next renewal is a day away")
     }
 
-    func testTheLoadingOfOlderPaymentsEndsAlsoWhileTheFileOfTheSentRequestsIsDamaged() async {
+    func testTheLoadingOfOlderPaymentsEndsAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {
+        model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
         host.isLoadingHistory = true
         await model.load()
         XCTAssertTrue(model.isHistoryLoading)
@@ -668,8 +669,15 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(model.isHistoryLoading, "They are still to come")
 
         host.isLoadingHistory = false
+        host.historyFailure = CocoaError(.fileReadUnknown)
         await model.load()
-        XCTAssertFalse(model.isHistoryLoading)
+        XCTAssertTrue(model.isHistoryLoading, "Nothing says that they came")
+        host.historyFailure = nil
+        try await waits { !model.isHistoryLoading }
+
+        let reads = host.reads
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(host.reads, reads, "No later read gets over the damaged file")
     }
 
     /// It lists nothing more here, so nothing is awaited.
