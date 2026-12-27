@@ -185,6 +185,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/payment-observation.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/simulator-readiness.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/recovery-sheet.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/gate-session.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -377,7 +378,7 @@ jobs:
         run: |
           start=$(date -v-3M '+%Y-%m-%d %H:%M:%S')
           end=$(date -v-150S '+%Y-%m-%d %H:%M:%S')
-          xcrun simctl spawn "$SIMULATOR_UDID" log show --start "$start" --end "$end" --style ndjson 2>/dev/null |
+          python3 .ci/.github/ios-pr-gate/bounded-probe.py 40 xcrun simctl spawn "$SIMULATOR_UDID" log show --start "$start" --end "$end" --style ndjson |
             python3 .ci/.github/ios-gate/log-counts.py > artifacts/log-counts.json
 
       - name: Capture macOS resources on failure
