@@ -1685,8 +1685,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
             // Handling one asks the wallet, which can be busy for long. Whoever watches a payment that paid isn't kept waiting for
-            // that, as Paykit has it recorded and doesn't pay it again.
-            if !isShown || PaykitOutcomeRank(outcome) != .paid {
+            // that, as Paykit has it recorded and doesn't pay it again. Nor is anyone for one still open, as handling it changes
+            // nothing that they see.
+            let rank = PaykitOutcomeRank(outcome)
+            if rank != .open, !isShown || rank != .paid {
                 _ = await handling.result
             }
             return .outcome(outcome)

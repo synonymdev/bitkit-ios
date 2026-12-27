@@ -2063,7 +2063,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         await eventually("the wait is stopped") { self.wallet.dispatchStops.count >= 1 }
         answer.finish()
-        _ = try await (first.value, second.value)
+        let ended = try await (first.value.result, second.value.result)
+        XCTAssertEqual(ended.1, .outcome(.pending(attemptId: "a1")))
+        let paidSecond = await wallet.payCalls.count
+        XCTAssertEqual(paidSecond, 1, "It goes out")
+    }
+
+    /// Handling an outcome asks the wallet, which can be busy with a read for long. Nothing that shows changes for an open one.
+    @MainActor
+    func testAPaymentStillOpenIsAnsweredBeforeItsOutcomeIsHandled() async throws {
+        await wallet.holdPay()
+        let host = host()
+        var answer: PaykitPayment?
+        let payment = Task { answer = try await host.pay(self.requestId, plan: self.lightningPlan) }
+        await eventually("Paykit pays") { await self.wallet.isPaying }
+        await wallet.holdPayments()
+        await wallet.endPay()
+
+        await eventually("the payment is answered") { answer != nil }
+        XCTAssertEqual(answer?.result, .outcome(.pending(attemptId: "a1")))
+        await wallet.releasePayments()
+        try await payment.value
+        await host.outcomesHandled()
     }
 
     func testAnAutomaticPaymentIsNeverStopped() async throws {
