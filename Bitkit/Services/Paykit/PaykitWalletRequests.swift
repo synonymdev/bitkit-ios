@@ -1698,7 +1698,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             result = .unknown
         }
         answer = result.kind
-        if result == .unknown, let warning = keepUnanswered(attemptId, for: id) {
+        if result == .unknown, let warning = keepUnanswered(attemptId, for: id, wallet: wallet) {
             isUnanswered(warning.kept)
             if await !isStillWatched(isShown) {
                 _ = await warning.firstTry.value
@@ -1711,9 +1711,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Keeps the warning that a payment may have gone out, unless the method knows that it didn't or its outcome came
     /// meanwhile. Nothing went out when the method never began one.
     /// Its place among the outcomes is taken before this returns, so none told later overtakes it. An outcome ahead of it can hold up
-    /// the `firstTry` for long. One that can't be written is tried again until it is `kept`; nil when there is none to keep.
+    /// the `firstTry` for long. One that can't be written is tried again until it is `kept`, the method knows how the payment ended or
+    /// its `wallet` closed: the next one that opens asks. Nil when there is none to keep.
     private func keepUnanswered(
-        _ attemptId: String?, for id: PaykitIncomingRequest.ID?
+        _ attemptId: String?, for id: PaykitIncomingRequest.ID?, wallet: PaykitRequestsWallet
     ) -> (firstTry: Task<Bool, Never>, kept: Task<Void, Never>)? {
         // Looked at first, as this one needs no place among them.
         guard let attemptId, (try? journal.attempt(attemptId))?.state != .failed else { return nil }
@@ -1722,15 +1723,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var isKept = await firstTry.value
             while !isKept {
                 await warningPause()
-                isKept = await tryToKeepUnanswered(attemptId, for: id).value
+                isKept = await tryToKeepUnanswered(attemptId, for: id, againIn: wallet).value
             }
         }
         return (firstTry, kept)
     }
 
-    private func tryToKeepUnanswered(_ attemptId: String, for id: PaykitIncomingRequest.ID?) -> Task<Bool, Never> {
-        let kept = nextOutcomeTask { [journal, ledger, effects] in
-            guard let attempt = try journal.attempt(attemptId), attempt.state != .failed,
+    /// Answers whether nothing is left to try.
+    private func tryToKeepUnanswered(
+        _ attemptId: String, for id: PaykitIncomingRequest.ID?, againIn payer: PaykitRequestsWallet? = nil
+    ) -> Task<Bool, Never> {
+        let kept = nextOutcomeTask { [wallet, journal, ledger, effects] in
+            if let payer {
+                // A close waits for this one, so it never gets into what the next identity keeps.
+                guard let open = await wallet(), open as AnyObject === payer as AnyObject else { return }
+            }
+            guard let attempt = try journal.attempt(attemptId), attempt.state != .failed, payer == nil || attempt.state != .paid,
                   try ledger.load()[attemptId] ?? .open < .needsCheck
             else { return }
             try await effects()?.keepUnanswered(attempt, for: id)

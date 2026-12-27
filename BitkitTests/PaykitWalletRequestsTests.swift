@@ -3439,6 +3439,59 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(noted, [], "What came of it is known")
     }
 
+    /// Has a payment to `contact` get no answer while its note can't be kept, then runs `change` and lets the note be tried again.
+    @MainActor
+    private func leaveUnnoted(
+        _ contact: Key, openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil, _ change: (PaykitMethodJournal) throws -> Void
+    ) async throws -> PaykitWalletRequests {
+        let unanswered = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", refusal: nil))
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        await destinations.set(answer: .success(PaymentResult(decision: .error(error: unanswered), publicFailures: [])))
+        await destinations.set(begins: "a1")
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore([lightningAttempt("a1", paymentHash: "abcd")]))
+        let (pauses, end) = AsyncStream<Void>.makeStream()
+        let host = host(
+            warningPause: { for await _ in pauses.prefix(1) {} }, destinations: destinations, canPayWithoutRequest: true,
+            openWallet: openWallet, journal: journal
+        )
+        let plan = try await reviewedPlan(contact, host)
+        await effects.set(canWriteWarnings: false)
+        let answer = try await PaykitDispatchWait.$isShown.withValue({ false }) { try await host.payContact(contact.publicKey, plan: plan) }
+        XCTAssertEqual(answer.result, .unknown)
+        XCTAssertTrue(host.isPaying(contact: contact.publicKey))
+
+        try change(journal)
+        await effects.set(canWriteWarnings: true)
+        end.yield()
+        return host
+    }
+
+    /// The next wallet can be another identity's, which keeps its notes in the same place.
+    @MainActor
+    func testTheNoteOfAnUnansweredPaymentIsNotTriedAgainOnceItsWalletClosed() async throws {
+        let contact = try key(1)
+        for next in [nil, FakeWallet(plans: plans, orders: orders)] {
+            let open = OSAllocatedUnfairLock<FakeWallet?>(initialState: wallet)
+            let host = try await leaveUnnoted(contact, openWallet: { open.withLock { $0 } }) { _ in open.withLock { $0 = next } }
+
+            await eventually("it is over") { !host.isPaying(contact: contact.publicKey) }
+            let noted = await effects.unanswered
+            XCTAssertEqual(noted, [], "another one opened: \(next != nil)")
+        }
+    }
+
+    @MainActor
+    func testTheNoteOfAnUnansweredPaymentIsNotTriedAgainOnceTheMethodKnowsHowItEnded() async throws {
+        let contact = try key(1)
+        for state in [PaykitMethodAttempt.State.paid, .failed] {
+            let host = try await leaveUnnoted(contact) { try $0.update("a1") { $0.state = state } }
+
+            await eventually("the contact can be paid again") { !host.isPaying(contact: contact.publicKey) }
+            let noted = await effects.unanswered
+            XCTAssertEqual(noted, [], "\(state)")
+        }
+    }
+
     /// A payment to a contact whose review closes before Paykit answers: it isn't answered, and the contact isn't paid again, until
     /// the outcome ahead of it and then its own are recorded.
     @MainActor
