@@ -36,6 +36,8 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
     /// Has the `sendRequest` under way answer that its request is kept, once its first try only waits for the server. It goes out with
     /// the next read of the feed.
     func stopWaitingForFirstTry()
+    /// Ends the wait of the payment or Allowance call under way for the user's own Dispatch.
+    func stopWaitingForDispatch()
     func appId() async throws -> Data
     func payeeActivity() async throws -> PayeeActivityList
     func cancelSentRequest(record: Data, reason: String?) async throws -> String
@@ -337,6 +339,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// How long the user waits for Paykit's server before a payment while nothing comes from it. Shorter than Paykit itself waits
     /// for any answer, 10 seconds or more, after which it may write that none came.
     private let answerWait: Duration
+    private let dispatchWait: PaykitDispatchWait
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -474,6 +477,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
         lastStoreWrite: @escaping @Sendable () -> ContinuousClock.Instant? = { PaykitWalletStore.lastWrite },
         answerWait: Duration = .seconds(9),
+        dispatchWait: PaykitDispatchWait = PaykitDispatchWait(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
@@ -493,6 +497,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.namePayers = namePayers
         self.lastStoreWrite = lastStoreWrite
         self.answerWait = answerWait
+        self.dispatchWait = dispatchWait
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
@@ -1048,9 +1053,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         _ pay: @escaping (_ hasBegun: @escaping (String) -> Void) async throws -> PaykitPayment
     ) async throws -> PaykitPayment {
         let (answers, answer) = AsyncStream<Result<PaykitPayment, Error>>.makeStream()
+        let attempt = OSAllocatedUnfairLock<String?>(initialState: nil)
         let call = Task {
             do {
                 let payment = try await pay { [journal] attemptId in
+                    attempt.withLock { $0 = attemptId }
                     journal.whenPaid(attemptId) {
                         answer.yield(.success(PaykitPayment(result: .outcome(.paidUnreported(attemptId: attemptId)), attempt: $0)))
                     }
@@ -1060,6 +1067,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 answer.yield(.failure(error))
             }
         }
+        // Until it is answered: also while it waits behind another call, before and after the method's `pay`.
+        let stops = Task { [dispatchWait, journal, wallet] in
+            await dispatchWait.run(
+                pays: { attempt.withLock { $0 }.map(journal.pays(of:)) ?? (false, 0) },
+                stop: { await wallet()?.stopWaitingForDispatch() }
+            )
+        }
+        defer { stops.cancel() }
         // On its own, as a payment that is cancelled still says how it ended.
         let first = Task { await answers.first { _ in true } }
         let payment = try await withTaskCancellationHandler {

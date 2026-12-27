@@ -410,6 +410,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             firstTryStops.continuation.yield()
         }
 
+        nonisolated let dispatchStops = PaykitStopCounter()
+
+        nonisolated func stopWaitingForDispatch() {
+            dispatchStops.stop()
+        }
+
         /// What the feed holds of the last request sent, though its send had no answer.
         private var recordsOfSent: (@Sendable ((peer: Data, draft: RequestDraft)) -> [PayeeRequest])?
 
@@ -821,6 +827,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         namePayers: @escaping @Sendable () async -> Bool = { true },
         lastStoreWrite: @escaping @Sendable () -> ContinuousClock.Instant? = { nil },
         answerWait: Duration = .seconds(9),
+        dispatchWait: PaykitDispatchWait = PaykitDispatchWait(),
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
         contacts: Set<String> = [],
@@ -874,6 +881,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             namePayers: namePayers,
             lastStoreWrite: lastStoreWrite,
             answerWait: answerWait,
+            dispatchWait: dispatchWait,
             now: now
         )
     }
@@ -1983,6 +1991,78 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let ended = try await (paying.value.result, payingNext.value.result)
         XCTAssertEqual(ended.0, .outcome(.pending(attemptId: "a2")))
         XCTAssertEqual(ended.1, .outcome(.pending(attemptId: "a1")))
+    }
+
+    private let quickDispatchWait = PaykitDispatchWait(pause: { try await Task.sleep(for: .milliseconds(5)) })
+
+    func testAPaymentThatIsNotAnsweredIsStoppedAndItsAnswerSaysHowItEnded() async throws {
+        let ended = WalletError.RetryLater(failure: PaykitFakeFailure(code: "wait_ended"))
+        await wallet.set(payResult: PaymentResult(decision: .error(error: ended), publicFailures: []))
+        await wallet.holdPay()
+        let host = host(dispatchWait: quickDispatchWait)
+
+        let payment = Task { try await host.pay(self.requestId, plan: self.lightningPlan) }
+        await eventually("the wait is stopped") { self.wallet.dispatchStops.count >= 1 }
+        await wallet.endPay()
+
+        let result = try await payment.value.result
+        XCTAssertEqual(result, .refused(code: "wait_ended"))
+        try await Task.sleep(for: .milliseconds(20))
+        let stops = wallet.dispatchStops.count
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(wallet.dispatchStops.count, stops, "Answered")
+    }
+
+    func testAPaymentIsNotStoppedWhileItsOwnPayRuns() async throws {
+        let journal = PaykitMethodJournal(store: journalStore)
+        journal.payStarted("a1")
+        await wallet.set(begins: "a1")
+        await wallet.holdPay()
+        let host = host(dispatchWait: quickDispatchWait, journal: journal)
+
+        let payment = Task { try await host.pay(self.requestId, plan: self.lightningPlan) }
+        await eventually("Paykit pays") { await self.wallet.isPaying }
+        // A stop can have come before Paykit asked the method.
+        try await Task.sleep(for: .milliseconds(20))
+        let before = wallet.dispatchStops.count
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.dispatchStops.count, before)
+
+        journal.payEnded("a1")
+        await eventually("the wait is stopped once the pay returned") { self.wallet.dispatchStops.count > before }
+        await wallet.endPay()
+        _ = try await payment.value
+    }
+
+    /// The first one's screen is gone and the second one is not yet with Paykit, so only the second one's screen stops the wait.
+    @MainActor
+    func testAPaymentThatWaitsBehindAnotherContactsPaymentIsStopped() async throws {
+        let plans = try XCTUnwrap(plans)
+        let contact = try key(1)
+        let request = request(from: contact.bytes)
+        await wallet.set(requests: [request])
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        await destinations.set(begins: "a2")
+        await destinations.set(answer: .success(
+            PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a2")), publicFailures: [])
+        ))
+        let (unanswered, answer) = AsyncStream<Void>.makeStream()
+        await destinations.set(beforeFirstAnswer: { for await _ in unanswered {} })
+        let host = host(dispatchWait: quickDispatchWait, destinations: destinations, canPayWithoutRequest: true)
+        let plan = try await reviewedPlan(contact, host)
+        let first = Task {
+            try await PaykitDispatchWait.$isShown.withValue({ false }) { try await host.payContact(contact.publicKey, plan: plan) }
+        }
+        await eventually("Paykit is asked for the first payment") { await destinations.paid.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.dispatchStops.count, 0, "Its screen is gone")
+
+        let second = Task { try await host.pay(request.id, plan: self.lightningPlan) }
+        await eventually("the next payment waits for its turn") { self.paymentsWaiting(in: plans) == 1 }
+
+        await eventually("the wait is stopped") { self.wallet.dispatchStops.count >= 1 }
+        answer.finish()
+        _ = try await (first.value, second.value)
     }
 
     // Paykit can wait long for its server after the payment method made the payment.

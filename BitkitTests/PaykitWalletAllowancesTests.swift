@@ -161,6 +161,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             changeError = error
         }
 
+        nonisolated let dispatchStops = PaykitStopCounter()
+
+        nonisolated func stopWaitingForDispatch() {
+            dispatchStops.stop()
+        }
+
         private var holdsChanges = false
         private(set) var heldChanges: [CheckedContinuation<Void, Never>] = []
 
@@ -412,7 +418,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         savedBackup.withLock { $0 = nil }
     }
 
-    private func host(identity: Data? = nil, isJustOpened: Bool = false) -> PaykitWalletAllowances {
+    private func host(
+        identity: Data? = nil, isJustOpened: Bool = false, dispatchWait: PaykitDispatchWait = PaykitDispatchWait()
+    ) -> PaykitWalletAllowances {
         let (wallet, told, isEnabled, storeChanges, failedCalls, shownReads) = (wallet, told, isEnabled, storeChanges, failedCalls, shownReads)
         let open = identity ?? self.identity
         let firstRead: ContinuousClock.Instant? = isJustOpened ? nil : .now
@@ -426,7 +434,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             wasReadWhole: { wallet, since in
                 guard let read = (wallet as? FakeWallet)?.wholeRead.withLock({ $0 }) ?? firstRead else { return false }
                 return since.map { $0 <= read } ?? true
-            }
+            },
+            dispatchWait: dispatchWait
         )
     }
 
@@ -1917,6 +1926,31 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await newer.value
 
         XCTAssertNil(underWay.action(on: .allowance(offered.record)))
+    }
+
+    func testAnAnswerThatTheUserWaitsForIsStopped() async throws {
+        let ask = try view(1, role: .payer, status: .proposed, proposedHere: false)
+        let cases: [(name: String, view: AllowanceView, call: (PaykitWalletAllowances, PaykitAllowance) async throws -> Void)] = try [
+            ("accept", ask, { try await $0.accept($1) }),
+            ("decline", ask, { try await $0.reject($1) }),
+            ("end", view(1), { try await $0.end($1) }),
+        ]
+        for (name, before, call) in cases {
+            startAnew()
+            await wallet.set(views: [before])
+            await wallet.holdChanges()
+            let host = host(dispatchWait: PaykitDispatchWait(pause: { try await Task.sleep(for: .milliseconds(5)) }))
+            let listed = try await host.allowances()
+            let allowance = try XCTUnwrap(listed.first)
+
+            let change = Task { try await call(host, allowance) }
+            let stops = wallet.dispatchStops
+            try await waitUntil { stops.count >= 1 }
+
+            XCTAssertGreaterThanOrEqual(stops.count, 1, name)
+            await wallet.releaseChange(views: [before])
+            _ = try? await change.value
+        }
     }
 
     private func waitUntil(line: UInt = #line, _ condition: () async -> Bool) async throws {

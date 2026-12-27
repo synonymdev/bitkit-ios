@@ -80,7 +80,7 @@ struct PaykitSend {
     }
 
     /// As `result(of:isShown:)`, but nil once the screen that pays is gone, as no other one follows it then.
-    func pay(_ plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment? {
+    func pay(_ plan: PaykitPaymentPlan, isShown: @escaping @MainActor () -> Bool) async throws -> PaykitPayment? {
         let payment = try await result(of: plan, isShown: isShown)
         return isShown() ? payment : nil
     }
@@ -88,13 +88,15 @@ struct PaykitSend {
     /// Pays `plan`. `isShown` tells whether the screen that pays is still there to show the end; without it the app says it
     /// instead. Throws only when nothing was sent, and `PaykitDestinationChanged` when that is because the payee's details are
     /// others than those reviewed, or the request ended.
-    func result(of plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment {
+    func result(of plan: PaykitPaymentPlan, isShown: @escaping @MainActor () -> Bool) async throws -> PaykitPayment {
         let payment: PaykitPayment
         do {
-            payment = if let request = context.incomingPaymentRequest {
-                try await host.pay(request, plan: plan)
-            } else {
-                try await host.payContact(context.publicKey, plan: plan)
+            payment = try await PaykitDispatchWait.$isShown.withValue(isShown) {
+                if let request = context.incomingPaymentRequest {
+                    try await host.pay(request, plan: plan)
+                } else {
+                    try await host.payContact(context.publicKey, plan: plan)
+                }
             }
         } catch {
             if let refused = usdtRefusal(error, of: plan) {
@@ -170,7 +172,7 @@ struct PaykitSend {
     /// The sheet opening `session` pays once (see `UsdtSendAttempts`): another payment for it is refused as pending, unless the
     /// first one surely sent nothing.
     func pay(
-        usdt quote: UsdtQuote, for session: UsdtSendSession, isShown: () -> Bool, onOpen: (SendRoute) -> Void
+        usdt quote: UsdtQuote, for session: UsdtSendSession, isShown: @escaping @MainActor () -> Bool, onOpen: (SendRoute) -> Void
     ) async throws -> PaykitPayment {
         guard UsdtSendAttempts.shared.start(session.id) else { throw UsdtError.PendingTransfer }
         let payment: PaykitPayment
