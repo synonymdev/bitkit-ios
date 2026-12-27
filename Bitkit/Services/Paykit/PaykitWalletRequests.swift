@@ -2160,7 +2160,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let expiredBefore = lock.withLock { expiredOrders.ids(in: wallet as AnyObject, at: now()) }
         let hidden = saved.filter { expiredBefore.contains($0.id) && isOverdue($0) }
         guard let deadline = (overdue + hidden).compactMap(\.expiresAt).max() else { return shown }
-        let list = try await reads.shownActivity(of: wallet, since: deadline, now: now())
+        let list: PayeeActivityList
+        do {
+            list = try await reads.shownActivity(of: wallet, since: deadline, now: now())
+        } catch {
+            switch error {
+            case is CancellationError, WalletError.Closed, PaykitRequestsError.walletUnavailable: throw error
+            default:
+                // When only hidden ones are looked at, the list doesn't wait for their records: they stay as they were.
+                guard overdue.isEmpty, !Task.isCancelled else { throw error }
+                return shown
+            }
+        }
         let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
         let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }
         let expired = lock.withLock {
