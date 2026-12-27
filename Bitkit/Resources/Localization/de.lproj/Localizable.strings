@@ -1803,6 +1803,7 @@
 "wallet__payment_request_sent_description" = "Du hast eine Zahlungsanforderung gesendet";
 "wallet__payment_request_queued_description" = "Deine Zahlungsanforderung ist in der Warteschlange und wird automatisch gesendet";
 "wallet__payment_request_sending" = "Anforderung wird gesendet";
+"wallet__payment_request_sending_headline" = "Anforderung wird\n<accent>gesendet</accent>";
 "wallet__payment_request_waiting" = "Warte auf Zahlung";
 "wallet__payment_request_note" = "Notiz";
 "wallet__payment_request_for" = "Für";
@@ -1875,6 +1876,7 @@
 "subscriptions__proposal_queued_title" = "in Warteschlange";
 "subscriptions__proposal_queued_status" = "Vorschlag in Warteschlange";
 "subscriptions__proposal_sent_description" = "Du hast einen Abonnementvorschlag gesendet an";
+"subscriptions__proposal_sending_headline" = "Vorschlag wird\n<accent>gesendet</accent>";
 "subscriptions__proposal_sent_headline" = "Vorschlag\n<accent>gesendet</accent>";
 "subscriptions__proposal_sent_status" = "Vorschlag gesendet";
 "subscriptions__propose_subscription" = "Abonnement vorschlagen";

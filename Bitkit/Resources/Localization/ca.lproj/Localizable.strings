@@ -1683,6 +1683,7 @@
 "wallet__payment_request_sent_description" = "Has enviat una sol·licitud de pagament";
 "wallet__payment_request_queued_description" = "La teva sol·licitud de pagament està a la cua i s'enviarà automàticament";
 "wallet__payment_request_sending" = "Enviant la sol·licitud";
+"wallet__payment_request_sending_headline" = "Enviant\n<accent>la sol·licitud</accent>";
 "wallet__payment_request_waiting" = "Esperant el pagament";
 "wallet__payment_request_note" = "Nota";
 "wallet__payment_request_for" = "Concepte";
@@ -1755,6 +1756,7 @@
 "subscriptions__proposal_queued_title" = "A la cua";
 "subscriptions__proposal_queued_status" = "Proposta a la cua";
 "subscriptions__proposal_sent_description" = "Has enviat una proposta de subscripció a";
+"subscriptions__proposal_sending_headline" = "Enviant\n<accent>la proposta</accent>";
 "subscriptions__proposal_sent_headline" = "Proposta\n<accent>enviada</accent>";
 "subscriptions__proposal_sent_status" = "Proposta enviada";
 "subscriptions__propose_subscription" = "Proposar subscripció";

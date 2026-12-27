@@ -1779,6 +1779,7 @@
 "wallet__payment_request_sent_description" = "Hai inviato una richiesta di pagamento";
 "wallet__payment_request_queued_description" = "La tua richiesta di pagamento è in coda e verrà inviata automaticamente";
 "wallet__payment_request_sending" = "Invio della richiesta";
+"wallet__payment_request_sending_headline" = "Invio della\n<accent>richiesta</accent>";
 "wallet__payment_request_waiting" = "In attesa del pagamento";
 "wallet__payment_request_note" = "Nota";
 "wallet__payment_request_for" = "Per";
@@ -1851,6 +1852,7 @@
 "subscriptions__proposal_queued_title" = "In coda";
 "subscriptions__proposal_queued_status" = "Proposta in coda";
 "subscriptions__proposal_sent_description" = "Hai inviato una proposta di abbonamento a";
+"subscriptions__proposal_sending_headline" = "Invio della\n<accent>proposta</accent>";
 "subscriptions__proposal_sent_headline" = "Proposta\n<accent>inviata</accent>";
 "subscriptions__proposal_sent_status" = "Proposta inviata";
 "subscriptions__propose_subscription" = "Proponi Abbonamento";

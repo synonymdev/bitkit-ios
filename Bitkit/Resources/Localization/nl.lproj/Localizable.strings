@@ -1811,6 +1811,7 @@
 "wallet__payment_request_sent_description" = "U hebt een betaalverzoek verzonden";
 "wallet__payment_request_queued_description" = "Uw betaalverzoek staat in de wachtrij en wordt automatisch verzonden";
 "wallet__payment_request_sending" = "Verzoek verzenden";
+"wallet__payment_request_sending_headline" = "Verzoek\n<accent>verzenden</accent>";
 "wallet__payment_request_waiting" = "Wachten op betaling";
 "wallet__payment_request_note" = "Notitie";
 "wallet__payment_request_for" = "Voor";
@@ -1883,6 +1884,7 @@
 "subscriptions__proposal_queued_title" = "In de wacht";
 "subscriptions__proposal_queued_status" = "Voorstel in de wachtrij";
 "subscriptions__proposal_sent_description" = "U hebt een abonnementsvoorstel verzonden naar";
+"subscriptions__proposal_sending_headline" = "Voorstel\n<accent>verzenden</accent>";
 "subscriptions__proposal_sent_headline" = "Voorstel\n<accent>verzonden</accent>";
 "subscriptions__proposal_sent_status" = "Voorstel verzonden";
 "subscriptions__propose_subscription" = "Abonnement voorstellen";

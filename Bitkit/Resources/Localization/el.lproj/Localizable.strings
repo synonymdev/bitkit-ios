@@ -1555,6 +1555,7 @@
 "wallet__payment_request_sent_description" = "Έστειλες αίτημα πληρωμής";
 "wallet__payment_request_queued_description" = "Το αίτημα πληρωμής σου είναι σε αναμονή και θα σταλεί αυτόματα";
 "wallet__payment_request_sending" = "Αποστολή αιτήματος";
+"wallet__payment_request_sending_headline" = "Αποστολή\n<accent>αιτήματος</accent>";
 "wallet__payment_request_waiting" = "Αναμονή πληρωμής";
 "wallet__payment_request_note" = "Σημείωση";
 "wallet__payment_request_for" = "Για";
@@ -1627,6 +1628,7 @@
 "subscriptions__proposal_queued_title" = "Σε αναμονή";
 "subscriptions__proposal_queued_status" = "Πρόταση σε αναμονή";
 "subscriptions__proposal_sent_description" = "Έστειλες πρόταση συνδρομής σε";
+"subscriptions__proposal_sending_headline" = "Αποστολή\n<accent>πρότασης</accent>";
 "subscriptions__proposal_sent_headline" = "Η πρόταση\n<accent>στάλθηκε</accent>";
 "subscriptions__proposal_sent_status" = "Η πρόταση στάλθηκε";
 "subscriptions__propose_subscription" = "Πρόταση συνδρομής";

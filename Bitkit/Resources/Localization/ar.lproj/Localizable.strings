@@ -1651,6 +1651,7 @@
 "wallet__payment_request_sent_description" = "لقد أرسلت طلب دفع";
 "wallet__payment_request_queued_description" = "طلب الدفع الخاص بك في قائمة الانتظار وسيُرسل تلقائيًا";
 "wallet__payment_request_sending" = "جارٍ إرسال الطلب";
+"wallet__payment_request_sending_headline" = "جارٍ إرسال\n<accent>الطلب</accent>";
 "wallet__payment_request_waiting" = "في انتظار الدفع";
 "wallet__payment_request_note" = "ملاحظة";
 "wallet__payment_request_for" = "مقابل";
@@ -1723,6 +1724,7 @@
 "subscriptions__proposal_queued_title" = "في الانتظار";
 "subscriptions__proposal_queued_status" = "العرض في قائمة الانتظار";
 "subscriptions__proposal_sent_description" = "لقد أرسلت عرض اشتراك إلى";
+"subscriptions__proposal_sending_headline" = "جارٍ إرسال\n<accent>العرض</accent>";
 "subscriptions__proposal_sent_headline" = "تم إرسال\n<accent>العرض</accent>";
 "subscriptions__proposal_sent_status" = "تم إرسال العرض";
 "subscriptions__propose_subscription" = "اقتراح اشتراك";

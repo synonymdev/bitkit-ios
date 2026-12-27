@@ -1800,6 +1800,7 @@
 "wallet__payment_request_sent_description" = "Вы отправили запрос на оплату";
 "wallet__payment_request_queued_description" = "Ваш запрос на оплату в очереди и будет отправлен автоматически";
 "wallet__payment_request_sending" = "Отправка запроса";
+"wallet__payment_request_sending_headline" = "Отправка\n<accent>запроса</accent>";
 "wallet__payment_request_waiting" = "Ожидание платежа";
 "wallet__payment_request_note" = "Заметка";
 "wallet__payment_request_for" = "За что";
@@ -1872,6 +1873,7 @@
 "subscriptions__proposal_queued_title" = "В очереди";
 "subscriptions__proposal_queued_status" = "Предложение в очереди";
 "subscriptions__proposal_sent_description" = "Вы отправили предложение подписки контакту:";
+"subscriptions__proposal_sending_headline" = "Отправка\n<accent>предложения</accent>";
 "subscriptions__proposal_sent_headline" = "Предложение\n<accent>Отправлено</accent>";
 "subscriptions__proposal_sent_status" = "Предложение отправлено";
 "subscriptions__propose_subscription" = "Предложить Подписку";

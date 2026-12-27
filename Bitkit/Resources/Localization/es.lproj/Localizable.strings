@@ -1702,6 +1702,7 @@
 "wallet__payment_request_sent_description" = "Ha enviado una solicitud de pago";
 "wallet__payment_request_queued_description" = "Su solicitud de pago está en cola y se enviará automáticamente";
 "wallet__payment_request_sending" = "Enviando solicitud";
+"wallet__payment_request_sending_headline" = "Enviando\n<accent>solicitud</accent>";
 "wallet__payment_request_waiting" = "Esperando el pago";
 "wallet__payment_request_note" = "Nota";
 "wallet__payment_request_for" = "Concepto";
@@ -1774,6 +1775,7 @@
 "subscriptions__proposal_queued_title" = "En cola";
 "subscriptions__proposal_queued_status" = "Propuesta en cola";
 "subscriptions__proposal_sent_description" = "Ha enviado una propuesta de suscripción a";
+"subscriptions__proposal_sending_headline" = "Enviando\n<accent>propuesta</accent>";
 "subscriptions__proposal_sent_headline" = "Propuesta\n<accent>enviada</accent>";
 "subscriptions__proposal_sent_status" = "Propuesta enviada";
 "subscriptions__propose_subscription" = "Proponer suscripción";

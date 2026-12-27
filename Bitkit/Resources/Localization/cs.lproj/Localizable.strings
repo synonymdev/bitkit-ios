@@ -1805,6 +1805,7 @@
 "wallet__payment_request_sent_description" = "Odeslali jste žádost o platbu";
 "wallet__payment_request_queued_description" = "Vaše žádost o platbu je ve frontě a bude odeslána automaticky";
 "wallet__payment_request_sending" = "Odesílání žádosti";
+"wallet__payment_request_sending_headline" = "Odesílání\n<accent>žádosti</accent>";
 "wallet__payment_request_waiting" = "Čeká se na platbu";
 "wallet__payment_request_note" = "Poznámka";
 "wallet__payment_request_for" = "Za";
@@ -1877,6 +1878,7 @@
 "subscriptions__proposal_queued_title" = "Ve frontě";
 "subscriptions__proposal_queued_status" = "Návrh ve frontě";
 "subscriptions__proposal_sent_description" = "Odeslali jste návrh předplatného příjemci";
+"subscriptions__proposal_sending_headline" = "Odesílání\n<accent>návrhu</accent>";
 "subscriptions__proposal_sent_headline" = "Návrh\n<accent>odeslán</accent>";
 "subscriptions__proposal_sent_status" = "Návrh odeslán";
 "subscriptions__propose_subscription" = "Navrhnout předplatné";

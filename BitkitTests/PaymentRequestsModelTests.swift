@@ -1980,7 +1980,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         let sending = PaymentRequestSentView.content(for: request)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.title) }, "Payment Request")
         XCTAssertEqual(sending.image, "hourglass")
-        XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.headline) }, "Sending request")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.headline) }, "Sending\n<accent>Request</accent>")
         XCTAssertNil(sending.description, "It promises nothing")
 
         request.msgId = "m1"

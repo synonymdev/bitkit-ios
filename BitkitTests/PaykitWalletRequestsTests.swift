@@ -6443,7 +6443,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             let saved = try await service.sentRequests().first { $0.id == shown.id }
             XCTAssertEqual(saved, shown)
-            XCTAssertEqual(content(of: shown).headline, "wallet__payment_request_sending", "proposal: \(proposals == 1)")
+            XCTAssertEqual(
+                content(of: shown).headline,
+                proposals == 1 ? "subscriptions__proposal_sending_headline" : "wallet__payment_request_sending_headline"
+            )
             XCTAssertNil(content(of: shown).description)
             let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil) { _ in
                 orders.saved.contains { $0.id == shown.id && $0.msgId != nil }

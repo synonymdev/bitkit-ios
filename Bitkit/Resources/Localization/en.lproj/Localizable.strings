@@ -1808,6 +1808,7 @@
 "wallet__payment_request_sent_description" = "You have sent a payment request";
 "wallet__payment_request_queued_description" = "Your payment request is queued and will send automatically";
 "wallet__payment_request_sending" = "Sending request";
+"wallet__payment_request_sending_headline" = "Sending\n<accent>Request</accent>";
 "wallet__payment_request_waiting" = "Waiting for payment";
 "wallet__payment_request_waiting_for_recipient" = "Waiting for {name} to pay";
 "wallet__payment_request_note" = "Note";
@@ -1880,6 +1881,7 @@
 "subscriptions__proposal_queued_title" = "Queued";
 "subscriptions__proposal_queued_status" = "Proposal queued";
 "subscriptions__proposal_sent_description" = "You have sent a subscription proposal to";
+"subscriptions__proposal_sending_headline" = "Sending\n<accent>Proposal</accent>";
 "subscriptions__proposal_sent_headline" = "Sent\n<accent>Proposal</accent>";
 "subscriptions__proposal_sent_status" = "Proposal sent";
 "subscriptions__propose_subscription" = "Propose Subscription";
