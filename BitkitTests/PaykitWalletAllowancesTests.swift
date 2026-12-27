@@ -1715,6 +1715,48 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAFirstAllowanceGoesOutBesideARecordThatNeverOpens() async throws {
+        let unreadable = try view(9)
+        await wallet.set(views: [unreadable])
+        await wallet.leaveOut([unreadable.record], forGood: true)
+
+        try await host().propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits)
+
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1)
+    }
+
+    /// The one of the try can be the record that never opens, and another with the same limits one set elsewhere.
+    @MainActor
+    func testLimitsAloneMakeAnAllowanceThatOfAnUnclearTryOnlyWhereNoRecordIsLeftOut() async throws {
+        let contact = try counterparty().publicKey
+        let (matching, unreadable) = try (view(1, status: .proposed), view(9))
+        func propose() async -> PaykitAllowance? {
+            do {
+                try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+                return nil
+            } catch let PaykitAllowanceError.alreadySet(allowance) {
+                return allowance
+            } catch {
+                return nil
+            }
+        }
+        await wallet.failProposals(with: noAnswer)
+        _ = await propose()
+        await wallet.failProposals(with: nil)
+        await wallet.set(views: [matching, unreadable])
+        await wallet.leaveOut([unreadable.record], forGood: true)
+
+        let beside = await propose()
+        await wallet.leaveOut([])
+        let whole = await propose()
+
+        XCTAssertEqual(beside?.record, matching.record)
+        XCTAssertNil(beside?.limits)
+        XCTAssertEqual(whole?.limits, Self.limits)
+    }
+
     /// The record that never opens can be the one of the try that got no answer: two would pay up to twice the limits.
     @MainActor
     func testNoSecondAllowanceFollowsOneThatGotNoAnswerWhileARecordNeverOpens() async throws {
