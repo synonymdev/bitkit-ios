@@ -176,6 +176,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var handedBack: [String: Set<String>] = [:]
     /// What became the user's for good since the app started, by `RequestId.key`, also if it couldn't be written down.
     private var leftForGood: Set<String> = []
+    /// What the log says already about requests Paykit leaves to the user, as each pass comes to them again.
+    private var toldLeft: Set<String> = []
     /// Allowances whose executor was refused for good, by record: no wait clears that, so nothing is paid under them.
     private var notResumed: Set<Data> = []
     /// The requests the running pass still has to pay, by `RequestId.key`: from its start, so none shows while an earlier one
@@ -357,6 +359,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         lock.withLock {
             handedBack.removeAll()
             leftForGood.removeAll()
+            toldLeft.removeAll()
             deferred.removeAll()
         }
     }
@@ -557,10 +560,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     return .begun
                 case .unknown:
                     return .begun
-                case .refused(code: "destination"), .refused(code: "destination_changed"):
-                    handBack(candidate, forGood: true)
-                case .refused:
-                    handBack(candidate, forGood: false)
+                case let .refused(code):
+                    Logger.warn("A covered request stays the user's to pay: code=\(code)", context: Self.context)
+                    handBack(candidate, forGood: ["destination", "destination_changed"].contains(code))
                 case nil, .mayBePaid:
                     break
                 }
@@ -955,16 +957,26 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let attempted = try attempted()
         return requests.compactMap { request in
             let covering = allowances.filter { Self.covers($0, request, in: state) }
-            guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,
+            guard !covering.isEmpty, request.status == .open,
                   !state.manualRequests.contains(request.id.key), !leftKeys.contains(request.id.key),
                   handedBackKeys[request.id.key] != records,
                   !attempted.contains(PaykitIncomingRequest.ID(request: request.id).journalKey),
                   let sats = PaykitBitcoin.sats(request.amount), sats > 0
             else { return nil }
+            guard request.held == nil, !request.manualOnly else {
+                tellLeft(request)
+                return nil
+            }
             return Candidate(request: request, sats: sats, allowances: covering.filter { allowance in
                 allowance.terms.flatMap(PaykitAllowance.bitkitLimits).map { sats <= min($0.perPayment, $0.monthly) } == true
             }, paying: records)
         }
+    }
+
+    private func tellLeft(_ request: OneTimeRequest) {
+        let reason = request.held.map { "held, code=\($0.code)" } ?? "manual only"
+        guard lock.withLock({ toldLeft.insert("\(request.id.key) \(reason)").inserted }) else { return }
+        Logger.info("A covered request stays the user's to pay: \(reason)", context: Self.context)
     }
 
     /// The Allowances this wallet pays under, without those of a contact the user deleted or blocked, those another app of the
