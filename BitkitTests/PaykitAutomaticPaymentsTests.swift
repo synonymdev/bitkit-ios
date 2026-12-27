@@ -2789,6 +2789,76 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// Only the look before a read saw it, as when the next one follows at once.
+    func testAnAllowanceStartsAnewWhenItsContactWasGoneOnlyBetweenTwoPasses() async throws {
+        let contact = try peer().bytes
+        var (checked, accepted) = try (allowance(status: .awaitingConflictCheck), allowance())
+        (checked.acceptanceCreatedAtMs, accepted.acceptanceCreatedAtMs) = (nowMs, nowMs)
+        let service = await service(paying: [checked])
+        pass(minutes: 1)
+        await wallet.delete(peer: contact)
+        await look(by: service)
+        pass(minutes: 1)
+        let meanwhile = try request(1)
+
+        await wallet.addBack(peer: contact)
+        await wallet.set(allowances: [accepted])
+        try await assertOnlyNewRequestsArePaid(meanwhile, by: service)
+    }
+
+    /// Nothing tells whose the one is that Paykit can't read after the restart.
+    func testAnAllowanceLeftOutWhileItsContactIsGoneStartsAnewToo() async throws {
+        let contact = try peer().bytes
+        _ = try await service(paying: [allowance(), allowance(2)])
+        let service = service()
+        await wallet.leaveOut(allowances: [2])
+        await wallet.delete(peer: contact)
+        pass(minutes: 1)
+        await read([], by: service)
+        pass(minutes: 1)
+        let meanwhile = try request(1)
+
+        await wallet.addBack(peer: contact)
+        await wallet.leaveOut()
+        try await assertOnlyNewRequestsArePaid(meanwhile, by: service)
+    }
+
+    /// The read can bring them back, and nothing would tell after a restart that they were gone.
+    func testNoReadIsMadeWhileItCantBeNotedThatAContactIsGone() async throws {
+        try useFileInOwnFolder()
+        let service = try await service(paying: [allowance()])
+        try await wallet.delete(peer: peer().bytes)
+        let folder = file.url.deletingLastPathComponent().path
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        for _ in 1 ... 2 {
+            do {
+                try await service.beginRead(of: wallet)
+                XCTFail("The read would be made")
+            } catch {}
+        }
+    }
+
+    func testItIsNotedOnceThatAContactIsGone() async throws {
+        let contact = try peer().bytes
+        let service = try await service(paying: [allowance()])
+        await wallet.delete(peer: contact)
+        await look(by: service)
+        let goneAtMs = nowMs
+
+        pass(minutes: 1)
+        await look(by: service)
+        await read([], by: service)
+        XCTAssertEqual(try file.load().goneAtMs, [contact.hex: goneAtMs])
+
+        await wallet.addBack(peer: contact)
+        await look(by: service)
+        await wallet.delete(peer: contact)
+        await look(by: service)
+        XCTAssertEqual(try file.load().goneAtMs, [contact.hex: nowMs], "Gone again")
+    }
+
     func testARequestUnderAnAllowanceThatCantStartYetShowsWhileTheWalletCantTellOfItsContact() async throws {
         let contact = try peer().bytes
         let service = service()

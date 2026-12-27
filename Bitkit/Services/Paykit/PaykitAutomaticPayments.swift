@@ -220,7 +220,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var heldBeforeRead: [String: Int] = [:]
     /// The contacts with an Allowance of whom the wallet couldn't tell in the last pass whether it keeps them, so what they ask for waits.
     private var unclear: Set<Data> = []
-    /// Those it didn't keep then.
+    /// Those it didn't keep at the last look or in the last pass.
     private var notKept: Set<Data> = []
     /// Those who are gone though the wallet can have them still, as Paykit may have to send the removal again.
     private var unsentRemovals: Set<Data> = []
@@ -456,7 +456,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var requests = try await reads.requests(of: wallet)
         // So the Allowances of whoever is back can start anew.
         noteUnnotedRemovals()
-        var paying = try await payingAllowances(wallet)
+        var paying = try await allowancesNotingGone(wallet)
         var held: Set<String> = []
         var asked: Set<Data> = []
         while case let new = try unstarted(paying.allowances).filter({ !asked.contains($0.record) }), !new.isEmpty {
@@ -467,7 +467,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             // What is there as an Allowance starts stays the user's, also what a read still under way has brought by now. Read after
             // the question, so all that was judged until then is there.
             requests = try await wallet.requests().listed()
-            paying = try await payingAllowances(wallet)
+            paying = try await allowancesNotingGone(wallet)
         }
         let isAnswerDeferred = lock.withLock { self.isAnswerDeferred }
         // A message that waits puts nothing off for the requests of contacts it isn't from.
@@ -478,7 +478,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             leavesOpen: isAnswerDeferred, early: early
         )
         let isAnyDecided = lock.withLock {
-            defer { (unclear, notKept) = (paying.unclear, paying.notKept) }
+            defer { unclear = paying.unclear }
             return !unclear.isSubset(of: paying.unclear)
         }
         if isAnyDecided {
@@ -1003,7 +1003,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 [.open, .blocked, .unrecorded].contains($0.status) && !state.manualRequests.contains($0.id.key)
                     && state.coveredBefore?[$0.id.key] == nil
             }) else { return true }
-            let paying = try await payingAllowances(wallet)
+            let paying = try await allowancesNotingGone(wallet)
             guard paying.hasAllThatOpen else { return false }
             try mutateState { state in
                 for (key, records) in Self.covering(requests, paying: paying, in: state) {
@@ -1045,7 +1045,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 let switchesBefore = lock.withLock { switches }
                 let isStoredNoted = await noteStored(wallet)
                 let isMissedBefore = try lock.withLock { try file.load() }.hasMissedLook == true
-                let paying = try await payingAllowances(wallet)
+                let paying = try await allowancesNotingGone(wallet)
                 _ = try await awaitingMessages(
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
@@ -1244,6 +1244,20 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 paying.allowances.append(allowance)
             } else {
                 paying.leftOut.append(allowance)
+            }
+        }
+        return paying
+    }
+
+    /// `payingAllowances` for a look or a pass, which writes down who turned out to be gone: they can be back before the next one, and the
+    /// wallet can leave out some of their Allowances now. Once for as long as they are gone. Throws when that can't be kept.
+    private func allowancesNotingGone(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> Paying {
+        let paying = try await payingAllowances(wallet)
+        try lock.withLock {
+            unnotedRemovals.formUnion(paying.notKept.subtracting(notKept))
+            notKept = paying.notKept
+            if !unnotedRemovals.isEmpty {
+                try writeState()
             }
         }
         return paying
