@@ -72,9 +72,7 @@
             false
         }
 
-        func removeContact(
-            publicKey _: String, isStillCurrent _: @escaping @Sendable () async -> Bool, onRemoving _: @escaping @Sendable () -> Void
-        ) async throws {}
+        func removeContact(publicKey _: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {}
     }
 
     @MainActor

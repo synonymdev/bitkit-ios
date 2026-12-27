@@ -51,9 +51,7 @@ final class PaykitLocksReadersTests: XCTestCase {
             return true
         }
 
-        func removeContact(
-            publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool, onRemoving _: @escaping @Sendable () -> Void
-        ) async throws {
+        func removeContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
             saved.removeAll { $0 == publicKey }
         }
     }

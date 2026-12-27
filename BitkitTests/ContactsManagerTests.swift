@@ -1,9 +1,6 @@
 @testable import Bitkit
 import Combine
 import os
-import struct Paykit.AllowedPeer
-import struct Paykit.AllowList
-import struct Paykit.ReplyGrant
 import enum Paykit.WalletError
 import XCTest
 
@@ -1969,33 +1966,6 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
-    /// The wallet takes back what they may answer first, which leaves them a contact.
-    func testDeletingAllNotesNobodyAsDeletedWhoSurelyStaysAContact() async throws {
-        try isolatePaykitStorage()
-        let bytes = try PaykitWalletContacts.peer(aliceKey)
-        // As the wallet spells it.
-        let key = try PaykitWalletContacts.publicKey(bytes)
-        let reply = ReplyGrant(origin: .app(appId: Data(repeating: 1, count: 16)), atMs: 1, lastUsedMs: nil)
-        let contact = AllowedPeer(pubky: bytes, kept: true, reply: reply)
-        let cases: [(name: String, lists: [AllowedPeer], isNoted: Bool)] = [
-            ("the first step has no answer", [contact, contact], false),
-            ("the second step has no answer", Array(repeating: AllowedPeer(pubky: bytes, kept: true, reply: nil), count: 3), true),
-            ("another phone removed them meanwhile", [contact, AllowedPeer(pubky: bytes, kept: false, reply: reply)], true),
-        ]
-        for (name, lists, isNoted) in cases {
-            UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
-            let wallet = SilentWallet(lists: lists)
-            let host = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, contactGone: { _, _ in })
-
-            do {
-                try await makeManager(host: host, fetch: { _ in nil }).deleteAllContacts()
-                XCTFail(name)
-            } catch {}
-
-            XCTAssertEqual(DeletedContacts().contains(key, of: ownerKey), isNoted, name)
-        }
-    }
-
     /// Another phone can have added them back since, which takes them out of the backup but not off the list here.
     func testDeletingAContactWhoIsOnTheListAlreadyIsBackedUp() async throws {
         try DeletedContacts().add(aliceKey, of: ownerKey)
@@ -2616,7 +2586,7 @@ final class ContactsManagerTests: XCTestCase {
     }
 
     private func makeManager(
-        host: any PaykitContactsHost,
+        host: FakeContactsHost,
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         clock: TestClock = TestClock(),
@@ -2864,46 +2834,15 @@ private actor FakeContactsHost: PaykitContactsHost {
         return true
     }
 
-    func removeContact(
-        publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool, onRemoving: @escaping @Sendable () -> Void
-    ) async throws {
+    func removeContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
         if isHoldingRemovals {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }
-        onRemoving()
         if failingRemovals.contains(publicKey) {
             throw removalError
         }
         savedKeys.removeAll { $0 == publicKey }
     }
-}
-
-/// Gives `lists`, one after the other, and no answer to anything else.
-private actor SilentWallet: PaykitContactsWallet {
-    private var lists: [AllowedPeer]
-    private let silence = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
-
-    init(lists: [AllowedPeer]) {
-        self.lists = lists
-    }
-
-    func allowList() async throws -> AllowList {
-        guard !lists.isEmpty else { throw silence }
-        return AllowList(peers: [lists.removeFirst()], deny: [], flagged: [], inviteCodes: [])
-    }
-
-    func removeKeptPeer(peer _: Data) async throws {
-        throw silence
-    }
-
-    func removeReply(peer _: Data) async throws {
-        throw silence
-    }
-
-    func withdrawListFrom(recipient _: Data) async throws {}
-    func keepPeer(peer _: Data) async throws {}
-    func block(peer _: Data) async throws {}
-    func unblock(peer _: Data) async throws {}
 }
 
 /// Tells which contacts have an app, each look-up once it isn't held; none can be read without an answer.

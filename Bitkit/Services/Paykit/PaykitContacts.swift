@@ -25,11 +25,8 @@ protocol PaykitContactsHost: Sendable {
         publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
     ) async throws -> Bool
     /// Waits for a running save the user didn't pick, or it could find nothing to remove yet. Throws once `isStillCurrent` no
-    /// longer holds for the wallet it would remove from. `onRemoving` comes right before the call after which they may be no contact any
-    /// more, or first when they are none already.
-    func removeContact(
-        publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool, onRemoving: @escaping @Sendable () -> Void
-    ) async throws
+    /// longer holds for the wallet it would remove from.
+    func removeContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {

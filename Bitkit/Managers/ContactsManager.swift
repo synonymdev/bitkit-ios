@@ -1334,13 +1334,9 @@ class ContactsManager: ObservableObject {
 
     /// Notes the contact as deleted before the wallet removes it, so a deletion the app doesn't see end is known all the
     /// same. Once it and every other one under way failed, a contact the wallet still has is no longer noted, unless Paykit may
-    /// remove them later. In a deletion of all, one whose own removal was never sent isn't noted either.
-    private func removeFromWallet(
-        _ key: String, of owner: String?, isOneOfAll: Bool = false, isCurrent: @escaping @MainActor () -> Bool
-    ) async throws {
-        guard let owner else {
-            return try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, onRemoving: {})
-        }
+    /// remove them later.
+    private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
+        guard let owner else { return try await contactsHost.removeContact(publicKey: key) { await isCurrent() } }
         let id = [owner, key]
         walletRemovals[id, default: (0, deletedContacts.contains(key, of: owner))].running += 1
         // Before the list has them: with the wallet having them still, they would count as saved again.
@@ -1353,22 +1349,18 @@ class ContactsManager: ObservableObject {
             }
         }
         try deletedContacts.add(key, of: owner)
-        let mayBeSent = OSAllocatedUnfairLock(initialState: !isOneOfAll)
         do {
-            try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, onRemoving: {
-                mayBeSent.withLock { $0 = true }
-            })
+            try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
             walletRemovals[id]?.staysNoted = true
         } catch {
-            let isSent = mayBeSent.withLock { $0 }
             // A paused wallet removes nobody, and lists nobody either. After a sign-out or switch the wallet open is another
             // one, which tells nothing.
-            let isKept = if !isSent || PaykitWalletPause.isRefusal(error) {
+            let isKept = if PaykitWalletPause.isRefusal(error) {
                 true
             } else {
                 await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
             }
-            if !isKept || isSent && PaykitWalletService.mayTakeEffect(error) {
+            if !isKept || PaykitWalletService.mayTakeEffect(error) {
                 walletRemovals[id]?.staysNoted = true
             }
             if let removals = walletRemovals[id], removals.running == 1, !removals.staysNoted, isCurrent() {
@@ -1405,7 +1397,7 @@ class ContactsManager: ObservableObject {
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
         for key in keys where isCurrent() && !Task.isCancelled {
             do {
-                try await removeFromWallet(key, of: owner, isOneOfAll: true, isCurrent: isCurrent)
+                try await removeFromWallet(key, of: owner, isCurrent: isCurrent)
                 deletedKeys.insert(key)
                 contactRemoved()
             } catch {
