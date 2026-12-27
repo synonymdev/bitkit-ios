@@ -418,7 +418,7 @@ final class PaymentRequestsModel {
             let asked = now()
             let sent: [PaykitSentRequest]
             do {
-                sent = try await host.sentRequests().map { $0.notExpiring(from: asked) }
+                sent = try await host.sentRequests().map { $0.notExpiring(from: asked.readTime(endedAt: now())) }
             } catch let error as Swift.DecodingError {
                 // Their file is damaged for good, while the received ones may still be read later.
                 if load == loads {

@@ -588,6 +588,20 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(shown(), [.expired, .expired])
     }
 
+    func testASentRequestDoesntExpireByALoadTheClockWasPutRightDuring() async {
+        date = start.addingTimeInterval(3600)
+        let deadline = start.addingTimeInterval(60)
+        host.sent = [PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: deadline, invoice: nil,
+            address: "bcrt1qrequest", status: .requested
+        )]
+        host.whileReading = { [unowned self] in date = start }
+
+        await model.load()
+
+        XCTAssertEqual(model.sent.map { $0.shownStatus(at: deadline) }, [.requested])
+    }
+
     /// Its record may say that it was paid, which only the host looks for.
     func testASentRequestExpiresByTheReadThatFollowsItsDeadline() async throws {
         for isWhileReading in [false, true] {
