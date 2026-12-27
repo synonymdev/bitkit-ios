@@ -4,6 +4,10 @@ Contact payments have no setting: Settings shows no private or public payment to
 
 `delete-profile.xml` verifies visible progress and completion when deleting a disposable profile. Use a test identity that may be deleted.
 
+`delete-profile-with-subscriptions.xml` verifies that the question names the subscriptions, that Cancel leaves them, and that both sides' subscriptions end with the profile. It needs a second Bitkit wallet.
+
+Before a deletion, Bitkit ends every subscription still running, those the identity pays and those it created, and waits until each end is recorded and the other side has it. The question before the deletion says so. Where one can't end, as with a Ring identity, or didn't within 30 seconds, nothing of the profile is deleted.
+
 Bitkit deletes the profile first, then the contacts as far as possible, then signs out. `profile-cleanup-failure.xml` checks that a refused profile deletion stops there, and that a contact that can't be removed doesn't.
 
 During profile deletion, the automatic contact refresh must not start new work. After a failed deletion, normal automatic work must resume for the retained identity. A controlled deletion failure needs gates beyond the journey runner capabilities; this remains a manual check rather than a timed deletion guarantee.
