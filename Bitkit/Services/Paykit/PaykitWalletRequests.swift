@@ -835,7 +835,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let paid = try await incomingSubscriptions()
         let blocked = try await reads.blockedCounterparties(of: openWallet())
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
-        let sent = try sentRequests { blocked.contains($0) }.compactMap(PaykitSubscription.init)
+        let sent = try Self.orders(savedOrders()) { blocked.contains($0) }.compactMap(PaykitSubscription.init)
         let running = (paid + sent).filter {
             $0.lifecycleState == .activeRecurring && (peer == nil || (try? Self.peer($0.counterparty)) == peer)
         }
@@ -2139,7 +2139,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func sentRequests() async throws -> [PaykitSentRequest] {
         let wallet = try await openWallet()
-        let shown = try await sentRequests(hiding: hiddenPeers(wallet))
+        let isHidden = try await hiddenPeers(wallet)
+        let saved = try savedOrders()
+        let shown = Self.orders(saved, hiding: isHidden)
         let date = now()
         func isOverdue(_ order: PaykitSentRequest) -> Bool {
             guard order.requestHash != nil, let expiresAt = order.expiresAt, expiresAt <= date else { return false }
@@ -2148,19 +2150,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         let overdue = shown.filter(isOverdue)
         guard let deadline = overdue.compactMap(\.expiresAt).max() else { return shown }
-        let list = try await reads.shownActivity(of: wallet, since: deadline, now: date)
+        let list = try await reads.shownActivity(of: wallet, since: deadline, now: now())
         let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
         let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }
         let expired = lock.withLock {
-            // Also those of a contact who is blocked now.
             let before = expiredOrders.ids(in: wallet as AnyObject)
-            let ids = Set(overdue.filter { order in
-                // Its record can be still to load, behind or not readable now, and an order from an older backup is as it was then. One that
-                // had expired before stays so.
-                guard let record = records[order.requestHash] else { return activity.lacks(order, at: date) || before.contains(order.id) }
+            let shownIds = Set(shown.map(\.id))
+            let ids = Set(saved.filter(isOverdue).filter { order in
                 // The order follows an answer or a payment only later.
-                return Self.status(record, current: .requested) == .requested
-            }.map(\.id)).union(before.subtracting(shown.map(\.id)))
+                let isOpen = records[order.requestHash].map { Self.status($0, current: .requested) == .requested }
+                // One that had expired before stays so, also while its contact is blocked.
+                if before.contains(order.id) {
+                    return isOpen ?? true
+                }
+                // Its record can be still to load, behind or not readable now, and an order from an older backup is as it was then.
+                return shownIds.contains(order.id) && (isOpen ?? activity.lacks(order, at: date))
+            }.map(\.id))
             expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids)
             return ids
         }
@@ -2172,10 +2177,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func sentRequests(hiding isHidden: (Data) -> Bool) throws -> [PaykitSentRequest] {
-        try lock.withLock { try orders.load() }
-            .filter { (try? PaykitWalletContacts.peer($0.payer)).map { !isHidden($0) } ?? true }
-            .sorted { $0.createdAt > $1.createdAt }
+    /// The last one first.
+    private func savedOrders() throws -> [PaykitSentRequest] {
+        try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    private static func orders(_ orders: [PaykitSentRequest], hiding isHidden: (Data) -> Bool) -> [PaykitSentRequest] {
+        orders.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !isHidden($0) } ?? true }
     }
 
     func isHistoryLoading() async throws -> Bool {

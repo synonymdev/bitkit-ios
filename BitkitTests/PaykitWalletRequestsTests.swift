@@ -8067,7 +8067,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(blocked: blocked)
             await wallet.set(leftOut: leftOut)
             PaykitWalletReads.shared.expire()
-            await host.afterReceive(wallet)
             return try await host.sentRequests().map { $0.shownStatus() }
         }
         let first = try await shown(blocked: [], leftOut: 0)
@@ -8077,6 +8076,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let unblocked = try await shown(blocked: [], leftOut: 1)
         XCTAssertEqual(unblocked, [.expired, .expired])
+
+        await wallet.set(activity: [sent.map { payee(1, hash: $0.requestHash, status: .receipted) }])
+        let paidWhileBlocked = try await shown(blocked: [key(1).bytes], leftOut: 0)
+        XCTAssertEqual(paidWhileBlocked, [.requested])
+        await wallet.set(activity: [[]])
+        let unblockedOncePaid = try await shown(blocked: [], leftOut: 1)
+        XCTAssertEqual(unblockedOncePaid, [.requested, .requested], "Their records said that they were paid")
     }
 
     func testASentRequestIsNeitherExpiredNorFailedUntilTheWalletHasReadAll() async throws {
