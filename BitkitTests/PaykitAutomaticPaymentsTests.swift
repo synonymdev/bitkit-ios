@@ -3596,6 +3596,43 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await service.beginRead(of: wallet)
     }
 
+    func testAnAcceptanceReadWithAllowancesOffPaysNothingAskedForBeforeAfterARestart() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var new = try allowance(3, of: 5)
+        var offered = new
+        offered.status = .proposed
+        offered.acceptanceCreatedAtMs = nil
+        let service = service()
+        await wallet.set(allowances: [offered])
+        isEnabled.withLock { $0 = false }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        do {
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            try await service.beginRead(of: wallet)
+            XCTFail("The read would be made")
+        } catch {}
+
+        // The read that is made once the mark can be saved brings the acceptance.
+        await look(by: service)
+        new.acceptanceCreatedAtMs = nowMs
+        await wallet.set(allowances: [new])
+        service.noteSwitch()
+        isEnabled.withLock { $0 = true }
+        // The contact's clock can be ahead.
+        let earlier = try request(1, from: 5, madeAt: nowMs + 1000)
+        let after = self.service()
+        await look(by: after)
+        await read([earlier], by: after)
+        await read([earlier], by: after)
+        await after.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])
