@@ -170,6 +170,10 @@ extension NativeWallet: PaykitBackupWallet {
             let report = try await PaykitWalletReads.shared.changing {
                 let report = try await receive()
                 onAnswer(report)
+                // Paykit pays nothing before its records are listed.
+                if report.recordsUnlisted == nil {
+                    PaykitAutomaticPayments.shared.noteRead()
+                }
                 return report
             }
             PaykitStoreBackups.shared.read(report)

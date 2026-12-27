@@ -1663,8 +1663,6 @@ final class PaykitWalletService: Sendable {
 
     /// A read of the feed that what follows it goes by.
     struct FeedRead {
-        /// Stays when the read is followed again.
-        let id = UUID()
         let end: PaykitFeedReadEnd
         /// The account's, which rises when it starts again.
         let generation: UInt64
@@ -1699,7 +1697,7 @@ final class PaykitWalletService: Sendable {
                 // The account can be lost since that read, or have started again.
                 PaykitAutomaticPayments.shared.afterReceive(
                     wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, end: read.end,
-                    keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead, read: read.id
+                    keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
                 )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }

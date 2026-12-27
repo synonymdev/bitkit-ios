@@ -448,6 +448,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private func read(_ requests: [OneTimeRequest], by service: PaykitAutomaticPayments, isReconciled: Bool = true) async {
         let (gone, awaitingRead) = (service.goneAtMs, service.awaitingRead)
         await wallet.set(requests: requests)
+        service.noteRead()
         await service.afterReceive(wallet, isReconciled: isReconciled, gone: gone, awaitingRead: awaitingRead).value
     }
 
@@ -3399,11 +3400,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let handedBack = OSAllocatedUnfairLock(initialState: 0)
         let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
         defer { handBacks.cancel() }
-        let last = UUID()
         await wallet.set(requests: [request])
+        service.noteRead()
 
         for _ in 0 ..< 2 {
-            await service.afterReceive(wallet, isReconciled: true, read: last).value
+            await service.afterReceive(wallet, isReconciled: true).value
         }
 
         XCTAssertEqual(payer.payments.count, 2)
@@ -3461,6 +3462,27 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.payWaiting()?.value
 
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
+    /// Paykit knows by the answer all that the read brought, so what follows it later is no new read.
+    func testAReadFollowedAfterAPaymentWasHeldIsNoNewReadForIt() async throws {
+        let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
+        payer.answer(held, held)
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        await read([], by: service)
+        await wallet.set(requests: [request])
+
+        // Answered, and what follows it waits.
+        service.noteRead()
+        await service.payWaiting()?.value
+        await service.afterReceive(wallet, isReconciled: true).value
+
+        XCTAssertEqual(payer.payments.count, 2)
+        XCTAssertEqual(handedBack.withLock { $0 }, 0)
     }
 
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {

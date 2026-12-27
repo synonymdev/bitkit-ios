@@ -183,7 +183,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Requests whose Allowance Paykit held, by `RequestId.key`, each with the read of the feed it did so after.
     private var allowanceHeldAt: [String: Int] = [:]
     private var readCount = 0
-    private var lastRead: UUID?
     /// Allowances whose executor was refused for good, by record: no wait clears that, so nothing is paid under them.
     private var notResumed: Set<Data> = []
     /// The requests the running pass still has to pay, by `RequestId.key`: from its start, so none shows while an earlier one
@@ -263,6 +262,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     // MARK: Feed
 
+    /// As a read of the feed is answered. `afterReceive` can come much later, and Paykit knows by the answer all that the read brought,
+    /// so a payment it holds back after that needs another read.
+    func noteRead() {
+        lock.withLock { readCount += 1 }
+    }
+
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
     /// would hold up. One pass at a time, and none once another phone took over. `version` is the `reconciliationVersion` that
     /// `isReconciled` is from, unless that is from now, and `gone` and `awaitingRead` are what `goneAtMs` and `awaitingRead` were
@@ -270,17 +275,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @discardableResult
     func afterReceive(
         _ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, at version: Int? = nil, end: PaykitFeedReadEnd = .complete,
-        keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: [String: Int] = [:], read: UUID? = nil
+        keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: [String: Int] = [:]
     ) -> Task<Void, Never> {
         guard !PaykitWalletPause.shared.stands else { return Task {} }
         return lock.withLock {
             let isCurrent = version == nil || version == reconciliationsAwaited
             reconciled = isReconciled && isCurrent ? wallet as AnyObject : nil
-            // The last read followed again, as when the node starts, brought nothing new.
-            if read == nil || read != lastRead {
-                readCount += 1
-                lastRead = read
-            }
             isAnswerDeferred = end == .deferred
             self.keepsBatches = keepsBatches
             goneBeforeRead = end == .complete ? gone : [:]
