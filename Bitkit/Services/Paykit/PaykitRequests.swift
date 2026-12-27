@@ -542,7 +542,7 @@ protocol PaykitRequestsHost: Sendable {
     func sendRequest(
         to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?, as send: PaykitRequestSend
     ) async throws -> PaykitSentRequest
-    /// The requests sent, newest first, without those to a blocked payer.
+    /// The requests sent, newest first, without those to a blocked payer, whom only an open wallet knows.
     func sentRequests() async throws -> [PaykitSentRequest]
     /// Whether payments whose records moved to the homeserver are still to load, as after a restore.
     func isHistoryLoading() async throws -> Bool

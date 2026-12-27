@@ -1241,6 +1241,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertFalse(isLoaded, "The received requests can still be read later")
     }
 
+    /// As when the app goes to the background after the received requests couldn't be read.
+    func testNothingSentIsListedOnceTheWalletIsClosed() async throws {
+        let contact = try key(1)
+        try orders.save([PaykitSentRequest(
+            id: UUID(), payer: contact.publicKey, sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )])
+        await wallet.set(blocked: [contact.bytes])
+        let sent = try await host().sentRequests()
+        XCTAssertEqual(sent.count, 0)
+
+        do {
+            let sent = try await host(walletAvailable: false).sentRequests()
+            XCTFail("Only the open wallet knows whom the user blocked, so nobody would be left out: \(sent.count)")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
+        }
+    }
+
     func testAProposalExpiresOnlyByACompleteListReadSinceItsDeadline() async throws {
         let wallet = try XCTUnwrap(wallet)
         let deadline = Date(paykitMs: startMs + 1000)

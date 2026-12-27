@@ -2106,7 +2106,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func sentRequests() async throws -> [PaykitSentRequest] {
-        guard let wallet = await wallet() else { return try sentRequests { _ in false } }
+        let wallet = try await openWallet()
         let shown = try await sentRequests(hiding: hiddenPeers(wallet))
         let date = now()
         func isOverdue(_ order: PaykitSentRequest) -> Bool {
