@@ -27,7 +27,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 
     let checks: PaykitPaymentChecks
     let linkContact: @Sendable (_ publicKey: String, _ activity: Activity) async throws -> Void
-    let notify: @Sendable (Notice) async -> Void
+    let notify: @MainActor @Sendable (Notice) -> Void
     /// Shows a paid attempt that a hardware wallet signed in that wallet's activity, with its payee and tags: only its
     /// watcher would show it otherwise, later and without them.
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
@@ -62,9 +62,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 try PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
             }
         },
-        notify: { notice in
-            await MainActor.run { show(notice) }
-        },
+        notify: { show($0) },
         recordSigned: { attempt, publicKey in
             guard let signed = attempt.signedTransaction,
                   let sats = PaykitBitcoin.satsRoundedUp(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
@@ -108,6 +106,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws {
+        let removals = ToastWindowManager.paymentToastRemovals
         let attemptId = PaykitOutcomeRank.attemptId(outcome)
         switch PaykitOutcomeRank(outcome) {
         case .paid:
@@ -134,7 +133,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             await isToldByApp(attemptId, PaykitOutcomeRank(outcome) == .paid)
         }
         guard !isKnown else { return }
-        await notify(notice)
+        await MainActor.run {
+            // The identity that paid can have left meanwhile.
+            guard ToastWindowManager.paymentToastRemovals == removals else { return }
+            notify(notice)
+        }
     }
 
     func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) throws {

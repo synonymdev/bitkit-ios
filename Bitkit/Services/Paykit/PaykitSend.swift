@@ -138,7 +138,7 @@ struct PaykitSend {
 
     private func tell(_ notice: PaykitAppOutcomeEffects.Notice) async {
         guard context.isPayerSignedIn else { return }
-        await effects.notify(notice)
+        effects.notify(notice)
     }
 
     /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next
