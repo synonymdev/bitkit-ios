@@ -122,6 +122,20 @@ actor OnchainWalletService: OnchainBackend {
         try await storeTurn.withTurn { try await stopLocked() }
     }
 
+    /// Takes the store of `walletIndex` out of the way when an open found that it is of another seed or network, so
+    /// that the next open begins a new one. Nothing is deleted but a store that was moved before: a mistake in that
+    /// comparison would otherwise cost every wallet its store. What the new store owes the next open finds out.
+    ///
+    /// Refused with `storeInUse` while a wallet may still use the store.
+    func moveStoreAside(walletIndex: Int) async throws {
+        try await storeTurn.withTurn {
+            await stopUnstopped()
+            guard opened?.walletIndex != walletIndex, unstopped.isEmpty else { throw OnchainWalletOpenError.storeInUse }
+            try core.moveStoreAside(environment.storeUrl(walletIndex).path)
+        }
+        Logger.warn("Moved the store of on-chain wallet \(walletIndex) aside: it is of another wallet", context: Self.context)
+    }
+
     /// Stops the wallet of `walletIndex` if it is open, then deletes its created mark, its store and its floor record.
     /// A wipe that failed part of the way can be called again.
     func wipe(walletIndex: Int) async throws {
@@ -132,7 +146,9 @@ actor OnchainWalletService: OnchainBackend {
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             await stopUnstopped()
             try createdMark.delete(walletIndex: walletIndex)
-            try await core.deleteStore(environment.storeUrl(walletIndex).path)
+            let storePath = environment.storeUrl(walletIndex).path
+            try await core.deleteStore(storePath)
+            try core.deleteMovedStore(storePath)
             // The events went with the store, and a new store counts its events from the start again. Before the
             // floor record, whose removal can fail
             await pump.forgetFailures(walletIndex: walletIndex)
@@ -1148,6 +1164,9 @@ actor OnchainWalletService: OnchainBackend {
     /// this wallet is known only once it is open. It is set at every open, so none is left over from an earlier one.
     private func markLostStore(_ request: OpenRequest) throws {
         let storeExists = core.storeExists(request.storePath)
+        if !storeExists {
+            deleteStrayMovedJournal(request)
+        }
         let walletIndex = request.walletIndex
         try floorStore.update(walletIndex: walletIndex) { floors in
             var marked: OnchainWalletFloors
@@ -1180,7 +1199,17 @@ actor OnchainWalletService: OnchainBackend {
     private func deleteCorruptStore(_ request: OpenRequest) async throws {
         try floorStore.update(walletIndex: request.walletIndex) { ($0 ?? OnchainWalletFloors()).withLostStore() }
         Logger.error("Deleting corrupt on-chain store of wallet \(request.walletIndex)", context: Self.context)
+        deleteStrayMovedJournal(request)
         try await core.deleteStore(request.storePath)
+    }
+
+    /// See `OnchainStoreFiles`. The open does not depend on it: only a store that is moved aside later does.
+    private func deleteStrayMovedJournal(_ request: OpenRequest) {
+        do {
+            try core.deleteStrayMovedJournal(request.storePath)
+        } catch {
+            Logger.warn("Failed to delete a left moved journal: \(Self.redacted(error))", context: Self.context)
+        }
     }
 
     private func addAccountsOneByOne(_ wallet: any OnchainWalletHandle, _ accounts: [OpenRequest.Account]) async -> [OnchainAccountLoadFailure] {
@@ -1677,6 +1706,10 @@ struct OnchainWalletCore: Sendable {
     var storeExists: @Sendable (_ storagePath: String) -> Bool
     /// What an address holds, asked of the server at `electrumUrl`.
     var addressBalanceSats: @Sendable (_ address: String, _ electrumUrl: String) async throws -> UInt64
+    /// See `OnchainStoreFiles`.
+    var moveStoreAside: @Sendable (_ storagePath: String) throws -> Void = { try OnchainStoreFiles.moveStoreAside($0) }
+    var deleteMovedStore: @Sendable (_ storagePath: String) throws -> Void = { try OnchainStoreFiles.deleteMovedStore($0) }
+    var deleteStrayMovedJournal: @Sendable (_ storagePath: String) throws -> Void = { try OnchainStoreFiles.deleteStrayMovedJournal($0) }
 
     /// The file bitkit-core keeps a store in.
     static let storeFileName = "onchain_wallet.sqlite"
