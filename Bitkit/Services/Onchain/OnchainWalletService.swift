@@ -828,11 +828,14 @@ actor OnchainWalletService: OnchainBackend {
         try await sender(requireOpen()).broadcastStatus(txids: txids)
     }
 
-    /// Syncs first: only a fresh view shows that no transaction of the payment is at the server.
+    /// Syncs first: only a fresh view shows that no transaction of the payment is at the server. Throws
+    /// `OnchainScanRunning` as it is while a scan runs, for the server is not the reason then.
     func candidatesNeverReachedNetwork(_ attempt: OnchainSendAttempt) async throws -> Bool {
         guard attempt.walletId == OnchainSendAttemptService.walletId(index: currentWalletIndex) else { return false }
         do {
             try await sync()
+        } catch let error as OnchainScanRunning {
+            throw error
         } catch {
             throw OnchainSendAbandonError.syncUnavailable
         }
@@ -856,9 +859,9 @@ actor OnchainWalletService: OnchainBackend {
         OnchainCoreSend(
             wallet: open.wallet,
             isOpen: { [weak self] in await self?.isOpen(open.wallet) == true },
-            cancelAddress: { [weak self] attemptId in
+            cancelAddress: { [weak self] attempt in
                 guard let self else { throw OnchainWalletNotOpen() }
-                return try await cancelAddress(for: attemptId, of: open.wallet)
+                return try await cancelAddress(for: attempt, of: open.wallet)
             },
             storedDetails: environment.transactionDetails,
             spenderMemory: spenderMemory
@@ -867,11 +870,20 @@ actor OnchainWalletService: OnchainBackend {
 
     /// One address per cancelled attempt, so that building a cancel again reveals no further address. Kept while the
     /// wallet is open; a new one after a restart costs one address.
-    private func cancelAddress(for attemptId: UUID, of wallet: any OnchainWalletHandle) async throws -> String {
+    ///
+    /// While the primary account hands out no address, the cancel pays to the address of one of the coins it spends.
+    private func cancelAddress(for attempt: OnchainSendAttempt, of wallet: any OnchainWalletHandle) async throws -> String {
+        let attemptId = attempt.id
         if let known = cancelAddresses[attemptId] {
             return known
         }
-        let address = try await newAddress(account: nil).address
+        let address: String
+        do {
+            address = try await newAddress(account: nil).address
+        } catch let error as OnchainWalletScanOwed {
+            guard let own = try await Self.addressOfOwnCoin(of: attempt, in: wallet) else { throw error }
+            address = own
+        }
         guard isOpen(wallet) else { throw OnchainWalletNotOpen() }
         // Another cancel of the attempt may have stored its address while this one waited
         if let known = cancelAddresses[attemptId] {
@@ -879,6 +891,14 @@ actor OnchainWalletService: OnchainBackend {
         }
         cancelAddresses[attemptId] = address
         return address
+    }
+
+    /// The address of one of the attempt's coins that the wallet lists, a coin on the change keychain first. It is
+    /// revealed and the wallet's own, which is not known of any other address before the scan.
+    private static func addressOfOwnCoin(of attempt: OnchainSendAttempt, in wallet: any OnchainWalletHandle) async throws -> String? {
+        let inputs = Set(attempt.recoveryContext?.inputs ?? [])
+        let coins = try await wallet.listSpendableOutputs().filter { $0.address != nil && inputs.contains(OnchainUtxo(core: $0).outpoint) }
+        return (coins.first { $0.keychain == .internal } ?? coins.first)?.address
     }
 
     /// bitkit-core's `Replaced` event links a fee bump to the activity it replaces.

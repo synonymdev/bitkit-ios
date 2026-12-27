@@ -8,8 +8,8 @@ struct OnchainCoreSend: Sendable {
     let wallet: any OnchainWalletHandle
     /// Whether `wallet` is still the wallet the service has open.
     let isOpen: @Sendable () async -> Bool
-    /// An address of the wallet for the cancel of one attempt: a new one at the first call, the same one after.
-    let cancelAddress: @Sendable (_ attemptId: UUID) async throws -> String
+    /// An address of the wallet for the cancel of one attempt, the same one at every call.
+    let cancelAddress: @Sendable (_ attempt: OnchainSendAttempt) async throws -> String
     /// The inputs and outputs the event pump stored for a transaction, nil when it stored none.
     let storedDetails: @Sendable (_ txid: String) async -> BitkitCore.TransactionDetails?
     /// What earlier searches for a confirmed spender already read.
@@ -76,7 +76,7 @@ struct OnchainCoreSend: Sendable {
         guard let recovery = attempt.recoveryContext, !recovery.inputs.isEmpty else { throw OnchainSendAttemptError.retryUnavailable }
         let highestRate = UInt64(max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0))
         let candidateFee = OnchainSendAttemptService.highestCandidateFee(attempt)
-        let address = try await cancelAddress(attempt.id)
+        let address = try await cancelAddress(attempt)
         // The lowest rate that may be asked, raised when bitkit-core names one
         var floor = OnchainWalletService.feeRate(satsPerVByte: highestRate + 1).satPerKwu
         var rate = OnchainWalletService.feeRate(satsPerVByte: highestRate + 2).satPerKwu

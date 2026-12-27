@@ -1014,6 +1014,110 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertEqual(reopened.calls.filter { $0.hasPrefix("newAddress") }.count, 1)
     }
 
+    func testACancelDuringAScanSaysSoAndIsJudgedAfterIt() async throws {
+        try settings.forgetCreation()
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let hold = Hold()
+        wallet.fullScanHold = hold
+        wallet.listedTransactions = [FakeOnchainWallet.transaction(parent, confirmed: true)]
+        let service = try XCTUnwrap(service)
+        let scan = Task { try await service.runOwedScan() }
+        await hold.waitUntilReached()
+        do {
+            _ = try await service.candidatesNeverReachedNetwork(attempt())
+            XCTFail("judged on a view from before the scan")
+        } catch {
+            XCTAssertTrue(error is OnchainScanRunning, "\(error)")
+        }
+        hold.release()
+        _ = try await scan.value
+        let allowed = try await service.candidatesNeverReachedNetwork(attempt())
+        XCTAssertTrue(allowed)
+    }
+
+    private func ownCoin(_ vout: UInt32, _ keychain: OnchainKeychainKind, address: String?) -> OnchainWalletUtxo {
+        var coin = FakeOnchainWallet.spendableCoin(OnchainOutpoint(txid: parent, vout: vout))
+        coin.keychain = keychain
+        coin.address = address
+        return coin
+    }
+
+    /// Open, complete by an import and a sync, its scan still owed: it may send but hands out no address.
+    private func openCompleteButUnscanned() async throws -> FakeOnchainWallet {
+        try settings.forgetCreation()
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        try await service.importLdkIndexes()
+        try await service.sync()
+        let facts = try await service.facts()
+        XCTAssertTrue(facts.completeOnce)
+        XCTAssertTrue(facts.scanOwed)
+        let release = FakePreparedSend()
+        release.coins = [OnchainOutPoint(txid: parent, vout: 0), OnchainOutPoint(txid: parent, vout: 1)]
+        release.fee = 900
+        wallet.onPrepare = { _ in release }
+        return wallet
+    }
+
+    private func attemptOfTwoCoins() -> OnchainSendAttempt {
+        var attempt = attempt()
+        attempt.recoveryContext = OnchainSendRecoveryContext(
+            inputs: [0, 1].map { OnchainOutpoint(txid: parent, vout: $0) }, satsPerVbyte: 2, paymentIdentity: nil,
+            candidateTxids: [txid], candidateFeeRates: [txid: 2], candidateFeeSats: [txid: 300]
+        )
+        return attempt
+    }
+
+    func testACancelBeforeTheScanPaysToTheAddressOfAnOriginalCoinChangeFirst() async throws {
+        let wallet = try await openCompleteButUnscanned()
+        wallet.spendableCoins = [
+            ownCoin(9, .internal, address: "bcrt1qforeign"),
+            ownCoin(0, .external, address: "bcrt1qreceive"),
+            ownCoin(1, .internal, address: "bcrt1qchange"),
+        ]
+        let cancelled = attemptOfTwoCoins()
+        _ = try await service.prepareCancel(cancelled)
+        // The address of the first build is kept, also when the coins are listed otherwise later
+        wallet.spendableCoins = [ownCoin(0, .external, address: "bcrt1qreceive")]
+        _ = try await service.prepareCancel(cancelled)
+        XCTAssertEqual(wallet.prepares.map { $0.split(separator: " ")[1] }, ["bcrt1qchange", "bcrt1qchange"])
+
+        // Another attempt takes what is listed now
+        _ = try await service.prepareCancel(attemptOfTwoCoins())
+        XCTAssertEqual(wallet.prepares.last?.split(separator: " ")[1], "bcrt1qreceive")
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("newAddress") })
+    }
+
+    func testACancelBeforeTheScanWhoseCoinsAreNotListedIsRefused() async throws {
+        let wallet = try await openCompleteButUnscanned()
+        wallet.spendableCoins = [ownCoin(9, .internal, address: "bcrt1qforeign"), ownCoin(0, .external, address: nil)]
+        do {
+            _ = try await service.prepareCancel(attemptOfTwoCoins())
+            XCTFail("paid to an address that is none of the attempt's coins")
+        } catch {
+            XCTAssertTrue(error is OnchainWalletScanOwed, "\(error)")
+        }
+        XCTAssertTrue(wallet.prepares.isEmpty)
+    }
+
+    func testACancelAfterTheScanPaysToANewAddress() async throws {
+        let wallet = try await openCompleteButUnscanned()
+        wallet.spendableCoins = [ownCoin(1, .internal, address: "bcrt1qchange")]
+        try await service.runOwedScan()
+        _ = try await service.prepareCancel(attemptOfTwoCoins())
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("newAddress") }.count, 1)
+        XCTAssertNotEqual(wallet.prepares.last?.split(separator: " ")[1], "bcrt1qchange")
+    }
+
+    func testAChildWithoutADestinationIsHandedOverWithoutOne() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        _ = try await service.accelerateByCpfp(txid: txid, satsPerVByte: 3, destination: nil)
+        XCTAssertEqual(wallet.prepares, ["child \(txid) @750 nil"])
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("newAddress") })
+    }
+
     func testAFeeBumpIsLinkedByTheWalletsOwnEvents() {
         XCTAssertTrue(service.replacementsComeAsEvents)
     }

@@ -105,7 +105,7 @@ final class OnchainGapRuleTests: XCTestCase {
         try mark.write(walletIndex: 0, mnemonic: "one", passphrase: nil)
         let whole = try Data(contentsOf: markUrl)
         XCTAssertEqual(whole.count, 64)
-        for changed in [Data(), whole.dropLast(), whole + [0]] {
+        for changed in [Data(), whole.dropLast(), whole + [0], whole.prefix(32) + [0] + whole.suffix(32)] {
             try Data(changed).write(to: markUrl)
             XCTAssertFalse(mark.matches(walletIndex: 0, mnemonic: "one", passphrase: nil), "\(changed.count)")
         }
