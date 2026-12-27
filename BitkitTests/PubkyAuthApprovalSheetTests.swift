@@ -1182,7 +1182,14 @@ private actor ApprovalCompanionGate {
     }
 }
 
-private final class ApprovalFakeWatchOnlyAccountNode: Bitkit.WatchOnlyAccountNodeHandling {
+private extension Bitkit.WatchOnlyAccountManager {
+    convenience init(defaults: UserDefaults, node: ApprovalFakeWatchOnlyAccountNode) {
+        self.init(defaults: defaults, node: node as Bitkit.WatchOnlyAccountNodeHandling)
+        tracker = node
+    }
+}
+
+private final class ApprovalFakeWatchOnlyAccountNode: Bitkit.WatchOnlyAccountNodeHandling, Bitkit.WatchOnlyAccountTracker {
     var currentWalletIndex = 0
     var failNextTrackingPreparation = false
     var checkCancellationWhenDisabling = false

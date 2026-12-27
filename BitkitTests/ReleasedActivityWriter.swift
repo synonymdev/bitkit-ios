@@ -42,7 +42,7 @@ struct ReleasedActivityWriter {
                 id: existing?.id ?? payment.id,
                 txType: payment.direction == .outbound ? .sent : .received,
                 txId: txid,
-                value: max(existing?.value ?? 0, payment.amountSats ?? 0),
+                value: max(existing?.value ?? 0, ((payment.amountMsat ?? 0) + 999) / 1000),
                 fee: (payment.feePaidMsat ?? 0) / 1000,
                 feeRate: existing?.feeRate ?? 1,
                 address: receivingAddress ?? existing?.address ?? "Loading...",

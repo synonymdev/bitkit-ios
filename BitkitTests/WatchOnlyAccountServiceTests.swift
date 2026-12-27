@@ -1110,7 +1110,16 @@ private enum FakeNodeError: Error {
     case trackingFailed
 }
 
-private final class FakeWatchOnlyAccountNode: WatchOnlyAccountNodeHandling {
+private extension WatchOnlyAccountManager {
+    convenience init(
+        defaults: UserDefaults, lifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator = .shared, node: FakeWatchOnlyAccountNode
+    ) {
+        self.init(defaults: defaults, lifecycleCoordinator: lifecycleCoordinator, node: node as WatchOnlyAccountNodeHandling)
+        tracker = node
+    }
+}
+
+private final class FakeWatchOnlyAccountNode: WatchOnlyAccountNodeHandling, WatchOnlyAccountTracker {
     var currentWalletIndex = 0
     var failNextCreation = false
     var failNextReconciliationAfterRemovals = false
