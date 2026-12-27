@@ -8364,6 +8364,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// The payments can be read behind a call the wallet still runs, which a sign-out doesn't wait for without end.
+    func testASignOutWhileAResumeReadsThePaymentsTellsNothing() async throws {
+        let outcome = PaymentOutcome.failed(attemptId: "a1", reason: "no route")
+        for (leaves, count) in [(false, 1), (true, 0)] {
+            (ledger, wallet) = (PaykitMemoryLedger(), FakeWallet(plans: plans, orders: orders))
+            await wallet.set(payments: [paymentEntry("a1")], outcomes: [outcome])
+            await wallet.holdPayments()
+            let told = OSAllocatedUnfairLock(initialState: 0)
+            var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in told.withLock { $0 += 1 } })
+            effects.isToldByApp = { _, _ in false }
+            let (host, asked) = try (host(effects: effects), XCTUnwrap(wallet))
+
+            let resume = Task { try await host.resumePayments(asked) }
+            await eventually("the payments are read") { await asked.paymentsReads > 0 }
+            if leaves {
+                await ToastWindowManager.shared.removePaymentToasts()
+            }
+            await asked.releasePayments()
+            _ = try await resume.value
+
+            XCTAssertEqual(told.withLock { $0 }, count, "signed out: \(leaves)")
+            let acknowledged = await asked.acknowledged
+            XCTAssertEqual(acknowledged, [outcome])
+        }
+    }
+
     func testAnUncertainOutcomeIsKeptAlsoWhenALaterOneCantBeHandled() async throws {
         let uncertain = PaymentOutcome.uncertain(attemptId: "a1")
         await wallet.set(payments: [paymentEntry("a1", stage: .paying), paymentEntry("a2", stage: .paying)], outcomes: [])

@@ -2411,8 +2411,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func resumePayments(_ wallet: PaykitRequestsWallet, for resumes: PaykitPaymentResumes? = nil) async throws -> PaykitResumedPayments {
         let resumes = resumes ?? self.resumes
         let changes = reads.changes
-        let before = try await reads.payments(of: wallet)
         let removals = ToastWindowManager.paymentToastRemovals
+        let before = try await reads.payments(of: wallet)
         let outcomes: [PaymentOutcome]
         do {
             outcomes = try await wallet.resumePayments()
