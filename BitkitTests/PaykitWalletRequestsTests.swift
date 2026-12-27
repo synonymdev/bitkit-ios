@@ -2065,6 +2065,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         _ = try await (first.value, second.value)
     }
 
+    func testAnAutomaticPaymentIsNeverStopped() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        await wallet.holdPay()
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let host = host(dispatchWait: quickDispatchWait, destinations: destinations)
+
+        let payment = Task { try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true }) }
+        await eventually("Paykit pays") { await self.wallet.isPaying }
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(wallet.dispatchStops.count, 0)
+        let automatic = await wallet.allowancePayCalls.count
+        XCTAssertEqual(automatic, 1)
+        await wallet.endPay()
+        _ = try await payment.value
+    }
+
     // Paykit can wait long for its server after the payment method made the payment.
 
     private var openAttempt: PaykitMethodAttempt {

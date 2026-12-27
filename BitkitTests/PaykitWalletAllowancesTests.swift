@@ -144,6 +144,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance {
             proposals.append((to, terms, userConfirmed))
+            await changeHeld()
             if let proposalDelay {
                 try await Task.sleep(for: proposalDelay)
             }
@@ -173,6 +174,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         /// Accepting to pay, declining, ending and confirming wait until they are released, as while the server doesn't answer.
         func holdChanges() {
             holdsChanges = true
+        }
+
+        /// The one held first goes on, and then the records are `views`. Later ones answer at once.
+        func answerHeldChange(views: [AllowanceView]) {
+            holdsChanges = false
+            releaseChange(views: views)
         }
 
         /// The one held first goes on, and then the records are `views`.
@@ -227,6 +234,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func acceptAllowance(record: Data) async throws -> String {
             calls.append("accept \(record.hex)")
+            await changeHeld()
             if let acceptError {
                 throw acceptError
             }
@@ -1928,28 +1936,107 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertNil(underWay.action(on: .allowance(offered.record)))
     }
 
-    func testAnAnswerThatTheUserWaitsForIsStopped() async throws {
+    private let quickDispatchWait = PaykitDispatchWait(pause: { try await Task.sleep(for: .milliseconds(5)) })
+
+    func testACallThatTheUserWaitsForIsStopped() async throws {
         let ask = try view(1, role: .payer, status: .proposed, proposedHere: false)
+        let contact = try counterparty().publicKey
         let cases: [(name: String, view: AllowanceView, call: (PaykitWalletAllowances, PaykitAllowance) async throws -> Void)] = try [
+            ("propose", view(5), { host, listed in
+                _ = try await host.propose(to: contact, terms: Self.terms, limits: Self.limits, besides: [listed.record])
+            }),
             ("accept", ask, { try await $0.accept($1) }),
             ("decline", ask, { try await $0.reject($1) }),
             ("end", view(1), { try await $0.end($1) }),
+            ("resume", view(1, confirmationNeeded: true), { host, _ in
+                let paused = try await host.pausedPayments()
+                try await host.resumeAutomaticPayments(XCTUnwrap(paused))
+            }),
         ]
         for (name, before, call) in cases {
             startAnew()
             await wallet.set(views: [before])
             await wallet.holdChanges()
-            let host = host(dispatchWait: PaykitDispatchWait(pause: { try await Task.sleep(for: .milliseconds(5)) }))
+            let host = host(dispatchWait: quickDispatchWait)
             let listed = try await host.allowances()
             let allowance = try XCTUnwrap(listed.first)
 
             let change = Task { try await call(host, allowance) }
-            let stops = wallet.dispatchStops
-            try await waitUntil { stops.count >= 1 }
+            let open = try XCTUnwrap(wallet)
+            try await waitUntil { await !open.heldChanges.isEmpty && open.dispatchStops.count >= 1 }
 
-            XCTAssertGreaterThanOrEqual(stops.count, 1, name)
+            XCTAssertGreaterThanOrEqual(open.dispatchStops.count, 1, name)
             await wallet.releaseChange(views: [before])
             _ = try? await change.value
+        }
+    }
+
+    func testACallMadeOnItsOwnIsNeverStopped() async throws {
+        let offer = try view(2, role: .allowee, status: .proposed, proposedHere: false)
+        await wallet.set(views: [offer])
+        await wallet.holdChanges()
+        let open = try XCTUnwrap(wallet)
+        let host = host(dispatchWait: quickDispatchWait)
+
+        let feed = Task { await host.afterReceive(open) }
+        try await waitUntil { await !open.heldChanges.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(open.dispatchStops.count, 0)
+        await open.releaseChange(views: [offer])
+        await feed.value
+    }
+
+    func testAProposalWhoseWaitWasEndedLeavesNoTryBehind() async throws {
+        let contact = try counterparty()
+        await wallet.failProposals(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "wait_ended")))
+        do {
+            try await host().propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
+            XCTFail("Nothing was set")
+        } catch is WalletError {}
+        XCTAssertNil(try stateFile.load().openTry(of: identity, for: contact.bytes))
+
+        await wallet.failProposals(with: nil)
+        try await host().propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
+
+        let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
+        XCTAssertEqual(proposals, 2)
+        XCTAssertEqual(calls, [], "There is nothing to look for")
+    }
+
+    /// Stopped once it is saved, a proposal answers that it is kept and goes out by itself, so a second one would be one too many.
+    @MainActor
+    func testAProposalStoppedAfterItWasKeptIsTheOnlyOneThatGoesOut() async throws {
+        enum SecondTry { case beforeTheNextWholeRead, afterIt, afterARestart }
+        let contact = try counterparty().publicKey
+        let kept = try view(1, status: .proposed)
+        for moment in [SecondTry.beforeTheNextWholeRead, .afterIt, .afterARestart] {
+            startAnew()
+            await wallet.holdChanges()
+            let underWay = PaykitActionsUnderWay()
+            let model = PaykitAllowancesModel(host: host(dispatchWait: quickDispatchWait), underWay: underWay)
+            let first = Task { try await model.propose(to: contact, terms: Self.terms, limits: Self.limits) }
+            let open = try XCTUnwrap(wallet)
+            try await waitUntil { await !open.heldChanges.isEmpty && open.dispatchStops.count >= 1 }
+            await open.answerHeldChange(views: [])
+            try await first.value
+            XCTAssertEqual(underWay.action(on: .contact(contact)), .propose, "Not listed yet: \(moment)")
+
+            var second = model
+            switch moment {
+            case .beforeTheNextWholeRead: break
+            case .afterIt:
+                await wallet.set(views: [kept])
+                underWay.feedWasRead(since: .now)
+                XCTAssertNil(underWay.action(on: .contact(contact)))
+            case .afterARestart:
+                await wallet.set(viewsAfterCatchUp: [kept])
+                second = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: PaykitActionsUnderWay())
+            }
+            _ = try? await second.propose(to: contact, terms: Self.terms, limits: Self.limits)
+
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 1, "\(moment)")
         }
     }
 

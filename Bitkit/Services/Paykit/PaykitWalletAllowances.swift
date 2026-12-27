@@ -598,7 +598,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
     }
 
-    /// Makes a call that the user waits for. Never for one made on its own.
+    /// Makes a call that the user waits for. Never for one made on its own. Unlike a payment, it is stopped also once its sheet is
+    /// closed: the action belongs to the app (`PaykitActionsUnderWay`), and the user then only hears sooner that nothing changed.
     private func userWaits<T>(on wallet: PaykitAllowancesWallet, _ call: () async throws -> T) async rethrows -> T {
         let stops = Task { [dispatchWait] in await dispatchWait.run { wallet.stopWaitingForDispatch() } }
         defer { stops.cancel() }
