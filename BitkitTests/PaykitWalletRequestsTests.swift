@@ -1516,6 +1516,44 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Paykit isn't asked again for a list that nothing changed, so that says nothing of what came since.
+    func testWhatExpiredSinceItsRecordWasReadIsOpenWhileThatCantBe() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs + 1000))
+        var request = try oneTime(payee: key(1).bytes)
+        request.proposalExpiresAtMs = startMs + 60000
+        var subscription = try recurring(status: .subscribed, payee: key(2).bytes)
+        subscription.periodDeadlineS = 60
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [subscription])
+        let host = host(now: { clock.withLock { $0 } })
+        func shown() async throws -> [PaymentRequestEntry] {
+            let date = clock.withLock { $0 }
+            return try await host.incomingRequests().map { .incoming($0.shown(beingPaid: [], at: date), needsCheck: false) }
+        }
+        let first = try await shown()
+        XCTAssertEqual(first.map(\.canPay), [true, true])
+
+        clock.withLock { $0 = Date(paykitMs: startMs + 120_000) }
+        let kept = try await shown()
+        XCTAssertEqual(kept.map { $0.actionable == nil }, [true, true])
+        let reads = await (wallet.requestReads, wallet.recurringReads)
+        XCTAssertTrue(reads == (1, 1), "The list is the one from before the deadline")
+
+        await wallet.set(requestsLeftOut: 1)
+        await wallet.set(requests: [])
+        await wallet.set(recurring: [])
+        let lacked = try await shown()
+        XCTAssertEqual(lacked.map { $0.actionable == nil }, [false, false], "Their records may say that they were paid")
+        XCTAssertEqual(lacked.map(\.canPay), [false, false])
+
+        await wallet.set(requestsLeftOut: 0)
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [subscription])
+        let read = try await shown()
+        XCTAssertEqual(read.map { $0.actionable == nil }, [true, true])
+    }
+
     func testNothingARestoreHoldsForABlockedContactIsListed() async throws {
         let wallet = try XCTUnwrap(wallet)
         let contact = try key(1)

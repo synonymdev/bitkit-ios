@@ -542,9 +542,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         async let coverage = automaticPayments().coverage()
         async let recurring = recurringRequests(wallet)
         let askedAt = reads.changes
-        let list: OneTimeRequestList
+        let (list, began): (OneTimeRequestList, Date)
         do {
-            list = try await reads.shownRequests(of: wallet)
+            (list, began) = try await reads.shownRequests(of: wallet, now: now())
         } catch {
             // The payments of the subscriptions don't need what failed.
             let subscriptions = try await recurring
@@ -555,7 +555,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let (requests, lacked, readAt) = lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
             let requests = lastRequests
-                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: now())
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
                 .map { ended.contains($0.id) ? $0.ended : $0 }
             return (requests, lastRequests.lacked, lastRequests.readAt)
         }
@@ -705,22 +705,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Subscriptions as last listed, those of them whose records can say more than was read, and when each was last in a complete list.
+    /// Subscriptions as last listed, those of them whose records can say more than was read, and as of when each was read.
     private typealias RecurringRead = (list: PaykitShownList<RecurringRequest>, behind: Set<RequestId>, readAt: [RequestId: Date])
 
     /// The subscriptions the user pays or is offered, as the screens show them. A proposal whose deadline passed is as listed since.
     private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> RecurringRead {
         let askedAt = reads.changes
-        var list = try await reads.shownRecurringRequests(of: wallet, now: now())
+        var (list, began) = try await reads.shownRecurringRequests(of: wallet, now: now())
         let date = now()
         let deadlines = list.entries.filter { $0.subscriptionState == .proposed }.compactMap(\.proposalExpiresAtMs).map(Date.init(paykitMs:))
         if let deadline = deadlines.filter({ $0 <= date }).max() {
-            list = try await reads.shownRecurringRequests(of: wallet, since: deadline, now: date)
+            (list, began) = try await reads.shownRecurringRequests(of: wallet, since: deadline, now: date)
         }
         return lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
             let requests = lastSubscriptions
-                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: date)
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
                 .map { ended.contains($0.id) ? $0.ended : $0 }
             let behind = list.complete ? lastSubscriptions.lacked : Set(requests.map(\.id))
             return (PaykitShownList(entries: requests, refusal: list.refusal), behind, lastSubscriptions.readAt)
@@ -2152,6 +2152,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
         let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }
         let expired = lock.withLock {
+            // Also those of a contact who is blocked now.
             let before = expiredOrders.ids(in: wallet as AnyObject)
             let ids = Set(overdue.filter { order in
                 // Its record can be still to load, behind or not readable now, and an order from an older backup is as it was then. One that

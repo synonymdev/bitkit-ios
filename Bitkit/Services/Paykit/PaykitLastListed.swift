@@ -7,7 +7,7 @@ struct PaykitLastListed<ID: Hashable, Record> {
     private var records: [Record] = []
     /// The ones listed before that the last list lacks.
     private(set) var lacked: Set<ID> = []
-    /// When each was last in a complete list.
+    /// When the read of the last complete list with each of them began.
     private(set) var readAt: [ID: Date] = [:]
     private weak var wallet: AnyObject?
 

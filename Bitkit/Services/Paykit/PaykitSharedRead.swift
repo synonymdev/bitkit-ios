@@ -22,14 +22,19 @@ final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
         self.isWhole = isWhole
     }
 
-    /// With a `deadline` that passed by `now`, one that began before it isn't given, as it says nothing of what became of that.
-    func value(
+    func value(of wallet: AnyObject, _ read: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try await timed(of: wallet, read).value
+    }
+
+    /// The answer with when its read began, as it says nothing of what came since. With a `deadline` that passed by `now`, one that began
+    /// before it isn't given.
+    func timed(
         of wallet: AnyObject, since deadline: Date? = nil, now: Date = Date(), _ read: @escaping @Sendable () async throws -> Value
-    ) async throws -> Value {
-        let task = lock.withLock {
+    ) async throws -> (value: Value, began: Date) {
+        let answer = lock.withLock {
             // One dated later than now began before the clock was set back.
             if let answer, answer.wallet === wallet, deadline.map({ $0 <= answer.began && answer.began <= now }) ?? true {
-                return answer.task
+                return answer
             }
             let id = UUID()
             let task = Task {
@@ -44,10 +49,11 @@ final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
                     throw error
                 }
             }
-            answer = Answer(id: id, wallet: wallet, began: now, task: task)
-            return task
+            let new = Answer(id: id, wallet: wallet, began: now, task: task)
+            answer = new
+            return new
         }
-        return try await task.value
+        return try await (answer.task.value, min(answer.began, now))
     }
 
     /// Who asks from now on gets a new answer. One still being read began before the change, so it is only for those who wait for it.
@@ -138,21 +144,21 @@ final class PaykitWalletReads: Sendable {
     }
 
     func requests(of wallet: PaykitRequestReading) async throws -> OneTimeRequestList {
-        try await shownRequests(of: wallet).listed()
+        try await shownRequests(of: wallet).value.listed()
     }
 
-    func shownRequests(of wallet: PaykitRequestReading) async throws -> OneTimeRequestList {
-        try await oneTime.value(of: wallet as AnyObject) { try await wallet.requests() }
+    func shownRequests(of wallet: PaykitRequestReading, now: Date = Date()) async throws -> (value: OneTimeRequestList, began: Date) {
+        try await oneTime.timed(of: wallet as AnyObject, now: now) { try await wallet.requests() }
     }
 
     func recurringRequests(of wallet: PaykitRequestsWallet) async throws -> RecurringRequestList {
-        try await shownRecurringRequests(of: wallet).listed()
+        try await shownRecurringRequests(of: wallet).value.listed()
     }
 
     func shownRecurringRequests(
         of wallet: PaykitRequestsWallet, since deadline: Date? = nil, now: Date = Date()
-    ) async throws -> RecurringRequestList {
-        try await recurring.value(of: wallet as AnyObject, since: deadline, now: now) { try await wallet.recurringRequests() }
+    ) async throws -> (value: RecurringRequestList, began: Date) {
+        try await recurring.timed(of: wallet as AnyObject, since: deadline, now: now) { try await wallet.recurringRequests() }
     }
 
     func payments(of wallet: PaykitRequestsWallet) async throws -> [PaymentEntry] {
@@ -164,7 +170,7 @@ final class PaykitWalletReads: Sendable {
     }
 
     func shownActivity(of wallet: PaykitRequestsWallet, since deadline: Date? = nil, now: Date = Date()) async throws -> PayeeActivityList {
-        try await activity.value(of: wallet as AnyObject, since: deadline, now: now) { try await wallet.payeeActivity() }
+        try await activity.timed(of: wallet as AnyObject, since: deadline, now: now) { try await wallet.payeeActivity() }.value
     }
 
     func blockedCounterparties(of wallet: PaykitIdentityWallet) async throws -> [Data] {
