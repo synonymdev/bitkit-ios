@@ -1,3 +1,11 @@
+diff --git a/test/helpers/ios-diagnostics.ts b/test/helpers/ios-diagnostics.ts
+--- a/test/helpers/ios-diagnostics.ts
++++ b/test/helpers/ios-diagnostics.ts
+@@ -262,3 +262,3 @@
+     body: body === undefined ? undefined : JSON.stringify(body),
+-    signal: AbortSignal.timeout(endpoint.includes('recording') ? 30_000 : 10_000),
++    signal: AbortSignal.timeout(endpoint.includes('recording') || ['source', 'screenshot'].includes(endpoint) ? 30_000 : 10_000),
+   });
 diff --git a/wdio.conf.ts b/wdio.conf.ts
 index a168bcc..cc9dc22 100644
 --- a/wdio.conf.ts

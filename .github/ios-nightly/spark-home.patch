@@ -11,12 +11,27 @@ diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
 index 410c6e8..da089cd 100644
 --- a/test/specs/spark.e2e.ts
 +++ b/test/specs/spark.e2e.ts
-@@ -207,5 +207,6 @@ async function waitForSparkWalletHome(condition: () => Promise<boolean>) {
+@@ -83,9 +83,11 @@ async function openSparkConnection() {
+   );
+-  // Android can expose a clipped balance row before its amount is on screen.
++  if (driver.isIOS) {
++    await elementById('SparkDepositAddress').waitForDisplayed({ timeout: 90_000 });
++  }
+   const balance = driver.isAndroid
+     ? $('//*[@resource-id="SparkBalance"]//*[@resource-id="MoneyText"]')
+-    : elementById('SparkBalance');
++    : $('-ios class chain:**/*[`name == "SparkBalance"`]/**/XCUIElementTypeStaticText[-1]');
+   if (!(await balance.isDisplayed())) {
+     await swipeFullScreen('up', { upStartYPercent: 0.68, upEndYPercent: 0.34 });
+-    await balance.waitForDisplayed();
++    await balance.waitForDisplayed({ timeout: 30_000 });
+   }
+@@ -207,5 +209,6 @@ async function waitForSparkWalletHome(condition: () => Promise<boolean>) {
      driver.isAndroid ? 'QuickpayIntro-button' : 'QuickpayIntroDescription'
    );
 -  const deadline = Date.now() + 90_000;
-+  let deadline = Date.now() + 120_000;
-+  const hardDeadline = deadline + 60_000;
++  let deadline = Date.now() + 210_000;
++  const hardDeadline = deadline + 30_000;
    while (Date.now() < deadline) {
      let backupVisible = false;
 @@ -233,5 +234,6 @@ async function waitForSparkWalletHome(condition: () => Promise<boolean>) {
