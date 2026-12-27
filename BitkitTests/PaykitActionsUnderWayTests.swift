@@ -188,7 +188,12 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             await call.waitForCall(index + 1)
             underWay.keptWasRefused()
             call.answer()
-            _ = try? await answering.value
+            do {
+                try await answering.value
+                XCTAssertNotEqual(action, .end)
+            } catch {
+                XCTAssertTrue(action == .end && error is CancellationError, "\(action): \(error)")
+            }
             XCTAssertNil(underWay.action(on: subjects[0]), "It can be made again")
         }
         XCTAssertEqual(told, [.propose, .propose])
