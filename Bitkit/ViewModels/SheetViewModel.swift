@@ -1,3 +1,4 @@
+import LDKNode
 import SwiftUI
 
 enum SheetID: String, CaseIterable {
@@ -85,6 +86,11 @@ class SheetViewModel: ObservableObject {
 
     var isPubkyAuthApprovalShownOrPending: Bool {
         activeSheetConfiguration?.id == .pubkyAuthApproval || pendingSheet?.id == .pubkyAuthApproval
+    }
+
+    /// The channels that the Force Transfer prompt on the screen, or about to open, asks about; nil without one.
+    var forceTransferChannels: [ChannelDetails]? {
+        [activeSheetConfiguration, pendingSheet].compactMap { $0 }.first { $0.id == .forceTransfer }?.data as? [ChannelDetails]
     }
 
     /// Shows a sheet. When another sheet is open, it closes first and the new one opens after a delay; the new one opens
@@ -237,19 +243,19 @@ class SheetViewModel: ObservableObject {
         hideSheet(reason: reason, file: file, function: function, line: line)
     }
 
-    /// Presentations that appeared and are not dismissed yet, oldest first. SwiftUI dismisses them in the order
+    /// Each sheet's presentations that appeared and are not dismissed yet, oldest first. SwiftUI dismisses them in the order
     /// they appeared, but a replacement can appear before the replaced sheet's dismiss callback runs.
-    private var shownPresentationIDs: [UUID] = []
+    private var shownPresentationIDs: [SheetID: [UUID]] = [:]
 
-    func markSheetShown(presentationID: UUID) {
-        guard !shownPresentationIDs.contains(presentationID) else { return }
-        shownPresentationIDs.append(presentationID)
+    func markSheetShown(_ id: SheetID, presentationID: UUID) {
+        guard shownPresentationIDs[id]?.contains(presentationID) != true else { return }
+        shownPresentationIDs[id, default: []].append(presentationID)
     }
 
     /// Call from a sheet's onDismiss: hides the sheet only when the dismissed presentation is still the active one.
-    func hideDismissedSheet(reason: String? = nil, file: String = #file, function: String = #function, line: Int = #line) {
-        guard !shownPresentationIDs.isEmpty else { return }
-        let presentationID = shownPresentationIDs.removeFirst()
+    func hideDismissedSheet(_ id: SheetID, reason: String? = nil, file: String = #file, function: String = #function, line: Int = #line) {
+        guard let presentationID = shownPresentationIDs[id]?.first else { return }
+        shownPresentationIDs[id]?.removeFirst()
         hideSheetIfActive(presentationID: presentationID, reason: reason, file: file, function: function, line: line)
     }
 
@@ -609,7 +615,7 @@ class SheetViewModel: ObservableObject {
     var forceTransferSheetItem: ForceTransferSheetItem? {
         get {
             guard let config = activeSheetConfiguration, config.id == .forceTransfer else { return nil }
-            return ForceTransferSheetItem()
+            return ForceTransferSheetItem(channels: config.data as? [ChannelDetails] ?? [], presentationID: config.presentationID)
         }
         set {
             if newValue == nil {

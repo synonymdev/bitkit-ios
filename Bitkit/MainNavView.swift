@@ -158,11 +158,11 @@ struct MainNavView: View {
         .sheet(
             item: $sheets.pubkyAuthApprovalSheetItem,
             onDismiss: {
-                sheets.hideDismissedSheet(reason: "Pubky auth approval sheet dismissed")
+                sheets.hideDismissedSheet(.pubkyAuthApproval, reason: "Pubky auth approval sheet dismissed")
             }
         ) { config in
             PubkyAuthApprovalSheet(config: config)
-                .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+                .onAppear { sheets.markSheetShown(.pubkyAuthApproval, presentationID: config.presentationID) }
         }
         .sheet(
             item: $sheets.lnurlWithdrawSheetItem,
@@ -277,10 +277,11 @@ struct MainNavView: View {
             .sheet(
                 item: $sheets.forceTransferSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.forceTransfer, reason: "Force transfer sheet dismissed")
+                    sheets.hideDismissedSheet(.forceTransfer, reason: "Force transfer sheet dismissed")
                 }
-            ) {
-                config in ForceTransferSheet(config: config)
+            ) { config in
+                ForceTransferSheet(config: config)
+                    .onAppear { sheets.markSheetShown(.forceTransfer, presentationID: config.presentationID) }
             }
             .sheet(
                 item: $sheets.widgetsSheetItem,
