@@ -1,4 +1,5 @@
 @testable import Bitkit
+import os
 import Security
 import XCTest
 
@@ -35,6 +36,24 @@ final class SharedPubkyKeychainTests: XCTestCase {
         let otherSecretKeyHex = String(repeating: "01", count: 32)
         XCTAssertNotEqual(try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: otherSecretKeyHex), pubky)
         XCTAssertFalse(SharedPubkyKeychain.isValidSecret(otherSecretKeyHex, pubky: pubky))
+    }
+
+    func testTheOwnRecordIsTakenOutWhenASignOutRanWhileItWasWritten() async throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+        let cases: [(after: String?, isKept: Bool)] = [(secretKeyHex, true), (nil, false), (String(repeating: "01", count: 32), false)]
+        for (after, isKept) in cases {
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            await PubkyProfileManager.publishOwnSharedRecord {
+                reads.withLock { count in
+                    count += 1
+                    return count == 1 ? secretKeyHex : after
+                }
+            }.value
+
+            let record = SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky)
+            XCTAssertEqual(record, isKept ? secretKeyHex : nil, after ?? "no key")
+        }
     }
 
     func testReadSecretDistinguishesMissingAndUnreadableRecords() throws {

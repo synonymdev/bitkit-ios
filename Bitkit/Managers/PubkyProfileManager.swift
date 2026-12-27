@@ -753,14 +753,21 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Publishes Bitkit's own pubky into the shared keychain group so Pubky Ring can offer it. Best effort.
-    nonisolated static func publishOwnSharedRecord() {
+    @discardableResult
+    nonisolated static func publishOwnSharedRecord(
+        loadSecretKey: @escaping @Sendable () throws -> String? = { try Keychain.loadString(key: .pubkySecretKey) }
+    ) -> Task<Void, Never> {
         Task.detached {
             do {
-                guard let secretKeyHex = try Keychain.loadString(key: .pubkySecretKey), !secretKeyHex.isEmpty else {
+                guard let secretKeyHex = try loadSecretKey(), !secretKeyHex.isEmpty else {
                     return
                 }
                 let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
                 SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+                // A sign-out deletes the key before it removes the records, so one that ran meanwhile shows here.
+                if (try? loadSecretKey()) != secretKeyHex {
+                    SharedPubkyKeychain.removeOwn(pubky: pubky)
+                }
             } catch {
                 Logger.warn("Failed to publish the shared pubky record: \(error)", context: "PubkyProfileManager")
             }
