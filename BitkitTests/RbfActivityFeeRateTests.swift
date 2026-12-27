@@ -196,6 +196,59 @@ final class RbfActivityFeeRateTests: XCTestCase {
         XCTAssertFalse(LdkOnchainBackend.shared.replacementsComeAsEvents)
     }
 
+    /// ldk-node's sync throws without a running node and at every server error.
+    @MainActor
+    func testABoostThatWentOutIsNoFailureWhenTheRefreshAfterItFails() async throws {
+        let backend = ObservingBackend()
+        let outcome = OnchainSendOutcome.accepted(txid: replacementTxid)
+        backend.boost = { outcome }
+        let service = makeService(), id = originalTxid
+        let wallet = WalletViewModel(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(), feeEstimatesManager: FeeEstimatesManager()
+        )
+        var refreshError: Error?
+        let result = try await BoostSheet.boost {
+            try await ActivityListViewModel.boost(activityId: id, feeRate: 25, wallet: backend, activities: service)
+        } refresh: {
+            do {
+                try await wallet.sync()
+            } catch {
+                refreshError = error
+                throw error
+            }
+        }
+        XCTAssertNotNil(refreshError)
+        XCTAssertEqual(result, outcome)
+
+        backend.boost = { .rejected(txid: id, reason: "refused") }
+        do {
+            _ = try await BoostSheet.boost {
+                try await ActivityListViewModel.boost(activityId: id, feeRate: 25, wallet: backend, activities: service)
+            }
+            refresh: {
+                XCTFail("Nothing went out")
+            }
+            XCTFail("A refused boost passed")
+        } catch {}
+    }
+
+    func testABoostThatWentOutIsNoFailureWhenItCannotBeRecorded() async throws {
+        let parent = String(repeating: "3", count: 64)
+        var received = onchain(txid: parent)
+        received.txType = .received
+        try await activity.insert(.onchain(received))
+        let backend = ObservingBackend()
+        let outcome = OnchainSendOutcome.accepted(txid: replacementTxid)
+        let activity = activity, id = received.id
+        backend.boost = {
+            _ = try await activity.delete(id: id)
+            return outcome
+        }
+        let result = try await ActivityListViewModel.boost(activityId: id, feeRate: 25, wallet: backend, activities: makeService())
+        XCTAssertEqual(result, outcome)
+    }
+
     func testSameTxidInHardwareWalletIsNotModifiedByNativeBoost() async throws {
         let service = makeService()
         var hardware = onchain(txid: replacementTxid, fee: 2500)

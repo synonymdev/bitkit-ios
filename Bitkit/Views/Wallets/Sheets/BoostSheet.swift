@@ -333,6 +333,20 @@ struct BoostSheet: View {
         }
     }
 
+    /// The boost is over, whatever becomes of the refresh: "failed" would have the user pay the fee again.
+    static func boost(
+        _ boost: () async throws -> OnchainSendOutcome, refresh: () async throws -> Void
+    ) async throws -> OnchainSendOutcome {
+        let outcome = try await boost()
+        Logger.info("Boost transaction outcome: \(outcome)", context: "BoostSheet.boost")
+        do {
+            try await refresh()
+        } catch {
+            Logger.warn("Failed to sync after a boost: \(error)", context: "BoostSheet.boost")
+        }
+        return outcome
+    }
+
     private func performBoost() async throws {
         Logger.info("Starting boost transaction", context: "BoostSheet.performBoost")
         Logger.debug(
@@ -369,14 +383,12 @@ struct BoostSheet: View {
 
         do {
             // Perform the boost operation via CoreService
-            let outcome = try await activityList.boost(activityId: onchainActivity.id, feeRate: feeRateToUse)
-
-            Logger.info("Boost transaction outcome: \(outcome)", context: "BoostSheet.performBoost")
-
-            Logger.debug("Starting wallet sync after boost", context: "BoostSheet.performBoost")
-            // Sync wallet to refresh state
-            try await wallet.sync()
-            Logger.debug("Wallet sync completed after boost", context: "BoostSheet.performBoost")
+            let outcome = try await Self.boost {
+                try await activityList.boost(activityId: onchainActivity.id, feeRate: feeRateToUse)
+            }
+            refresh: {
+                try await wallet.sync()
+            }
 
             // Refresh activity list state
             await activityList.syncState()

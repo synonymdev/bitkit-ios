@@ -322,16 +322,23 @@ class ActivityListViewModel: ObservableObject {
         attempts: OnchainSendAttemptService = .shared
     ) async throws -> OnchainSendOutcome {
         let sent = OnchainBoostOutcome()
-        try await activities.boostOnchainTransaction(activityId: activityId, feeRate: feeRate) { txid, isCpfp in
-            // A transaction of the payment that has no outcome yet is raised from Send Pending only.
-            guard await !attempts.isCandidateOfOpenAttempt(txid: txid) else { throw OnchainSendAttemptError.unresolved }
-            let outcome = if isCpfp {
-                try await wallet.accelerateByCpfp(txid: txid, satsPerVByte: UInt64(feeRate), destination: nil)
-            } else {
-                try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate))
+        do {
+            try await activities.boostOnchainTransaction(activityId: activityId, feeRate: feeRate) { txid, isCpfp in
+                // A transaction of the payment that has no outcome yet is raised from Send Pending only.
+                guard await !attempts.isCandidateOfOpenAttempt(txid: txid) else { throw OnchainSendAttemptError.unresolved }
+                let outcome = if isCpfp {
+                    try await wallet.accelerateByCpfp(txid: txid, satsPerVByte: UInt64(feeRate), destination: nil)
+                } else {
+                    try await wallet.bumpFeeByRbf(txid: txid, satsPerVByte: UInt64(feeRate))
+                }
+                let txidToRecord = try Self.boostToRecord(outcome, isCpfp: isCpfp, replacementsComeAsEvents: wallet.replacementsComeAsEvents)
+                sent.set(outcome)
+                return txidToRecord
             }
-            sent.set(outcome)
-            return try Self.boostToRecord(outcome, isCpfp: isCpfp, replacementsComeAsEvents: wallet.replacementsComeAsEvents)
+        } catch {
+            // Once the boost is out, a record that fails does not make it a failed one
+            guard sent.value != nil else { throw error }
+            Logger.error("Failed to record the boost of activity \(activityId): \(error)", context: "ActivityListViewModel.boost")
         }
         guard let outcome = sent.value else { throw OnchainSendAttemptError.unresolved }
         return outcome

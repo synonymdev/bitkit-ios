@@ -1398,12 +1398,17 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         throw OnchainSendAttemptError.retryUnavailable
     }
 
+    /// What a boost answers. Without it no boost can be made.
+    var boost: (() async throws -> OnchainSendOutcome)?
+
     func bumpFeeByRbf(txid _: String, satsPerVByte _: UInt64) async throws -> OnchainSendOutcome {
-        throw OnchainSendAttemptError.retryUnavailable
+        guard let boost else { throw OnchainSendAttemptError.retryUnavailable }
+        return try await boost()
     }
 
     func accelerateByCpfp(txid _: String, satsPerVByte _: UInt64, destination _: String?) async throws -> OnchainSendOutcome {
-        throw OnchainSendAttemptError.retryUnavailable
+        guard let boost else { throw OnchainSendAttemptError.retryUnavailable }
+        return try await boost()
     }
 
     func sync() async throws {}
