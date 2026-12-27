@@ -128,10 +128,9 @@ class ToastWindowManager: ObservableObject {
         hideToast()
     }
 
-    /// Hides the toast with `accessibilityIdentifier`, and drops those that wait behind it.
+    /// Hides the toast with `accessibilityIdentifier`, so the next one that waits behind it shows.
     func removeToast(_ accessibilityIdentifier: String) {
         guard currentToast?.accessibilityIdentifier == accessibilityIdentifier else { return }
-        queuedToasts = []
         hideToast()
     }
 

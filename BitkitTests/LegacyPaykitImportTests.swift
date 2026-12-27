@@ -753,9 +753,10 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
-    func testTheNoticeOnScreenGoesWithItsIdentityAndSoDoesWhatWaitsBehindIt() async throws {
+    /// What waits behind it can say why the identity left.
+    func testTheNoticeOnScreenGoesWithItsIdentityButNoOtherToast() async throws {
         let toasts = ToastWindowManager.shared
-        addTeardownBlock { @MainActor in toasts.hideToast() }
+        await hideToasts()
         walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
         state = .success(current)
         let legacyImport = start()
@@ -766,21 +767,19 @@ final class LegacyPaykitImportTests: XCTestCase {
                 interruptible: false
             ))
         }
-        toasts.showToast(Bitkit.Toast(type: .success, title: "Paid Alex"))
+        toasts.showToast(Bitkit.Toast(type: .error, title: "Session expired"))
         XCTAssertEqual(toasts.currentToast?.title, "Ended")
 
-        let isFree = expectation(description: "No toast is left")
-        let subscription = toasts.becameFree.sink { isFree.fulfill() }
-        defer { subscription.cancel() }
         legacyImport.reset()
         XCTAssertNil(toasts.currentToast)
-        await fulfillment(of: [isFree], timeout: 10)
-        XCTAssertNil(toasts.currentToast)
         XCTAssertTrue(try isDone, "It was shown")
+        let shown = await hideToasts()
+        XCTAssertEqual(shown.map(\.title), ["Session expired"])
 
         toasts.showToast(Bitkit.Toast(type: .success, title: "Signed out"))
         legacyImport.reset()
-        XCTAssertEqual(toasts.currentToast?.title, "Signed out", "Any other toast stays")
+        let shownNext = await hideToasts()
+        XCTAssertEqual(shownNext.map(\.title), ["Signed out"])
     }
 
     func testANoticeCountsAsShownOnlyOnceNoOtherToastIsInFrontOfIt() async throws {
