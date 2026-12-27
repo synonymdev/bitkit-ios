@@ -3020,6 +3020,22 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testDisconnectOfAnIdentityThatNeverRestoredTakesItsPaymentMessagesAlong() async throws {
+        await hideToasts()
+        try await withEmptyIdentityStorage {
+            let manager = RecoveryProfileManager()
+            await manager.initialize { .restorationDeferred }
+            XCTAssertEqual(manager.authState, .idle)
+            PaykitAppOutcomeEffects.show(.paid)
+            PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+
+            try await manager.signOutOrForget(allowDuringProfileDeletion: false, forgetSessionAccess: {}, signOutRestored: {})
+        }
+        let left = await hideToasts()
+        XCTAssertEqual(left, [])
+    }
+
+    @MainActor
     func testDisconnectForgetsAProfileThatNeedsAnUpdate() async throws {
         try await withEmptyIdentityStorage {
             let manager = RecoveryProfileManager()
