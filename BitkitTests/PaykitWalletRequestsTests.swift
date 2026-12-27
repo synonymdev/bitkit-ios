@@ -1376,6 +1376,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         guard case .sent(nil) = try await model.accept(proposal) else { return XCTFail("It runs, and nothing is due yet") }
         let accepted = await wallet.accepted.map(\.id)
         XCTAssertEqual(accepted, [proposal.incomingRequest])
+        // It is reminded of all the same, in a task that nobody waits for.
+        try await waitUntil { self.scheduled.withLock { $0.last } == [proposal.id] }
     }
 
     func testAProposalExpiresOnlyByACompleteListReadSinceItsDeadline() async throws {
@@ -1543,6 +1545,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let shown = try await host.subscriptions()
             XCTAssertEqual(shown.map(\.lifecycleState), [state, .proposed])
             XCTAssertEqual(shown.map { $0.isExpired(at: Date(paykitMs: time)) }, [false, false])
+        }
+    }
+
+    /// The clock was ahead at a read and was put right since, so its deadline hasn't passed by what that read gave.
+    func testAProposalReadWithTheClockAheadDoesntStayExpired() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        var received = try recurring(status: .open, payee: key(1).bytes)
+        received.proposalExpiresAtMs = startMs + 60000
+        for wasAhead in [true, false] {
+            let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
+            let host = host(now: { clock.withLock { $0 } })
+            func isExpired(at time: UInt64, listed: Bool) async throws -> [Bool] {
+                clock.withLock { $0 = Date(paykitMs: time) }
+                await wallet.set(requestsLeftOut: listed ? 0 : 1)
+                await wallet.set(recurring: listed ? [received] : [])
+                PaykitWalletReads.shared.expire()
+                return try await host.shownSubscriptions().entries.map { $0.isExpired(at: Date(paykitMs: time)) }
+            }
+            let first = try await isExpired(at: wasAhead ? startMs + dayMs : startMs + 120_000, listed: true)
+            XCTAssertEqual(first, [true])
+
+            let second = try await isExpired(at: wasAhead ? startMs : startMs + 150_000, listed: false)
+            XCTAssertEqual(second, [!wasAhead], "Ahead: \(wasAhead)")
+            let third = try await isExpired(at: startMs + 180_000, listed: false)
+            XCTAssertEqual(third, [!wasAhead], "Ahead: \(wasAhead)")
         }
     }
 
@@ -7072,6 +7099,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     // MARK: Paid without a proof
 
+    func testARecordLeftOutCountsAsReadNoLaterThanTheListThatLeavesItOut() {
+        var listed = PaykitLastListed<Int, Int>(id: { $0 })
+        let (wallet, start) = (NSObject(), Date(timeIntervalSince1970: 1_800_000_000))
+        _ = listed.records([1, 2], isWhole: true, of: wallet, at: start.addingTimeInterval(100))
+
+        // The clock was set back.
+        _ = listed.records([2], isWhole: false, of: wallet, at: start)
+        XCTAssertEqual(listed.readAt, [1: start, 2: start])
+
+        _ = listed.records([2], isWhole: false, of: wallet, at: start.addingTimeInterval(50))
+        XCTAssertEqual(listed.readAt[1], start, "It was not read since")
+    }
+
     private let paidAt = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func sentOrder(
@@ -8336,12 +8376,96 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let unblocked = try await shown(blocked: [], leftOut: 1)
         XCTAssertEqual(unblocked, [.expired, .expired])
 
-        await wallet.set(activity: [sent.map { payee(1, hash: $0.requestHash, status: .receipted) }])
+        await wallet.set(activity: [[payee(1, hash: sent[0].requestHash, status: .receipted)]])
         let paidWhileBlocked = try await shown(blocked: [key(1).bytes], leftOut: 0)
-        XCTAssertEqual(paidWhileBlocked, [.requested])
+        XCTAssertEqual(paidWhileBlocked, [.expired], "The other one was not paid")
         await wallet.set(activity: [[]])
         let unblockedOncePaid = try await shown(blocked: [], leftOut: 1)
-        XCTAssertEqual(unblockedOncePaid, [.requested, .requested], "Their records said that they were paid")
+        XCTAssertEqual(unblockedOncePaid.filter { $0 == .requested }.count, 1, "Its record said that it was paid")
+        XCTAssertEqual(unblockedOncePaid.filter { $0 == .expired }.count, 1)
+    }
+
+    func testASoleSentRequestPaidWhileItsContactWasBlockedShowsSo() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        var order = try PaykitSentRequest(
+            id: UUID(), payer: key(1).publicKey, sats: 1500, note: "", createdAt: paidAt, expiresAt: Date(timeIntervalSince1970: 1000),
+            invoice: nil, address: "bcrt1qrequest", status: .requested
+        )
+        order.requestHash = try key(1).bytes
+        try orders.save([order])
+        func shown(blocked: Set<Data>, leftOut: UInt64, recorded: Bool = false) async throws -> [PaykitSentRequest.Status] {
+            await wallet.set(blocked: blocked)
+            await wallet.set(leftOut: leftOut)
+            await wallet.set(activity: [recorded ? [payee(1, hash: order.requestHash, status: .receipted)] : []])
+            PaykitWalletReads.shared.expire()
+            return try await host.sentRequests().map { $0.shownStatus() }
+        }
+        let first = try await shown(blocked: [], leftOut: 0)
+        XCTAssertEqual(first, [.expired])
+
+        let paidWhileBlocked = try await shown(blocked: [key(1).bytes], leftOut: 0, recorded: true)
+        XCTAssertEqual(paidWhileBlocked, [])
+        let unblocked = try await shown(blocked: [], leftOut: 1)
+        XCTAssertEqual(unblocked, [.requested], "Its record said that it was paid")
+    }
+
+    /// As for a proposal: the clock was ahead at a read and was put right since.
+    func testASentRequestReadWithTheClockAheadDoesntStayExpired() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        try orders.save([sentOrder(expiresAt: Date(paykitMs: startMs + 60000))])
+        for wasAhead in [true, false] {
+            let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
+            let host = host(now: { clock.withLock { $0 } })
+            func shown(at time: UInt64, leftOut: UInt64) async throws -> [PaykitSentRequest.Status] {
+                clock.withLock { $0 = Date(paykitMs: time) }
+                await wallet.set(leftOut: leftOut)
+                PaykitWalletReads.shared.expire()
+                return try await host.sentRequests().map { $0.shownStatus(at: Date(paykitMs: time)) }
+            }
+            let first = try await shown(at: wasAhead ? startMs + dayMs : startMs + 120_000, leftOut: 0)
+            XCTAssertEqual(first, [.expired])
+
+            // Before the deadline once the clock was put right, when nothing is overdue.
+            let second = try await shown(at: wasAhead ? startMs : startMs + 150_000, leftOut: 1)
+            XCTAssertEqual(second, [wasAhead ? .requested : .expired])
+            let third = try await shown(at: startMs + 180_000, leftOut: 1)
+            XCTAssertEqual(third, [wasAhead ? .requested : .expired], "Ahead: \(wasAhead)")
+        }
+    }
+
+    /// Only the hidden one is looked at then, so the list doesn't wait for its record.
+    func testAHiddenExpiredRequestDoesntFailTheListWhenItsRecordCantBeRead() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        let sent = try [key(1), key(2)].map { contact in
+            var order = PaykitSentRequest(
+                id: UUID(), payer: contact.publicKey, sats: 1500, note: "", createdAt: paidAt, expiresAt: Date(timeIntervalSince1970: 1000),
+                invoice: nil, address: "bcrt1qrequest", status: .requested
+            )
+            order.requestHash = contact.bytes
+            return order
+        }
+        try orders.save([sent[0]])
+        PaykitWalletReads.shared.expire()
+        let first = try await host.sentRequests().map { $0.shownStatus() }
+        XCTAssertEqual(first, [.expired])
+
+        try await wallet.set(blocked: [key(1).bytes])
+        await wallet.set(beforeActivity: { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) })
+        PaykitWalletReads.shared.expire()
+        let blocked = try await host.sentRequests()
+        XCTAssertEqual(blocked.map(\.id), [])
+
+        // One that is shown says nothing right without its record.
+        try orders.save(sent)
+        PaykitWalletReads.shared.expire()
+        do {
+            _ = try await host.sentRequests()
+            XCTFail("It didn't fail")
+        } catch {
+            XCTAssertTrue(error is WalletError, "\(error)")
+        }
     }
 
     func testASentRequestIsNeitherExpiredNorFailedUntilTheWalletHasReadAll() async throws {

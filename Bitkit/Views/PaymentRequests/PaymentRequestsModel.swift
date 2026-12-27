@@ -22,6 +22,11 @@ final class PaymentRequestsModel {
         lists.subscriptions.value
     }
 
+    /// The subscriptions, none once another identity is signed in than they were read for, for which the next load empties them.
+    var subscriptionsOfIdentity: [PaykitSubscription] {
+        host.identity == listedIdentity ? subscriptions : []
+    }
+
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
     var checked: [PaykitPaymentCheck] {
         lists.checked.value ?? []
@@ -104,6 +109,8 @@ final class PaymentRequestsModel {
     private var listRead = PaykitListRead.unread
     /// Whose requests and payments these are.
     @ObservationIgnored private var listedIdentity: Data?
+    /// Whether the last load read all that was received, and not what was sent, whose file is damaged.
+    @ObservationIgnored private var isOnlySentUnread = false
     private let importProgress: () -> LegacyPaykitImport.Progress
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [PaykitIncomingRequest.ID] = []
@@ -305,7 +312,10 @@ final class PaymentRequestsModel {
     /// Opens the payment a tapped subscription reminder was for once the list has it. The tap waits while `canOpen` doesn't
     /// hold, or the wallet or the payments to check can't be read; one paid or ended meanwhile opens nothing.
     func openDue(of tap: PaykitSubscriptionReminders.Tap, canOpen: () -> Bool, onEnded: () -> Void) async {
-        guard let due = tap.due, canOpen(), await load(), isCheckedRead, tap.due == due, canOpen() else { return }
+        guard let due = tap.due, canOpen() else { return }
+        let isRead = await load()
+        // What was sent has no reminder, so a damaged file of it doesn't hold the tap up.
+        guard isRead || isOnlySentUnread, isCheckedRead, tap.due == due, canOpen() else { return }
         tap.due = nil
         guard let request = incoming.first(where: { due.isFor($0) && $0.isPayable }) else { return onEnded() }
         open(request)
@@ -362,6 +372,7 @@ final class PaymentRequestsModel {
             listedIdentity = identity
         }
         hasFailed = false
+        isOnlySentUnread = false
         var latest = Task { await read(load) }
         latestLoad = latest
         var isRead = await latest.value
@@ -410,6 +421,9 @@ final class PaymentRequestsModel {
                 sent = try await host.sentRequests().map { $0.notExpiring(from: asked) }
             } catch let error as Swift.DecodingError {
                 // Their file is damaged for good, while the received ones may still be read later.
+                if load == loads {
+                    isOnlySentUnread = failure == nil
+                }
                 throw failure ?? error
             }
             lists.sent.take(sent, of: load)
@@ -436,7 +450,10 @@ final class PaymentRequestsModel {
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
             var failures = [error]
             if error is Swift.DecodingError {
-                // No later load gets past the damaged file.
+                // No later load gets past the damaged file. The renewals are those the user pays, which don't need it.
+                if let paid = try? await host.incomingSubscriptions() {
+                    lists.subscriptions.take(paid, of: load)
+                }
                 do {
                     try await lists.isHistoryLoading.take(incoming.isEmpty ? host.isHistoryLoading() : false, of: load)
                 } catch {
