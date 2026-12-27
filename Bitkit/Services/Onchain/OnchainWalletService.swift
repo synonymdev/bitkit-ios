@@ -389,6 +389,13 @@ actor OnchainWalletService: OnchainBackend {
                 guard floors.requiredGap != nil, !floors.unlistedHidden else { return }
                 let loaded = try await Self.loadedAccounts(open.wallet)
                 guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) || floors.isSyncOwed($0) }) else { return }
+                // The same for an address type that handed out addresses and is switched off now: the wallet looks once
+                // the type is loaded again
+                let reserved = try environment.reservedIndexes()
+                let isUsedAndOff = OnchainLdkIndexImport.mainAccounts.contains {
+                    !loaded.contains($0) && (floors.floorOf($0) != nil || reserved[$0.addressType] != nil)
+                }
+                guard !isUsedAndOff else { return }
                 // The payments of a watch-only account that did not load are activities of this wallet, and it does not
                 // list them. Accounts that cannot be read are not known to be loaded.
                 let tracked = try environment.watchOnlyAccounts(open.walletIndex)

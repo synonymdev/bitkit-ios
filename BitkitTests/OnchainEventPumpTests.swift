@@ -1578,6 +1578,30 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
     }
 
+    func testNothingIsHiddenWhileAnAddressTypeThatWasUsedIsSwitchedOff() async throws {
+        for isReserved in [false, true] {
+            try setUpWithError()
+            let wallet = try await openUsedSeed()
+            if isReserved {
+                // Known from another phone's reservations only
+                settings.reservedIndexes = [.taproot: 0]
+            } else {
+                settings.ldkIndexes.append(OnchainLdkRevealIndex(storageSuffix: "taproot", receiveIndex: 2, unidentifiedIndex: nil))
+            }
+            try await service.syncAndScan()
+            XCTAssertEqual(activities.activity(2)?.doesExist, true, "\(isReserved)")
+            XCTAssertEqual(try floorRecord().unlistedHidden, false)
+            XCTAssertFalse(wallet.eventCalls.contains("transactions"))
+
+            // Switched on again: its payments are listed after its scan
+            try await service.addMonitoredAddressType(.taproot)
+            try await service.syncAndScan()
+            try await service.syncAndScan()
+            XCTAssertEqual(activities.activity(2)?.doesExist, false, "\(isReserved)")
+            XCTAssertEqual(try floorRecord().unlistedHidden, true)
+        }
+    }
+
     func testAReplacedOrMovedStoreStartsWithoutTheFailuresOfTheOldOne() async throws {
         for isMoved in [false, true] {
             try setUpWithError()
