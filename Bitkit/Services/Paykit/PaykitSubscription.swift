@@ -39,6 +39,8 @@ struct PaykitSubscription: Identifiable, Hashable {
     /// How far the proposal of a subscription the user created got; nil for one the user pays.
     let deliveryStatus: DeliveryStatus?
     let lifecycleState: PaykitSubscriptionState
+    /// No complete list was read since the deadline of its proposal, so a record still to come may say that it was accepted.
+    private var mayBeBehind = false
     let paidPeriods: [BillingPeriod]
     /// The periods of one the user created whose payment has a proof but isn't confirmed yet, so none counts as paid.
     let submittedPeriods: [BillingPeriod]
@@ -155,14 +157,26 @@ struct PaykitSubscription: Identifiable, Hashable {
     }
 
     func isProposalVisible(at date: Date) -> Bool {
-        isProposal &&
-            (proposalExpiresAt.map { $0 > date } ?? true) &&
-            (recurrence.endDate.map { $0 > date } ?? true)
+        (isProposal || lifecycleState == .proposalExpired) && (mayBeBehind || !hasProposalExpired(at: date))
+            && (recurrence.endDate.map { $0 > date } ?? true)
+    }
+
+    /// Whether Paykit called the proposal expired, or its deadline passed on this phone's clock.
+    private func hasProposalExpired(at date: Date) -> Bool {
+        lifecycleState == .proposalExpired || isProposal && proposalExpiresAt.map { $0 <= date } ?? false
+    }
+
+    /// The subscription as shown until a complete list says that its proposal expired. Nothing can be done with one that has.
+    func notExpiring() -> PaykitSubscription {
+        var subscription = self
+        subscription.mayBeBehind = true
+        return subscription
     }
 
     /// Whether the user can accept it: its frequency and one of its payment methods are Bitkit's.
     func isProposalActionable(at date: Date) -> Bool {
-        isPayer && isProposalVisible(at: date) && recurrence.unit.isSupported && !acceptedPaymentEndpointIdentifiers.isEmpty
+        isPayer && isProposalVisible(at: date) && !hasProposalExpired(at: date) && recurrence.unit.isSupported
+            && !acceptedPaymentEndpointIdentifiers.isEmpty
             && (try? billingPeriodAt(recurrence: recurrence, atMs: max(date.paykitMs, recurrence.startsAt))) != nil
     }
 
@@ -208,14 +222,13 @@ struct PaykitSubscription: Identifiable, Hashable {
     func canCancel(at date: Date) -> Bool {
         guard recurrence.endsAt == nil else { return false }
         if isCreatedByUser {
-            return isProposalVisible(at: date) || isActive(at: date)
+            return isProposalVisible(at: date) && !hasProposalExpired(at: date) || isActive(at: date)
         }
         return isActive(at: date) || isUnavailable
     }
 
     func isExpired(at date: Date) -> Bool {
-        lifecycleState == .canceled || lifecycleState == .rejected || lifecycleState == .proposalExpired ||
-            (isProposal && proposalExpiresAt.map { $0 <= date } ?? false) ||
+        lifecycleState == .canceled || lifecycleState == .rejected || (!mayBeBehind && hasProposalExpired(at: date)) ||
             (recurrence.endDate.map { $0 <= date } ?? false)
     }
 }

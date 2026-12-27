@@ -329,6 +329,8 @@ struct PaymentRequestsFooterButton: View {
 
 /// The payment requests on a screen of their own.
 struct PaymentRequestsScreen: View {
+    @Environment(PaymentRequestsModel.self) private var paymentRequests
+
     var body: some View {
         VStack(spacing: 0) {
             NavigationBar(title: t("wallet__payment_requests"))
@@ -350,6 +352,7 @@ struct PaymentRequestsScreen: View {
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
+        .task { await paymentRequests.loadIfFailed() }
     }
 }
 

@@ -308,7 +308,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         return .expired
     }
 
-    /// The request as shown from `now` on, when the wallet has to list all again: a record still to come may say that it was paid.
+    /// The request as read at `now`, which shows as expired only by a read since its deadline: a record still to come may say that it
+    /// was paid.
     func notExpiring(from now: Date) -> PaykitSentRequest {
         guard shownStatus(at: now) != .expired else { return self }
         var request = self
@@ -435,6 +436,12 @@ struct PaykitFirstPayment {
     let destinations: [PaykitDestination]?
 }
 
+/// The two parts of the received requests, which the wallet reads one by one: a subscription asks for its payments by Billing Period.
+enum PaykitReceivedPart {
+    case oneTime
+    case periods
+}
+
 /// What the last load of a list told a screen of the Paykit wallet.
 enum PaykitListRead {
     /// Nothing yet: no load ended, or the wallet itself hasn't read what it holds, as after a restore. The first feed read ends
@@ -454,6 +461,25 @@ enum PaykitListRead {
         }
     }
 
+    /// What is known once a load failed with `failure`: what an earlier one told, as this one says nothing about the list.
+    func after(_ failure: Error) -> PaykitListRead {
+        switch failure {
+        case PaykitRequestsError.recordsNotListed: .unread
+        case PaykitRequestsError.walletPaused, is Swift.DecodingError: .read
+        default: self
+        }
+    }
+
+    /// Whether a load that failed with `failure` is to be repeated after a while, as nothing tells when it would work. The lists are
+    /// told once one that isn't complete is, and once a wallet opens. A saved file that is damaged stays so.
+    static func isRepeated(after failure: Error) -> Bool {
+        switch failure {
+        case PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable,
+             WalletError.Closed, is CancellationError, is Swift.DecodingError: false
+        default: true
+        }
+    }
+
     mutating func loadStarts() {
         if self == .noWallet {
             self = .unread
@@ -465,14 +491,16 @@ enum PaykitListRead {
 protocol PaykitRequestsHost: Sendable {
     /// Whether the wallet is closed only while the app is in the background, so the lists stay as last read.
     var isWalletAway: Bool { get }
+    /// Whose wallet is open, nil without one.
+    var identity: Data? { get }
     /// Whether what was done before this app was set up stays hidden, as its wallet doesn't know yet whom the user blocked.
     func hidesWhatWasDone() async -> Bool
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
     /// The same for the screens, also while the wallet hasn't listed all. Hands over the one-time ones as soon as they are read, which
-    /// the rest can keep waiting for a while.
+    /// the rest can keep waiting for a while, and when they can't be read the Billing Periods.
     func shownRequests(
-        oneTimeRead: @MainActor (PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
     ) async throws -> PaykitShownList<PaykitIncomingRequest>
     /// The requests received as the wallet has them now, never an answer kept for the screens. What a payment goes by asks this.
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest]
@@ -482,6 +510,8 @@ protocol PaykitRequestsHost: Sendable {
     func subscriptions() async throws -> [PaykitSubscription]
     /// The same for the screens, also while the wallet hasn't listed all.
     func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription>
+    /// Those the user pays alone, which don't need the saved requests the user sent.
+    func incomingSubscriptions() async throws -> [PaykitSubscription]
     /// The requests and Billing Periods a payment is under way for, from the user's tap until Paykit's own record shows how
     /// it ended.
     var requestsBeingPaid: Set<PaykitIncomingRequest.ID> { get }
@@ -514,7 +544,7 @@ protocol PaykitRequestsHost: Sendable {
     func sendRequest(
         to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?, as send: PaykitRequestSend
     ) async throws -> PaykitSentRequest
-    /// The requests sent, newest first, without those to a blocked payer.
+    /// The requests sent, newest first, without those to a blocked payer, whom only an open wallet knows.
     func sentRequests() async throws -> [PaykitSentRequest]
     /// Whether payments whose records moved to the homeserver are still to load, as after a restore.
     func isHistoryLoading() async throws -> Bool
@@ -545,20 +575,28 @@ extension PaykitRequestsHost {
         false
     }
 
+    var identity: Data? {
+        nil
+    }
+
     func hidesWhatWasDone() async -> Bool {
         false
     }
 
     func shownRequests(
-        oneTimeRead: @MainActor (PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
     ) async throws -> PaykitShownList<PaykitIncomingRequest> {
         let requests = try await incomingRequests()
-        await oneTimeRead(PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: nil))
+        await partRead(.oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: nil))
         return PaykitShownList(entries: requests, refusal: nil)
     }
 
     func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
         try await PaykitShownList(entries: subscriptions(), refusal: nil)
+    }
+
+    func incomingSubscriptions() async throws -> [PaykitSubscription] {
+        try await subscriptions().filter(\.isPayer)
     }
 
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {

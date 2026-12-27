@@ -24,6 +24,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         var beforePeriods: (@MainActor () async -> Void)?
 
         var isWalletAway = false
+        var identity: Data?
         var hidesOld = false
 
         func hidesWhatWasDone() async -> Bool {
@@ -47,11 +48,18 @@ final class PaymentRequestsModelTests: XCTestCase {
         /// Why the wallet's lists aren't complete, nil when they are.
         var refusal: PaykitRequestsError?
 
+        /// What reading the one-time requests ends with instead.
+        var oneTimeFailure: Error?
+
         func shownRequests(
-            oneTimeRead: @MainActor (PaykitShownList<PaykitIncomingRequest>) async -> Void
+            partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
         ) async throws -> PaykitShownList<PaykitIncomingRequest> {
             let requests = try await incomingRequests()
-            await oneTimeRead(PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: refusal))
+            if let oneTimeFailure {
+                await partRead(.periods, PaykitShownList(entries: requests.filter { $0.period != nil }, refusal: refusal))
+                throw oneTimeFailure
+            }
+            await partRead(.oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: refusal))
             await beforePeriods?()
             return PaykitShownList(entries: requests, refusal: refusal)
         }
@@ -66,15 +74,25 @@ final class PaymentRequestsModelTests: XCTestCase {
             return subscribed
         }
 
+        var sentFailure: Error?
+
         func sentRequests() async throws -> [PaykitSentRequest] {
             await whileReading?()
+            if let sentFailure {
+                throw sentFailure
+            }
             return sent
         }
 
         var isLoadingHistory = false
 
+        var historyFailure: Error?
+
         func isHistoryLoading() async throws -> Bool {
-            isLoadingHistory
+            if let historyFailure {
+                throw historyFailure
+            }
+            return isLoadingHistory
         }
 
         var legacyFailure: Error?
@@ -260,7 +278,49 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
         await model.load()
-        XCTAssertTrue(model.hasLoaded, "Any other failure ends the load, as before")
+        XCTAssertTrue(model.hasLoaded, "What the load before told stays")
+    }
+
+    func testAListWhoseFirstReadFailsGoesOnLoading() async {
+        for refusal in [nil, PaykitRequestsError.recordsNotListed] {
+            let model = PaymentRequestsModel(host: host, checks: checks, walletStarts: walletStarts)
+            host.refusal = refusal
+            if refusal != nil {
+                await model.load()
+            }
+            host.failure = CocoaError(.fileReadUnknown)
+            await model.load()
+            XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
+            XCTAssertTrue(model.isIncomplete)
+
+            (host.failure, host.refusal) = (nil, nil)
+            await model.load()
+            XCTAssertTrue(model.hasLoaded)
+        }
+    }
+
+    func testWhatCanBeReadShowsWhileTheRequestsCant() async throws {
+        try listRenewing()
+        let period = try XCTUnwrap(host.incoming.first)
+        host.incoming.append(received(1))
+        host.sent = [sent(200)]
+        host.legacy = [LegacyPaykitPayment(id: "paid", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+        let others = [PaymentRequestEntry.ID.sent(host.sent[0].id), .incoming(period.id), .legacy("paid")]
+        host.oneTimeFailure = CocoaError(.fileReadUnknown)
+
+        await model.load()
+        XCTAssertEqual((model.active + model.history).map(\.id), others)
+        XCTAssertFalse(model.hasLoaded)
+
+        host.oneTimeFailure = nil
+        await model.load()
+        let all = [.incoming(received(1).id)] + others
+        XCTAssertEqual((model.active + model.history).map(\.id), all)
+        XCTAssertTrue(model.hasLoaded)
+
+        host.oneTimeFailure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertEqual((model.active + model.history).map(\.id), all, "What was read before stays")
     }
 
     func testAFailedReadStillShowsWhatTheImportFrom32BroughtAndThatItIsOver() async {
@@ -299,6 +359,24 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(model.history.isEmpty, "The user blocked the contact")
     }
 
+    /// "No payment history" would be wrong while nobody knows.
+    func testPaymentsOf32CountAsToComeUntilTheyWereRead() async {
+        host.legacyFailure = CocoaError(.fileReadUnknown)
+        for failure in [nil, CocoaError(.fileReadUnknown)] as [Error?] {
+            host.failure = failure
+            await model.load()
+            XCTAssertEqual(model.legacyImport, .due)
+        }
+
+        (host.failure, host.legacyFailure) = (nil, nil)
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .over)
+
+        host.legacyFailure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .over, "There were none")
+    }
+
     /// As by a sign-out, after which no other load may come.
     func testAWalletThatClosesWhileThePaymentsOf32AreReadEmptiesTheList() async {
         let old = [LegacyPaykitPayment(id: "paid", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
@@ -320,6 +398,25 @@ final class PaymentRequestsModelTests: XCTestCase {
                 XCTAssertEqual(model.legacyImport, .over)
             }
         }
+    }
+
+    func testALoadForAnotherIdentityBeginsWithoutTheRowsBefore() async {
+        (host.identity, host.incoming) = (Data([1]), [received(1, status: .paid)])
+        host.legacy = [LegacyPaykitPayment(id: "old", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+        await model.load()
+        XCTAssertEqual(model.history.count, 2)
+
+        // Another load has read the first one's requests as the next one's begins, and ends after that.
+        host.beforePeriods = { [unowned self] in
+            host.beforePeriods = nil
+            (host.identity, host.incoming) = (Data([2]), [received(2, status: .paid)])
+            host.legacyFailure = CocoaError(.fileReadUnknown)
+            await model.load()
+        }
+        await model.load()
+
+        XCTAssertEqual(model.history.map(\.id), [.incoming(received(2).id)])
+        XCTAssertEqual(model.legacyImport, .due, "Its own were never read")
     }
 
     /// Until the first read of the feed nobody knows whom the user blocked.
@@ -471,8 +568,9 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         host.refusal = nil
         await model.load()
-        XCTAssertEqual(shown(), [.expired, .expired])
+        XCTAssertEqual(shown(), [.requested, .expired], "It wasn't read since its deadline")
 
+        date = later
         host.refusal = .recordsNotListed
         await model.load()
         XCTAssertEqual(shown(), [.requested, .expired], "What was over before stays so")
@@ -480,6 +578,84 @@ final class PaymentRequestsModelTests: XCTestCase {
         host.refusal = nil
         await model.load()
         XCTAssertEqual(shown(), [.expired, .expired])
+    }
+
+    /// Its record may say that it was paid, which only the host looks for.
+    func testASentRequestExpiresByTheReadThatFollowsItsDeadline() async throws {
+        for isWhileReading in [false, true] {
+            date = start
+            let deadline = start.addingTimeInterval(0.2)
+            host.sent = [PaykitSentRequest(
+                id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: deadline, invoice: nil,
+                address: "bcrt1qrequest", status: .requested
+            )]
+            host.whileReading = { [unowned self] in
+                host.whileReading = nil
+                date = isWhileReading ? deadline : start
+            }
+            func shown() -> [PaykitSentRequest.Status] {
+                model.sent.map { $0.shownStatus(at: deadline) }
+            }
+
+            await model.load()
+            date = deadline
+            XCTAssertEqual(shown(), [.requested])
+            try await waits { shown() == [.expired] }
+
+            let reads = host.reads
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(host.reads, reads, "Nothing is left to read again for")
+        }
+    }
+
+    func testTheListIsReadOnceAsARequestExpiresWhileTheirFileIsDamaged() async throws {
+        model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
+        host.sent = [PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: start.addingTimeInterval(0.2), invoice: nil,
+            address: "bcrt1qrequest", status: .requested
+        )]
+        await model.load()
+        host.sentFailure = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        date = start.addingTimeInterval(1)
+        try await waits { host.reads == 2 }
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(host.reads, 2, "No later read gets over that")
+        XCTAssertEqual(model.sent.map(\.id), host.sent.map(\.id), "What was read before stays")
+    }
+
+    func testARenewalIsListedByItselfAfterARequestExpiredWhileTheirFileIsDamaged() async throws {
+        try listRenewing()
+        host.sent = [PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: start.addingTimeInterval(0.1), invoice: nil,
+            address: "bcrt1qrequest", status: .requested
+        )]
+        await model.load()
+        host.sentFailure = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        date = start.addingTimeInterval(0.15)
+        try await waits { host.reads >= 2 }
+
+        date = start.addingTimeInterval(1)
+        try listRenewing()
+        try await waits { model.pending.contains { $0.actionable?.period?.startsAt == renewal } }
+
+        let reads = host.reads
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(host.reads, reads, "The next renewal is a day away")
+    }
+
+    func testTheLoadingOfOlderPaymentsEndsAlsoWhileTheFileOfTheSentRequestsIsDamaged() async {
+        host.isLoadingHistory = true
+        await model.load()
+        XCTAssertTrue(model.isHistoryLoading)
+
+        host.sentFailure = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        await model.load()
+        XCTAssertTrue(model.isHistoryLoading, "They are still to come")
+
+        host.isLoadingHistory = false
+        await model.load()
+        XCTAssertFalse(model.isHistoryLoading)
     }
 
     /// It lists nothing more here, so nothing is awaited.
@@ -862,6 +1038,77 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(host.reads, reads, "Nothing is left to read again for")
     }
 
+    func testAListWithAPartThatCantBeReadIsReadAgainAfterAWhile() async throws {
+        model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
+        host.isLoadingHistory = true
+        await model.load()
+        host.isLoadingHistory = false
+        for part in ["requests", "older payments", "payments of 3.2"] {
+            let reads = host.reads
+            func failure(of failing: String) -> Error? {
+                part == failing ? CocoaError(.fileReadUnknown) : nil
+            }
+            host.failure = failure(of: "requests")
+            host.legacyFailure = failure(of: "payments of 3.2")
+            host.historyFailure = failure(of: "older payments")
+            await model.load()
+            for _ in 0 ..< 300 where host.reads < reads + 3 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertGreaterThanOrEqual(host.reads, reads + 3, part)
+            XCTAssertEqual(model.isHistoryLoading, part != "payments of 3.2", "The spinner ends once the look for older payments works")
+        }
+        host.legacyFailure = nil
+
+        for failure in [
+            nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, WalletError.Closed,
+            Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged")),
+        ] as [Error?] {
+            host.failure = failure
+            await model.load()
+            let reads = host.reads
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(host.reads, reads, "The app hears when that ends, or it never does: \(String(describing: failure))")
+        }
+    }
+
+    func testAScreenReadsTheListAgainAsItOpensOnceThatFailed() async throws {
+        for (name, screen) in [
+            ("Payments", AnyView(PaymentRequestsScreen())), ("Subscriptions", AnyView(SubscriptionsView(showPayments: true))),
+        ] {
+            model = PaymentRequestsModel(host: host, checks: checks, walletStarts: walletStarts)
+            (host.incoming, host.legacy) = ([received(1)], [])
+            host.failure = CocoaError(.fileReadUnknown)
+            await model.load()
+            var reads = host.reads
+            let window = show(screen)
+            try await assertSpinner(window, name)
+            try await waits { host.reads > reads }
+            close(window)
+
+            // Rows take the place of the spinner, which doesn't open the screen anew.
+            host.legacy = [LegacyPaykitPayment(id: "old", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+            reads = host.reads
+            let again = show(screen)
+            try await waits { model.history.count == 1 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(host.reads, reads + 1, "\(name): the next try comes after a while")
+            close(again)
+
+            host.failure = nil
+            let opened = show(screen)
+            try await assert(opened, shows: "coffee", hides: "payments to providers")
+            close(opened)
+        }
+        for failure in [nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error?] {
+            host.failure = failure
+            await model.load()
+            let reads = host.reads
+            await model.loadIfFailed()
+            XCTAssertEqual(host.reads, reads, "The app hears when that ends: \(String(describing: failure))")
+        }
+    }
+
     func testAListThatCantBeReadIsReadAgainOnlyAfterAPause() async throws {
         try listRenewing()
         await model.load()
@@ -992,7 +1239,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         for _ in 0 ..< 300 where model.sent.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(model.sent, host.sent, "The newer load waits for these")
+        XCTAssertEqual(model.sent.map(\.id), host.sent.map(\.id), "The newer load waits for these")
         XCTAssertEqual(model.incoming.map(\.status), [.paid], "It has these already")
 
         host.sent = []

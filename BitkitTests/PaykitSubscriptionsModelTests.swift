@@ -17,6 +17,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         private let acceptError: Error?
         private var holdsChanges: Bool
         private let away = OSAllocatedUnfairLock(initialState: false)
+        private let openIdentity = OSAllocatedUnfairLock<Data?>(initialState: nil)
         private var failure: Error?
         private(set) var reads = 0
         private(set) var accepted: [RequestId] = []
@@ -47,7 +48,12 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             away.withLock { $0 }
         }
 
-        func fail(with failure: Error, isAway: Bool) {
+        nonisolated var identity: Data? {
+            get { openIdentity.withLock { $0 } }
+            set { openIdentity.withLock { $0 = newValue } }
+        }
+
+        func fail(with failure: Error?, isAway: Bool) {
             self.failure = failure
             away.withLock { $0 = isAway }
         }
@@ -221,6 +227,76 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
         await model.load()
         XCTAssertEqual(model.subscriptions.map(\.id), [], "After a sign-out nothing shows")
+    }
+
+    func testNothingOfOneIdentityShowsForTheNextWhoseSubscriptionsCantBeRead() async throws {
+        let shown = try subscription(1)
+        for isStillLoading in [false, true] {
+            let host = FakeHost(subscriptions: [[shown]], holdsFirst: isStillLoading)
+            host.identity = Data([1])
+            let model = subscriptions(host)
+            let first = Task { await model.load() }
+            if isStillLoading {
+                while await host.reads == 0 {
+                    await Task.yield()
+                }
+            } else {
+                await first.value
+                XCTAssertEqual(model.subscriptions.map(\.id), [shown.id])
+            }
+
+            host.identity = Data([2])
+            await host.fail(with: CocoaError(.fileReadUnknown), isAway: false)
+            await model.load()
+            await host.release()
+            await first.value
+
+            XCTAssertEqual(model.subscriptions.map(\.id), [], "Still loading: \(isStillLoading)")
+            XCTAssertFalse(model.hasLoaded)
+        }
+    }
+
+    func testSubscriptionsThatCantBeReadAreReadAgainAfterAWhile() async throws {
+        let shown = try subscription(1)
+        let host = FakeHost(subscriptions: [[shown]])
+        let model = SubscriptionsModel(host: host, retryDelay: 0.05, underWay: underWay)
+        await host.fail(with: CocoaError(.fileReadUnknown), isAway: false)
+        await model.load()
+        XCTAssertFalse(model.hasLoaded, "An empty list would say that there is nothing")
+        for _ in 0 ..< 300 where await host.reads < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await host.fail(with: nil, isAway: false)
+        for _ in 0 ..< 300 where model.subscriptions.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.subscriptions.map(\.id), [shown.id])
+
+        for failure in [
+            nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, WalletError.Closed,
+            Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged")),
+        ] as [Error?] {
+            await host.fail(with: failure, isAway: false)
+            await model.load()
+            let reads = await host.reads
+            try await Task.sleep(for: .milliseconds(200))
+            let later = await host.reads
+            XCTAssertEqual(later, reads, "The app hears when that ends, or it never does: \(String(describing: failure))")
+        }
+    }
+
+    func testTheSubscriptionsLoadAgainAsAProposalExpires() async throws {
+        var request = recurring(1, status: .open)
+        request.proposalExpiresAtMs = Date().addingTimeInterval(0.2).paykitMs
+        let host = try FakeHost(subscriptions: [[XCTUnwrap(PaykitSubscription(request, payee: payee))]])
+        let model = SubscriptionsModel(host: host, underWay: underWay)
+        await model.load()
+        for _ in 0 ..< 300 where await host.reads < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let reads = await host.reads
+        XCTAssertEqual(reads, 2, "Once")
     }
 
     func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async throws {
