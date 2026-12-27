@@ -913,6 +913,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard lock.withLock({ storedOf !== wallet as AnyObject }) else { return }
         do {
             let requests = try await wallet.requests().listed()
+            // Where nothing waits for a decision, the Allowances aren't asked for.
+            guard requests.entries.contains(where: { [.open, .blocked, .unrecorded].contains($0.status) }) else {
+                return lock.withLock { storedOf = wallet as AnyObject }
+            }
             let early = try await decided(among: requests, paying: payingAllowances(wallet), wallet)
             if !early.keys.isEmpty {
                 try mutateState { $0.manualRequests.formUnion(early.keys) }

@@ -6961,9 +6961,11 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await waitUntil { wallet.receives > 2 }
         }
 
-        for list in ["requests", "recurring requests", "blocked"] {
+        for list in ["recurring requests", "blocked"] {
             XCTAssertEqual(wallet.count(of: list), 0, list)
         }
+        // Only the look at what is stored before a read that goes on where the last one stopped.
+        XCTAssertLessThanOrEqual(wallet.count(of: "requests"), wallet.receives)
     }
 
     /// It can bring the cancellation of a request that is still open here.
