@@ -1643,7 +1643,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             result = .unknown
         }
         answer = result.kind
-        if result == .unknown, let kept = keepUnanswered(attemptId, for: id), !isShown {
+        if result == .unknown, let kept = keepUnanswered(attemptId, for: id), !(await isStillWatched(isShown)) {
             await kept.value
         }
         let attempt = (attemptId ?? result.attemptId).flatMap { try? journal.attempt($0) }
@@ -1673,6 +1673,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// Whether somebody still looks at this payment. A review closed meanwhile shows nothing any more.
+    private func isStillWatched(_ isShown: Bool) async -> Bool {
+        guard isShown else { return false }
+        return await PaykitDispatchWait.isShown()
+    }
+
     private func decide(
         wallet: PaykitRequestsWallet, isShown: Bool, hasBegun: () -> Bool, _ pay: () async throws -> PaymentResult
     ) async throws -> PaykitPayResult {
@@ -1700,7 +1706,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // that, as Paykit has it recorded and doesn't pay it again. Nor are they for one still open, as handling it changes
             // nothing that they see.
             let rank = PaykitOutcomeRank(outcome)
-            if !isShown || (rank != .paid && rank != .open) {
+            if !(await isStillWatched(isShown)) || (rank != .paid && rank != .open) {
                 _ = await handling.result
             }
             return .outcome(outcome)
