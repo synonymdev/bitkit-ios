@@ -1034,7 +1034,9 @@ extension AppViewModel {
             guard let isPaid = followed.unshownEnd else { continue }
             followedPayments[attemptId]?.unshownEnd = nil
             if followed.paymentHash != nil {
-                toastPaymentEnd(isPaid: isPaid)
+                if followed.context.isPayerSignedIn {
+                    toastPaymentEnd(isPaid: isPaid)
+                }
             } else if followed.isPaid == nil || (isPaid && followed.isPaid == false) {
                 // One shown as failed can still turn out paid, but not the other way round.
                 followedPayments[attemptId]?.isPaid = isPaid
@@ -1064,6 +1066,7 @@ extension AppViewModel {
             return true
         }
         followedPayments[attemptId]?.isPaid = resolution.success
+        guard followed.context.isPayerSignedIn else { return false }
         guard ownsContactPaymentContext(followed.context) else { return true }
         followedPayments[attemptId]?.unshownEnd = resolution.success
         return false

@@ -715,6 +715,35 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    /// The toast names no one, but it is about a payment of the identity that left.
+    func testAPendingPaymentThatEndsAfterASignOutSaysNothing() async {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        // With Send still on the payment, its screen is told first and the toast comes once Send closes.
+        for (isOnScreen, leaves) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "on screen: \(isOnScreen), signed out: \(leaves)"
+            let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+            let app = AppViewModel()
+            app.contactPaymentContext = isOnScreen ? context : nil
+            await app.followPendingPayment("abcd", attemptId: "a1", context: context) { nil }
+            ToastWindowManager.shared.hideToast()
+
+            if isOnScreen {
+                app.failPendingPayment("abcd")
+            }
+            if leaves {
+                ToastWindowManager.shared.removePaymentToasts()
+            }
+            if isOnScreen {
+                app.resetSendState()
+            } else {
+                app.failPendingPayment("abcd")
+            }
+
+            XCTAssertEqual(ToastWindowManager.shared.currentToast == nil, leaves, name)
+            ToastWindowManager.shared.hideToast()
+        }
+    }
+
     // MARK: Hardware wallet
 
     func testASignedPaymentIsSignedAgainOnlyWhenItProvablyNeverWentOut() async throws {
