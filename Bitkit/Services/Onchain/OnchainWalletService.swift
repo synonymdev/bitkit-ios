@@ -69,11 +69,15 @@ actor OnchainWalletService: OnchainBackend {
         didSet {
             sendingMirror.set(walletIndex: opened?.walletIndex, wallet: opened?.wallet)
             if opened?.wallet !== oldValue?.wallet {
+                openCount += 1
                 cancelAddresses = [:]
                 spenderMemory.reset()
             }
         }
     }
+
+    /// Changes with each wallet that opens or closes.
+    private(set) var openCount = 0
 
     /// What the send journal reads of the open wallet without waiting for the service.
     private let sendingMirror = OnchainSendingMirror()

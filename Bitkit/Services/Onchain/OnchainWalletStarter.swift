@@ -109,6 +109,8 @@ final class OnchainWalletStarter: ObservableObject {
     private var scanFailures = 0
     private var nextScanAt: Date?
     private var addedAccounts = 0
+    /// A watch-only account did not load, for a reason that can pass. The next sync tries again.
+    private var isAccountLoadOwed = false
 
     /// Each of its own: when a screen moves on to another address the hold for that one can come before the first is
     /// given back.
@@ -321,6 +323,7 @@ final class OnchainWalletStarter: ObservableObject {
         isFresh = false
         scanFailures = 0
         nextScanAt = nil
+        isAccountLoadOwed = false
         stopHoldClock()
         readiness = OnchainReadiness(state: isOpeningLate ? .catchingUp : .opening, isOffline: !isOnline)
     }
@@ -349,10 +352,20 @@ final class OnchainWalletStarter: ObservableObject {
         } catch {
             Logger.error("Failed to load what the settings name: \(OnchainWalletService.redacted(error))", context: Self.context)
         }
+        await loadAccounts()
+    }
+
+    private func loadAccounts() async {
+        let session = session
+        var isOwed = false
         do {
             try await environment.reconcileAccounts()
         } catch {
             Logger.error("Failed to load the watch-only accounts: \(OnchainWalletService.redacted(error))", context: Self.context)
+            isOwed = OnchainWatchOnlyAccounts.canRetry(error)
+        }
+        if session == self.session {
+            isAccountLoadOwed = isOwed
         }
     }
 
@@ -488,6 +501,10 @@ final class OnchainWalletStarter: ObservableObject {
         // The settings, or a screen, can ask for a sync before `opened` has read what is owed
         if !readiness.isOpen {
             await refreshFacts()
+            guard session == self.session else { return }
+        }
+        if isAccountLoadOwed {
+            await loadAccounts()
             guard session == self.session else { return }
         }
         var didSucceed: Bool

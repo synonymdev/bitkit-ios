@@ -13,10 +13,11 @@ final class OnchainWatchOnlyAccountsTests: XCTestCase {
     }
 
     private func record(
-        _ index: UInt32, wallet: Int = 0, type: String = "nativeSegwit", tracked: Bool = true, state: Bitkit.WatchOnlyAccountSetupState = .active
+        _ index: UInt32, wallet: Int = 0, type: String = "nativeSegwit", tracked: Bool = true, state: Bitkit.WatchOnlyAccountSetupState = .active,
+        xpub: String? = nil
     ) -> Bitkit.WatchOnlyAccountRecord {
         Bitkit.WatchOnlyAccountRecord(
-            id: UUID(), walletIndex: wallet, accountIndex: index, addressType: type, xpub: "xpub-\(index)", requestFingerprint: "",
+            id: UUID(), walletIndex: wallet, accountIndex: index, addressType: type, xpub: xpub ?? "xpub-\(index)", requestFingerprint: "",
             createdAt: 0, name: "", isTrackingEnabled: tracked, setupState: state
         )
     }
@@ -89,6 +90,65 @@ final class OnchainWatchOnlyAccountsTests: XCTestCase {
         XCTAssertEqual(wallet.loaded.map(\.accountIndex), [1, 3])
     }
 
+    func testAnAccountOfAnotherSeedIsTriedOncePerOpen() async throws {
+        let accounts = accounts, records = [record(1), record(2)]
+        wallet.mismatching = [1]
+        do {
+            try await accounts.reconcileWatchOnlyAccountTracking(records: records, managedRecords: records)
+            XCTFail("A failure was not told")
+        } catch {
+            XCTAssertFalse(OnchainWatchOnlyAccounts.canRetry(error))
+        }
+        try await accounts.reconcileWatchOnlyAccountTracking(records: records, managedRecords: records)
+        XCTAssertEqual(wallet.adds(1), 1)
+
+        // Another record for the same account is another question
+        let renewed = record(1, xpub: "xpub-new")
+        _ = try? await accounts.reconcileWatchOnlyAccountTracking(records: [renewed], managedRecords: [renewed])
+        XCTAssertEqual(wallet.adds(1), 2)
+
+        wallet.openCount += 1
+        _ = try? await accounts.reconcileWatchOnlyAccountTracking(records: records, managedRecords: records)
+        XCTAssertEqual(wallet.adds(1), 3)
+    }
+
+    func testAFailureThatCanPassIsToldAheadOfAnAccountOfAnotherSeedAndOnlyThatAccountIsTriedAgain() async throws {
+        let accounts = accounts, records = [record(1), record(2)]
+        wallet.mismatching = [1]
+        wallet.failing = [2]
+        do {
+            try await accounts.reconcileWatchOnlyAccountTracking(records: records, managedRecords: records)
+            XCTFail("A failure was not told")
+        } catch {
+            XCTAssertTrue(OnchainWatchOnlyAccounts.canRetry(error), "\(error)")
+        }
+        wallet.failing = []
+        try await accounts.reconcileWatchOnlyAccountTracking(records: records, managedRecords: records)
+        XCTAssertEqual(wallet.loaded.map(\.accountIndex), [2])
+        XCTAssertEqual(wallet.adds(1), 1)
+        XCTAssertEqual(added, 1, "its scan is asked for")
+    }
+
+    func testAnAccountRemovedAfterItsLoadFailedIsNotLoaded() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "OnchainWatchOnlyAccountsTests.\(UUID().uuidString)"))
+        try Bitkit.WatchOnlyAccountStore.save([record(1), record(2)], defaults: defaults)
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults)
+        manager.tracker = accounts
+        wallet.failing = [1, 2]
+        do {
+            try await manager.reconcileTracking()
+            XCTFail("A failure was not told")
+        } catch {
+            XCTAssertTrue(OnchainWatchOnlyAccounts.canRetry(error))
+        }
+        wallet.failing = []
+        try Bitkit.WatchOnlyAccountStore.save([record(1, tracked: false)], defaults: defaults)
+        try await manager.reconcileTracking()
+        XCTAssertEqual(wallet.loaded, [])
+        XCTAssertEqual(wallet.adds(1), 1)
+        XCTAssertEqual(wallet.adds(2), 1)
+    }
+
     /// The caller forgets the accounts to unload once this returned.
     func testAReconcileWithoutAnOpenWalletFails() async {
         wallet.openWalletIndex = nil
@@ -103,12 +163,19 @@ final class OnchainWatchOnlyAccountsTests: XCTestCase {
 
 private final class FakeAccountWallet: OnchainWatchOnlyWallet, @unchecked Sendable {
     var openWalletIndex: Int? = 0
+    var openCount = 1
     var loaded: [OnchainAccount] = []
     /// Loads and then fails, as when the store cannot write what it revealed.
     var failing: Set<UInt32> = []
+    /// Of another seed.
+    var mismatching: Set<UInt32> = []
     /// Cannot be removed.
     var staying: Set<UInt32> = []
     private(set) var calls: [String] = []
+
+    func adds(_ index: UInt32) -> Int {
+        calls.filter { $0.hasPrefix("add \(index) ") }.count
+    }
 
     func accounts() async throws -> [OnchainAccount] {
         loaded
@@ -116,6 +183,9 @@ private final class FakeAccountWallet: OnchainWatchOnlyWallet, @unchecked Sendab
 
     func addAccount(_ account: OnchainAccount, xpub: String, revealToIndex: UInt32?) async throws {
         calls.append("add \(account.accountIndex) \(xpub) to \(revealToIndex ?? 0)")
+        if mismatching.contains(account.accountIndex) {
+            throw OnchainWalletError.AccountXpubMismatch
+        }
         loaded.append(account)
         if failing.contains(account.accountIndex) {
             throw OnchainWalletError.Persistence(reason: "")

@@ -331,7 +331,7 @@ final class OnchainWalletStarterTests: XCTestCase {
     }
 
     func testTheWatchOnlyAccountsAreLoadedAfterEachOpenAndAMergedBackup() async {
-        gate.reconcileError = OnchainWalletError.Connection(reason: "")
+        gate.reconcileError = OnchainWalletError.AccountXpubMismatch
         let starter = await startedStarter()
         XCTAssertEqual(gate.reconciles, 1)
         XCTAssertTrue(starter.readiness.isOpen, "an account that does not load keeps nothing else out")
@@ -341,6 +341,41 @@ final class OnchainWalletStarterTests: XCTestCase {
         starter.reset()
         await starter.ensureOpen()
         XCTAssertEqual(gate.reconciles, 3)
+    }
+
+    func testAWatchOnlyAccountThatDidNotLoadIsLoadedWithTheNextSync() async {
+        let starter = makeStarter()
+        gate.reconcileError = OnchainWalletError.Persistence(reason: "")
+        gate.onReconciled = { [wallet] in
+            wallet.current = .starter(scanOwed: true)
+            starter.accountAdded()
+        }
+        var ended = 0
+        starter.onSyncEnded = { ended += 1 }
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        await clock.settle()
+        XCTAssertEqual(gate.reconciles, 2, "after the open and with the first sync")
+        XCTAssertEqual(wallet.count("sync"), 1)
+        XCTAssertEqual(wallet.count("scan"), 0)
+
+        gate.reconcileError = nil
+        ended = 0
+        await clock.advance(30)
+        XCTAssertEqual(gate.reconciles, 3)
+        XCTAssertEqual(wallet.count("scan"), 1, "the scan finds what the account was paid")
+        XCTAssertGreaterThan(ended, 0, "and the balance is read again")
+
+        await clock.advance(120)
+        XCTAssertEqual(gate.reconciles, 3, "nothing failed since")
+    }
+
+    func testAnAccountOfAnotherSeedIsNotTriedWithTheSyncs() async {
+        gate.reconcileError = OnchainWalletError.AccountXpubMismatch
+        _ = await startedStarter()
+        await clock.advance(120)
+        XCTAssertGreaterThan(wallet.count("sync"), 2)
+        XCTAssertEqual(gate.reconciles, 1)
     }
 
     // MARK: - Stop
@@ -969,13 +1004,16 @@ private final class StarterGate: @unchecked Sendable {
     var allowsWork = true
     var addressTypes: (selected: Bitkit.AddressType, monitored: [Bitkit.AddressType]) = (.nativeSegwit, [.nativeSegwit])
     var reconcileError: Error?
+    var onReconciled: @MainActor () -> Void = {}
     private(set) var reconciles = 0
 
+    @MainActor
     func reconcileAccounts() throws {
         reconciles += 1
         if let reconcileError {
             throw reconcileError
         }
+        onReconciled()
     }
 }
 
