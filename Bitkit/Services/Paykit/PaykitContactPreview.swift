@@ -42,10 +42,15 @@ extension AppViewModel {
         let fresh: [PaykitDestination]
         do {
             // A contact paid at its public details may have shared its own since.
-            fresh = try await PaykitContactPayment.privateFirst(
-                context.publicKey, sharedOwn: asked.first?.isPublic != true, host: host, destinations
-            )
+            fresh = try await PaykitDispatchWait.$isShown.withValue({ [weak self] in self?.sendStateGeneration == generation }) {
+                try await host.stoppingWaits {
+                    try await PaykitContactPayment.privateFirst(
+                        context.publicKey, sharedOwn: asked.first?.isPublic != true, host: host, destinations
+                    )
+                }
+            }
         } catch {
+            let error = await PaykitContactPayment.checked(error, host: host)
             // Nothing is told to another identity than the one that asked.
             guard context.isPayerSignedIn else { throw CancellationError() }
             guard let error = error as? WalletError else { throw error }

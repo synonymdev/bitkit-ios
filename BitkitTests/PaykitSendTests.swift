@@ -1280,6 +1280,19 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false, false])
     }
 
+    /// Paykit says that it waits for a list also when it couldn't ask for one, and none can arrive then.
+    func testAContactIsSaidToBeConnectingOnlyWhileTheFeedCanBeRead() async throws {
+        host.contacts = ["contact"]
+        host.listSenders = ["contact"]
+        host.isReadable = false
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+
+        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+
+        XCTAssertEqual(payment, .failure(messageKey: "wallet__payment_request_identity_unconfirmed"))
+        XCTAssertFalse(host.hasWaited)
+    }
+
     func testLeavingEndsTheWaitForASavedContactsList() async throws {
         let (arrivals, continuation) = AsyncStream<Void>.makeStream()
         host.contacts = ["contact"]
@@ -1324,6 +1337,7 @@ final class PaykitSendTests: XCTestCase {
             (.RetryLater(failure: failure("identity_unavailable")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("dispatch_unavailable")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("wait_ended")), "wallet__payment_request_identity_unconfirmed"),
+            (.OutcomeUnknown(failure: failure("transport_no_answer")), "wallet__payment_request_identity_unconfirmed"),
             (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
             (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
         ]
@@ -1751,6 +1765,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var contacts: Set<String> = []
     var contactsBeingPaid: Set<String> = []
     var listSenders: Set<String> = []
+    var isReadable = true
     /// What the host yields as the contact's lists arrive; the wait is over at once without it.
     var arrivals: AsyncStream<Void>?
     private(set) var waits: [Duration] = []
@@ -1767,6 +1782,10 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         contactAsks.append(ContactAsk(amount: amount, isEntered: isEntered, isPublic: isPublic))
         await duringContactAsk()
         return try contactAnswer(amount, isPublic)
+    }
+
+    func isFeedReadable() async throws -> Bool {
+        isReadable
     }
 
     func isContact(_ publicKey: String) async throws -> Bool {

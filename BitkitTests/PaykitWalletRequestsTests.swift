@@ -2391,6 +2391,74 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(paidSecond, 1, "It goes out")
     }
 
+    /// The wallet records that one first, and tells where the contact can be paid after it.
+    @MainActor
+    func testTheRecordOfAnEarlierPaymentIsPutOffWhileTheUserWaitsForAnotherContact() async throws {
+        let contact = try key(1)
+        let journal = PaykitMethodJournal(store: journalStore)
+        let destinations = try FakeDestinations([destination("btc-regtest-p2wpkh")], plans: XCTUnwrap(plans))
+        let (unanswered, answer) = AsyncStream<Void>.makeStream()
+        await destinations.set(beforeContact: { for await _ in unanswered {} })
+        let host = host(
+            dispatchWait: quickDispatchWait, destinations: destinations, canPayWithoutRequest: true, contacts: [contact.publicKey],
+            journal: journal
+        )
+        let isShown = OSAllocatedUnfairLock(initialState: true)
+        journal.payStarted("a9")
+
+        let opening = Task {
+            try await PaykitDispatchWait.$isShown.withValue({ isShown.withLock { $0 } }) {
+                try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: false, host: host)
+            }
+        }
+        await eventually("the contact is asked for") { await destinations.contactAsks == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.dispatchStops.count, 0, "The payment method still pays")
+        journal.payEnded("a9")
+        await eventually("the wait is stopped") { self.wallet.dispatchStops.count >= 1 }
+
+        isShown.withLock { $0 = false }
+        try await Task.sleep(for: .milliseconds(50))
+        let stops = wallet.dispatchStops.count
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.dispatchStops.count, stops, "The user left")
+
+        answer.finish()
+        guard case .open = try await opening.value else { return XCTFail("The contact can be paid") }
+    }
+
+    @MainActor
+    func testNothingIsStoppedOnceAContactsDetailsAreThere() async throws {
+        let contact = try key(1)
+        let destinations = try FakeDestinations([destination("btc-regtest-p2wpkh")], plans: XCTUnwrap(plans))
+        let host = host(dispatchWait: quickDispatchWait, destinations: destinations, canPayWithoutRequest: true)
+
+        let payment = try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: false, host: host)
+
+        guard case .open = payment else { return XCTFail("The contact can be paid") }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.dispatchStops.count, 0)
+    }
+
+    func testTheFeedIsReadableOnceARecentOrNewReadWorked() async throws {
+        let host = host(answerWait: .milliseconds(50))
+        for error in [WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), URLError(.timedOut)] as [Error] {
+            await wallet.set(catchUpError: error)
+            let isReadable = try await host.isFeedReadable()
+            XCTAssertFalse(isReadable, "\(error)")
+        }
+        await wallet.set(catchUpError: nil)
+        let isAnswered = await holdReads()
+        var isReadable = try await host.isFeedReadable()
+        XCTAssertFalse(isReadable, "No sign of an answer")
+        isAnswered.withLock { $0 = true }
+
+        await eventually("the read ends") { await (try? host.isFeedReadable()) == true }
+        await wallet.set(catchUpError: URLError(.timedOut))
+        isReadable = try await host.isFeedReadable()
+        XCTAssertTrue(isReadable, "It was read just now")
+    }
+
     /// Handling an outcome asks the wallet, which can be busy with a read for long. Nothing that shows changes for an open one.
     @MainActor
     func testAPaymentStillOpenIsAnsweredBeforeItsOutcomeIsHandled() async throws {
@@ -4104,7 +4172,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
             privateRefusal = refusal
         }
 
+        private(set) var contactAsks = 0
+        /// Runs before a contact's destinations are told.
+        private var beforeContact: (@Sendable () async -> Void)?
+
+        func set(beforeContact: @escaping @Sendable () async -> Void) {
+            self.beforeContact = beforeContact
+        }
+
         func contactDestinationPreview(payee _: Data, amount: Amount, options: PaymentOptions) async throws -> [ShownDestination] {
+            contactAsks += 1
+            await beforeContact?()
             amounts.append(amount)
             if let privateRefusal, !options.publicEndpointsConfirmed {
                 throw privateRefusal
@@ -5506,6 +5584,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         journal.whenPaid("a2") { _ in }
         journal.stopWaiting(for: "a2")
         XCTAssertTrue(journal.pays(of: "a2").isRunning)
+        XCTAssertTrue(journal.pays.isRunning)
         journal.payEnded("a2")
         XCTAssertEqual(journal.payCounts.keys.sorted(), [])
 
@@ -5513,6 +5592,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         journal.payStarted("a3")
         journal.payEnded("a3")
         XCTAssertEqual(journal.payCounts.keys.sorted(), [])
+        XCTAssertFalse(journal.pays.isRunning)
+        XCTAssertEqual(journal.pays.changes, 8, "Those of all attempts")
     }
 
     /// Neither the one that ended before the store was removed, nor the one that ends after that.

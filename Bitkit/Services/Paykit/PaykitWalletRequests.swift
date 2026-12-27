@@ -405,8 +405,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reconciliations = 0
     /// The last read of the feed, by the feed itself or right before a payment.
     private var lastRead: FeedRead?
-    /// The read of the feed that payments by hand wait for, and whether Paykit's server answered it.
-    private var readToPay: (wallet: AnyObject, isAnswered: Task<Bool, Never>)?
+    /// The read of the feed that the user waits for, as before a payment by hand.
+    private var readToPay: (wallet: AnyObject, end: Task<Void, Error>)?
     /// The wallet whose feed was read to its end since it opened, and when the last such read began.
     private weak var readWallet: AnyObject?
     private var readStart = ContinuousClock.now
@@ -1330,6 +1330,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return destinations
     }
 
+    func stoppingWaits<T>(_ ask: () async throws -> T) async throws -> T {
+        let stops = Task { [dispatchWait, journal, wallet] in
+            await dispatchWait.run(pays: { journal.pays }, stop: { await wallet()?.stopWaitingForDispatch() })
+        }
+        defer { stops.cancel() }
+        return try await withTaskCancellationHandler {
+            try await ask()
+        } onCancel: {
+            stops.cancel()
+        }
+    }
+
     func isPaying(contact publicKey: String) -> Bool {
         guard let payee = try? Self.peer(publicKey) else { return false }
         return lock.withLock { contactsBeingPaid[payee] != nil }
@@ -1508,8 +1520,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Nil once the read went on for too long without any sign of an answer.
     private func isReadToPayAnswered(_ wallet: PaykitRequestsWallet) async throws -> Bool? {
-        let (answers, answer) = AsyncStream.makeStream(of: Bool?.self)
-        let read = Task { await answer.yield(joinReadToPay(wallet).value) }
+        switch try await readForUser(wallet) {
+        case nil: nil
+        case .success: true
+        case let .failure(error): !PaykitWalletService.hadNoAnswer(error)
+        }
+    }
+
+    func isFeedReadable() async throws -> Bool {
+        if case .success = try await readForUser(openWallet()) {
+            return true
+        }
+        return false
+    }
+
+    /// Nil once the read went on for too long without any sign of an answer.
+    private func readForUser(_ wallet: PaykitRequestsWallet) async throws -> Result<Void, Error>? {
+        let (answers, answer) = AsyncStream.makeStream(of: Result<Void, Error>?.self)
+        let read = Task { await answer.yield(joinReadToPay(wallet).result) }
         let silence = Task {
             var start = ContinuousClock.now
             while true {
@@ -1526,29 +1554,30 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             read.cancel()
             silence.cancel()
         }
-        let isAnswered = await answers.first { _ in true } ?? nil
+        let end = await answers.first { _ in true } ?? nil
         try Task.checkCancellation()
-        return isAnswered
+        return end
     }
 
     /// The read goes on when nobody waits for it any more, and the next payment joins it: the wallet makes only one at a time.
-    private func joinReadToPay(_ wallet: PaykitRequestsWallet) -> Task<Bool, Never> {
+    private func joinReadToPay(_ wallet: PaykitRequestsWallet) -> Task<Void, Error> {
         lock.withLock {
             if let readToPay, readToPay.wallet === wallet as AnyObject {
-                return readToPay.isAnswered
+                return readToPay.end
             }
-            let isAnswered = Task {
+            let end = Task {
                 let error = await readFeedUnlessFresh(wallet)
                 lock.withLock {
                     if readToPay?.wallet === wallet as AnyObject {
                         readToPay = nil
                     }
                 }
-                guard case let .OutcomeUnknown(failure)? = error as? WalletError else { return true }
-                return failure.code() != Self.noAnswer
+                if let error {
+                    throw error
+                }
             }
-            readToPay = (wallet as AnyObject, isAnswered)
-            return isAnswered
+            readToPay = (wallet as AnyObject, end)
+            return end
         }
     }
 
@@ -2864,8 +2893,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func walletClosed() async {
         await ordersSettled()
         // A payment can have left it behind, and what it brings is written until it is over.
-        while let read = lock.withLock({ readToPay?.isAnswered }) {
-            _ = await read.value
+        while let read = lock.withLock({ readToPay?.end }) {
+            _ = await read.result
         }
         // After the payments among them, whose outcomes can still be handled when they end.
         await outcomesHandled()

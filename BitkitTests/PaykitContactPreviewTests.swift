@@ -76,6 +76,20 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
     }
 
+    func testAReviewWithoutAnAnswerSaysNothingAboutTheContact() async throws {
+        open([way(.onchain, address, sats: 1)])
+        host.isReadable = false
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+
+        do {
+            _ = try await preview(1500)
+            XCTFail("Paykit gave no details")
+        } catch {
+            XCTAssertEqual(error as? PaykitSendRefused, .noAnswer)
+            XCTAssertEqual(AppViewModel.toastDescription(for: error), t("wallet__payment_request_identity_unconfirmed"))
+        }
+    }
+
     func testAPaymentToAContactsOwnDetailsTurnsPublicOnlyOnceItsAppsSendNoLists() async throws {
         let listed = way(.onchain, otherAddress, sats: 1500, isPublic: true)
         for isSaved in [true, false] {

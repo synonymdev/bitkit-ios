@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import SwiftUI
 import UIKit
@@ -910,6 +911,21 @@ final class PaymentNavigationHelperTests: XCTestCase {
             spendStore: spendStore,
             coordinator: coordinator
         )
+    }
+
+    /// Paykit's waits are ended only for a user who still waits.
+    func testAContactsDetailsAreWaitedForOnlyWhileTheirScreenIsUp() async {
+        let isOpen = OSAllocatedUnfairLock(initialState: true)
+        var shown: [Bool] = []
+
+        await openContactPayment(app: AppViewModel(), isCurrent: { isOpen.withLock { $0 } }, resolvePayment: {
+            shown.append(PaykitDispatchWait.isShown())
+            isOpen.withLock { $0 = false }
+            shown.append(PaykitDispatchWait.isShown())
+            return .failure(messageKey: "wallet__contact_pay_refused")
+        }, present: { _, _ in XCTFail("The user left") })
+
+        XCTAssertEqual(shown, [true, false])
     }
 
     private func openContactPayment(

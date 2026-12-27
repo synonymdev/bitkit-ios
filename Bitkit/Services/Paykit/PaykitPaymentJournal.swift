@@ -144,6 +144,8 @@ final class PaykitMethodJournal: @unchecked Sendable {
     private(set) var waiting: [String: @Sendable (PaykitMethodAttempt) -> Void] = [:]
     /// The method's `pay` calls of each attempt in this process, while one runs or somebody waits for how the attempt ends.
     private(set) var payCounts: [String: PayCount] = [:]
+    /// Those of every attempt in this process.
+    private var allPays = PayCount()
 
     struct PayCount {
         var running = 0
@@ -367,8 +369,15 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
+    /// The same of every attempt.
+    var pays: (isRunning: Bool, changes: Int) {
+        lock.withLock { (allPays.running > 0, allPays.changes) }
+    }
+
     private func notePay(_ attemptId: String, running: Int) {
         lock.withLock {
+            allPays.running += running
+            allPays.changes += 1
             payCounts[attemptId, default: PayCount()].running += running
             payCounts[attemptId]?.changes += 1
             forgetPays(of: attemptId)

@@ -320,7 +320,7 @@ struct PaymentNavigationHelper {
         guard canContinue() else { return }
 
         do {
-            let result = try await resolvePayment()
+            let result = try await PaykitDispatchWait.$isShown.withValue({ isCurrent() }) { try await resolvePayment() }
             guard canContinue() else { return }
             switch result {
             case let .open(destinations):
