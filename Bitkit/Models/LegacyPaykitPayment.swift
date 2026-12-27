@@ -75,10 +75,12 @@ extension LegacyPaykitPayment {
     }
 
     /// The payments of the old state: each attempt, each receipt made here, and each receipt a payee sent for a payment without
-    /// an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through.
+    /// an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through. One beside an
+    /// attempt that succeeded for the same is left out.
     static func payments(in old: LegacyPaykitBackup) -> [LegacyPaykitPayment] {
         let failed = old.paymentAttempts.filter { $0.outcome == .failed }
-        let attempts = old.paymentAttempts.filter { $0.outcome != .failed }
+        let succeeded = Set(old.paymentAttempts.filter { $0.outcome == .succeeded }.map(Occasion.init))
+        let attempts = old.paymentAttempts.filter { $0.outcome == .succeeded || $0.outcome == .unresolved && !succeeded.contains(Occasion($0)) }
         let attempted = Set(attempts.map(Occasion.init))
         let receipted = Set(old.receipts.filter { !$0.preparedLocally }.compactMap(Occasion.init))
         func payment(_ attempt: LegacyPaykitPaymentAttempt, _ kind: Kind) -> Self? {

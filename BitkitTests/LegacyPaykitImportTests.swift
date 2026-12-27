@@ -385,6 +385,22 @@ final class LegacyPaykitImportTests: XCTestCase {
         ))
     }
 
+    func testAnUnresolvedAttemptBesideTheOneThatWentThroughIsNoPaymentWhateverAReceiptSays() {
+        for period in [nil, Period.june] {
+            let attempts = [
+                attempt("automatic", for: "r", .unresolved, period: period, isAutomatic: true),
+                attempt("byHand", for: "r", .succeeded, period: period),
+            ]
+            for receipts in [[], [receipt("receipt", for: "r", period: period)]] {
+                let payments = LegacyPaykitPayment.payments(in: old(attempts: attempts, receipts: receipts))
+
+                XCTAssertEqual(payments.map(\.id), ["byHand"])
+                XCTAssertEqual(payments.map(\.kind), [.paid])
+                XCTAssertEqual(payments.map(\.isAutoPaid), [false])
+            }
+        }
+    }
+
     func testAPaymentKeepsItsNoteAndThatAnAllowanceMadeItHoweverOldItIs() async throws {
         state = .success(old(
             attempts: [
