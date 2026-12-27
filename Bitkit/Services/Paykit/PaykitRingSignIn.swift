@@ -530,7 +530,7 @@ actor PaykitRingSignIn {
         guard try mayTakeWallet(state) else { throw Refused() }
         let calls = calls
         try await calls.closeWallet {
-            guard try calls.mayTakeWallet(state.pubky) else { throw Refused() }
+            guard try Self.mayTakeWallet(state, calls) else { throw Refused() }
             // One write, so a wipe or a sign-out comes before all of it or after. The marker goes first: it never names an
             // earlier pubky beside this one's store.
             try attempt.write {
