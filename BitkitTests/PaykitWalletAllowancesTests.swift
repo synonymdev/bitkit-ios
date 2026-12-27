@@ -1990,18 +1990,19 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     func testAProposalWhoseWaitWasEndedLeavesNoTryBehind() async throws {
         let contact = try counterparty()
         await wallet.failProposals(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "wait_ended")))
+        let host = host()
         do {
-            try await host().propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
+            try await host.propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
             XCTFail("Nothing was set")
         } catch is WalletError {}
         XCTAssertNil(try stateFile.load().openTry(of: identity, for: contact.bytes))
 
         await wallet.failProposals(with: nil)
-        try await host().propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
+        try await host.propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
 
         let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
         XCTAssertEqual(proposals, 2)
-        XCTAssertEqual(calls, [], "There is nothing to look for")
+        XCTAssertEqual(calls, [], "Saving again waits for no read of the feed")
     }
 
     /// Stopped once it is saved, a proposal answers that it is kept and goes out by itself, so a second one would be one too many.
