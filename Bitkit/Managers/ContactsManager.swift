@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 
 private let pubkyPrefix = "pubky"
 
@@ -1372,8 +1373,9 @@ class ContactsManager: ObservableObject {
     /// Stops the running profile refresh and every lookup a screen started first: every contact is going, their reads would
     /// only compete with the removals, and a contact can be added back with a newer profile before one returns. Removes
     /// every contact it can and throws the first failure, leaving listed only the contacts still saved. Throws
-    /// `CancellationError` when a reset overtook it, leaving the next session's state as it is.
-    func deleteAllContacts() async throws {
+    /// `CancellationError` when a reset overtook it, leaving the next session's state as it is, or once its task is cancelled.
+    /// `contactRemoved` is called after each removal.
+    func deleteAllContacts(contactRemoved: () -> Void = {}) async throws {
         let isCurrent = removalCheck()
         guard isCurrent() else { throw CancellationError() }
         stopProfileRefresh()
@@ -1392,10 +1394,11 @@ class ContactsManager: ObservableObject {
         var deletedKeys = Set<String>()
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
-        for key in keys where isCurrent() {
+        for key in keys where isCurrent() && !Task.isCancelled {
             do {
                 try await removeFromWallet(key, of: owner, isCurrent: isCurrent)
                 deletedKeys.insert(key)
+                contactRemoved()
             } catch {
                 guard isCurrent() else { break }
                 failure = failure ?? error
@@ -1405,6 +1408,7 @@ class ContactsManager: ObservableObject {
             Logger.info("Kept the contacts a reset loaded while deleting all contacts", context: "ContactsManager")
             throw CancellationError()
         }
+        try Task.checkCancellation()
         for key in deletedKeys {
             tagChanges[key]?.cancel()
             tagChanges[key] = nil
@@ -1429,17 +1433,51 @@ class ContactsManager: ObservableObject {
         Logger.info("Deleted all contacts", context: "ContactsManager")
     }
 
-    func deleteAllContactsBestEffort() async {
-        do {
-            try await deleteAllContacts()
-        } catch is CancellationError {
-            return
-        } catch {
-            Logger.warn("Continuing after contact cleanup failed: \(error)", context: "ContactsManager")
-            if let owner = await currentIdentity() {
-                contactEdits.removeAll(of: owner)
+    /// For a profile that is gone already, so it ends once `limit` passes without a contact removed, whatever the service
+    /// does. Those it couldn't remove are noted as deleted all the same, so no import brings them back to a new profile of
+    /// this pubky.
+    func deleteAllContactsBestEffort(limit: Duration = PaykitWalletService.deletionLimit) async {
+        let isCurrent = removalCheck()
+        let lastRemoval = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let result: Result<Void, Error>? = await withDeadline(until: {
+            while case let end = lastRemoval.withLock({ $0 }).advanced(by: limit), end > .now {
+                try await Task.sleep(until: end, clock: .continuous)
             }
-            contacts.removeAll()
+        }) {
+            do {
+                try await self.deleteAllContacts { lastRemoval.withLock { $0 = .now } }
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        switch result {
+        case .success:
+            return
+        case let .failure(error):
+            guard !(error is CancellationError) else { return }
+            Logger.warn("Continuing after contact cleanup failed: \(error)", context: "ContactsManager")
+        case nil:
+            Logger.warn("Continuing without the end of the contact cleanup", context: "ContactsManager")
+        }
+        let owner = await currentIdentity()
+        guard isCurrent() else { return }
+        if let owner {
+            noteAllDeleted(of: owner)
+            contactEdits.removeAll(of: owner)
+        }
+        contacts.removeAll()
+    }
+
+    /// Notes every contact listed or edited here as deleted, also while a removal of it is still under way.
+    private func noteAllDeleted(of owner: String) {
+        do {
+            for key in contacts.map(\.publicKey) + contactEdits.edits(of: owner).keys {
+                walletRemovals[[owner, key]]?.staysNoted = true
+                try deletedContacts.add(key, of: owner)
+            }
+        } catch {
+            Logger.warn("Failed to note the deleted contacts: \(error)", context: "ContactsManager")
         }
     }
 

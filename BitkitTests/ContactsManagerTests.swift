@@ -2039,6 +2039,65 @@ final class ContactsManagerTests: XCTestCase {
         await manager.deleteAllContactsBestEffort()
         XCTAssertTrue(manager.contacts.isEmpty)
         XCTAssertNil(savedEdits)
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]], "No import brings her back to a new profile")
+    }
+
+    func testBestEffortDeleteNotesTheContactsItCouldNotRemoveAsDeleted() async throws {
+        storeEdits([carolKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        await host.failRemovals(of: [bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+
+        await manager.deleteAllContactsBestEffort()
+
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey, carolKey].sorted()])
+    }
+
+    func testBestEffortDeleteEndsAlsoWhileARemovalIsNeverAnswered() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+        await host.holdRemovals()
+        await host.failRemovals(of: [aliceKey])
+
+        await manager.deleteAllContactsBestEffort(limit: .milliseconds(200))
+
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()])
+
+        await host.releaseRemovals()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "A late failure takes no note back")
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved.sorted(), [aliceKey, bobKey].sorted(), "Nothing is removed once it was given up")
+    }
+
+    func testBestEffortDeleteTakesLongerThanItsLimitWhileContactsAreRemoved() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+        await host.holdRemovals()
+
+        // Answers each removal after 900 ms, however many are begun.
+        let answers = Task {
+            while !Task.isCancelled {
+                guard await host.heldRemovals > 0 else {
+                    await Task.yield()
+                    continue
+                }
+                try? await Task.sleep(for: .milliseconds(900))
+                if await host.heldRemovals > 0 {
+                    await host.releaseNextRemoval()
+                }
+            }
+        }
+        await manager.deleteAllContactsBestEffort(limit: .milliseconds(1500))
+        answers.cancel()
+
+        let saved = await host.savedKeys
+        XCTAssertTrue(saved.isEmpty, "\(saved)")
     }
 
     // MARK: - Edit and tags
