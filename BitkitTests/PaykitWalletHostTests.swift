@@ -1480,6 +1480,22 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
+    func testAWalletWhoseStoreAndBackupCantBeReadComesBackAsANewApp() async throws {
+        func opened(from stored: String) async throws -> String? {
+            let service = BackupService(fetchBackup: { _ in Data(stored.utf8) })
+            let steps = FakeSteps()
+            return try await openReplacing(steps, enrolled(steps)) { try await service.readablePaykitStore(of: Data([0xAB])) }?.wallet
+        }
+        for broken in ["no json", #"{"createdAt":1,"stores":{}}"#, #"{"version":0,"createdAt":1,"stores":{}}"#, #"{"version":2}"#] {
+            let wallet = try await opened(from: broken)
+            XCTAssertEqual(wallet, "wallet", broken)
+        }
+        do {
+            _ = try await opened(from: #"{"version":3}"#)
+            XCTFail("A later version of the app can read it")
+        } catch PaykitStoreBackup.Refusal.newerVersion {}
+    }
+
     func testWhileTheBackupCantBeReachedNoNewAppIsEnrolledAndALaterOpeningGoesOn() async throws {
         let steps = FakeSteps()
         let stateStore = try await enrolled(steps)
