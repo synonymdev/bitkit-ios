@@ -68,7 +68,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         let publicKey = try Self.publicKey(identity)
         let isPublic = path.hasPrefix("/pub/")
         do {
-            if let secret = await isPublic ? sessionSecret(publicKey) : restoredSessionSecret(publicKey) {
+            if let secret = try await isPublic ? sessionSecret(publicKey) : restoredSecret(publicKey, within: leftMs()) {
                 do {
                     return try await getOwnFile(secret, path, leftMs())
                 } catch let error as PubkyError where isPublic && Self.isSessionRefused(error) {
@@ -135,6 +135,13 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
 
     private func ownSessionSecret(_ identity: Data) async throws -> String {
         guard let secret = try await restoredSessionSecret(Self.publicKey(identity)) else { throw HomeserverError.Unavailable }
+        return secret
+    }
+
+    /// As `restoredSessionSecret`, waiting no longer than `limitMs` for a session that is being restored.
+    private func restoredSecret(_ publicKey: String, within limitMs: UInt64) async throws -> String? {
+        let restored = restoredSessionSecret
+        guard let secret = await withDeadline(.milliseconds(limitMs), { await restored(publicKey) }) else { throw HomeserverError.Timeout }
         return secret
     }
 

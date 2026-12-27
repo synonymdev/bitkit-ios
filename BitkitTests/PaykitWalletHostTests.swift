@@ -7561,6 +7561,28 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAReadWaitsNoLongerThanItsLimitForASessionThatIsBeingRestored() async {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let homeserver = PaykitHomeserver(
+            sessionSecret: { _ in nil },
+            restoredSessionSecret: { _ in
+                try? await Task.sleep(for: .seconds(5))
+                return "secret"
+            },
+            getOwnFile: { _, _, _ in Data() }
+        )
+        let started = ContinuousClock.now
+
+        do {
+            _ = try await homeserver.get(identity: identity, path: "/priv/paykit/file", limitMs: 200)
+            XCTFail("The session came after the limit")
+        } catch {
+            XCTAssertEqual(error as? HomeserverError, .Timeout)
+        }
+
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
+    }
+
     private struct OwnFileRead {
         let publicKey: String
         let result: Result<Data?, Error>
