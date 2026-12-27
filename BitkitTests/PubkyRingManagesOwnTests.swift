@@ -82,6 +82,27 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertTrue(try PaykitRingWallet.mayTakeWallet(for: pubky))
     }
 
+    // MARK: Authorized Apps
+
+    @MainActor
+    func testAuthorizedAppsOffersRingOnlyWhileTheRingOnThisPhoneManagesThePubky() throws {
+        func offers(_ error: Error) -> Bool {
+            AuthorizedAppsView.Content(error).offersRing()
+        }
+        try saveMarker(isSignedElsewhere: true)
+        XCTAssertFalse(offers(WalletError.NotSigner), "Ring is absent, or only refers to the pubky")
+        try addRingRecord()
+        XCTAssertTrue(offers(WalletError.NotSigner))
+        for error: Error in [WalletError.Closed, WalletError.UpdateRequired, PaykitAppApprovalError.walletUnavailable] {
+            XCTAssertFalse(offers(error), "\(error)")
+        }
+
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        try Keychain.delete(key: .paykitEnrollment)
+        removeRingRecord()
+        XCTAssertTrue(offers(WalletError.NotSigner), "Linked from Ring")
+    }
+
     // MARK: Sharing
 
     func testAPubkyMadeInBitkitSharesItsSignerIdOnlyWhileBitkitSigns() async throws {
@@ -185,6 +206,20 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             XCTAssertEqual(try Keychain.loadString(key: .pubkySecretKey), Self.secretKeyHex)
         }
         XCTAssertEqual(starts, 2)
+    }
+
+    func testRingsApprovalOfBitkitsOwnPubkyKeepsThatRingSigns() throws {
+        try isolatePaykitStorage()
+        try isolateKeychain(.paykitSession, .paykitWalletBackup)
+        var next = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        next.appId = Data([5])
+        next.ringSession = "session"
+
+        try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(next)
+
+        XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load()?.isSignedElsewhere, true)
+        try addRingRecord()
+        XCTAssertTrue(PubkyProfileManager.isManagedByRing(publicKey: pubky))
     }
 
     // MARK: Helpers
