@@ -6,7 +6,6 @@ struct CloseConnectionConfirmation: View {
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var transfer: TransferViewModel
-    @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @Environment(\.dismiss) private var dismiss
 
@@ -77,11 +76,7 @@ struct CloseConnectionConfirmation: View {
                         description: t("lightning__close_error_msg")
                     )
 
-                    // Store the failed channels for force close
-                    transfer.channelsToClose = failedChannels
-
-                    // Show force transfer sheet
-                    sheets.showSheet(.forceTransfer)
+                    Task { await transfer.offerForceTransfer(channels: failedChannels) }
                 }
             }
         } catch {
@@ -97,11 +92,7 @@ struct CloseConnectionConfirmation: View {
                     description: error.localizedDescription
                 )
 
-                // Store the channel for force close
-                transfer.channelsToClose = [channel]
-
-                // Show force transfer sheet
-                sheets.showSheet(.forceTransfer)
+                Task { await transfer.offerForceTransfer(channels: [channel]) }
             }
         }
 

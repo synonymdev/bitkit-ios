@@ -153,11 +153,11 @@ struct MainNavView: View {
             .sheet(
                 item: $sheets.pubkyAuthApprovalSheetItem,
                 onDismiss: {
-                    sheets.hideDismissedSheet(reason: "Pubky auth approval sheet dismissed")
+                    sheets.hideDismissedSheet(.pubkyAuthApproval, reason: "Pubky auth approval sheet dismissed")
                 }
             ) { config in
                 PubkyAuthApprovalSheet(config: config)
-                    .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+                    .onAppear { sheets.markSheetShown(.pubkyAuthApproval, presentationID: config.presentationID) }
             }
             .sheet(
                 item: $sheets.lnurlWithdrawSheetItem,
@@ -191,14 +191,14 @@ struct MainNavView: View {
             .sheet(
                 item: $sheets.subscriptionSheetItem,
                 // By presentation, so a late dismissal never closes the next subscription sheet shown in its place.
-                onDismiss: { sheets.hideDismissedSheet(reason: "Subscription sheet dismissed") },
+                onDismiss: { sheets.hideDismissedSheet(.subscription, reason: "Subscription sheet dismissed") },
                 content: subscriptionSheet
             )
     }
 
     private func subscriptionSheet(_ config: SubscriptionSheetItem) -> some View {
         SubscriptionSheet(config: config)
-            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+            .onAppear { sheets.markSheetShown(.subscription, presentationID: config.presentationID) }
     }
 
     private var navigationWithReceiveSheets: some View {
@@ -288,10 +288,11 @@ struct MainNavView: View {
             .sheet(
                 item: $sheets.forceTransferSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.forceTransfer, reason: "Force transfer sheet dismissed")
+                    sheets.hideDismissedSheet(.forceTransfer, reason: "Force transfer sheet dismissed")
                 }
-            ) {
-                config in ForceTransferSheet(config: config)
+            ) { config in
+                ForceTransferSheet(config: config)
+                    .onAppear { sheets.markSheetShown(.forceTransfer, presentationID: config.presentationID) }
             }
             .sheet(
                 item: $sheets.widgetsSheetItem,
