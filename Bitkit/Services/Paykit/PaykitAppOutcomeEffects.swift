@@ -9,6 +9,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         case paid
         case paidAutomatically(counterparty: String, sats: UInt64)
         case failed
+        /// A payment without a request failed. It names no reason, which would read as if it were about the payment on the screen.
+        case contactPaymentFailed
         /// Failed for a reason the user is told.
         case refused(PaykitPaymentRefusal)
         case needsCheck
@@ -92,13 +94,12 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 
     /// What the user is told about `outcome`; nil while it can still change on its own, for an automatic payment that failed,
     /// whose request opens for the user instead, and for one a restore brought back, whose request says that it may be paid.
-    /// A payment without a request fails for no named reason, which would read as if it were about the payment on the screen.
     static func notice(for outcome: PaymentOutcome, payment: PaymentEntry? = nil, attempt: PaykitMethodAttempt?) -> Notice? {
         switch PaykitOutcomeRank(outcome) {
         case .paid: paidNotice(payment: payment, attempt: attempt)
         case .failed where payment?.allowance != nil: nil
         case .failed where attempt?.allowance != nil: nil
-        case .failed where attempt?.paysFor == nil: .failed
+        case .failed where attempt.map { $0.paysFor == nil } == true: .contactPaymentFailed
         case .failed: attempt?.refusal.map { .refused($0) } ?? .failed
         case .needsCheck where payment?.restored == true && payment?.requestHash != nil: nil
         case .needsCheck: .needsCheck
@@ -200,6 +201,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             PaykitWalletAllowances.tell(.paidAutomatically(counterparty: counterparty, sats: sats))
         case .failed:
             showFailure(t("wallet__payment_request_failed"))
+        case .contactPaymentFailed:
+            showFailure(t("wallet__payment_request_failed"), title: t("slashtags__error_pay_title"))
         case let .refused(refusal):
             showFailure(t(refusal.messageKey))
         case .needsCheck:
@@ -214,11 +217,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     @MainActor
-    private static func showFailure(_ description: String) {
+    private static func showFailure(_ description: String, title: String = t("wallet__payment_request")) {
         Haptics.notify(.error)
         ToastWindowManager.shared.showToast(Toast(
             type: .error,
-            title: t("wallet__payment_request"),
+            title: title,
             description: description,
             accessibilityIdentifier: "PaymentRequestFailedToast"
         ))

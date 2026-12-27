@@ -336,8 +336,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         attempt.paysFor = nil
         try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
 
-        // The reason a contact's payment without a request failed would read as if it were about the payment on the screen.
-        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.invoiceExpired), .failed])
+        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.invoiceExpired), .contactPaymentFailed])
         XCTAssertEqual(PaykitPaymentRefusal.invoiceAlreadyPaid.messageKey, "wallet__send_quickpay__already_paid")
     }
 

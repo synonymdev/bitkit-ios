@@ -198,7 +198,7 @@ final class PaykitSendTests: XCTestCase {
             } catch is CancellationError {
                 XCTAssertTrue(asksForReview, "Without its screen there is no review to show again: \(code)")
             }
-            XCTAssertEqual(notices.withLock { $0 }, context.incomingPaymentRequest == nil ? [.failed] : [], code)
+            XCTAssertEqual(notices.withLock { $0 }, context.incomingPaymentRequest == nil ? [.contactPaymentFailed] : [], code)
         }
         XCTAssertEqual(host.paid.count, cases.count * 2, "Nothing is paid again by itself")
     }
@@ -279,7 +279,7 @@ final class PaykitSendTests: XCTestCase {
                 XCTAssertTrue(error is CancellationError, "\(answer): \(error)")
             }
 
-            XCTAssertEqual(notices.withLock { $0 }, [.failed], "\(answer)")
+            XCTAssertEqual(notices.withLock { $0 }, [.contactPaymentFailed], "\(answer)")
         }
     }
 

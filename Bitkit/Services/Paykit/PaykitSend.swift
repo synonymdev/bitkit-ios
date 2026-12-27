@@ -133,7 +133,7 @@ struct PaykitSend {
     /// Says that a contact's payment, whose screen is gone, sent nothing. A request shows in its list that it is still open.
     private func tellUnsent() async {
         guard context.incomingPaymentRequest == nil else { return }
-        await effects.notify(.failed)
+        await effects.notify(.contactPaymentFailed)
     }
 
     /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next
