@@ -643,10 +643,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let (unreached, listed) = ("check your connection and try again", "monthly limit")
         try await assertReview(window, shows: [unreached], hides: [listed, "spending limits"], "closed")
 
-        // The screen has read it then, so only the notification has it read again.
+        // It shows that before its own load is over, and after that only the notification has it load again.
+        await eventually("the screen's own load is over") { model.hasLoaded }
         isOpen.withLock { $0 = true }
         NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         PaykitWalletStarts.setUnreached(false)
+        await eventually("the screen has loaded the Allowances of the open wallet") { !model.entries.isEmpty }
         try await assertReview(window, shows: [listed], hides: [unreached], "open")
 
         isOpen.withLock { $0 = false }
@@ -739,27 +741,25 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         return (window, model)
     }
 
-    /// Fails unless the screen shows `shown` and none of `hidden` within the deadline.
+    /// Fails unless the screen shows `shown` and none of `hidden` within the time `eventually` waits.
     @MainActor
     private func assertReview(
         _ window: UIWindow, shows shown: [String], hides hidden: [String], _ name: String, line: UInt = #line
     ) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while true {
-            let (image, text) = try rendered(window)
-            if shown.allSatisfy(text.contains), !hidden.contains(where: text.contains) {
-                let attachment = XCTAttachment(image: image)
-                attachment.name = "\(name): \(shown[0])"
-                attachment.lifetime = .keepAlways
-                return add(attachment)
-            }
-            guard ContinuousClock.now < deadline else { return XCTFail("\(name): \(text)", line: line) }
-            try await Task.sleep(for: .milliseconds(50))
+        var last = try rendered(window)
+        await eventually("\(name) shows \(shown): \(last.text)", pollEvery: .milliseconds(50), line: line) {
+            guard !shown.allSatisfy(last.text.contains) || hidden.contains(where: last.text.contains) else { return true }
+            last = (try? rendered(window)) ?? last
+            return false
         }
+        let attachment = XCTAttachment(image: last.image)
+        attachment.name = "\(name): \(shown[0])"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor
-    private func rendered(_ window: UIWindow) throws -> (UIImage, text: String) {
+    private func rendered(_ window: UIWindow) throws -> (image: UIImage, text: String) {
         let view = try XCTUnwrap(window.rootViewController?.view)
         let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
             view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
@@ -1062,24 +1062,30 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertNil(found)
     }
 
-    /// The word that the first one was shown comes only once the user set another one with the same limits.
+    /// The word that the first one was shown comes, or comes again, once the user set another one with the same limits. Before that word
+    /// none goes out beside an open one.
     func testWordThatAnAllowanceWasShownEndsNoNewerTry() async throws {
         let contact = try counterparty().publicKey
-        let (first, second) = try (view(1, status: .proposed), view(2, status: .proposed))
-        for isAnswered in [true, false] {
+        for (isAnswered, status) in [(true, .proposed), (false, .proposed), (true, .ended), (false, .ended)] as [(Bool, AllowanceStatus)] {
+            let name = "answered: \(isAnswered), the first one: \(status)"
             startAnew()
+            let (first, second) = try (view(1, status: status), view(2, status: .proposed))
             try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+            await wallet.set(views: [first])
+            if status == .proposed {
+                try show(first)
+            }
             await wallet.failProposals(with: isAnswered ? nil : noAnswer)
             _ = try? await host().propose(to: contact, terms: Self.terms, limits: Self.limits, besides: [first.record])
             let proposals = await wallet.proposals.count
-            XCTAssertEqual(proposals, 2)
+            XCTAssertEqual(proposals, 2, name)
 
             try show(first)
 
             await wallet.failProposals(with: nil)
             await wallet.set(views: [first, second])
             let found = try await earlier(than: (1000, 10000), besides: [first.record, second.record])
-            XCTAssertEqual(found?.record, second.record, "answered: \(isAnswered)")
+            XCTAssertEqual(found?.record, second.record, name)
         }
     }
 
@@ -1119,6 +1125,39 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try show(first)
         let another = try await earlier(than: (1000, 10000), besides: [first.record])
         XCTAssertNil(another, "The user saw it")
+    }
+
+    /// As with a full storage from the call on.
+    func testATryThatCouldKeepNeitherItsAllowanceNorItsDollarsIsLookedForThoughThatWasShown() async throws {
+        let contact = try counterparty().publicKey
+        let folder = stateFile.url.deletingLastPathComponent().path
+        let first = try view(1, status: .proposed)
+        for isListed in [false, true] {
+            startAnew()
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            await wallet.set(whileProposing: { [savesBackup] in
+                savesBackup.withLock { $0 = false }
+                try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+            })
+            let host = host()
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            savesBackup.withLock { $0 = true }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+            await wallet.set(whileProposing: nil)
+            await wallet.set(views: [first])
+            if isListed {
+                _ = try await host.allowances()
+            }
+
+            host.shows(first.record, for: contact)
+
+            let found = try await earlier(than: (1000, 10000), besides: [first.record])
+            XCTAssertEqual(found?.record, first.record, "listed: \(isListed)")
+            XCTAssertEqual(found?.limits, Self.limits, "listed: \(isListed)")
+            try show(first)
+            let another = try await earlier(than: (1000, 10000), besides: [first.record])
+            XCTAssertNil(another, "listed: \(isListed): the user saw it")
+        }
     }
 
     func testNoAllowanceIsSentThatTheNextTryWouldntLookFor() async throws {
@@ -1574,6 +1613,42 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertEqual(calls, ["catchUp"])
             try await waitUntil { model.entries.map(\.record) == [kept.record] }
         }
+    }
+
+    /// Paykit lists it only once its server took it.
+    @MainActor
+    func testNoAllowanceIsSetBesideOneThatPaykitStillKeeps() async throws {
+        let contact = try counterparty().publicKey
+        await wallet.set(readEnds: [.incomplete])
+        func propose(by model: PaykitAllowancesModel) async throws {
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+        }
+        let model = PaykitAllowancesModel(host: host(), underWay: PaykitActionsUnderWay())
+        try await propose(by: model)
+        // Its sheet closes like that of one that went out.
+        model.shows(Data([1]), for: contact)
+
+        do {
+            try await propose(by: model)
+            XCTFail("The first one is still under way")
+        } catch is CancellationError {}
+
+        let underWay = PaykitActionsUnderWay()
+        var found: [Data] = []
+        let finding = underWay.foundEarlier.sink { found.append($0.allowance.record) }
+        defer { finding.cancel() }
+        let restarted = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: underWay)
+        do {
+            try await propose(by: restarted)
+            XCTFail("Nothing says yet whether there is one")
+        } catch PaykitAllowanceError.unavailable {}
+
+        await wallet.set(readEnds: [.complete])
+        try await wallet.set(viewsAfterCatchUp: [view(1, status: .proposed)])
+        try await propose(by: restarted)
+        XCTAssertEqual(found, [Data([1])], "It shows once it went out")
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1, "Two would pay up to twice the limits")
     }
 
     /// What Paykit may still keep could go out beside it.
@@ -2491,11 +2566,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await wallet.reset()
             let file = try automaticFile()
             let first = try await app([view(1, status: status, consented: true)], file: file)
+            // The app closes before Paykit has the end.
             await wallet.failChanges(with: WalletError.Closed)
-            do {
-                try await first.host.end(XCTUnwrap(PaykitAllowance(view(1, status: status))))
-                XCTFail("The app closes before Paykit has the end")
-            } catch {}
+            try await first.host.end(XCTUnwrap(PaykitAllowance(view(1, status: status))))
             await wallet.failChanges(with: nil)
 
             let paid = OSAllocatedUnfairLock(initialState: 0)
@@ -2561,10 +2634,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let seen = try await app.host.pausedPayments()
             await wallet.failChanges(with: error)
 
-            try? await app.host.end(XCTUnwrap(PaykitAllowance(view(1))))
+            var isToldOf = false
+            do { try await app.host.end(XCTUnwrap(PaykitAllowance(view(1)))) } catch { isToldOf = true }
 
             let listed = try await app.host.allowances()
             XCTAssertEqual(listed.map { $0.status(at: Self.now) }, [status], "\(error)")
+            XCTAssertEqual(isToldOf, status == .active, "\(error): one that shows as ended goes on by itself")
             let paused = try await app.host.pausedPayments()
             XCTAssertEqual(paused == nil, status == .ended, "\(error)")
             try await app.host.resumeAutomaticPayments(XCTUnwrap(seen))
@@ -2572,6 +2647,131 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             XCTAssertEqual(calls, status == .ended ? ["end 01"] : ["end 01", "resume true"], "\(error)")
             await wallet.reset()
         }
+    }
+
+    /// It can pay until Paykit has the end.
+    func testTheUserIsToldThatAnAllowanceUnderWhichAnotherAppPaysMayNotHaveEnded() async throws {
+        for (role, isTold) in [(AllowanceRole.allower, true), (.allowee, false)] {
+            await wallet.reset()
+            var view = try view(1, role: role)
+            view.executorAppId = Data([8])
+            let app = try await app([view], file: automaticFile())
+            let listed = try await app.host.allowances()
+            await wallet.failChanges(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+
+            var isToldOf = false
+            do { try await app.host.end(XCTUnwrap(listed.first)) } catch WalletError.OutcomeUnknown { isToldOf = true }
+
+            XCTAssertEqual(isToldOf, isTold, "\(role)")
+            var shown = try await app.host.allowances()
+            XCTAssertEqual(shown, try isTold ? listed : [XCTUnwrap(PaykitAllowance(ended(view)))], "\(role)")
+            XCTAssertEqual(shown.map(\.canEnd), [isTold], "\(role)")
+            await wallet.failChanges(with: nil)
+            await app.host.afterReceive(wallet)
+            let calls = await wallet.calls
+            XCTAssertEqual(calls, ["end 01", "end 01"], "\(role): Bitkit goes on ending it")
+
+            await wallet.set(views: [ended(view)])
+            await app.host.afterReceive(wallet)
+            shown = try await app.host.allowances()
+            XCTAssertEqual(shown.map { $0.status(at: Self.now) }, [.ended], "\(role)")
+            XCTAssertEqual(app.automatic.endingAllowances, [], "\(role)")
+        }
+    }
+
+    func testTheUserCanEndAnAllowanceUnderWhichAnotherAppPaysOnceMore() async throws {
+        let notSent = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+        for second in [notSent, noAnswer, nil] {
+            await wallet.reset()
+            // As once this wallet was restored.
+            var view = try view(1, confirmationNeeded: true)
+            view.executorAppId = Data([8])
+            let app = try await app([view], file: automaticFile())
+            await wallet.set(resumes: [Data([1]): resumeOffer(1)])
+            var paused = try await app.host.pausedPayments()
+            XCTAssertNotNil(paused)
+
+            for error in [noAnswer, second] {
+                let listed = try await app.host.allowances()
+                XCTAssertEqual(listed.map { $0.status(at: Self.now) }, [.active], "\(String(describing: second))")
+                XCTAssertEqual(listed.map(\.canEnd), [true], "\(String(describing: second))")
+                await wallet.failChanges(with: error)
+                var isToldOf = false
+                do { try await app.host.end(XCTUnwrap(listed.first)) } catch is WalletError { isToldOf = true }
+                XCTAssertEqual(isToldOf, error != nil, "\(String(describing: second))")
+                XCTAssertEqual(
+                    app.automatic.endingAllowances,
+                    ["01"],
+                    "\(String(describing: second)): one note, also where only one may have gone out"
+                )
+                paused = try await app.host.pausedPayments()
+                XCTAssertNil(paused, "There is nothing to resume of it")
+            }
+
+            await wallet.failChanges(with: nil)
+            await app.host.afterReceive(wallet)
+            let calls = await wallet.calls
+            XCTAssertEqual(calls, ["end 01", "end 01", "end 01"], "\(String(describing: second))")
+        }
+    }
+
+    /// Paykit keeps an end that got no answer and records it later, without an error.
+    func testAnAllowanceWhoseEndPaykitOnlyKeptStaysAsItWasWhereAnotherAppPays() async throws {
+        for (payer, role, executor, isShownEnded) in [
+            ("another app", AllowanceRole.allower, Data([8]), false), ("this wallet", .allower, Data([7]), true),
+            ("the contact", .allowee, Data([9]), true),
+        ] {
+            await wallet.reset()
+            var view = try view(1, role: role)
+            view.executorAppId = executor
+            view.acceptanceCreatedAtMs = 1
+            let app = try await app([view], file: automaticFile())
+            let listed = try await app.host.allowances()
+
+            try await app.host.end(XCTUnwrap(listed.first))
+            var kept = ended(view)
+            kept.endNotRecorded = true
+            await wallet.set(views: [kept])
+            await app.host.afterReceive(wallet)
+
+            var shown = try await app.host.allowances()
+            XCTAssertEqual(app.automatic.endingAllowances, [], "\(payer): Paykit goes on ending it")
+            XCTAssertEqual(shown, try isShownEnded ? [XCTUnwrap(PaykitAllowance(kept))] : listed, payer)
+            XCTAssertEqual(shown.map(\.canEnd), [!isShownEnded], payer)
+
+            await wallet.set(views: [ended(view)])
+            shown = try await app.host.allowances()
+            XCTAssertEqual(shown.map { $0.status(at: Self.now) }, [.ended], payer)
+        }
+    }
+
+    func testTheFirstEndIsKeptWhereASecondOneFailsWhileWhichOnesTheUserEndedCantBeRead() async throws {
+        let file = try automaticFile()
+        var view = try view(1)
+        view.executorAppId = Data([8])
+        let app = try await app([view], file: file)
+        let listed = try await app.host.allowances()
+        let allowance = try XCTUnwrap(listed.first)
+        await wallet.failChanges(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        do { try await app.host.end(allowance) } catch WalletError.OutcomeUnknown {}
+
+        let kept = try Data(contentsOf: file.url)
+        try Data("not a state".utf8).write(to: file.url)
+        await wallet.setWhileEnding { [url = file.url] in try? kept.write(to: url) }
+        await wallet.failChanges(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))
+        do {
+            try await app.host.end(allowance)
+            XCTFail("The user is told")
+        } catch WalletError.RetryLater {}
+
+        XCTAssertEqual(app.automatic.endingAllowances, ["01"])
+    }
+
+    private func ended(_ view: AllowanceView) -> AllowanceView {
+        var ended = view
+        ended.status = .ended
+        return ended
     }
 
     func testAnAllowanceEndsThoughThePhoneCantKeepThatTheUserEndedIt() async throws {
@@ -2583,6 +2783,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["end 01"])
+
+        await wallet.failChanges(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        do {
+            try await app.host.end(XCTUnwrap(PaykitAllowance(view(1))))
+            XCTFail("Nothing ends it again")
+        } catch WalletError.OutcomeUnknown {}
     }
 
     func testNoAllowanceResumesWhileWhichOnesTheUserEndedCantBeRead() async throws {

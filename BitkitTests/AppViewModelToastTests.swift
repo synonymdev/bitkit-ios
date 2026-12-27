@@ -44,6 +44,29 @@ final class AppViewModelToastTests: XCTestCase {
         }
     }
 
+    func testAnAllowanceThatNoServerAnsweredForAsksForAConnection() {
+        let app = AppViewModel()
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let failure = { PaykitFakeFailure(code: $0) }
+        let withoutConnection = ["transport", "transport_no_answer"].flatMap {
+            // `NotSent` is for something kept before, which has to go out first.
+            [WalletError.RetryLater(failure: failure($0)), .OutcomeUnknown(failure: failure($0)), .NotSent(failure: failure($0))]
+        }
+        let shown: [(error: Error, description: String?)] = withoutConnection.map { ($0, "Check your connection and try again.") } + [
+            (WalletError.RetryLater(failure: failure("dispatch_rate_limited")), "Please try again."),
+            (WalletError.OutcomeUnknown(failure: failure("invalid_data")), "Please try again."),
+            (WalletError.NotSent(failure: failure("transport_refused")), "Please try again."),
+            (PaykitAllowanceError.unavailable, "This allowance is not available right now."),
+            (WalletError.Closed, nil),
+            (CancellationError(), nil),
+        ]
+        for (error, description) in shown {
+            ToastWindowManager.shared.hideToast()
+            LocalizationHelper.inEnglish { app.toastAllowanceFailure(error) }
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, description, "\(error)")
+        }
+    }
+
     func testWhatAPausedWalletRefusesSaysWhy() {
         let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
         let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), askForPause: {})
