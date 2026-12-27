@@ -112,7 +112,9 @@ final class PaymentRequestsModelTests: XCTestCase {
             return legacy
         }
 
-        func endSubscription(_: RequestId) async throws {}
+        func endSubscription(_: RequestId) async throws -> Bool {
+            false
+        }
 
         func decline(_ id: RequestId) async throws {
             declined.append(id)
@@ -155,7 +157,9 @@ final class PaymentRequestsModelTests: XCTestCase {
             throw PaykitRequestsError.unknownRequest
         }
 
-        func cancelSentRequest(_: UUID) async throws {}
+        func cancelSentRequest(_: UUID) async throws -> Bool {
+            false
+        }
     }
 
     private let start = Date(timeIntervalSince1970: 1_800_000_000)

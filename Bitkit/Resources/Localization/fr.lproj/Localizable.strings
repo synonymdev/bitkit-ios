@@ -1909,6 +1909,7 @@
 "subscriptions__swipe_to_subscribe" = "Glissez pour vous abonner";
 "subscriptions__swipe_to_subscribe_and_pay" = "Glissez pour vous abonner et payer";
 "subscriptions__title" = "Abonnements";
+"subscriptions__unanswered_description" = "Ce n'est pas encore confirmé. Cela peut encore aboutir. Consultez la liste avant de réessayer.";
 "subscriptions__unavailable" = "Cet abonnement n'est plus disponible.";
 "subscriptions__unsupported_description" = "Cet abonnement utilise une fréquence de paiement que Bitkit ne prend pas encore en charge.";
 "subscriptions__unsupported_frequency" = "Fréquence non prise en charge";

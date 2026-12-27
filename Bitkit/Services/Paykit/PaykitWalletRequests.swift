@@ -932,6 +932,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 if case .kept = sent.delivery {
                     return .kept
                 }
+            } catch where Self.waitsBehindKept(error) {
+                // What Paykit kept can be this acceptance, given before a restart.
+                return .kept
             } catch let error as WalletError {
                 switch Self.failure(of: error)?.code() {
                 case "subscribed":
@@ -1959,11 +1962,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    func endSubscription(_ id: RequestId) async throws {
-        try await stop(id) { try await $0.cancelRequest(id: id, reason: nil) }
+    @discardableResult
+    func endSubscription(_ id: RequestId) async throws -> Bool {
+        do {
+            return try await stop(id) { try await $0.cancelRequest(id: id, reason: nil) }
+        } catch where Self.waitsBehindKept(error) {
+            return true
+        }
     }
 
-    private func stop(_ id: RequestId, answer: (PaykitRequestsWallet) async throws -> String) async throws {
+    /// Whether Paykit sent and kept nothing of the call that failed, as what it kept earlier goes first. The error's code is about that.
+    private static func waitsBehindKept(_ error: Error) -> Bool {
+        guard case let WalletError.NotSent(failure) = error, case .keptBatchesAhead = failure.dispatchRefusal()?.kind() else { return false }
+        return true
+    }
+
+    /// Returns whether Paykit kept the answer.
+    @discardableResult
+    private func stop(_ id: RequestId, answer: (PaykitRequestsWallet) async throws -> String) async throws -> Bool {
         // Before Paykit hears of it, so a payment being prepared stops. A subscription that ends takes the payments of its
         // periods with it.
         lock.withLock { reviewedRequests.filter { $0.key.request == id }.compactMap { $0.value() } }.forEach { $0.close() }
@@ -1981,6 +1997,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if end == .before {
             throw PaykitRequestsError.requestUnavailable
         }
+        return end == .kept
     }
 
     /// Makes a call that can leave a message for a contact, and has that sent.
@@ -2484,11 +2501,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return unclear.count == 1 ? unclear[0] : nil
     }
 
-    func cancelSentRequest(_ id: UUID) async throws {
-        try await orderWork { try await cancelSentRequestNow(id) }
+    @discardableResult
+    func cancelSentRequest(_ id: UUID) async throws -> Bool {
+        do {
+            return try await orderWork { try await cancelSentRequestNow(id) }
+        } catch where Self.waitsBehindKept(error) {
+            return true
+        }
     }
 
-    private func cancelSentRequestNow(_ id: UUID) async throws {
+    private func cancelSentRequestNow(_ id: UUID) async throws -> Bool {
         let wallet = try await openWallet()
         if try order(id)?.record == nil {
             try await decideUnclearSends(wallet)
@@ -2503,6 +2525,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if end == .before {
             throw PaykitRequestsError.requestUnavailable
         }
+        return end == .kept
     }
 
     /// Ends the open requests of an app that was removed from its identity, as nobody can pay them any more. Paykit's record of

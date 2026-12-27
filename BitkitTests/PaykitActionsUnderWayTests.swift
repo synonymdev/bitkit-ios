@@ -287,6 +287,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     /// Its call goes on as after a sheet that the user closed, so nothing is done twice, and the list shows how it ended.
     func testASheetClosesWhenPaykitTakesLongToAnswer() async throws {
         // Without a wallet the list says that a proposal is gone, unless one still opens.
+        ToastWindowManager.shared.hideToast()
         PaykitWalletStarts.shared.begin()
         defer { PaykitWalletStarts.shared.end() }
         let (underWay, call) = (PaykitActionsUnderWay.shared, call)
@@ -306,8 +307,13 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
             let answering = Task { try await underWay.run(action, on: subject) { try await call.make() } }
             await call.waitForCall(index + 1)
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(action)")
             try await waitUntil { !sheets.isAnySheetOpen }
 
+            let toast = ToastWindowManager.shared.currentToast
+            XCTAssertEqual(toast?.type, .info, "\(action)")
+            XCTAssertEqual(toast?.description, t("subscriptions__unanswered_description"), "\(action)")
+            ToastWindowManager.shared.hideToast()
             XCTAssertEqual(underWay.action(on: subject), action, "It can't be made a second time")
             // One opened again shows that it is under way, and goes too.
             let (again, secondWindow) = try showSheet(route, answerLimit: .milliseconds(200))
@@ -315,6 +321,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
             XCTAssertTrue(again.isAnySheetOpen, "\(action)")
             try await waitUntil { !again.isAnySheetOpen }
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(action): the user knows")
 
             let fails = !index.isMultiple(of: 2)
             call.answer(fails ? .failure(Refused()) : .success(()))
@@ -329,6 +336,33 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             }
             XCTAssertNil(underWay.action(on: subject), "\(action)")
         }
+    }
+
+    func testTheUserHearsNothingOfAnUnconfirmedActionOnceTheyLeftItsSheet() async throws {
+        ToastWindowManager.shared.hideToast()
+        let allowance = try allowance()
+        let (sheets, sheet) = try Self.sheet(.allowanceReview(allowance), answerLimit: .milliseconds(300))
+        let hide = try await Self.present(sheet)
+        defer { hide() }
+        let call = call
+        let answering = Task {
+            try await PaykitActionsUnderWay.shared.run(.accept, on: .allowance(allowance.record)) { try await call.make() }
+        }
+        await call.waitForCall()
+        try await Task.sleep(for: .milliseconds(50))
+
+        sheet.dismiss(animated: true)
+        try await waitUntil { !sheets.isAnySheetOpen }
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        call.answer()
+        try await answering.value
+    }
+
+    /// Paykit is stopped from waiting from the fifth second on, and answers about an Allowance within the next one.
+    func testAnAllowancesSheetWaitsForPaykitsOwnAnswer() {
+        XCTAssertEqual(SubscriptionSheet.answerLimit(for: subjects[0]), .seconds(5))
+        XCTAssertEqual(SubscriptionSheet.answerLimit(for: subjects[1]), .seconds(8))
     }
 
     /// Nothing would show it: it is in no list yet.
@@ -490,7 +524,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     private func showSheet(
         _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
-        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {}
+        answerLimit: Duration? = nil, askAboutNotifications: @escaping () -> Void = {}
     ) throws -> (SheetViewModel, UIWindow) {
         let (sheets, sheet) = try Self.sheet(
             route, allowances: allowances, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications
@@ -536,7 +570,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     static func sheet(
         _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
-        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {},
+        answerLimit: Duration? = nil, askAboutNotifications: @escaping () -> Void = {},
         app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()

@@ -1896,6 +1896,7 @@
 "subscriptions__swipe_to_subscribe" = "Wischen zum Abonnieren";
 "subscriptions__swipe_to_subscribe_and_pay" = "Wischen zum Abonnieren & Bezahlen";
 "subscriptions__title" = "Abonnements";
+"subscriptions__unanswered_description" = "Das ist noch nicht bestätigt. Es kann noch durchgehen. Sieh in der Liste nach, bevor du es erneut versuchst.";
 "subscriptions__unavailable" = "Dieses Abonnement ist nicht mehr verfügbar.";
 "subscriptions__unsupported_description" = "Dieses Abonnement verwendet eine Zahlungshäufigkeit, die Bitkit noch nicht unterstützt.";
 "subscriptions__unsupported_frequency" = "Nicht unterstützte Häufigkeit";

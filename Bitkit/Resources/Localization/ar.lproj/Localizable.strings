@@ -1744,6 +1744,7 @@
 "subscriptions__swipe_to_subscribe" = "اسحب للاشتراك";
 "subscriptions__swipe_to_subscribe_and_pay" = "اسحب للاشتراك والدفع";
 "subscriptions__title" = "الاشتراكات";
+"subscriptions__unanswered_description" = "لم نؤكد ذلك بعد. قد يكتمل لاحقًا. تحقق من القائمة قبل المحاولة مرة أخرى.";
 "subscriptions__unavailable" = "لم يعد هذا الاشتراك متاحًا.";
 "subscriptions__unsupported_description" = "يستخدم هذا الاشتراك تكرار دفع لا يدعمه Bitkit بعد.";
 "subscriptions__unsupported_frequency" = "تكرار غير مدعوم";

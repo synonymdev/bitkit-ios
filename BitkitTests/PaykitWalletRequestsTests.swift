@@ -10166,6 +10166,56 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Paykit can have kept an acceptance from before a restart. Until that went out, its proposal still reads as open.
+    func testASecondAcceptanceNeverSubscribesTwice() async throws {
+        let payee = try key(3).bytes
+        await wallet.set(recurring: [recurring(status: .open, payee: payee)])
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        // The code is about what Paykit kept.
+        for code in ["transport_no_answer", "kept_batches_ahead", "cancelled"] {
+            await wallet.set(acceptError: WalletError.NotSent(failure: PaykitFakeFailure.behindKept(code: code)))
+            guard case .kept = try await host().acceptSubscription(id, isHoldShown: false) else { return XCTFail("It isn't out yet: \(code)") }
+        }
+
+        await wallet.set(acceptError: WalletError.NotSent(failure: PaykitFakeFailure(code: "subscribed")))
+        guard case .sent = try await host().acceptSubscription(id, isHoldShown: false) else { return XCTFail("It is subscribed to") }
+
+        await wallet.set(acceptError: WalletError.NotSent(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        do {
+            try await host().acceptSubscription(id, isHoldShown: false)
+            XCTFail("Nothing is kept")
+        } catch is WalletError {}
+    }
+
+    func testAnEndSaysWhetherPaykitStillHasSomethingToSend() async throws {
+        let behind = WalletError.NotSent(failure: PaykitFakeFailure.behindKept(code: "transport_no_answer"))
+        let cases: [(name: String, error: WalletError?, isKept: Bool)] = [
+            ("sent", nil, false), ("behind", behind, true),
+            ("kept", .OutcomeUnknown(failure: PaykitFakeFailure(code: "kept_batches_ahead", keptBatch: Data([1]))), true),
+        ]
+        for (name, error, isKept) in cases {
+            var sent = sentOrder()
+            sent.frequency = .monthly
+            await start(sent, .requested)
+            await wallet.set(cancelError: error)
+            await wallet.set(cancelSentError: error)
+            let host = host()
+
+            let isEndKept = try await host.endSubscription(requestId)
+            let isCancelKept = try await host.cancelSentRequest(sent.id)
+
+            XCTAssertEqual(isEndKept, isKept, name)
+            XCTAssertEqual(isCancelKept, isKept, name)
+            XCTAssertEqual(orders.saved.map(\.status), [name == "behind" ? .requested : .cancelled], name)
+        }
+
+        await wallet.set(rejectError: behind)
+        do {
+            try await host().decline(requestId)
+            XCTFail("Nothing of it is kept")
+        } catch is WalletError {}
+    }
+
     func testAProposalThatEndedAsAtItsPayeeOrOnAnotherDeviceCantBeSubscribedToAnyMore() async throws {
         let payee = try key(3).bytes
         await wallet.set(recurring: [recurring(status: .open, payee: payee)])

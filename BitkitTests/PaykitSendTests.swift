@@ -1842,7 +1842,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func decline(_: RequestId) async throws {}
-    func endSubscription(_: RequestId) async throws {}
+    func endSubscription(_: RequestId) async throws -> Bool {
+        false
+    }
 
     func sendRequest(
         to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
@@ -1854,7 +1856,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         []
     }
 
-    func cancelSentRequest(_: UUID) async throws {}
+    func cancelSentRequest(_: UUID) async throws -> Bool {
+        false
+    }
 }
 
 private struct SentFollowup: OnchainSendLocalFollowupHandling {

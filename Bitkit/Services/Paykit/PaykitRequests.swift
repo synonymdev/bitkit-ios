@@ -539,8 +539,10 @@ protocol PaykitRequestsHost: Sendable {
     func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod>
     /// Refuses a request.
     func decline(_ id: RequestId) async throws
-    /// Ends a subscription the user pays, so no later period is due.
-    func endSubscription(_ id: RequestId) async throws
+    /// Ends a subscription the user pays, so no later period is due. Returns whether Paykit still has that to send, or what it kept
+    /// earlier.
+    @discardableResult
+    func endSubscription(_ id: RequestId) async throws -> Bool
     /// Leaves `request`'s Billing Period out from now on, on this device only. The subscription goes on.
     func dismissPeriod(of request: PaykitIncomingRequest) async throws
     /// Sends a request to `payer` for what `offer` asks, and keeps the order, unless `send` ended by then.
@@ -551,7 +553,9 @@ protocol PaykitRequestsHost: Sendable {
     func sentRequests() async throws -> [PaykitSentRequest]
     /// Whether payments whose records moved to the homeserver are still to load, as after a restore.
     func isHistoryLoading() async throws -> Bool
-    func cancelSentRequest(_ id: UUID) async throws
+    /// Returns as `endSubscription`.
+    @discardableResult
+    func cancelSentRequest(_ id: UUID) async throws -> Bool
     /// Proposes a subscription to `payer`, which pays each period from its private list, and keeps the order, unless `send` ended by
     /// then. A custom icon is uploaded as a public file first.
     func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String, as send: PaykitRequestSend) async throws -> PaykitSentRequest

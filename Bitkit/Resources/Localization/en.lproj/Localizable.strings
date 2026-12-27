@@ -1901,6 +1901,7 @@
 "subscriptions__swipe_to_subscribe" = "Swipe To Subscribe";
 "subscriptions__swipe_to_subscribe_and_pay" = "Swipe To Subscribe & Pay";
 "subscriptions__title" = "Subscriptions";
+"subscriptions__unanswered_description" = "We haven't confirmed this yet. It may still go through. Check the list before you try again.";
 "subscriptions__unavailable" = "This subscription is no longer available.";
 "subscriptions__unsupported_description" = "This subscription uses a payment frequency that Bitkit does not support yet.";
 "subscriptions__unsupported_frequency" = "Unsupported frequency";
