@@ -635,9 +635,9 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
 
         private(set) var startedLosses: [AccountLoss?] = []
-        private(set) var startedSignerIds: [Data?] = []
+        private(set) var startedSignerIds: [Data] = []
 
-        func startAccountAgain(identitySecret: Data, signerId: Data?, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
+        func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
             XCTAssertEqual(identitySecret, Data([9]))
             XCTAssertEqual(dispatchOrigin, "https://dispatch.example")
             startedLosses.append(loss)
@@ -2034,22 +2034,53 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         try await flow.startAccountAgain(identitySecret: Data([9]), loss: loss)
     }
 
-    /// The user confirmed that start already, and this phone began it, so it needs neither them nor an ID that was kept.
+    /// The user confirmed that start already, and this phone began it, so it doesn't need them.
     func testAnEnrollmentGoesOnOnceAnAccountStartThatWasCutShortIsFinished() async throws {
-        for signerId in [Data([1]), nil] {
-            let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
-            backup.signerId = signerId
-            steps.isStartUnfinished = true
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        backup.signerId = Data([1])
+        steps.isStartUnfinished = true
 
-            let wallet = try await open(flow(steps, stateStore, backup))
+        let wallet = try await open(flow(steps, stateStore, backup))
 
-            XCTAssertEqual(wallet, "wallet")
-            XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .startAgain, .approve, .accept, .complete])
-            XCTAssertEqual(steps.authValues.count, 1, "It is the same request")
-            XCTAssertEqual(steps.startedLosses, [nil])
-            XCTAssertEqual(steps.startedSignerIds, [signerId])
-            XCTAssertEqual(backup.saved, [Data([2]), Data([2])], "The ID the start gives is kept at once")
+        XCTAssertEqual(wallet, "wallet")
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .startAgain, .approve, .accept, .complete])
+        XCTAssertEqual(steps.authValues.count, 1, "It is the same request")
+        XCTAssertEqual(steps.startedLosses, [nil])
+        XCTAssertEqual(steps.startedSignerIds, [Data([1])])
+        XCTAssertEqual(backup.saved, [Data([2]), Data([2])], "The ID the start gives is kept at once")
+    }
+
+    /// Without the ID Paykit would take signing over from whichever installation signs now.
+    func testAnUnfinishedAccountStartIsNotFinishedWithoutTheSignersID() async throws {
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        steps.isStartUnfinished = true
+
+        do {
+            _ = try await open(flow(steps, stateStore, backup))
+            XCTFail("Only the user may ask to take signing over")
+        } catch let error as WalletError {
+            XCTAssertTrue(PaykitWalletService.isStartUnfinished(error))
         }
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve])
+    }
+
+    /// As after a sign-out, maybe with another identity signed in by now.
+    func testNoUnfinishedAccountStartIsFinishedForAWalletThatEnded() async throws {
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        backup.signerId = Data([1])
+        steps.isStartUnfinished = true
+        var ended = flow(steps, stateStore, backup)
+        ended.checkStillWanted = { throw CancellationError() }
+
+        do {
+            _ = try await open(ended)
+            XCTFail("Its wallet ended")
+        } catch is CancellationError {}
+        do {
+            try await ended.startAccountAgain(identitySecret: Data([9]), loss: nil)
+            XCTFail("The user's tap starts nothing for it either")
+        } catch is CancellationError {}
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve])
     }
 
     func testAnEnrollmentWhoseAccountStartCannotBeFinishedGoesOnWithItTheNextTime() async throws {

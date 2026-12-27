@@ -1508,7 +1508,8 @@ final class PaykitWalletService: Sendable {
             signerIds: .backedUp(attempt, identity: peer),
             clientId: PubkySessionService.clientID,
             identity: identity,
-            dispatchOrigin: dispatchOrigin
+            dispatchOrigin: dispatchOrigin,
+            checkStillWanted: { try attempt.check() }
         )
     }
 

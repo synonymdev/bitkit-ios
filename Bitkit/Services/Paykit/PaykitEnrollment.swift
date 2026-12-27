@@ -21,7 +21,7 @@ protocol PaykitEnrollmentSteps {
     /// Finds, without changing anything, the loss by which the account starts again where the signer on this phone can't go on.
     func surveyAccountStart(identitySecret: Data, signerId: Data, dispatchOrigin: String) async throws -> AccountStart
     /// Starts the identity's account again at the server that lost it, and carries on as the signer `signerId` names.
-    func startAccountAgain(identitySecret: Data, signerId: Data?, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner
+    func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
     func load(appId: Data) async throws -> Wallet
@@ -91,7 +91,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         try await host.surveyAccountStart(identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin)
     }
 
-    func startAccountAgain(identitySecret: Data, signerId: Data?, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
+    func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
         try await host.startAccountAgain(identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss)
     }
 
@@ -164,6 +164,8 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     let dispatchOrigin: String
     var scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
+    /// Throws once this wallet or its sign-in has ended, so that no start of the account is made for it any more.
+    var checkStillWanted: () throws -> Void = {}
 
     /// Opens the app this device enrolled before, or enrolls it. Only an enrollment can take over signing, so of two
     /// devices with the same identity the one set up last signs, and the other never takes that back when it opens.
@@ -212,7 +214,9 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             do {
                 return try await approveOnce()
             } catch where PaykitWalletService.isStartUnfinished(error) {
-                try await signerIds.save(finishAccountStart(identitySecret: identitySecret, signerId: signerIds.load()).signerId)
+                // Without the ID it signed by, Paykit would take signing over from another installation, which only the user may ask for.
+                guard let signerId = try signerIds.load() else { throw error }
+                try await signerIds.save(finishAccountStart(identitySecret: identitySecret, signerId: signerId).signerId)
                 return try await approveOnce()
             }
         }
@@ -272,9 +276,10 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     }
 
     /// Finishes the start of the account that was cut short, see `PaykitWalletService.isStartUnfinished`. The user confirmed that one
-    /// already, so nobody is asked, and no other one begins where it can't go on. This phone began it, so also without the ID it signed
-    /// by it takes signing over from nobody.
-    private func finishAccountStart(identitySecret: Data, signerId: Data?) async throws -> LocalSigner {
+    /// already, so nobody is asked, and no other one begins where it can't go on. With the ID it signs by, it takes signing over from
+    /// nobody.
+    private func finishAccountStart(identitySecret: Data, signerId: Data) async throws -> LocalSigner {
+        try checkStillWanted()
         let signer = try await steps.startAccountAgain(
             identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: nil
         )
@@ -320,6 +325,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             // Where another phone took over, that one signs. Asked right before each start, as it can take over during the survey or
             // the wait for a busy signer.
             guard !PaykitWalletPause.shared.stands else { throw WalletError.NotSigner }
+            try checkStillWanted()
             return try await steps.startAccountAgain(
                 identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss
             )
