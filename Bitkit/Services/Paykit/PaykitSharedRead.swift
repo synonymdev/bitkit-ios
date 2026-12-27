@@ -32,7 +32,7 @@ final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
         of wallet: AnyObject, since deadline: Date? = nil, now: @autoclosure () -> Date = Date(),
         _ read: @escaping @Sendable () async throws -> Value
     ) async throws -> (value: Value, began: Date) {
-        let answer = lock.withLock {
+        let given = lock.withLock {
             let now = now()
             if var kept = answer, kept.wallet === wallet {
                 if kept.began > now {
@@ -61,7 +61,7 @@ final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
             answer = new
             return new
         }
-        return try await (answer.task.value, answer.began)
+        return try await (given.task.value, given.began)
     }
 
     /// Who asks from now on gets a new answer. One still being read began before the change, so it is only for those who wait for it.
