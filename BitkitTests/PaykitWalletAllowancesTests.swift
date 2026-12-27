@@ -97,6 +97,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             heldReads.removeFirst().resume()
         }
 
+        /// For a test that ends before its read was held: none is held from now on.
+        func stopHoldingReads() {
+            holdsNextRead = false
+            heldReads.forEach { $0.resume() }
+            heldReads = []
+        }
+
         func allowances() async throws -> AllowanceList {
             reads += 1
             if let failure, reads > failure.afterReads {
@@ -821,7 +828,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     ) async throws {
         var last = try rendered(window)
         await eventually("\(name) shows \(shown): \(last.text)", pollEvery: .milliseconds(50), line: line) {
-            last = (try? rendered(window)) ?? last
+            guard let next = try? rendered(window) else { return false }
+            last = next
             return shown.allSatisfy(last.text.contains) && !hidden.contains(where: last.text.contains)
         }
         let attachment = XCTAttachment(image: last.image)
@@ -1481,9 +1489,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let first = Task { @MainActor in
             try await PaykitAllowancesModel(host: host, underWay: underWay).propose(to: contact, terms: Self.terms, limits: Self.limits)
         }
-        while await wallet.proposals.isEmpty {
-            await Task.yield()
-        }
+        await eventually("the first is proposed", timeout: .seconds(30)) { await !wallet.proposals.isEmpty }
         try await assertNoSecond("under way")
         try await first.value
         try await assertNoSecond("kept")
@@ -3882,9 +3888,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let model = PaykitAllowancesModel(host: host())
 
         let first = Task { await model.load() }
-        while await wallet.reads == 0 {
-            await Task.yield()
+        await eventually("the first load reads", timeout: .seconds(30)) { await wallet.reads > 0 }
+        let isReading = await wallet.reads > 0
+        if !isReading {
+            await wallet.stopHoldingReads()
         }
+        _ = try XCTUnwrap(isReading ? true : nil, "The first load didn't read")
         try await wallet.set(views: [view(2)])
         await model.load()
         await wallet.releaseRead()
