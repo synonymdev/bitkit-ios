@@ -7583,6 +7583,34 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertLessThan(started.duration(to: .now), .seconds(2))
     }
 
+    /// The wait for a session that is being restored counts, as in a read of a file.
+    func testAListAndTheSessionCheckHaveWhatTheWaitForTheSessionLeft() async throws {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let limits = OSAllocatedUnfairLock(initialState: [UInt64]())
+        let homeserver = PaykitHomeserver(
+            sessionSecret: { _ in nil },
+            restoredSessionSecret: { _ in
+                clock.withLock { $0 += .milliseconds(3000) }
+                return "secret"
+            },
+            listOwnFiles: { _, _, timeoutMs in
+                limits.withLock { $0.append(timeoutMs) }
+                return []
+            },
+            isSessionCurrent: { _, timeoutMs in
+                limits.withLock { $0.append(timeoutMs) }
+                return true
+            },
+            now: { clock.withLock { $0 } }
+        )
+
+        _ = try await homeserver.list(identity: identity, folder: "/priv/paykit/")
+        _ = try await homeserver.sessionIsCurrent(identity: identity)
+
+        XCTAssertEqual(limits.withLock { $0 }, [5000, 5000])
+    }
+
     private struct OwnFileRead {
         let publicKey: String
         let result: Result<Data?, Error>
@@ -7620,7 +7648,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testAFolderIsListedThroughTheSession() async throws {
         let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         for names in [["a.json", "b.json"], []] {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { secret, folder in
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { secret, folder, _ in
                 XCTAssertEqual(secret, "secret")
                 XCTAssertEqual(folder, "/priv/paykit/")
                 return names
@@ -7645,7 +7673,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             (CancellationError(), .Unavailable),
         ]
         for (failure, expected) in failures {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { _, _ in throw failure })
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { _, _, _ in throw failure })
             do {
                 let listed = try await homeserver.list(identity: identity, folder: "/priv/paykit/")
                 XCTFail("\(failure) listed \(listed)")
@@ -7658,7 +7686,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testWhetherTheSessionIsAtTheIdentitysHomeserverIsNeverGuessed() async throws {
         let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         for answer in [true, false] {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { secret in
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { secret, _ in
                 XCTAssertEqual(secret, "secret")
                 return answer
             })
@@ -7671,7 +7699,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             PubkyError.Identity(reason: "a cookie session names no homeserver"), PubkyError.Transport(reason: ""), CancellationError(),
         ]
         for failure in failures {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { _ in throw failure })
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { _, _ in throw failure })
             do {
                 let isCurrent = try await homeserver.sessionIsCurrent(identity: identity)
                 XCTFail("\(failure) answered \(isCurrent)")
