@@ -8,7 +8,7 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
 
     /// A restore while the bitkit-core wallet is closed, as it is until the restore ended.
     func testRestoredCeilingsReachTheWalletThatOpensAfterTheRestore() async throws {
-        let defaults = try makeIsolatedDefaults()
+        nonisolated(unsafe) let defaults = try makeIsolatedDefaults()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-restore-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = CallLog()
@@ -39,7 +39,7 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
 
     /// A reservation of this phone is an address the wallet gave out, so its floor is there already.
     func testAnOrdinaryReservationOwesNoScanAndRevealsNothing() async throws {
-        let defaults = try makeIsolatedDefaults()
+        nonisolated(unsafe) let defaults = try makeIsolatedDefaults()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-reserve-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = CallLog()

@@ -960,8 +960,8 @@ actor OnchainWalletService: OnchainBackend {
     /// One address per cancelled attempt, so that building a cancel again reveals no further address. Kept while the
     /// wallet is open; a new one after a restart costs one address.
     ///
-    /// While the primary account hands out no address, for a scan or for reservations that cannot be read, it pays to the address of one of the coins
-    /// it spends.
+    /// While the primary account hands out no address, for an owed scan or sync or for reservations that cannot be read,
+    /// it pays to the address of one of the coins it spends.
     private func cancelAddress(for attempt: OnchainSendAttempt, of wallet: any OnchainWalletHandle) async throws -> String {
         let attemptId = attempt.id
         if let known = cancelAddresses[attemptId] {

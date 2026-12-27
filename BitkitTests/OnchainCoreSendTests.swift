@@ -1083,7 +1083,8 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         _ = try await service.prepareCancel(cancelled)
         XCTAssertEqual(wallet.prepares.map { $0.split(separator: " ")[1] }, ["bcrt1qchange", "bcrt1qchange"])
 
-        // Another attempt takes what is listed now
+        // Another attempt takes what is listed now, and passes over a coin whose address the wallet does not name
+        wallet.spendableCoins = [ownCoin(1, .internal, address: nil), ownCoin(0, .external, address: "bcrt1qreceive")]
         _ = try await service.prepareCancel(attemptOfTwoCoins())
         XCTAssertEqual(wallet.prepares.last?.split(separator: " ")[1], "bcrt1qreceive")
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("newAddress") })
@@ -1114,6 +1115,18 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         wallet.spendableCoins = [ownCoin(0, .external, address: "bcrt1qreceive")]
         _ = try await service.prepareCancel(attemptOfTwoCoins())
         XCTAssertEqual(wallet.prepares.last?.split(separator: " ")[1], "bcrt1qreceive")
+    }
+
+    func testACancelWhileASyncIsOwedPaysToAnOwnCoinsAddress() async throws {
+        let wallet = try await openCompleteButUnscanned()
+        try await service.runOwedScan()
+        settings.reservedIndexes = [.nativeSegwit: 50]
+        wallet.spendableCoins = [ownCoin(0, .external, address: "bcrt1qreceive")]
+        _ = try await service.prepareCancel(attemptOfTwoCoins())
+        XCTAssertEqual(wallet.prepares.last?.split(separator: " ")[1], "bcrt1qreceive")
+        let facts = try await service.facts()
+        XCTAssertTrue(facts.syncOwed)
+        XCTAssertFalse(facts.scanOwed)
     }
 
     func testACancelAfterTheScanPaysToANewAddress() async throws {
