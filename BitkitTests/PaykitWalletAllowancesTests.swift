@@ -1403,8 +1403,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     @MainActor
     func testAContactGetsNoSecondAllowanceBeforeTheFirstIsListed() async throws {
         let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
-        let (answer, giveAnswer) = AsyncStream<Void>.makeStream()
-        await wallet.set(whileProposing: { for await _ in answer {} })
+        await wallet.set(proposalDelay: .milliseconds(200))
         let host = host()
         func assertNoSecond(_ name: String) async throws {
             do {
@@ -1421,9 +1420,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
         await eventually("the first is proposed") { await !wallet.proposals.isEmpty }
         try await assertNoSecond("under way")
-        giveAnswer.finish()
         try await first.value
-        await wallet.set(whileProposing: nil)
         try await assertNoSecond("kept")
 
         // The wallet has it by now, and the list behind the sheet can still lack it.
