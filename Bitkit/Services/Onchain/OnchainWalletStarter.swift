@@ -412,9 +412,10 @@ final class OnchainWalletStarter: ObservableObject {
 
     // MARK: - Sync
 
-    /// `afterChange`: a sync that runs already did not see what changed, so another one follows it.
+    /// `afterChange`: a sync that runs already did not see what changed, so another one follows it. None begins while the
+    /// app is in the background; the return to the front asks for one.
     func requestSync(afterChange: Bool = false) {
-        guard isOpened, environment.allowsWork() else { return }
+        guard isOpened, isInFront, environment.allowsWork() else { return }
         syncTimer?.cancel()
         syncTimer = nil
         if syncTask != nil {
@@ -433,7 +434,7 @@ final class OnchainWalletStarter: ObservableObject {
         if isOpened, !readiness.syncOwed {
             readiness.syncOwed = true
         }
-        if isInFront, syncTask == nil {
+        if syncTask == nil {
             requestSync()
         }
     }
@@ -462,7 +463,7 @@ final class OnchainWalletStarter: ObservableObject {
             if didSucceed, owedImport, let facts, !facts.importOwed, !facts.completeOnce {
                 needsAnotherSync = true
             }
-        } while didSucceed && needsAnotherSync
+        } while didSucceed && needsAnotherSync && isInFront
         syncTask = nil
         startTimer()
         if didSucceed {

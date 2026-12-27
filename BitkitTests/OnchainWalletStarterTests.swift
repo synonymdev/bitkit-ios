@@ -142,6 +142,7 @@ final class OnchainWalletStarterTests: XCTestCase {
     func testWhatIsOwedAndTheNetworkAreInTheReadiness() async {
         let starter = makeStarter()
         XCTAssertFalse(starter.readiness.isOpen)
+        starter.setInFront(true)
         starter.setOnline(false)
         XCTAssertTrue(starter.readiness.isOffline)
         wallet.syncError = OnchainWalletError.Connection(reason: "")
@@ -587,6 +588,42 @@ final class OnchainWalletStarterTests: XCTestCase {
         wallet.onSyncEnd = { [wallet] in wallet.current = .starter(completeOnce: false, scanOwed: true) }
         _ = await startedStarter()
         XCTAssertEqual(wallet.count("sync"), 2)
+    }
+
+    func testInTheBackgroundNoSyncBeginsAndTheReturnToTheFrontAsksForOne() async {
+        let starter = makeStarter()
+        await starter.ensureOpen()
+        await clock.settle()
+        XCTAssertEqual(starter.readiness.state, .ready, "the open itself needs no sync")
+        await starter.afterNodeStarted()
+        wallet.onApplyReservations = { [wallet] in wallet.raise() }
+        await starter.afterBackupRestored()
+        starter.somebodyWaits()
+        await starter.sync()
+        await clock.advance(600)
+        XCTAssertEqual(wallet.count("sync"), 0)
+
+        starter.setInFront(true)
+        await clock.settle()
+        XCTAssertEqual(wallet.count("sync"), 1)
+    }
+
+    func testASyncThatIsUnderWayIsNotFollowedByAnotherInTheBackground() async {
+        let starter = await startedStarter()
+        let syncs = wallet.count("sync")
+        let hold = Hold()
+        wallet.syncHold = hold
+        starter.requestSync()
+        await hold.waitUntilReached()
+        starter.somebodyWaits()
+        starter.setInFront(false)
+        wallet.syncHold = nil
+        hold.release()
+        await clock.settle()
+        XCTAssertEqual(wallet.count("sync"), syncs + 1)
+        starter.setInFront(true)
+        await clock.settle()
+        XCTAssertEqual(wallet.count("sync"), syncs + 2)
     }
 
     func testAnImportThatFailedDoesNotHoldTheScan() async {
