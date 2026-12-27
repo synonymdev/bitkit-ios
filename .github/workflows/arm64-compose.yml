@@ -183,6 +183,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/form-submission.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/channel-toast.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/payment-observation.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/simulator-readiness.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
