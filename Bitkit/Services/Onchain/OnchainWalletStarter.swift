@@ -73,6 +73,8 @@ final class OnchainWalletStarter: ObservableObject {
     private var effects = OnchainEventEffects()
     private var hasHandlers = false
 
+    /// Until `start` every call of this class leaves the wallet alone.
+    private var isStarted = false
     private var isInFront = false
     private var isOnline = true
 
@@ -126,13 +128,19 @@ final class OnchainWalletStarter: ObservableObject {
         hasHandlers = false
     }
 
+    /// The app uses this wallet from now on. Nobody calls it yet: a tap on a retry button must not create the store of a
+    /// wallet the app does not use.
+    func start() {
+        isStarted = true
+    }
+
     // MARK: - Open
 
     /// Opens the wallet unless it is open, and answers whether it is. Joins an open that runs. Refused while a wipe is
     /// asked for. A failure is in `readiness`, and the next try is under way.
     @discardableResult
     func ensureOpen(walletIndex: Int = 0) async -> Bool {
-        guard environment.allowsWork() else { return false }
+        guard isStarted, environment.allowsWork() else { return false }
         if let openTask {
             return await openTask.value
         }
@@ -278,6 +286,7 @@ final class OnchainWalletStarter: ObservableObject {
     /// Adds the address types and watch-only accounts the settings name and the open wallet lacks, and sets the primary
     /// type. A backup can bring them after the open. It removes none.
     func reconcileWithSettings() async {
+        guard isOpened else { return }
         do {
             let types = environment.addressTypes()
             let loaded = try await wallet.monitoredAddressTypes()
@@ -666,7 +675,7 @@ final class OnchainWalletStarter: ObservableObject {
     func watchAddress(_ address: String, onBalance: (UInt64) async -> Void) async {
         var last: UInt64?
         while !Task.isCancelled {
-            if isInFront, isOnline, environment.allowsWork(), let sats = try? await wallet.addressBalanceSats(address: address),
+            if isStarted, isInFront, isOnline, environment.allowsWork(), let sats = try? await wallet.addressBalanceSats(address: address),
                !Task.isCancelled, sats != last
             {
                 if sats > 0 || last != nil {

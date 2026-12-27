@@ -8,15 +8,19 @@ final class OnchainWalletStarterTests: XCTestCase {
     private lazy var wallet = FakeStarterWallet(clock: clock)
     private let gate = StarterGate()
 
-    private func makeStarter() -> OnchainWalletStarter {
+    private func makeStarter(isStarted: Bool = true) -> OnchainWalletStarter {
         let clock = clock, gate = gate
-        return OnchainWalletStarter(wallet: wallet, environment: OnchainWalletStarterEnvironment(
+        let starter = OnchainWalletStarter(wallet: wallet, environment: OnchainWalletStarterEnvironment(
             allowsWork: { gate.allowsWork },
             addressTypes: { gate.addressTypes },
             watchOnlyAccounts: { _ in gate.accounts },
             now: { clock.now },
             sleep: { try await clock.sleep($0) }
         ))
+        if isStarted {
+            starter.start()
+        }
+        return starter
     }
 
     /// In front, with a wallet that is open and synced.
@@ -26,6 +30,42 @@ final class OnchainWalletStarterTests: XCTestCase {
         await starter.ensureOpen()
         await clock.settle()
         return starter
+    }
+
+    // MARK: - Before the start
+
+    /// The screens call some of these on a tap. The app does not use this wallet yet.
+    func testBeforeTheStartNoCallReachesTheWallet() async {
+        let starter = makeStarter(isStarted: false)
+        starter.setOnline(false)
+        starter.setOnline(true)
+        starter.setInFront(true)
+        let isOpen = await starter.ensureOpen()
+        XCTAssertFalse(isOpen)
+        await starter.retry()
+        await starter.refresh()
+        await starter.sync()
+        starter.requestSync()
+        starter.somebodyWaits()
+        starter.accountAdded()
+        await starter.afterNodeStarted()
+        await starter.afterBackupRestored()
+        await starter.reconcileWithSettings()
+        starter.releaseScan(starter.holdScan(.receive))
+        starter.releaseScan(starter.holdScan(.cancel))
+        let watch = Task { await starter.watchAddress("address") { _ in XCTFail("A balance was asked for") } }
+        await clock.advance(600)
+        watch.cancel()
+        starter.reset()
+        starter.setInFront(false)
+        starter.setInFront(true)
+        await clock.advance(600)
+        XCTAssertEqual(wallet.calls, [])
+        XCTAssertEqual(starter.readiness, OnchainReadiness())
+
+        starter.start()
+        await starter.ensureOpen()
+        XCTAssertTrue(starter.readiness.isOpen)
     }
 
     // MARK: - Open
@@ -1035,7 +1075,8 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     }
 
     func monitoredAddressTypes() -> [Bitkit.AddressType] {
-        types
+        calls.append("types")
+        return types
     }
 
     func setPrimaryAddressType(_ type: Bitkit.AddressType) {

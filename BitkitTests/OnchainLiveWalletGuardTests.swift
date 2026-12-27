@@ -16,8 +16,12 @@ final class OnchainLiveWalletGuardTests: XCTestCase {
         let walletIndex = await OnchainWalletService.shared.openWalletIndex
         XCTAssertNil(walletIndex)
 
-        let isOpen = await OnchainWalletStarter.shared.ensureOpen()
-        XCTAssertFalse(isOpen)
-        XCTAssertEqual(OnchainWalletStarter.shared.readiness, OnchainReadiness(), "no other try follows")
+        XCTAssertFalse(OnchainWalletStarterEnvironment.live.allowsWork())
+    }
+
+    /// Opened, it would write a store and refuse the sends of the wallet the app uses.
+    func testTheAppDoesNotStartTheWalletYet() async {
+        await OnchainWalletStarter.shared.retry()
+        XCTAssertEqual(OnchainWalletStarter.shared.readiness, OnchainReadiness())
     }
 }
