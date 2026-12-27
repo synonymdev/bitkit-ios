@@ -1272,7 +1272,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         guard case .sent(nil) = try await model.accept(proposal) else { return XCTFail("It runs, and nothing is due yet") }
         let accepted = await wallet.accepted.map(\.id)
         XCTAssertEqual(accepted, [proposal.incomingRequest])
-        XCTAssertEqual(scheduled.withLock { $0.last }, [proposal.id], "It is reminded of all the same")
+        // It is reminded of all the same, in a task that nobody waits for.
+        try await waitUntil { self.scheduled.withLock { $0.last } == [proposal.id] }
     }
 
     func testAProposalExpiresOnlyByACompleteListReadSinceItsDeadline() async throws {
@@ -8171,6 +8172,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(second, [wasAhead ? .requested : .expired])
             let third = try await shown(at: startMs + 180_000, leftOut: 1)
             XCTAssertEqual(third, [wasAhead ? .requested : .expired], "Ahead: \(wasAhead)")
+        }
+    }
+
+    /// Only the hidden one is looked at then, so the list doesn't wait for its record.
+    func testAHiddenExpiredRequestDoesntFailTheListWhenItsRecordCantBeRead() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        let sent = try [key(1), key(2)].map { contact in
+            var order = PaykitSentRequest(
+                id: UUID(), payer: contact.publicKey, sats: 1500, note: "", createdAt: paidAt, expiresAt: Date(timeIntervalSince1970: 1000),
+                invoice: nil, address: "bcrt1qrequest", status: .requested
+            )
+            order.requestHash = contact.bytes
+            return order
+        }
+        try orders.save([sent[0]])
+        PaykitWalletReads.shared.expire()
+        let first = try await host.sentRequests().map { $0.shownStatus() }
+        XCTAssertEqual(first, [.expired])
+
+        try await wallet.set(blocked: [key(1).bytes])
+        await wallet.set(beforeActivity: { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) })
+        PaykitWalletReads.shared.expire()
+        let blocked = try await host.sentRequests()
+        XCTAssertEqual(blocked.map(\.id), [])
+
+        // One that is shown says nothing right without its record.
+        try orders.save(sent)
+        PaykitWalletReads.shared.expire()
+        do {
+            _ = try await host.sentRequests()
+            XCTFail("It didn't fail")
+        } catch {
+            XCTAssertTrue(error is WalletError, "\(error)")
         }
     }
 
