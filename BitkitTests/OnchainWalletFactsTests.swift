@@ -176,6 +176,25 @@ final class OnchainWalletFactsTests: XCTestCase {
         try await assertFacts(synced: true, complete: true)
     }
 
+    func testAnImportWithoutAUsableAnswerDuringTheSyncDoesNotMakeTheWalletComplete() async throws {
+        settings.ldkNodeRan = true
+        settings.ldkReadError = URLError(.timedOut)
+        let wallet = try await open()
+        let hold = Hold()
+        wallet.syncHold = hold
+        let service = try XCTUnwrap(service)
+        let sync = Task { try? await service.sync() }
+        await hold.waitUntilReached()
+        // The import is through when the sync ends, and was owed when it began
+        settings.ldkReadError = nil
+        settings.ldkIndexes = [index("native_segwit", 150_000)]
+        try await service.importLdkIndexes()
+        XCTAssertFalse(try record().isImportOwed(nativeSegwit))
+        hold.release()
+        _ = await sync.value
+        try await assertFacts(synced: true, complete: false)
+    }
+
     func testANewAddressDuringTheSyncDoesNotKeepTheWalletIncomplete() async throws {
         settings.ldkNodeRan = true
         settings.ldkIndexes = [index("native_segwit", 5)]
