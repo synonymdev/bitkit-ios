@@ -173,7 +173,7 @@ Their descriptions record extra iOS manual checks and necessary platform mechani
 | --- | --- |
 | Original payment retry | Max retains its original rate; custom fees use `getFeeLimits()`. Additional channel funding, payer/wallet race and backup checks are in the description. |
 | `send/prepared-fee-recovery.md` | Same four manual fault cases and file on both platforms; the recipe records original-send versus replacement fee retention and iOS Max/identity-flow adaptations. These faults are not journey capabilities. |
-| `send/onchain-connecting-view.xml` | Returning from the background leaves the node running on iOS, so the Android route does not bring the view up; hold the node down with the `-E2E_LOCAL_HOST=127.0.0.2` launch argument, as the description says. |
+| `send/onchain-connecting-view.xml` | Returning from the background leaves the node running on iOS; hold the node down with the `-E2E_LOCAL_HOST=127.0.0.2` launch argument, as the description says. A payment from Savings does not wait for the node, so the connecting view must not show. |
 | Accepted result | `xcrun simctl openurl`; confirm change before the Max leg, use Manual coin selection and restore Autopilot afterward. The existing Autopilot Max limitation is not claimed fixed. |
 | Hardware Shop proof | The sign screen uses `HardwareSendSign` and `HardwareSendSignAmount`; verify the original issuer destination under "To address (confirm on device)". iOS Bridge setup and extra durable returning-payer and later tag-edit replay checks are in the description. |
 

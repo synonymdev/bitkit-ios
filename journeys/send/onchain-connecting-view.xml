@@ -1,22 +1,19 @@
-<journey name="on-chain send without channels shows the bitcoin connecting view">
+<journey name="on-chain send opens while the node is down">
   <description>
-    Verifies that a send opened while the node is not running, on a wallet with no Lightning
-    channels, waits on the bitcoin variant of "Connecting to network": the "Send Bitcoin" header,
-    the bitcoin coin inside orange rings, the title with "Connecting" in orange, and the body
-    "Please wait for Bitkit to connect to the bitcoin network (±10 seconds)." A wallet whose
-    channels have loaded keeps the purple Spending variant.
+    Verifies that a payment from Savings does not wait for the Lightning node: with the node held down
+    the Amount screen opens with the Savings balance, and "Connecting to network" does not show.
 
-    Precondition: onboarded regtest wallet with confirmed Savings and no channels. Copy another
-    regtest wallet's on-chain address without an amount. Launch with `-E2E_LOCAL_HOST=127.0.0.2`
-    so the node cannot start. Relaunching releases startup but closes the sheet, so whether the
-    overlay clears once the node runs is checked by hand, with a startup hold released inside the
-    same Send sheet.
+    Precondition: onboarded regtest wallet with confirmed Savings and no channels, whose Savings synced
+    on an earlier run. Copy another regtest wallet's on-chain address without an amount. Launch with
+    `-E2E_LOCAL_HOST=127.0.0.2` so the node cannot start. Savings use the same server and cannot sync
+    either, so the journey ends before the payment is sent.
   </description>
   <actions>
-    <action>Open Send (identifier "Send") while the node is not running yet</action>
-    <action>Verify Recipient shows Scan, Paste and Enter Manually and the connecting overlay is absent</action>
+    <action>Verify the app log has no "Node started" line for this launch</action>
+    <action>Open Send (identifier "Send") and verify Recipient shows Scan, Paste and Enter Manually</action>
     <action>Tap Paste to open Amount for the copied on-chain address</action>
-    <action>Verify the Send sheet shows the "Send Bitcoin" header, "Connecting to network" with "Connecting" in orange, the bitcoin coin inside orange rings, the text "Please wait for Bitkit to connect to the bitcoin network (±10 seconds)." and a spinner</action>
+    <action>Verify the Amount screen (id "SendAmount") opens at once with the Savings balance (id "AvailableAmount") and "Connecting to network" does not show</action>
+    <action>Wait 30s and verify the Amount screen is still shown</action>
     <action>Close the Send sheet</action>
   </actions>
 </journey>

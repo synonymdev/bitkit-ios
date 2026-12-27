@@ -3,7 +3,7 @@
     Verifies that a wallet whose Savings synced on an earlier run opens Confirm at once after a cold
     start, with a network fee from its stored coins, instead of waiting behind the "Connecting to
     network" overlay until this run's first on-chain sync. A wallet that has never completed an
-    on-chain sync still waits behind the overlay.
+    on-chain sync cannot send yet and says so on the Amount screen, also without the overlay.
 
     Precondition: onboarded dev wallet on regtest with at least 50 000 confirmed sats in Savings,
     synced at least once, Coin Selection set to Autopilot, and a regtest address the wallet does not
@@ -24,7 +24,7 @@
     <action>Tap Show Details (id "SendConfirmToggleDetails") and verify a non-zero network fee is shown</action>
     <action>Swipe the send handle (id "GRAB") fully to the right, then tap Yes, Send (id "DialogConfirm") if a confirmation dialog appears</action>
     <action>Wait for the success screen (id "SendSuccess") and verify it shows 10 000 sats</action>
-    <action>Wipe the app, create a new wallet and, before its first on-chain sync ends, tap the Send button (id "Send") and Paste Invoice (id "RecipientInvoice") with the same request on the clipboard</action>
-    <action>Verify the app log shows "shouldShowSyncOverlay: true" for this send until the first on-chain sync completes</action>
+    <action>Wipe the app, create a new wallet and, before its first on-chain sync ends, copy "bitcoin:&lt;test recipient address&gt;" without an amount, tap the Send button (id "Send") and Paste Invoice (id "RecipientInvoice")</action>
+    <action>Verify the Amount screen shows the note that savings are still syncing (id "SavingsNotReady") until the first on-chain sync completes, and the app log has no "shouldShowSyncOverlay: true" line for this send</action>
   </actions>
 </journey>
