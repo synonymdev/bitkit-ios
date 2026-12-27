@@ -363,8 +363,8 @@ struct ReceiveQr: View {
         }
         .task(id: drawnOnchainAddress) {
             guard let address = drawnOnchainAddress else { return }
-            onchain.requests.holdScan(.receive)
-            defer { onchain.requests.releaseScan(.receive) }
+            let hold = onchain.requests.holdScan(.receive)
+            defer { onchain.requests.releaseScan(hold) }
             await onchain.watchShownAddress(address) { app.presentOnchainReceived(txid: nil, sats: $0) }
             // The scan is held back as long as the address is drawn, also when there is nothing to watch
             while !Task.isCancelled {
@@ -382,7 +382,7 @@ struct ReceiveQr: View {
                 refreshAttempt += 1
             }
         }
-        .keepsScreenAwake(isShown && wallet.isWaitingForReceiveAddress && onchain.current.addressWait == .loading)
+        .keepsScreenAwake(isShown && wallet.isWaitingForReceiveAddress && addressWaitState == .loading)
         .task(id: refreshTrigger) {
             guard let refreshTrigger else { return }
             await refreshBip21(for: refreshTrigger)
@@ -417,10 +417,11 @@ struct ReceiveQr: View {
         hasAppliedDefaultTab = true
     }
 
-    /// Whether an account may hand out an address now that could not before: a scan or an import ended.
+    /// Whether an account may hand out an address now that could not before: a scan, an import or a sync that was owed
+    /// ended, or the wallet was opened.
     static func mayBringAddress(from previous: OnchainReadiness, to current: OnchainReadiness) -> Bool {
         (previous.scanOwed && !current.scanOwed) || (previous.importOwed && !current.importOwed) || (previous.scanRunning && !current.scanRunning)
-            || (previous.unavailableText != nil && current.unavailableText == nil)
+            || (previous.syncOwed && !current.syncOwed) || (!previous.isOpen && current.isOpen)
     }
 
     private var paymentRequestAction: AnyView? {
@@ -489,7 +490,7 @@ struct ReceiveQr: View {
     /// In place of an on-chain address the wallet cannot give yet.
     private var addressWait: some View {
         VStack(spacing: 16) {
-            switch onchain.current.addressWait {
+            switch addressWaitState {
             case .loading:
                 BodyMText(t("wallet__onchain_keep_open"), textColor: .textSecondary)
                     .multilineTextAlignment(.center)
@@ -499,6 +500,7 @@ struct ReceiveQr: View {
                     .multilineTextAlignment(.center)
                 CustomButton(title: t("common__try_again"), variant: .tertiary) {
                     await onchain.requests.retry()
+                    refreshAttempt += 1
                 }
                 .accessibilityIdentifier("ReceiveAddressRetry")
             }
@@ -506,6 +508,10 @@ struct ReceiveQr: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ReceiveAddressWait")
+    }
+
+    private var addressWaitState: OnchainReadiness.AddressWait {
+        onchain.current.addressWait(isUnreadable: wallet.missingReceiveAddress == .unreadable)
     }
 
     /// The on-chain address somebody may pay from this screen now, nil when none is drawn.

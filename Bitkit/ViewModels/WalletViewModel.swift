@@ -24,7 +24,11 @@ class WalletViewModel: ObservableObject {
 
     @AppStorage("onchainAddress") var onchainAddress = ""
     /// The on-chain wallet hands out no address before its scan ended.
-    @Published private(set) var isWaitingForReceiveAddress = false
+    @Published private(set) var missingReceiveAddress: MissingReceiveAddress?
+    var isWaitingForReceiveAddress: Bool {
+        missingReceiveAddress != nil
+    }
+
     @AppStorage("bolt11") var bolt11 = ""
     @AppStorage("bip21") var bip21 = ""
     @Published private(set) var isReceiveInvoiceUpdating = false
@@ -2342,9 +2346,12 @@ class WalletViewModel: ObservableObject {
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             let address: String
+            var missingAddress: MissingReceiveAddress?
             do {
                 address = try await refreshReusableOnchainAddress()
-            } catch is OnchainWalletScanOwed {
+            } catch {
+                missingAddress = MissingReceiveAddress(error)
+                guard missingAddress != nil else { throw error }
                 // Lightning and Spark can receive meanwhile. An address of before that was paid, or is of another type,
                 // is not shown again
                 address = ""
@@ -2418,7 +2425,7 @@ class WalletViewModel: ObservableObject {
             pendingReceiveAddress = nil
             bolt11 = invoice
             bip21 = address.isEmpty && invoice.isEmpty ? "" : components.string ?? ""
-            isWaitingForReceiveAddress = address.isEmpty
+            missingReceiveAddress = missingAddress
             if case let .awaitingRequest(id) = receiveAddressTypeChange {
                 // This completes the QR task without changing its identity.
                 receiveAddressTypeChange = .ready(id)
@@ -2760,7 +2767,7 @@ class WalletViewModel: ObservableObject {
 
         // Reset AppStorage display values
         totalBalanceSats = 0
-        isWaitingForReceiveAddress = false
+        missingReceiveAddress = nil
         totalOnchainSats = 0
         totalLightningSats = 0
         maxSendLightningSats = 0

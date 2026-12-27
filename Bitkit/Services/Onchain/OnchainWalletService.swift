@@ -520,7 +520,7 @@ actor OnchainWalletService: OnchainBackend {
             // Read here too: another device's reservations can arrive while the wallet is open
             try applyReservedIndexes(open, [target])
             let floors = try floors(open)
-            guard floors.mayHandOut(target) else { throw OnchainWalletScanOwed() }
+            guard floors.mayHandOut(target) else { throw OnchainWalletScanOwed(refusesSends: !floors.completeOnce) }
             // The reveal at the open or at the account's load may have failed. bitkit-core does nothing when the
             // store is there already.
             try await Self.revealToFloor(open.wallet, floors, target)
@@ -577,7 +577,7 @@ actor OnchainWalletService: OnchainBackend {
             if let floor = current.floorOf(account), toIndex <= floor {
                 return
             }
-            guard current.mayHandOut(account) else { throw OnchainWalletScanOwed() }
+            guard current.mayHandOut(account) else { throw OnchainWalletScanOwed(refusesSends: !current.completeOnce) }
             guard isCurrent() else { throw CancellationError() }
             try await raiseFloor(open, account, to: toIndex, isLoaded: true) { $0 }
         }
@@ -664,11 +664,18 @@ actor OnchainWalletService: OnchainBackend {
         of account: OnchainAccount, floor: UInt32?, in wallet: any OnchainWalletHandle, paid: Set<String>
     ) async throws -> UInt32? {
         guard !paid.isEmpty else { return nil }
+        // They are derived again only when the floor moved, which is when a payment came near enough to it
+        if let known = opened?.lookAheadAddresses[account], known.floor == floor {
+            return known.indexes.filter { paid.contains($0.key) }.values.max()
+        }
         let start = floor.map { $0 > Self.watchOnlyLookAheadLeft ? $0 - Self.watchOnlyLookAheadLeft : 0 } ?? 0
-        return try await wallet.addressInfosForAccount(
+        let infos = try await wallet.addressInfosForAccount(
             addressType: account.addressType.core, accountIndex: account.accountIndex, keychain: .external, startIndex: start,
             count: Self.watchOnlyLookAheadLeft + Self.watchOnlyPreReveal
-        ).filter { paid.contains($0.address) }.map(\.index).max()
+        )
+        let indexes = Dictionary(infos.map { ($0.address, $0.index) }, uniquingKeysWith: max)
+        opened?.lookAheadAddresses[account] = (floor, indexes)
+        return indexes.filter { paid.contains($0.key) }.values.max()
     }
 
     private func raiseWatchOnlyFloor(
@@ -1162,6 +1169,8 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     private func openLocked(walletIndex: Int) async throws -> OnchainWalletOpenResult {
+        // In the store turn, which the wipe's step waits for
+        guard await environment.allowsOpen() else { throw OnchainWalletOpenError.wipePending }
         // A failed stop is kept in `unstopped` and tried again when the store turns out to be in use
         try? await stopLocked()
         let request = try openRequest(walletIndex: walletIndex)
@@ -1653,6 +1662,8 @@ struct OnchainAccountLoadFailure {
 enum OnchainWalletOpenError: Error, Equatable {
     /// A wallet restore has not finished, so the settings the wallet opens with are not final.
     case restorePending
+    /// A wipe is asked for, which would not delete a store that is made after its own step.
+    case wipePending
     case mnemonicNotFound
     /// The store was written with another seed or for another network. It is left as it is.
     case storeOfAnotherWallet
@@ -1669,7 +1680,10 @@ struct OnchainWalletNotOpen: Error {}
 /// The seed was used before this store existed, or a store of it was lost. For an address: no full scan has covered the
 /// account since, or no sync since its floor rose, and its next address could be one that was handed out, or paid,
 /// before. For a send: the wallet has not looked everywhere once, see `OnchainWalletFloors.completeOnce`.
-struct OnchainWalletScanOwed: Error, Equatable {}
+struct OnchainWalletScanOwed: Error, Equatable {
+    /// Nothing can be sent either, for the same reason.
+    var refusesSends = true
+}
 
 /// A full scan of the wallet is running, and no sync until it ended.
 struct OnchainScanRunning: Error, Equatable {}
@@ -1729,6 +1743,8 @@ private struct OpenedWallet {
     /// The transactions whose outputs are in `paidAddresses`, see `extendWatchOnlyLookAhead`.
     var readForLookAhead: Set<String> = []
     var paidAddresses: Set<String> = []
+    /// The addresses of each watch-only account in which a payment would call for a raise, and the floor they go with.
+    var lookAheadAddresses: [OnchainAccount: (floor: UInt32?, indexes: [String: UInt32])] = [:]
     /// Shared by every copy of this value. A wallet opened later has its own, so its syncs do not wait for the scan of
     /// a stopped one, which ends only at its next request.
     let work = NetworkWork()
@@ -1939,6 +1955,8 @@ struct OnchainWalletCore: Sendable {
 
 /// What the wallet opens with: the seed, the settings and where its store is.
 struct OnchainWalletEnvironment: Sendable {
+    /// False from the moment a wipe is asked for until it ended.
+    var allowsOpen: @MainActor @Sendable () -> Bool = { true }
     var isRestorePending: @Sendable () -> Bool
     var mnemonic: @Sendable (_ walletIndex: Int) throws -> String?
     var passphrase: @Sendable (_ walletIndex: Int) throws -> String?
@@ -1974,6 +1992,7 @@ struct OnchainWalletEnvironment: Sendable {
     }
 
     static let live = OnchainWalletEnvironment(
+        allowsOpen: { WipeCoordinator.shared.allowsWalletWork },
         isRestorePending: { BackupService.shared.hasPendingWalletRestore() },
         mnemonic: { try Keychain.loadString(key: .bip39Mnemonic(index: $0)) },
         passphrase: { try Keychain.loadString(key: .bip39Passphrase(index: $0)) },
@@ -2046,30 +2065,54 @@ enum OnchainWalletStorage {
 }
 
 /// Lets one caller at a time through a section that suspends. A wait cannot be cancelled: the callers here stop and
-/// clean up wallets, which a cancelled task has to do as well.
+/// delete wallets, which must not be skipped. It can have a limit.
 final class OnchainTurnGate: @unchecked Sendable {
+    /// Another caller kept the turn for longer than the limit. The work did not run.
+    struct TimedOut: Error {}
+
     private let lock = NSLock()
     private var isTaken = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
 
     func withTurn<T>(_ work: () async throws -> T) async rethrows -> T {
-        await take()
+        _ = await take(UUID())
         defer { giveBack() }
         return try await work()
     }
 
-    private func take() async {
+    func withTurn<T>(within limit: Duration, _ work: () async throws -> T) async throws -> T {
+        let id = UUID()
+        let timer = Task {
+            try await Task.sleep(for: limit)
+            giveUp(id)
+        }
+        let isMine = await take(id)
+        timer.cancel()
+        guard isMine else { throw TimedOut() }
+        defer { giveBack() }
+        return try await work()
+    }
+
+    private func take(_ id: UUID) async -> Bool {
         await withCheckedContinuation { continuation in
             lock.lock()
             if isTaken {
-                waiters.append(continuation)
+                waiters.append((id, continuation))
                 lock.unlock()
             } else {
                 isTaken = true
                 lock.unlock()
-                continuation.resume()
+                continuation.resume(returning: true)
             }
         }
+    }
+
+    /// Nothing when the turn was given to the caller meanwhile.
+    private func giveUp(_ id: UUID) {
+        let waiter = lock.withLock {
+            waiters.firstIndex { $0.id == id }.map { waiters.remove(at: $0) }
+        }
+        waiter?.continuation.resume(returning: false)
     }
 
     private func giveBack() {
@@ -2080,7 +2123,7 @@ final class OnchainTurnGate: @unchecked Sendable {
         } else {
             let next = waiters.removeFirst()
             lock.unlock()
-            next.resume()
+            next.continuation.resume(returning: true)
         }
     }
 }

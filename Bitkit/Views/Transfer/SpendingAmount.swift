@@ -8,6 +8,7 @@ struct SpendingAmount: View {
     @EnvironmentObject var wallet: WalletViewModel
     @Environment(SparkTransferFlow.self) private var flow
 
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @State private var amountViewModel = AmountInputViewModel()
     @State private var isCalculatingMax = true
     @State private var maxTransferAmount: UInt64?
@@ -25,6 +26,7 @@ struct SpendingAmount: View {
 
     /// Inputs the max depends on: a new balance or a retry restarts the calculation.
     private struct MaxCalcInputs: Equatable {
+        let isRefused: Bool
         let spendableOnchainBalanceSats: Int
         let attempt: Int
     }
@@ -57,6 +59,8 @@ struct SpendingAmount: View {
             .padding(.top, 32)
             .padding(.bottom, 16)
 
+            SavingsNotReadyNote()
+
             Divider()
 
             Spacer()
@@ -64,7 +68,7 @@ struct SpendingAmount: View {
             NumberPad(
                 type: amountViewModel.getNumberPadType(currency: currency),
                 errorKey: amountViewModel.errorKey,
-                isDisabled: isCalculatingMax || maxTransferAmount == nil
+                isDisabled: isCalculatingMax || maxTransferAmount == nil || onchain.current.sendRefusal != nil
             ) { key in
                 amountViewModel.handleNumberPadInput(key, currency: currency)
             }
@@ -85,7 +89,11 @@ struct SpendingAmount: View {
         .bottomSafeAreaPadding()
         .offlineOverlay(title: t("lightning__transfer__nav_title"))
         .onAppear { flow.beginIfBroadcast() }
-        .task(id: MaxCalcInputs(spendableOnchainBalanceSats: wallet.spendableOnchainBalanceSats, attempt: maxAttempt)) {
+        .task(id: MaxCalcInputs(
+            isRefused: onchain.current.sendRefusal != nil,
+            spendableOnchainBalanceSats: wallet.spendableOnchainBalanceSats,
+            attempt: maxAttempt
+        )) {
             isCalculatingMax = true
             await calculateMaxTransferAmount()
             if !Task.isCancelled {
@@ -190,7 +198,7 @@ struct SpendingAmount: View {
 
     /// The most savings can send to the Spark deposit address after the fast-rate network fee for sending all of it.
     private func calculateMaxTransferAmount() async {
-        guard wallet.spendableOnchainBalanceSats > 0 else {
+        guard onchain.current.sendRefusal == nil, wallet.spendableOnchainBalanceSats > 0 else {
             maxTransferAmount = 0
             return
         }

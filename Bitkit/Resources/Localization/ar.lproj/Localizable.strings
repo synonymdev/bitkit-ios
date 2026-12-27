@@ -435,6 +435,8 @@
 "onboarding__slide4_text" = "لنقم بإنشاء محفظتك. يرجى العلم أن Bitkit هو برنامج للهاتف المحمول. <accent>لا تخزن كل أموالك في Bitkit.</accent>";
 "onboarding__new_wallet" = "محفظة جديدة";
 "onboarding__restore" = "استعادة";
+"onboarding__error_wallet_exists" = "توجد محفظة على هذا الهاتف بالفعل. لم يتغير شيء.";
+"onboarding__error_wallet_locked" = "لا يمكن تغيير المحفظة الآن. لم يُحفظ شيء. يرجى المحاولة مرة أخرى.";
 "onboarding__restore_wallet" = "استعادة المحفظة";
 "onboarding__advanced_setup" = "إعداد متقدم";
 "onboarding__advanced" = "متقدم";
@@ -688,6 +690,7 @@
 "security__wipe_gate_title" = "جارٍ إعادة تعيين Bitkit";
 "security__wipe_gate_text" = "يحذف Bitkit بيانات المحفظة على هذا الجهاز. أبقِ التطبيق مفتوحًا حتى تنتهي العملية.";
 "security__wipe_gate_failed" = "تعذر على Bitkit إكمال حذف بيانات المحفظة وسيحاول مرة أخرى. يمكنك إعادة المحاولة الآن أو تصدير السجلات لفريق الدعم.";
+"security__wipe_gate_setup_running" = "لا يزال إعداد محفظة جاريًا، لذلك لم يُحذف شيء. يرجى المحاولة مرة أخرى بعد قليل.";
 "security__wipe_gate_step" = "الخطوة {step} من {total}";
 "security__wipe_gate_blocked_title" = "Bitkit مقفل";
 "security__wipe_gate_blocked_text" = "لا يستطيع Bitkit التحقق من حالة الأمان الخاصة به. حاول مرة أخرى أو صدّر السجلات لفريق الدعم.";

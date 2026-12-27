@@ -122,11 +122,12 @@ struct SendFailure: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("SendFailureMessage")
 
-                    if let note = context.note {
+                    // Only while it is true: the same try can work once the scan ended
+                    if let note = context.note, onchain.current.scanRunning {
                         BodyMText(note)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 16)
-                            .keepsScreenAwake(onchain.current.scanRunning)
+                            .keepsScreenAwake()
                             .accessibilityIdentifier("SendFailureNote")
                     }
 

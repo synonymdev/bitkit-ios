@@ -57,6 +57,7 @@ struct SendPendingScreen: View {
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var wallet: WalletViewModel
     @ObservedObject private var onchain = OnchainReadinessSource.shared
+    @State private var scanHold: UUID?
 
     @State private var foundActivity: Activity?
     @State private var onchainAttempt: OnchainSendAttempt?
@@ -249,15 +250,14 @@ struct SendPendingScreen: View {
         }
         .onChange(of: abandonableAttempt != nil, initial: true) { _, isOffered in
             // The scan that makes the wallet ready is not held back: it is what makes the cancel possible
+            releaseScanHold()
             if isOffered {
-                onchain.requests.holdScan(.cancel)
-            } else {
-                onchain.requests.releaseScan(.cancel)
+                scanHold = onchain.requests.holdScan(.cancel)
             }
         }
         .keepsScreenAwake(abandonableAttempt != nil && onchain.current.cancelRefusal != nil)
         .onDisappear {
-            onchain.requests.releaseScan(.cancel)
+            releaseScanHold()
             finishRetryApproval(false)
             updatePaymentReview(false)
         }
@@ -503,6 +503,12 @@ struct SendPendingScreen: View {
             try? await refreshOriginalOutcome(context: context)
             app.toast(type: .error, title: t("common__error"), description: Self.retryRefusalText(error, readiness: onchain.current))
         }
+    }
+
+    private func releaseScanHold() {
+        guard let scanHold else { return }
+        onchain.requests.releaseScan(scanHold)
+        self.scanHold = nil
     }
 
     /// Why a retry was not sent. It never says that nothing was sent: the first payment may still go through.

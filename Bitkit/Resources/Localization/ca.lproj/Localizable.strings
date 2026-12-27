@@ -471,6 +471,8 @@
 "onboarding__slide4_text" = "Creem la teva cartera. Tingues en compte que Bitkit és programari mòbil. <accent>No guardis tots els teus diners a Bitkit.</accent>";
 "onboarding__new_wallet" = "Nova cartera";
 "onboarding__restore" = "Restaurar";
+"onboarding__error_wallet_exists" = "Aquest telèfon ja té una cartera. No s'ha canviat res.";
+"onboarding__error_wallet_locked" = "Ara mateix no es pot canviar la cartera. No s'ha desat res. Torna-ho a provar.";
 "onboarding__restore_wallet" = "Restaurar cartera";
 "onboarding__advanced_setup" = "Configuració avançada";
 "onboarding__advanced" = "Avançat";
@@ -761,6 +763,7 @@
 "security__wipe_gate_title" = "Restablint Bitkit";
 "security__wipe_gate_text" = "Bitkit està eliminant les dades de la cartera d'aquest dispositiu. Mantén l'aplicació oberta fins que acabi.";
 "security__wipe_gate_failed" = "Bitkit no ha pogut acabar d'eliminar les dades de la cartera i ho tornarà a provar. Pots tornar-ho a provar ara o exportar els registres per al suport.";
+"security__wipe_gate_setup_running" = "Encara s'està configurant una cartera, així que no s'ha eliminat res. Torna-ho a provar d'aquí a un moment.";
 "security__wipe_gate_step" = "Pas {step} de {total}";
 "security__wipe_gate_blocked_title" = "Bitkit està bloquejat";
 "security__wipe_gate_blocked_text" = "Bitkit no pot verificar el seu estat de seguretat. Torna-ho a provar o exporta els registres per al suport.";

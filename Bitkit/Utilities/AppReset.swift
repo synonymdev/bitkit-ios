@@ -119,8 +119,7 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        // A create, restore or import that began before the gate went up saves its seed first, which the wipe then deletes
-        try await WalletIdentityTurn.shared.withTurn {
+        try await Self.withWalletSetupStopped {
             try await Self.withConnectionRecoveryPaused(recovery: .shared) {
                 try await Self.withWipeAdmission(
                     permitsRemoteCleanup: permitsRemoteCleanup,
@@ -130,6 +129,19 @@ final class AppReset: WipeStepExecutor {
                     try await steps()
                 }
             }
+        }
+    }
+
+    /// A create, restore or import that began before the gate went up sees it before its next step and ends. One that hangs
+    /// fails the wipe before anything is deleted: beside it a wipe could leave a new seed over deleted data.
+    static func withWalletSetupStopped(
+        turn: WalletIdentityTurn = .shared, timeout: Duration = waitTimeout, _ operation: () async throws -> Void
+    ) async throws {
+        do {
+            try await turn.withTurn(within: timeout, operation)
+        } catch is OnchainTurnGate.TimedOut {
+            Logger.warn("Wipe gave up waiting for a wallet that is being set up", context: "AppReset")
+            throw WipeBlockedByWalletSetup()
         }
     }
 

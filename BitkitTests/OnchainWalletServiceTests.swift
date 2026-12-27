@@ -209,6 +209,12 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertTrue(log.entries.isEmpty)
     }
 
+    func testAWipeThatIsAskedForKeepsTheWalletClosed() async {
+        settings.allowsOpen = false
+        await assertThrows(.wipePending) { _ = try await service.open(walletIndex: 0) }
+        XCTAssertTrue(core.opens.isEmpty)
+    }
+
     func testAMissingMnemonicKeepsTheWalletClosed() async {
         settings.hasMnemonic = false
         await assertThrows(.mnemonicNotFound) { _ = try await service.open(walletIndex: 0) }
@@ -2545,6 +2551,7 @@ final class Hold: @unchecked Sendable {
 final class FakeSettings: @unchecked Sendable {
     static let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 
+    var allowsOpen = true
     var isRestorePending = false
     var hasMnemonic = true
     var mnemonic = FakeSettings.mnemonic
@@ -2613,6 +2620,7 @@ final class FakeSettings: @unchecked Sendable {
 
     var seam: OnchainWalletEnvironment {
         OnchainWalletEnvironment(
+            allowsOpen: { self.allowsOpen },
             isRestorePending: { self.isRestorePending },
             mnemonic: { _ in
                 if let error = self.mnemonicError {

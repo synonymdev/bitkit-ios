@@ -102,7 +102,9 @@ final class OnchainWalletStarter: ObservableObject {
     private var nextScanAt: Date?
     private var addedAccounts = 0
 
-    private var holds: Set<Hold> = []
+    /// Each of its own: when a screen moves on to another address the hold for that one can come before the first is
+    /// given back.
+    private var holds: [UUID: Hold] = [:]
     private var heldSince: Date?
     private var heldBefore: TimeInterval = 0
     private var holdTimer: Task<Void, Never>?
@@ -165,6 +167,8 @@ final class OnchainWalletStarter: ObservableObject {
             // The seed in the keychain is the wallet the user has. Once: a second time the comparison is at fault
             didMoveStoreAside = true
             try await wallet.moveStoreAside(walletIndex: walletIndex)
+            // A wipe can have run its on-chain step meanwhile. It would not delete a store that is made after it
+            guard environment.allowsWork() else { throw OnchainWalletOpenError.wipePending }
             try await logged(wallet.open(walletIndex: walletIndex))
         }
     }
@@ -190,8 +194,8 @@ final class OnchainWalletStarter: ObservableObject {
         closeSession()
         Logger.error("Failed to open the on-chain wallet: \(OnchainWalletService.redacted(error))", context: Self.context)
         switch error {
-        case OnchainWalletOpenError.restorePending:
-            // Not a failure: the settings it opens with are on their way
+        case OnchainWalletOpenError.restorePending, OnchainWalletOpenError.wipePending:
+            // Not a failure: the settings it opens with are on their way, or the wallet is on its way out
             break
         case OnchainWalletOpenError.appUpdateRequired:
             isOpenFinal = true
@@ -239,7 +243,7 @@ final class OnchainWalletStarter: ObservableObject {
         scanFailures = 0
         nextScanAt = nil
         stopHoldClock()
-        readiness = OnchainReadiness()
+        readiness = OnchainReadiness(isOffline: !isOnline)
     }
 
     // MARK: - Settings
@@ -319,6 +323,7 @@ final class OnchainWalletStarter: ObservableObject {
     func setOnline(_ isOnline: Bool) {
         guard self.isOnline != isOnline else { return }
         self.isOnline = isOnline
+        readiness.isOffline = !isOnline
         if isOnline {
             resetScanDelay()
             openAndSync()
@@ -407,12 +412,18 @@ final class OnchainWalletStarter: ObservableObject {
         repeat {
             needsAnotherSync = false
             didRaise = false
+            let owedImport = readiness.importOwed
             didSucceed = await syncOnce(session)
             guard session == self.session else { return }
             let facts = await refreshFacts()
             guard session == self.session else { return }
             // Only what succeeded is repeated at once, so that nothing here can spin
             if didSucceed, didRaise, facts?.syncOwed == true {
+                needsAnotherSync = true
+            }
+            // The import ended after bitkit-core's sync had begun, which does not count for sends then. One more does,
+            // and a scan can take minutes. Once per import, as nothing is owed the next time
+            if didSucceed, owedImport, let facts, !facts.importOwed, !facts.completeOnce {
                 needsAnotherSync = true
             }
         } while didSucceed && needsAnotherSync
@@ -471,6 +482,8 @@ final class OnchainWalletStarter: ObservableObject {
         next.syncedOnce = facts.syncedOnce
         next.scanOwed = facts.scanOwed
         next.importOwed = facts.importOwed
+        next.syncOwed = facts.syncOwed
+        next.isOpen = true
         if next != readiness {
             readiness = next
         }
@@ -562,12 +575,14 @@ final class OnchainWalletStarter: ObservableObject {
     }
 
     /// Keeps an owed scan from starting while the screen is shown, for `Interval.hold` in all.
-    func holdScan(_ hold: Hold) {
-        holds.insert(hold)
+    func holdScan(_ hold: Hold) -> UUID {
+        let id = UUID()
+        holds[id] = hold
+        return id
     }
 
-    func releaseScan(_ hold: Hold) {
-        guard holds.remove(hold) != nil else { return }
+    func releaseScan(_ id: UUID) {
+        guard holds.removeValue(forKey: id) != nil else { return }
         stopHoldClock()
         startScan()
     }
@@ -575,7 +590,7 @@ final class OnchainWalletStarter: ObservableObject {
     /// Only the time counts in which a scan that could start is held back.
     private func isHeldBack() -> Bool {
         // Without a complete wallet no cancel is offered: the scan is what makes it possible
-        guard holds.contains(.receive) || holds.contains(.cancel) && readiness.state == .ready else {
+        guard holds.values.contains(.receive) || holds.values.contains(.cancel) && readiness.state == .ready else {
             stopHoldClock()
             return false
         }

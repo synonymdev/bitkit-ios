@@ -284,11 +284,10 @@ struct RestoreWalletView: View {
         // No backup keeps which invoices Spark paid, so node sends of older invoices wait for Spark's list.
         LightningService.shared.markSparkHistoryUnseeded()
 
-        // When restoring a wallet, monitor all address types to catch any existing funds
-        SettingsViewModel.shared.monitorAllAddressTypes()
-
         do {
-            _ = try await StartupHandler.restoreWallet(mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase)
+            _ = try await StartupHandler.restoreWallet(
+                mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase, monitorsAllAddressTypes: true
+            )
             try wallet.setWalletExistsState()
         } catch {
             isRestoringWallet = false

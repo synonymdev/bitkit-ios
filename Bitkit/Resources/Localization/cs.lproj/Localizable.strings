@@ -487,6 +487,8 @@
 "onboarding__slide4_text" = "Vytvořte si peněženku. Upozorňujeme, že Bitkit je mobilní software. <accent>Neukládejte všechny své peníze do Bitkitu.</accent>";
 "onboarding__new_wallet" = "Nová peněženka";
 "onboarding__restore" = "Obnovit";
+"onboarding__error_wallet_exists" = "V tomto telefonu už peněženka je. Nic se nezměnilo.";
+"onboarding__error_wallet_locked" = "Peněženku teď nelze změnit. Nic nebylo uloženo. Zkuste to prosím znovu.";
 "onboarding__restore_wallet" = "Obnovit peněženku";
 "onboarding__advanced_setup" = "Pokročilé nastavení";
 "onboarding__advanced" = "Pokročilé";
@@ -796,6 +798,7 @@
 "security__wipe_gate_title" = "Resetování Bitkitu";
 "security__wipe_gate_text" = "Bitkit maže data peněženky v tomto zařízení. Nechte aplikaci otevřenou, dokud to nedokončí.";
 "security__wipe_gate_failed" = "Bitkit nemohl dokončit mazání dat peněženky a zkusí to znovu. Můžete to zkusit znovu hned, nebo exportovat protokoly pro podporu.";
+"security__wipe_gate_setup_running" = "Peněženka se ještě nastavuje, proto nebylo nic smazáno. Zkuste to prosím za chvíli znovu.";
 "security__wipe_gate_step" = "Krok {step} z {total}";
 "security__wipe_gate_blocked_title" = "Bitkit je uzamčen";
 "security__wipe_gate_blocked_text" = "Bitkit nemůže ověřit svůj stav zabezpečení. Zkuste to znovu, nebo exportujte protokoly pro podporu.";

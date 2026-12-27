@@ -91,6 +91,28 @@ final class WipeCoordinatorTests: XCTestCase {
         XCTAssertEqual(executor.remoteCleanupPermissions, [true, false])
     }
 
+    func testAWalletThatIsStillBeingSetUpFailsTheWipeBeforeAnythingIsDeleted() async {
+        let executor = RecordingWipeExecutor(device: device)
+        executor.scopeError = WipeBlockedByWalletSetup()
+        let coordinator = makeCoordinator(executor)
+
+        try? coordinator.begin(.userReset)
+        await coordinator.waitForCurrentAttempt()
+
+        XCTAssertTrue(executor.ranSteps.isEmpty)
+        XCTAssertTrue(device.deletions.isEmpty)
+        XCTAssertTrue(coordinator.isBlockedByWalletSetup)
+        XCTAssertEqual(coordinator.gate, .wiping)
+        XCTAssertEqual(store.intentReason, .userReset)
+
+        // Another failure has its own text
+        executor.scopeError = nil
+        executor.failingSteps = [.stopNode]
+        coordinator.retry()
+        await coordinator.waitForCurrentAttempt()
+        XCTAssertFalse(coordinator.isBlockedByWalletSetup)
+    }
+
     func testLocalWipeFailureKeepsTheGateAndRetriesUnderAFreshScope() async {
         for failsEnteringScope in [true, false] {
             resetFixtures()

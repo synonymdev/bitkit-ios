@@ -128,6 +128,37 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(wallet.count("aside"), 2)
     }
 
+    func testAWipeThatBeginsWhileAStoreIsMovedAsideGetsNoNewStore() async {
+        wallet.openErrors = [OnchainWalletOpenError.storeOfAnotherWallet]
+        wallet.onAside = { [gate] in gate.allowsWork = false }
+        let starter = makeStarter()
+        let isOpen = await starter.ensureOpen()
+        XCTAssertFalse(isOpen)
+        await clock.advance(120)
+        XCTAssertEqual(wallet.calls.filter { ["open", "aside"].contains($0) }, ["open", "aside"])
+        XCTAssertEqual(starter.readiness.state, .catchingUp)
+    }
+
+    func testWhatIsOwedAndTheNetworkAreInTheReadiness() async {
+        let starter = makeStarter()
+        XCTAssertFalse(starter.readiness.isOpen)
+        starter.setOnline(false)
+        XCTAssertTrue(starter.readiness.isOffline)
+        wallet.syncError = OnchainWalletError.Connection(reason: "")
+        await starter.ensureOpen()
+        await clock.settle()
+        XCTAssertTrue(starter.readiness.isOpen)
+        XCTAssertTrue(starter.readiness.isOffline, "an open keeps it")
+        wallet.raise()
+        await starter.sync()
+        XCTAssertTrue(starter.readiness.syncOwed)
+        wallet.syncError = nil
+        starter.setOnline(true)
+        await clock.settle()
+        XCTAssertFalse(starter.readiness.isOffline)
+        XCTAssertFalse(starter.readiness.syncOwed)
+    }
+
     func testARestoreThatHasNotFinishedIsNoFailure() async {
         wallet.openErrors = [OnchainWalletOpenError.restorePending]
         let starter = makeStarter()
@@ -392,8 +423,7 @@ final class OnchainWalletStarterTests: XCTestCase {
         await clock.advance(60)
         XCTAssertEqual(wallet.count("scan"), 0)
         // Nor when a screen gives it free
-        starter.holdScan(.receive)
-        starter.releaseScan(.receive)
+        starter.releaseScan(starter.holdScan(.receive))
         await clock.settle()
         XCTAssertEqual(wallet.count("scan"), 0)
 
@@ -401,8 +431,7 @@ final class OnchainWalletStarterTests: XCTestCase {
         wallet.syncError = nil
         await starter.sync()
         await clock.settle()
-        starter.holdScan(.receive)
-        starter.releaseScan(.receive)
+        starter.releaseScan(starter.holdScan(.receive))
         await clock.settle()
         XCTAssertEqual(wallet.count("scan"), 0)
 
@@ -436,6 +465,39 @@ final class OnchainWalletStarterTests: XCTestCase {
         wallet.onImportEnd = { [wallet] in wallet.current = .starter(scanOwed: true) }
         _ = await startedStarter()
         XCTAssertEqual(wallet.calls.filter { ["sync", "wait", "scan"].contains($0) }, ["sync", "wait", "sync", "scan", "sync"])
+    }
+
+    /// The sync began with the import owed, so it does not make the wallet complete. The import raised nothing.
+    func testAnImportThatEndsDuringASyncIsSyncedOnceMoreBeforeTheScan() async {
+        wallet.current = .starter(completeOnce: false, scanOwed: true, importOwed: true)
+        let hold = Hold()
+        wallet.syncHold = hold
+        let starter = makeStarter()
+        starter.setInFront(true)
+        let open = Task { await starter.ensureOpen() }
+        await hold.waitUntilReached()
+        wallet.syncHold = nil
+        wallet.current = .starter(completeOnce: false, scanOwed: true)
+        var statesAtScan: [OnchainReadiness.State] = []
+        // The next one counts
+        wallet.onSyncEnd = { [wallet] in
+            guard wallet.count("sync") == 2 else { return }
+            wallet.current = .starter(scanOwed: true)
+        }
+        wallet.onScanEnd = { statesAtScan.append(starter.readiness.state) }
+        hold.release()
+        _ = await open.value
+        await clock.settle()
+        XCTAssertEqual(wallet.calls.filter { ["sync", "scan"].contains($0) }, ["sync", "sync", "scan", "sync"])
+        XCTAssertEqual(statesAtScan, [.ready])
+    }
+
+    func testTheSyncAfterAnImportIsNotRepeatedWhenItDoesNotHelp() async {
+        wallet.current = .starter(completeOnce: false, scanOwed: true, importOwed: true)
+        wallet.scanRuns = false
+        wallet.onSyncEnd = { [wallet] in wallet.current = .starter(completeOnce: false, scanOwed: true) }
+        _ = await startedStarter()
+        XCTAssertEqual(wallet.count("sync"), 2)
     }
 
     func testAnImportThatFailedDoesNotHoldTheScan() async {
@@ -525,19 +587,19 @@ final class OnchainWalletStarterTests: XCTestCase {
     func testAScreenHoldsTheScanBackForTenMinutesPerStartOfTheApp() async {
         wallet.current = .starter(scanOwed: true)
         let starter = makeStarter()
-        starter.holdScan(.receive)
+        let hold = starter.holdScan(.receive)
         starter.setInFront(true)
         await starter.ensureOpen()
         await clock.advance(300)
         XCTAssertEqual(wallet.count("scan"), 0)
         XCTAssertGreaterThan(wallet.count("sync"), 25, "the screen gets its syncs")
-        starter.releaseScan(.receive)
+        starter.releaseScan(hold)
         await clock.settle()
         XCTAssertEqual(wallet.count("scan"), 1, "it starts when the screen closes")
 
         // What was used counts
         wallet.current = .starter(scanOwed: true)
-        starter.holdScan(.receive)
+        _ = starter.holdScan(.receive)
         await clock.advance(290)
         XCTAssertEqual(wallet.count("scan"), 1)
         await clock.advance(20)
@@ -549,7 +611,7 @@ final class OnchainWalletStarterTests: XCTestCase {
 
     func testOnlyTheTimeCountsInWhichAScanCouldStart() async {
         let starter = await startedStarter()
-        starter.holdScan(.receive)
+        _ = starter.holdScan(.receive)
         // Nothing is owed
         await clock.advance(1200)
         wallet.current = .starter(scanOwed: true)
@@ -565,10 +627,26 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(wallet.count("scan"), 1)
     }
 
+    /// The screen's next address can hold before the task of the last one gives back its own.
+    func testAHoldGivenBackLeavesTheOneTakenSince() async {
+        wallet.current = .starter(scanOwed: true)
+        let starter = makeStarter()
+        let first = starter.holdScan(.receive)
+        let second = starter.holdScan(.receive)
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        starter.releaseScan(first)
+        await clock.settle()
+        XCTAssertEqual(wallet.count("scan"), 0)
+        starter.releaseScan(second)
+        await clock.settle()
+        XCTAssertEqual(wallet.count("scan"), 1)
+    }
+
     func testAnOfferedCancelHoldsTheScanOnlyWhenTheWalletCanSend() async {
         wallet.current = .starter(completeOnce: false, scanOwed: true)
         let starter = makeStarter()
-        starter.holdScan(.cancel)
+        let hold = starter.holdScan(.cancel)
         starter.setInFront(true)
         await starter.ensureOpen()
         await clock.settle()
@@ -578,7 +656,7 @@ final class OnchainWalletStarterTests: XCTestCase {
         wallet.current = .starter(scanOwed: true)
         await clock.advance(30)
         XCTAssertEqual(wallet.count("scan"), 1)
-        starter.releaseScan(.cancel)
+        starter.releaseScan(hold)
         await clock.settle()
         XCTAssertEqual(wallet.count("scan"), 2)
     }
@@ -702,6 +780,7 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     var openWalletIndex: Int?
     var openErrors: [Error] = []
     var openHold: Hold?
+    var onAside: (() -> Void)?
     var current = OnchainWalletFacts.starter()
     var types: [Bitkit.AddressType] = [.nativeSegwit]
     var loadedAccounts: [OnchainAccount] = []
@@ -762,6 +841,7 @@ private final class FakeStarterWallet: OnchainStarterWallet {
 
     func moveStoreAside(walletIndex _: Int) {
         calls.append("aside")
+        onAside?()
     }
 
     func facts() -> OnchainWalletFacts {

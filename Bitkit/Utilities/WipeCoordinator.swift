@@ -6,6 +6,9 @@ struct WipeWaitTimeoutError: Error {
     let wait: String
 }
 
+/// A create, restore or import did not stop in time. Nothing was deleted, and the wipe stays pending.
+struct WipeBlockedByWalletSetup: Error {}
+
 enum WipeReason: String, Codable {
     case pinAttemptsExceeded
     case userReset
@@ -100,6 +103,8 @@ final class WipeCoordinator: ObservableObject {
     }
 
     @Published private(set) var progress: Progress = .idle
+    /// The last attempt failed because a wallet was still being set up, before anything was deleted.
+    @Published private(set) var isBlockedByWalletSetup = false
     /// Whether the last launch stopped at an unreadable lockout state. Only such a launch starts over when the block
     /// lifts: one raised later lifts over a session that is already running.
     private(set) var didHoldLaunch = false
@@ -343,6 +348,7 @@ final class WipeCoordinator: ObservableObject {
         guard attempt == nil else { return }
         scheduledRetry?.cancel()
         scheduledRetry = nil
+        isBlockedByWalletSetup = false
         progress = .running(.quiesce)
         attempt = Task {
             await runAttempt()
@@ -383,6 +389,7 @@ final class WipeCoordinator: ObservableObject {
             }
         } catch {
             Logger.error("Wipe failed at \(currentStep.rawValue), it stays pending: \(error)", context: "WipeCoordinator")
+            isBlockedByWalletSetup = error is WipeBlockedByWalletSetup
             progress = .failed(currentStep)
             scheduleRetry()
             return

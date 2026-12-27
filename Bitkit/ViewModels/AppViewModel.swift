@@ -603,15 +603,14 @@ class AppViewModel: ObservableObject {
             guard onchainBalance >= invoiceAmount else {
                 didRejectScannedPayment = true
                 let amountNeeded = invoiceAmount - onchainBalance
-                // More may be there than the wallet found until now
-                let savingsNotReady = OnchainReadinessSource.shared.current.sendRefusal
+                let text = OnchainReadinessSource.shared.insufficientSavings(t(
+                    "other__pay_insufficient_savings_amount_description",
+                    variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
+                ))
                 toast(
                     type: .error,
-                    title: t("other__pay_insufficient_savings"),
-                    description: savingsNotReady ?? t(
-                        "other__pay_insufficient_savings_amount_description",
-                        variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
-                    ),
+                    title: text.title,
+                    description: text.description,
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false
@@ -620,10 +619,11 @@ class AppViewModel: ObservableObject {
             // Zero-amount invoice: user must have some balance to proceed
             guard onchainBalance > 0 else {
                 didRejectScannedPayment = true
+                let text = OnchainReadinessSource.shared.insufficientSavings(t("other__pay_insufficient_savings_description"))
                 toast(
                     type: .error,
-                    title: t("other__pay_insufficient_savings"),
-                    description: OnchainReadinessSource.shared.current.sendRefusal ?? t("other__pay_insufficient_savings_description"),
+                    title: text.title,
+                    description: text.description,
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false
@@ -644,10 +644,11 @@ class AppViewModel: ObservableObject {
         case .onchainOnly:
             showHardwareOnchainOnlyToast()
         case .insufficientSavings:
+            let text = OnchainReadinessSource.shared.insufficientSavings(t("other__pay_insufficient_savings_description"))
             toast(
                 type: .error,
-                title: t("other__pay_insufficient_savings"),
-                description: OnchainReadinessSource.shared.current.sendRefusal ?? t("other__pay_insufficient_savings_description"),
+                title: text.title,
+                description: text.description,
                 accessibilityIdentifier: "InsufficientSavingsToast"
             )
         case .insufficientSpending:

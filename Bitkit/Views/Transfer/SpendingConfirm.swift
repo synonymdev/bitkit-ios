@@ -10,6 +10,7 @@ struct SpendingConfirm: View {
     @EnvironmentObject var wallet: WalletViewModel
     @Environment(SparkTransferFlow.self) private var flow
 
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @State private var isPaying = false
     @State private var hideSwipeButton = false
 
@@ -54,6 +55,9 @@ struct SpendingConfirm: View {
                 .padding(.bottom, 16)
             }
 
+            SavingsNotReadyNote()
+                .padding(.bottom, 16)
+
             if !hideSwipeButton {
                 SwipeButton(
                     title: t("lightning__transfer__swipe"),
@@ -95,7 +99,7 @@ struct SpendingConfirm: View {
     }
 
     private var canConfirm: Bool {
-        guard let quote = flow.quote, !isPaying, !flow.isQuoting else { return false }
+        guard onchain.current.sendRefusal == nil, let quote = flow.quote, !isPaying, !flow.isQuoting else { return false }
         return quote.networkFeeSats > 0 && quote.toSpendingSats(for: flow.speed) > 0
     }
 
@@ -117,6 +121,8 @@ struct SpendingConfirm: View {
             navigation.navigate(.settingUp)
             return
         }
+        // Savings that stopped being ready since the button was enabled: the note says why
+        guard onchain.current.sendRefusal == nil else { throw CancellationError() }
         guard let shown = flow.quote, !isPaying else { return }
         isPaying = true
         defer { isPaying = false }
@@ -210,7 +216,7 @@ struct SpendingConfirm: View {
             app.toast(
                 type: .error,
                 title: t("wallet__send_error_tx_failed"),
-                description: AppError(error: error).message
+                description: OnchainReadiness.refusalText(of: error) ?? AppError(error: error).message
             )
             throw error
         }

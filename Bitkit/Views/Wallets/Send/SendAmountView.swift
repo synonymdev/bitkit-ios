@@ -295,6 +295,11 @@ struct SendAmountView: View {
                 }
                 .padding(.bottom, app.paykitUsesUsdt ? 16 : 12)
 
+                if savingsRefusal != nil {
+                    SavingsNotReadyNote()
+                        .padding(.bottom, 12)
+                }
+
                 Divider()
 
                 NumberPad(
@@ -439,11 +444,6 @@ struct SendAmountView: View {
             await loadRetainedRetrySats()
         }
         .onChange(of: inputCapSats, initial: true) { updateInputCap() }
-        .onChange(of: savingsRefusal, initial: true) { _, refusal in
-            guard let refusal else { return }
-            app.toast(type: .warning, title: t("wallet__savings__title"), description: refusal, accessibilityIdentifier: "SavingsNotReadyToast")
-        }
-        .keepsScreenAwake(savingsRefusal != nil)
         .onChange(of: retainedRetrySats) { updateInputCap() }
         .onChange(of: amountViewModel.maxExceededCount) { showMaxExceededToast() }
     }

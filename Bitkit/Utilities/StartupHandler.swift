@@ -14,18 +14,18 @@ class StartupHandler {
     ) async throws -> String {
         let mnemonic = try generateMnemonic(wordCount: .words12)
 
-        try await writer.create(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase) {
+        try await writer.create(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, prepare: {
             SavedOnchainDisplay.clear()
 
             // Set default address type settings for new wallets
             UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
             UserDefaults.standard.set("nativeSegwit", forKey: "addressTypesToMonitor")
-
+        }, whenSaved: {
             // A wallet created here has no stored routing data, so its first start skips the one-time cleanup.
             UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: walletIndex))
 
             await forgetVssClient()
-        }
+        })
 
         return mnemonic
     }
@@ -35,19 +35,27 @@ class StartupHandler {
     /// - Parameters:
     ///   - mnemonic: 12 or 24 word mnemonic
     ///   - bip39Passphrase: optional bip39 passphrase
+    ///   - monitorsAllAddressTypes: the wallet can have been paid at any address type. False for an import, which brings
+    ///     its own settings
     ///   - walletIndex: wallet index, defaults to zero for first
     static func restoreWallet(
-        mnemonic: String, bip39Passphrase: String?, walletIndex: Int = 0, writer: WalletSeedWriter = WalletSeedWriter()
+        mnemonic: String, bip39Passphrase: String?, monitorsAllAddressTypes: Bool = false, walletIndex: Int = 0,
+        writer: WalletSeedWriter = WalletSeedWriter()
     ) async throws {
         let words = mnemonic.split(separator: " ")
         guard words.count == 12 || words.count == 24 else {
             throw AppError(message: "Mnemonic must be either 12 or 24 words", debugMessage: nil)
         }
 
-        try await writer.restore(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase) {
+        try await writer.restore(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, prepare: {
             SavedOnchainDisplay.clear()
+            if monitorsAllAddressTypes {
+                let types = AddressScriptType.allAddressTypes.map(\.stringValue).joined(separator: ",")
+                UserDefaults.standard.set(types, forKey: "addressTypesToMonitor")
+            }
+        }, whenSaved: {
             await forgetVssClient()
-        }
+        })
     }
 
     /// A read between the two saves cached the id of one of them alone, and a client set up from it is signed in to that

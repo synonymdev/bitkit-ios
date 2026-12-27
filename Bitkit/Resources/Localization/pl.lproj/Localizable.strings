@@ -487,6 +487,8 @@
 "onboarding__slide4_text" = "Utwórzmy twój portfel. Pamiętaj, że Bitkit to oprogramowanie mobilne. <accent>Nie przechowuj w nim wszystkich swoich środków.</accent>";
 "onboarding__new_wallet" = "Nowy portfel";
 "onboarding__restore" = "Odzyskaj";
+"onboarding__error_wallet_exists" = "Na tym telefonie jest już portfel. Nic nie zostało zmienione.";
+"onboarding__error_wallet_locked" = "Nie można teraz zmienić portfela. Nic nie zostało zapisane. Spróbuj ponownie.";
 "onboarding__restore_wallet" = "Odzyskaj portfel";
 "onboarding__advanced_setup" = "Ustawienia zaawansowane";
 "onboarding__advanced" = "Zaawansowane";
@@ -796,6 +798,7 @@
 "security__wipe_gate_title" = "Resetowanie Bitkit";
 "security__wipe_gate_text" = "Bitkit usuwa dane portfela z tego urządzenia. Nie zamykaj aplikacji, dopóki się nie zakończy.";
 "security__wipe_gate_failed" = "Bitkit nie mógł dokończyć usuwania danych portfela i spróbuje ponownie. Możesz spróbować ponownie teraz lub wyeksportować logi dla pomocy technicznej.";
+"security__wipe_gate_setup_running" = "Portfel jest nadal konfigurowany, więc nic nie zostało usunięte. Spróbuj ponownie za chwilę.";
 "security__wipe_gate_step" = "Krok {step} z {total}";
 "security__wipe_gate_blocked_title" = "Bitkit jest zablokowany";
 "security__wipe_gate_blocked_text" = "Bitkit nie może zweryfikować swojego stanu bezpieczeństwa. Spróbuj ponownie lub wyeksportuj logi dla pomocy technicznej.";

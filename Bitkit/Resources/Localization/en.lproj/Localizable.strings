@@ -478,6 +478,8 @@
 "onboarding__slide4_text" = "Let's create your wallet. Please be aware that Bitkit is mobile software. <accent>Don't store all your money in Bitkit.</accent>";
 "onboarding__new_wallet" = "New Wallet";
 "onboarding__restore" = "Restore";
+"onboarding__error_wallet_exists" = "This phone already has a wallet. Nothing was changed.";
+"onboarding__error_wallet_locked" = "The wallet cannot be changed right now. Nothing was saved. Please try again.";
 "onboarding__restore_wallet" = "Restore Wallet";
 "onboarding__advanced_setup" = "Advanced Setup";
 "onboarding__advanced" = "Advanced";
@@ -785,6 +787,7 @@
 "security__wipe_gate_title" = "Resetting Bitkit";
 "security__wipe_gate_text" = "Bitkit is deleting the wallet data on this device. Keep the app open until it finishes.";
 "security__wipe_gate_failed" = "Bitkit could not finish deleting the wallet data and will try again. You can retry now, or export the logs for support.";
+"security__wipe_gate_setup_running" = "A wallet is still being set up, so nothing was deleted. Please try again in a moment.";
 "security__wipe_gate_step" = "Step {step} of {total}";
 "security__wipe_gate_blocked_title" = "Bitkit Is Locked";
 "security__wipe_gate_blocked_text" = "Bitkit can't verify its security state. Try again, or export the logs for support.";

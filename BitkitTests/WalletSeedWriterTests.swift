@@ -84,16 +84,20 @@ private final class RecordingPhone: @unchecked Sendable {
 final class WalletSeedWriterTests: XCTestCase {
     func testCreateSavesTheSeedLast() async throws {
         let phone = RecordingPhone(passphrase: "left behind")
-        try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: "mine") { try? phone.step("saved") }
-        XCTAssertEqual(phone.steps, ["stop", "delete passphrase", "save passphrase", "save seed", "saved"])
+        try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: "mine", prepare: { try? phone.step("prepare") }) {
+            try? phone.step("saved")
+        }
+        XCTAssertEqual(phone.steps, ["stop", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
         XCTAssertEqual(phone.seed, "words")
         XCTAssertEqual(phone.passphrase, "mine")
     }
 
     func testRestoreReplacesTheOnchainWalletBeforeItSavesAnything() async throws {
         let phone = RecordingPhone(passphrase: "left behind")
-        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: "mine") { try? phone.step("saved") }
-        XCTAssertEqual(phone.steps, ["replace", "delete passphrase", "save passphrase", "save seed", "saved"])
+        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: "mine", prepare: { try? phone.step("prepare") }) {
+            try? phone.step("saved")
+        }
+        XCTAssertEqual(phone.steps, ["replace", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
         XCTAssertEqual(phone.passphrase, "mine")
     }
 
@@ -154,6 +158,55 @@ final class WalletSeedWriterTests: XCTestCase {
             XCTAssertEqual(phone.seed, "second")
             XCTAssertNil(phone.passphrase, step)
         }
+    }
+
+    /// The gate of the wipe goes up while a flow runs its slow step.
+    func testAFlowEndsWithoutASeedWhenAWipeIsAskedForMeanwhile() async throws {
+        for isRestore in [false, true] {
+            let phone = RecordingPhone(passphrase: "left behind")
+            phone.pause = { phone.allowsWork = false }
+            let turn = WalletIdentityTurn()
+            let writer = phone.writer(turn: turn)
+            await expectError(.refused) {
+                if isRestore {
+                    try await writer
+                        .restore(walletIndex: 0, mnemonic: "words", passphrase: nil, prepare: { XCTFail("prepared") }) { XCTFail("saved") }
+                } else {
+                    try await writer.create(walletIndex: 0, mnemonic: "words", passphrase: nil, prepare: { XCTFail("prepared") }) { XCTFail("saved") }
+                }
+            }
+            XCTAssertEqual(phone.steps, [isRestore ? "replace" : "stop"])
+            var didWipe = false
+            try await turn.withTurn(within: .seconds(5)) { didWipe = true }
+            XCTAssertTrue(didWipe)
+        }
+    }
+
+    func testAWipeGivesUpOnAFlowThatHangsAndRunsNothingBesideIt() async throws {
+        let phone = RecordingPhone()
+        let turn = WalletIdentityTurn()
+        let hold = Hold()
+        phone.pause = { await hold.wait() }
+        let writer = phone.writer(turn: turn)
+        let flow = Task { try await writer.restore(walletIndex: 0, mnemonic: "words", passphrase: nil) {} }
+        await hold.waitUntilReached()
+        do {
+            try await turn.withTurn(within: .milliseconds(20)) { XCTFail("wiped beside a restore") }
+            XCTFail("No error")
+        } catch {
+            XCTAssertTrue(error is OnchainTurnGate.TimedOut)
+        }
+        hold.release()
+        try await flow.value
+        // The turn is free again, and the wait that ended took no place in it
+        var didWipe = false
+        try await turn.withTurn(within: .seconds(5)) { didWipe = true }
+        XCTAssertTrue(didWipe)
+    }
+
+    func testTheRefusalsAreInTheStringFiles() {
+        XCTAssertEqual(WalletSeedError.walletExists.localizedDescription, t("onboarding__error_wallet_exists"))
+        XCTAssertEqual(WalletSeedError.refused.localizedDescription, t("onboarding__error_wallet_locked"))
     }
 
     /// Create, restore, import (which is a restore here) and a wipe that start together.

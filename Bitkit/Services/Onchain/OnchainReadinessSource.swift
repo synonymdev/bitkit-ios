@@ -19,8 +19,9 @@ final class OnchainReadinessSource: ObservableObject {
         var retry: @MainActor () async -> Void = {}
         /// A screen waits for an address.
         var somebodyWaits: @MainActor () -> Void = {}
-        var holdScan: @MainActor (OnchainWalletStarter.Hold) -> Void = { _ in }
-        var releaseScan: @MainActor (OnchainWalletStarter.Hold) -> Void = { _ in }
+        /// Returns what gives the hold back.
+        var holdScan: @MainActor (OnchainWalletStarter.Hold) -> UUID = { _ in UUID() }
+        var releaseScan: @MainActor (UUID) -> Void = { _ in }
         /// See `OnchainShownAddresses.setLastShown`.
         var addressShown: @MainActor (String) -> Void = { _ in }
         /// See `OnchainWalletStarter.watchAddress`.
@@ -34,6 +35,16 @@ final class OnchainReadinessSource: ObservableObject {
         guard !didTellUnavailable, let text = current.unavailableText else { return nil }
         didTellUnavailable = true
         return text
+    }
+
+    /// Title and text for a payment that savings cannot make. Savings that are not ready are not called insufficient. When
+    /// they could not be opened this tries again, so that the next payment may find them.
+    func insufficientSavings(_ description: @autoclosure () -> String) -> (title: String, description: String) {
+        guard let refusal = current.sendRefusal else { return (t("other__pay_insufficient_savings"), description()) }
+        if current.unavailableText != nil {
+            Task { await requests.retry() }
+        }
+        return (t("wallet__savings__title"), refusal)
     }
 
     /// Watches the address on the receive screen until the caller's task ends. While a scan or the first sync runs the
@@ -93,6 +104,18 @@ extension OnchainReadiness {
         t("wallet__onchain_catching_up") + "\n\n" + t("wallet__onchain_keep_open")
     }
 
+    /// The text of an error that only says that the wallet is not ready for a send, nil for any other.
+    static func refusalText(of error: Error) -> String? {
+        var error = error
+        if case let OnchainSendAttemptError.preDispatch(reason) = error {
+            error = reason
+        }
+        if let underlying = (error as? OnchainError)?.underlying {
+            error = underlying
+        }
+        return error is OnchainWalletScanOwed || error is OnchainWalletNotOpen ? error.localizedDescription : nil
+    }
+
     /// What the receive screen shows in place of an address the wallet cannot give yet.
     enum AddressWait: Equatable {
         case loading
@@ -100,11 +123,37 @@ extension OnchainReadiness {
         case failed(String)
     }
 
-    var addressWait: AddressWait {
+    /// `isUnreadable`: which addresses are reserved for contacts could not be read. No sync and no scan changes that.
+    func addressWait(isUnreadable: Bool = false) -> AddressWait {
         if let unavailableText {
             return .failed(unavailableText)
         }
+        if isUnreadable {
+            return .failed(t("wallet__refresh_error_msg"))
+        }
+        if isOffline, !scanRunning {
+            return .failed(t("other__connection_issue_explain"))
+        }
         return !scanRunning && (lastSyncFailed || lastScanFailed) ? .failed(t("wallet__refresh_error_msg")) : .loading
+    }
+}
+
+// MARK: - An address that cannot be handed out
+
+/// Why there is no on-chain address to show. Lightning and Spark receive go on without one.
+enum MissingReceiveAddress: Equatable {
+    /// The wallet is not open, or owes a scan or a sync first.
+    case wait
+    /// Which addresses are reserved for contacts cannot be read.
+    case unreadable
+
+    /// Nil for an error that is none of these.
+    init?(_ error: Error) {
+        switch (error as? OnchainError)?.underlying ?? error {
+        case is OnchainWalletScanOwed, is OnchainWalletNotOpen: self = .wait
+        case is OnchainReservedIndexesUnreadable: self = .unreadable
+        default: return nil
+        }
     }
 }
 
@@ -112,7 +161,7 @@ extension OnchainReadiness {
 
 extension OnchainWalletScanOwed: LocalizedError {
     var errorDescription: String? {
-        OnchainReadiness.catchingUpText
+        refusesSends ? OnchainReadiness.catchingUpText : t("wallet__onchain_keep_open")
     }
 }
 

@@ -13,6 +13,12 @@ final class WalletIdentityTurn: Sendable {
     func withTurn<T>(_ work: () async throws -> T) async rethrows -> T {
         try await gate.withTurn(work)
     }
+
+    /// For a wipe, which is asked for before: a create, restore or import that runs looks for that between its steps and
+    /// ends without a seed. Throws `OnchainTurnGate.TimedOut` when it did not within `limit`, and `work` does not run.
+    func withTurn<T>(within limit: Duration, _ work: () async throws -> T) async throws -> T {
+        try await gate.withTurn(within: limit, work)
+    }
 }
 
 enum WalletSeedError: Error, Equatable {
@@ -25,8 +31,8 @@ enum WalletSeedError: Error, Equatable {
 extension WalletSeedError: LocalizedError {
     var errorDescription: String? {
         switch self {
-        case .walletExists: "A wallet is already set up on this phone"
-        case .refused: "The wallet cannot be changed right now"
+        case .walletExists: t("onboarding__error_wallet_exists")
+        case .refused: t("onboarding__error_wallet_locked")
         }
     }
 }
@@ -55,24 +61,35 @@ struct WalletSeedWriter: Sendable {
         try Keychain.saveString(key: .bip39Mnemonic(index: $0), str: $1)
     }
 
-    /// Runs `whenSaved` in the same turn.
+    /// Runs `prepare` before anything is saved and `whenSaved` after it, in the same turn. What the new wallet depends on
+    /// belongs into `prepare`: an app that dies after the seed was saved does not run the flow again.
     ///
     /// The mark that lets a created wallet open without a scan (`OnchainCreatedMark`) is not written here yet: a
     /// wallet made before the app uses the bitkit-core wallet is used by ldk-node, and owes the scan and the import.
-    func create(walletIndex: Int, mnemonic: String, passphrase: String?, whenSaved: () async -> Void) async throws {
+    func create(
+        walletIndex: Int, mnemonic: String, passphrase: String?, prepare: () -> Void = {}, whenSaved: () async -> Void
+    ) async throws {
         try await turn.withTurn {
             try await refuseUnlessFree(walletIndex)
             try await stopOnchainWallet()
+            // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
+            guard await allowsWork() else { throw WalletSeedError.refused }
+            prepare()
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()
         }
     }
 
     /// For a seed that was used before: what is left of an earlier wallet here must not pass for its own.
-    func restore(walletIndex: Int, mnemonic: String, passphrase: String?, whenSaved: () async -> Void) async throws {
+    func restore(
+        walletIndex: Int, mnemonic: String, passphrase: String?, prepare: () -> Void = {}, whenSaved: () async -> Void
+    ) async throws {
         try await turn.withTurn {
             try await refuseUnlessFree(walletIndex)
             try await replaceOnchainWallet(walletIndex)
+            // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
+            guard await allowsWork() else { throw WalletSeedError.refused }
+            prepare()
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()
         }

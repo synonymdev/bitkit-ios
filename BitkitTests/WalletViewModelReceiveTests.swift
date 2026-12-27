@@ -124,13 +124,22 @@ final class WalletViewModelReceiveTests: XCTestCase {
     }
 
     func testAWalletThatOwesAScanWaitsForItsAddressAndReplacesThePaidOne() async throws {
+        try await expectReceiveWithoutAnAddress(OnchainWalletScanOwed(), .wait)
+    }
+
+    func testReceiveGoesOnWithoutAnAddressWhileTheWalletIsNotOpenOrItsReservationsCannotBeRead() async throws {
+        try await expectReceiveWithoutAnAddress(OnchainWalletNotOpen(), .wait)
+        try await expectReceiveWithoutAnAddress(OnchainReservedIndexesUnreadable(), .unreadable)
+    }
+
+    private func expectReceiveWithoutAnAddress(_ error: any Error & Sendable, _ missing: MissingReceiveAddress) async throws {
         snapshotAppDefaultsDomain()
         let isOwed = OSAllocatedUnfairLock(initialState: true)
         let reservations = try PrivatePaykitAddressReservationStore(
             defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
             operations: .init(
                 next: { _, _ in
-                    guard !isOwed.withLock({ $0 }) else { throw OnchainWalletScanOwed() }
+                    guard !isOwed.withLock({ $0 }) else { throw error }
                     return .init(address: "bcrt1qreceive0", index: 0, keychain: .receive)
                 },
                 resolve: { _, index in "bcrt1qreceive\(index)" },
@@ -152,7 +161,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
 
         let published = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false)
         XCTAssertTrue(published)
-        XCTAssertTrue(wallet.isWaitingForReceiveAddress)
+        XCTAssertEqual(wallet.missingReceiveAddress, missing)
         XCTAssertEqual(wallet.onchainAddress, "")
         XCTAssertEqual(wallet.bip21, "", "a link without an address is none")
         XCTAssertNil(wallet.receiveInvoiceError)

@@ -99,6 +99,32 @@ final class OnchainWatchOnlyLookAheadTests: XCTestCase {
         XCTAssertEqual(reveals().count, before + 1)
     }
 
+    func testTheAddressesAreDerivedAgainOnlyWhenTheFloorMoved() async throws {
+        func derivations() -> Int {
+            wallet.calls.filter { $0.hasPrefix("addresses") }.count
+        }
+        try await openScanned()
+        let before = derivations()
+        pay(3)
+        for _ in 0 ..< 3 {
+            try await service.extendWatchOnlyLookAhead()
+        }
+        pay(5, account: 0)
+        pay(4)
+        try await service.extendWatchOnlyLookAhead()
+        XCTAssertEqual(derivations(), before + 1)
+        // A payment the first look did not have is seen, and the raise calls for a new look
+        pay(700)
+        try await service.extendWatchOnlyLookAhead()
+        XCTAssertEqual(try record().floorOf(account), 1699)
+        XCTAssertEqual(derivations(), before + 1)
+        try await service.extendWatchOnlyLookAhead()
+        pay(1300)
+        try await service.extendWatchOnlyLookAhead()
+        XCTAssertEqual(derivations(), before + 2)
+        XCTAssertEqual(try record().floorOf(account), 2299)
+    }
+
     func testItStopsAtTheRevealLimit() async throws {
         try floorStore.seed(
             floors: [account: 99900], scanned: [OnchainAccount(addressType: .nativeSegwit), account]

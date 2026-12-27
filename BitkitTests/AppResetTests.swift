@@ -3,6 +3,21 @@ import XCTest
 
 @MainActor
 final class AppResetTests: XCTestCase {
+    func testAWipeDoesNotRunBesideAWalletThatIsBeingSetUp() async throws {
+        let turn = WalletIdentityTurn()
+        let hold = Hold()
+        let setup = Task { await turn.withTurn { await hold.wait() } }
+        await hold.waitUntilReached()
+        await assertThrowsAsync {
+            try await AppReset.withWalletSetupStopped(turn: turn, timeout: .milliseconds(20)) { XCTFail("wiped") }
+        } _: { XCTAssertTrue($0 is WipeBlockedByWalletSetup) }
+        hold.release()
+        await setup.value
+        var didRun = false
+        try await AppReset.withWalletSetupStopped(turn: turn, timeout: .seconds(5)) { didRun = true }
+        XCTAssertTrue(didRun)
+    }
+
     func testRemoteCleanupThatIgnoresCancellationDoesNotHoldTheWipe() async {
         let started = ContinuousClock.now
 

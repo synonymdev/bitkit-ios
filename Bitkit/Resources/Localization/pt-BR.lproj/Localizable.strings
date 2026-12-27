@@ -487,6 +487,8 @@
 "onboarding__slide4_text" = "Vamos criar sua carteira. Lembre-se de que a Bitkit é um aplicativo móvel. <accent>Não armazene todo o seu dinheiro na Bitkit.</accent>";
 "onboarding__new_wallet" = "Nova Carteira";
 "onboarding__restore" = "Restaurar";
+"onboarding__error_wallet_exists" = "Este celular já tem uma carteira. Nada foi alterado.";
+"onboarding__error_wallet_locked" = "Não é possível alterar a carteira agora. Nada foi salvo. Tente novamente.";
 "onboarding__restore_wallet" = "Restaurar Carteira";
 "onboarding__advanced_setup" = "Configuração Avançada";
 "onboarding__advanced" = "Avançado";
@@ -796,6 +798,7 @@
 "security__wipe_gate_title" = "Redefinindo a Bitkit";
 "security__wipe_gate_text" = "A Bitkit está excluindo os dados da carteira deste dispositivo. Mantenha o app aberto até terminar.";
 "security__wipe_gate_failed" = "A Bitkit não conseguiu concluir a exclusão dos dados da carteira e tentará novamente. Você pode tentar novamente agora ou exportar os logs para o suporte.";
+"security__wipe_gate_setup_running" = "Uma carteira ainda está sendo configurada, por isso nada foi excluído. Tente novamente em instantes.";
 "security__wipe_gate_step" = "Etapa {step} de {total}";
 "security__wipe_gate_blocked_title" = "Bitkit Bloqueada";
 "security__wipe_gate_blocked_text" = "A Bitkit não consegue verificar seu estado de segurança. Tente novamente ou exporte os logs para o suporte.";

@@ -485,6 +485,8 @@
 "onboarding__slide4_text" = "Laten we uw wallet aanmaken. Houd er rekening mee dat Bitkit mobiele software is. <accent>Bewaar niet al uw geld in Bitkit.</accent>";
 "onboarding__new_wallet" = "Nieuwe wallet";
 "onboarding__restore" = "Herstel";
+"onboarding__error_wallet_exists" = "Deze telefoon heeft al een wallet. Er is niets gewijzigd.";
+"onboarding__error_wallet_locked" = "De wallet kan nu niet worden gewijzigd. Er is niets opgeslagen. Probeer het opnieuw.";
 "onboarding__restore_wallet" = "Herstel een wallet";
 "onboarding__advanced_setup" = "Geavanceerde Configuratie";
 "onboarding__advanced" = "Geavanceerd";
@@ -794,6 +796,7 @@
 "security__wipe_gate_title" = "Bitkit wordt gereset";
 "security__wipe_gate_text" = "Bitkit verwijdert de walletgegevens op dit apparaat. Houd de app open tot dit is voltooid.";
 "security__wipe_gate_failed" = "Bitkit kon het verwijderen van de walletgegevens niet voltooien en probeert het opnieuw. U kunt het nu opnieuw proberen of de logboeken exporteren voor support.";
+"security__wipe_gate_setup_running" = "Er wordt nog een wallet ingesteld, dus er is niets verwijderd. Probeer het zo meteen opnieuw.";
 "security__wipe_gate_step" = "Stap {step} van {total}";
 "security__wipe_gate_blocked_title" = "Bitkit is vergrendeld";
 "security__wipe_gate_blocked_text" = "Bitkit kan de beveiligingsstatus niet controleren. Probeer het opnieuw of exporteer de logboeken voor support.";

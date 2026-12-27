@@ -484,6 +484,8 @@
 "onboarding__slide4_text" = "Давайте создадим ваш кошелёк. Пожалуйста, имейте в виду, что Bitkit — это мобильное ПО. <accent>Не храните все свои деньги в Bitkit.</accent>";
 "onboarding__new_wallet" = "Новый Кошелёк";
 "onboarding__restore" = "Восстановить";
+"onboarding__error_wallet_exists" = "На этом телефоне уже есть кошелёк. Ничего не изменено.";
+"onboarding__error_wallet_locked" = "Сейчас нельзя изменить кошелёк. Ничего не сохранено. Попробуйте ещё раз.";
 "onboarding__restore_wallet" = "Восстановить Кошелёк";
 "onboarding__advanced_setup" = "Дополнительно";
 "onboarding__advanced" = "Дополнительно";
@@ -793,6 +795,7 @@
 "security__wipe_gate_title" = "Сброс Bitkit";
 "security__wipe_gate_text" = "Bitkit удаляет данные кошелька на этом устройстве. Не закрывайте приложение, пока процесс не завершится.";
 "security__wipe_gate_failed" = "Bitkit не смог завершить удаление данных кошелька и попробует снова. Вы можете повторить попытку сейчас или экспортировать логи для поддержки.";
+"security__wipe_gate_setup_running" = "Кошелёк ещё настраивается, поэтому ничего не было удалено. Попробуйте ещё раз чуть позже.";
 "security__wipe_gate_step" = "Шаг {step} из {total}";
 "security__wipe_gate_blocked_title" = "Bitkit Заблокирован";
 "security__wipe_gate_blocked_text" = "Bitkit не может проверить состояние своей безопасности. Попробуйте снова или экспортируйте логи для поддержки.";

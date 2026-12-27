@@ -1531,12 +1531,13 @@ struct SendSheet: View {
         if invoiceAmount > 0 {
             guard onchainBalance >= invoiceAmount else {
                 let amountNeeded = invoiceAmount - onchainBalance
+                let text = OnchainReadinessSource.shared.insufficientSavings(t(
+                    "other__pay_insufficient_savings_amount_description",
+                    variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
+                ))
                 showPaymentSetupFailure(
-                    title: t("other__pay_insufficient_savings"),
-                    description: OnchainReadinessSource.shared.current.sendRefusal ?? t(
-                        "other__pay_insufficient_savings_amount_description",
-                        variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
-                    ),
+                    title: text.title,
+                    description: text.description,
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false
@@ -1544,9 +1545,10 @@ struct SendSheet: View {
         } else {
             // Zero-amount invoice: user must have some balance to proceed
             guard onchainBalance > 0 else {
+                let text = OnchainReadinessSource.shared.insufficientSavings(t("other__pay_insufficient_savings_description"))
                 showPaymentSetupFailure(
-                    title: t("other__pay_insufficient_savings"),
-                    description: OnchainReadinessSource.shared.current.sendRefusal ?? t("other__pay_insufficient_savings_description"),
+                    title: text.title,
+                    description: text.description,
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false

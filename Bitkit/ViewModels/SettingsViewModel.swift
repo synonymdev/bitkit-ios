@@ -550,10 +550,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
-    func monitorAllAddressTypes() {
-        addressTypesToMonitor = AddressScriptType.allAddressTypes
-    }
-
     /// Syncs monitored address types from ldk-node's runtime state into UserDefaults.
     func syncMonitoredTypesFromNode() async {
         // ldk-node answers with an empty list when it is not set up, and its backend never throws here.

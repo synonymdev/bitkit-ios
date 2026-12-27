@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import XCTest
 
 @MainActor
@@ -68,14 +69,60 @@ final class OnchainReadinessSourceTests: XCTestCase {
     }
 
     func testTheWaitForAnAddressEndsInAnErrorOnlyWhenNothingRunsThatMayBringIt() {
-        XCTAssertEqual(readiness(.ready, scanOwed: true).addressWait, .loading)
-        XCTAssertEqual(readiness(.ready, scanOwed: true, scanFailed: true).addressWait, .failed(t("wallet__refresh_error_msg")))
-        XCTAssertEqual(readiness(.catchingUp, scanOwed: true, syncFailed: true).addressWait, .failed(t("wallet__refresh_error_msg")))
-        XCTAssertEqual(readiness(.ready, scanOwed: true, scanRunning: true, scanFailed: true).addressWait, .loading)
-        XCTAssertEqual(readiness(.unavailable(.storage)).addressWait, .failed(t("wallet__onchain_unavailable_storage")))
+        XCTAssertEqual(readiness(.ready, scanOwed: true).addressWait(), .loading)
+        XCTAssertEqual(readiness(.ready, scanOwed: true, scanFailed: true).addressWait(), .failed(t("wallet__refresh_error_msg")))
+        XCTAssertEqual(readiness(.catchingUp, scanOwed: true, syncFailed: true).addressWait(), .failed(t("wallet__refresh_error_msg")))
+        XCTAssertEqual(readiness(.ready, scanOwed: true, scanRunning: true, scanFailed: true).addressWait(), .loading)
+        XCTAssertEqual(readiness(.unavailable(.storage)).addressWait(), .failed(t("wallet__onchain_unavailable_storage")))
+        XCTAssertEqual(OnchainReadiness.ready.addressWait(isUnreadable: true), .failed(t("wallet__refresh_error_msg")))
+    }
+
+    func testOfflineTheWaitForAnAddressIsAnErrorUnlessAScanStillRuns() {
+        var offline = readiness(.catchingUp, syncedOnce: false)
+        offline.isOffline = true
+        XCTAssertEqual(offline.addressWait(), .failed(t("other__connection_issue_explain")))
+        offline.scanRunning = true
+        XCTAssertEqual(offline.addressWait(), .loading)
+    }
+
+    func testAMissingAddressIsNoFailureOfReceive() {
+        for error in [OnchainWalletScanOwed(), OnchainWalletNotOpen(), OnchainError(.notReady, underlying: OnchainWalletNotOpen())] as [Error] {
+            XCTAssertEqual(MissingReceiveAddress(error), .wait)
+        }
+        XCTAssertEqual(MissingReceiveAddress(OnchainReservedIndexesUnreadable()), .unreadable)
+        XCTAssertNil(MissingReceiveAddress(OnchainWalletError.Connection(reason: "")))
+        XCTAssertNil(MissingReceiveAddress(CancellationError()))
+    }
+
+    func testSavingsThatAreNotReadyAreNeverCalledInsufficientAndATryOpensThemAgain() async {
+        let source = OnchainReadinessSource()
+        var retries = 0
+        source.requests.retry = { retries += 1 }
+        XCTAssertEqual(source.insufficientSavings("too little").title, t("other__pay_insufficient_savings"))
+        XCTAssertEqual(source.insufficientSavings("too little").description, "too little")
+        source.current = readiness(.catchingUp)
+        XCTAssertEqual(source.insufficientSavings("too little").title, t("wallet__savings__title"))
+        XCTAssertEqual(source.insufficientSavings("too little").description, catchingUp)
+        source.current = readiness(.unavailable(.storage))
+        XCTAssertEqual(source.insufficientSavings("too little").description, t("wallet__onchain_unavailable_storage"))
+        for _ in 0 ..< 1000 where retries == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(retries, 1)
+    }
+
+    func testARefusedTransferSaysWhyAndAnyOtherErrorKeepsItsText() {
+        let notReady = OnchainError(.notReady, underlying: OnchainWalletScanOwed())
+        for error in [OnchainWalletScanOwed(), notReady, OnchainSendAttemptError.preDispatch(notReady)] as [Error] {
+            XCTAssertEqual(OnchainReadiness.refusalText(of: error), catchingUp)
+        }
+        XCTAssertEqual(OnchainReadiness.refusalText(of: OnchainWalletNotOpen()), t("wallet__onchain_unavailable"))
+        XCTAssertNil(OnchainReadiness.refusalText(of: OnchainError(.connection)))
+        XCTAssertNil(OnchainReadiness.refusalText(of: OnchainSendAttemptError.unresolved))
     }
 
     func testTheErrorsOfTheWalletHaveTheseTexts() {
+        XCTAssertEqual(OnchainWalletScanOwed(refusesSends: false).localizedDescription, t("wallet__onchain_keep_open"))
         XCTAssertEqual(OnchainWalletScanOwed().localizedDescription, catchingUp)
         XCTAssertEqual(OnchainScanRunning().localizedDescription, t("wallet__onchain_cancel_wait"))
         XCTAssertEqual(OnchainError.of(OnchainWalletScanOwed())?.localizedDescription, catchingUp)

@@ -26,12 +26,17 @@ struct OnchainReadiness: Equatable, Sendable {
     var scanOwed = false
     var scanRunning = false
     var importOwed = false
+    /// An index of an account rose, and it hands out no address before the next sync.
+    var syncOwed = false
+    /// False until the first look at the opened wallet: what it owes is not known.
+    var isOpen = false
+    var isOffline = false
     var lastSyncAt: Date?
     var lastSyncFailed = false
     var lastScanFailed = false
 
     /// Nothing is owed. What screens read as long as the app's on-chain wallet is ldk-node's.
-    static let ready = OnchainReadiness(state: .ready, syncedOnce: true)
+    static let ready = OnchainReadiness(state: .ready, syncedOnce: true, isOpen: true)
 
     /// The number shown is not final.
     var isSyncing: Bool {

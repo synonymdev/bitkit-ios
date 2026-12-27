@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import XCTest
 
 final class StartupHandlerTests: XCTestCase {
@@ -41,6 +42,38 @@ final class StartupHandlerTests: XCTestCase {
 
         XCTAssertEqual(try Keychain.loadString(key: seed), mnemonic)
         XCTAssertEqual(try Keychain.loadString(key: passphrase), "first")
+    }
+
+    /// The app can die right after the seed is saved, and does not run the flow again then.
+    func testWhatTheWalletDependsOnIsWrittenBeforeTheSeed() async {
+        struct DiedHere: Error {}
+        snapshotAppDefaultsDomain()
+        let defaults = UserDefaults.standard
+        let atSeed = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let writer = WalletSeedWriter(
+            hasSeed: { _ in false }, stopOnchainWallet: {}, replaceOnchainWallet: { _ in }, deletePassphrase: { _ in },
+            savePassphrase: { _, _ in }, saveSeed: { _, _ in
+                atSeed.withLock {
+                    $0 = ["addressTypesToMonitor", "onchainAddress", "totalOnchainSats"].map { UserDefaults.standard.string(forKey: $0) ?? "" }
+                }
+                throw DiedHere()
+            }
+        )
+        func leaveAnEarlierWallet() {
+            defaults.set("taproot", forKey: "addressTypesToMonitor")
+            defaults.set("bc1qold", forKey: "onchainAddress")
+            defaults.set(5000, forKey: "totalOnchainSats")
+        }
+
+        leaveAnEarlierWallet()
+        try? await StartupHandler.restoreWallet(
+            mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, monitorsAllAddressTypes: true, walletIndex: 97, writer: writer
+        )
+        XCTAssertEqual(atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0"])
+
+        leaveAnEarlierWallet()
+        _ = try? await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: 97, writer: writer)
+        XCTAssertEqual(atSeed.withLock { $0 }, ["nativeSegwit", "", "0"])
     }
 
     func testARestoreRefusesAWrongNumberOfWordsBeforeItTouchesAnything() async {

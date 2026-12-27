@@ -39,7 +39,14 @@ final class OnchainReadinessScreensTests: XCTestCase {
         current.scanOwed = false
         XCTAssertTrue(ReceiveQr.mayBringAddress(from: owed, to: current))
         XCTAssertFalse(ReceiveQr.mayBringAddress(from: current, to: owed))
-        XCTAssertTrue(ReceiveQr.mayBringAddress(from: OnchainReadiness(state: .unavailable(.storage)), to: owed))
+        current = owed
+        current.isOpen = true
+        XCTAssertTrue(ReceiveQr.mayBringAddress(from: owed, to: current))
+        XCTAssertFalse(ReceiveQr.mayBringAddress(from: current, to: owed))
+        // A sync that only an index owed
+        var synced = OnchainReadiness.ready
+        synced.syncOwed = true
+        XCTAssertTrue(ReceiveQr.mayBringAddress(from: synced, to: .ready))
     }
 
     func testARefusedRetryNeverSaysThatNothingWasSent() {

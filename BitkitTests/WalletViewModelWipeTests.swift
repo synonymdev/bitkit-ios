@@ -103,7 +103,8 @@ final class WalletViewModelWipeTests: XCTestCase {
     private func makeWallet(
         _ node: FakeNodeLifecycle,
         onchainReader: (any OnchainReader)? = nil,
-        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        onchainWallet: OnchainWalletService? = nil
     ) -> WalletViewModel {
         // A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the
         // Electrum server the app last reached.
@@ -117,7 +118,10 @@ final class WalletViewModelWipeTests: XCTestCase {
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout,
-            wipeOnchainWallet: { _ in try node.wipeOnchainWallet() }
+            wipeOnchainWallet: {
+                try node.wipeOnchainWallet()
+                try await onchainWallet?.wipe(walletIndex: $0)
+            }
         )
     }
 
@@ -179,6 +183,61 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["stop", "wipeOnchain", "wipeStorage"])
         XCTAssertFalse(node.hasNode)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    /// Until the app uses the bitkit-core wallet ldk-node uses the seed, so a mark would say that nothing is owed when the
+    /// scan and the import are, and nothing opens the store.
+    func testNoFlowMarksAWalletAsCreatedOrOpensTheOnchainWallet() async throws {
+        snapshotAppDefaultsDomain()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-flows-\(UUID().uuidString)")
+        let seed = KeychainEntryType.bip39Mnemonic(index: 0)
+        let passphrase = KeychainEntryType.bip39Passphrase(index: 0)
+        let earlier = try (Keychain.loadString(key: seed), Keychain.loadString(key: passphrase))
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            for (key, value) in [(seed, earlier.0), (passphrase, earlier.1)] {
+                try? Keychain.delete(key: key)
+                if let value {
+                    try? Keychain.saveString(key: key, str: value)
+                }
+            }
+        }
+        try? Keychain.delete(key: seed)
+
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        let settings = FakeSettings(directory: directory, log: log)
+        let service = OnchainWalletService(
+            core: core.seam, environment: settings.seam,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("wallet\($0)/floors/floors.json") }),
+            createdMark: settings.createdMark
+        )
+        let writer = WalletSeedWriter(
+            stopOnchainWallet: { try await service.stop() }, replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0) }
+        )
+        let wallet = makeWallet(FakeNodeLifecycle(), onchainWallet: service)
+        func expectUntouched(_ flow: String) async {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: FakeSettings.markUrl(directory).path), flow)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: OnchainWalletStorage.createdMarkUrl(walletIndex: 0).path), flow)
+            XCTAssertEqual(core.opens.count, 0, flow)
+            let index = await service.openWalletIndex
+            XCTAssertNil(index, flow)
+            XCTAssertFalse(OnchainWalletStarter.shared.readiness.isOpen, flow)
+        }
+
+        _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, writer: writer)
+        await expectUntouched("create")
+        try await wallet.wipe()
+        try Keychain.delete(key: seed)
+        await expectUntouched("wipe")
+        try await StartupHandler.restoreWallet(
+            mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, monitorsAllAddressTypes: true, writer: writer
+        )
+        await expectUntouched("restore")
+        try Keychain.delete(key: seed)
+        // What the import from React Native runs
+        try await StartupHandler.restoreWallet(mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, writer: writer)
+        await expectUntouched("import")
     }
 
     /// Without its record, the next wallet would pass for one updated in place as long as ldk-node's files are there.
