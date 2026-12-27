@@ -49,8 +49,13 @@ diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
 index 1b824fa..930ba45 100644
 --- a/test/specs/boost.e2e.ts
 +++ b/test/specs/boost.e2e.ts
-@@ -36,7 +36,7 @@ describe('@boost @ios_gate - Boost', () => {
-     execFileSync('python3', ['.ci/.github/native-regtest/backend.py', 'check-fees'], {
+@@ -33,10 +33,10 @@ describe('@boost @ios_gate - Boost', () => {
+-  async function confirmBoost() {
++  async function confirmBoost(txid: string) {
+     await electrum.waitForSync();
+     expect(feeRequests()).toBeGreaterThan(initialRequests);
+-    execFileSync('python3', ['.ci/.github/native-regtest/backend.py', 'check-fees'], {
++    execFileSync('python3', ['.ci/.github/ios-pr-gate/boost-ready.py', txid], {
        stdio: 'inherit',
      });
 -    await confirmGateAction({ appeared: [{ id: 'BoostSuccessToast' }] });
@@ -58,3 +63,13 @@ index 1b824fa..930ba45 100644
    }
 
    before(async () => {
+@@ -80,3 +80,3 @@
+     await tap('RecommendedFeeButton');
+-    await confirmBoost();
++    await confirmBoost(origTxId);
+     await waitAndExpect({ all: [{ hidden: { id: 'BoostSuccessToast' } }] });
+@@ -200,3 +200,3 @@
+     await tap('RecommendedFeeButton');
+-    await confirmBoost();
++    await confirmBoost(oldTxId);
+     await waitAndExpect({ all: [{ hidden: { id: 'BoostSuccessToast' } }] });
