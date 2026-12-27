@@ -195,6 +195,7 @@ extension PaykitRingSignInCalls {
                 let marker = KeychainPaykitEnrollmentStateStore()
                 try marker.changing {
                     let old = try marker.load()
+                    let isNextIdentity = !PubkyPublicKeyFormat.matches(old?.identity, next.identity)
                     // It names the new app already where Bitkit was closed before the new store moved in. Ring may have removed that since.
                     if old?.reference == next.reference {
                         guard old?.isRemoved != true else { throw PaykitRingRemoval.RemovedByRing() }
@@ -214,6 +215,9 @@ extension PaykitRingSignInCalls {
                         next.isSignedElsewhere = true
                     }
                     try marker.save(next)
+                    if isNextIdentity {
+                        PaykitAutomaticPayments.shared.forgetRemovals()
+                    }
                 }
             }
         )

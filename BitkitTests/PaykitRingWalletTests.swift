@@ -205,6 +205,37 @@ final class PaykitRingWalletTests: XCTestCase {
         }
     }
 
+    func testAnApprovalForgetsTheRemovalsThatCouldntBeWrittenDownForAnotherPubkyOnly() throws {
+        try isolatePaykitStorage()
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup, .paykitSession)
+        let automatic = PaykitAutomaticPayments.shared
+        addTeardownBlock { automatic.forgetRemovals() }
+        let (fileManager, contact) = (FileManager.default, Data(repeating: 7, count: 32))
+        func marker(of pubky: String, appId: UInt8) -> PaykitEnrollmentState {
+            PaykitEnrollmentState(
+                reference: Data([appId]), clientKey: Data(), authSecret: Data(), appId: Data([appId]), identity: pubky,
+                scopes: PaykitSdkEnrollmentSteps.scopes.recordKey, ringSession: "session"
+            )
+        }
+        for (pubky, isOwn) in [(Self.pubky, true), (Self.otherPubky, false)] {
+            try fileManager.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+            try KeychainPaykitEnrollmentStateStore().save(marker(of: Self.pubky, appId: 4))
+            try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: Env.paykitStorage.path)
+            XCTAssertThrowsError(try automatic.noteGone(contact))
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Env.paykitStorage.path)
+
+            try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(marker(of: pubky, appId: 5))
+
+            // Any change of the file notes what is still to be noted.
+            automatic.noteEnd(of: Data([1]))
+            let gone = try PaykitStateFile<PaykitAutomaticPaymentState>.live.load().goneAtMs?[contact.hex]
+            XCTAssertEqual(gone != nil, isOwn, pubky)
+            for directory in [Env.paykitStorage, PaykitRingWallet.pendingStorage, PaykitRingRemoval.endedStorage] {
+                try? fileManager.removeItem(at: directory)
+            }
+        }
+    }
+
     /// Bitkit enrolled it itself before Ring took over, or a sign-in left open was approved after all. Its identity still lists it.
     func testAnApprovalGoesOnWithWhatAnAppThatWasNotRemovedLeft() async throws {
         let keys: [KeychainEntryType] = [.paykitEnrollment, .paykitWalletBackup, .paykitSession]

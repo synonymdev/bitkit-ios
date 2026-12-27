@@ -5827,6 +5827,21 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(state.stoppedAllowances, [Data([1]).hex])
     }
 
+    /// Paykit can read the feed by itself for it, also that of a wallet that is open for this alone.
+    func testAWithdrawalOfThePublicEndpointsCountsAsALookThatMissedSomething() async throws {
+        try isolatePaykitStorage()
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>.live
+        let wallet = FeedWallet()
+        var noted: [Bool?] = []
+        wallet.onEndpointsSet = { noted.append((try? file.load())?.hasMissedLook) }
+
+        try await PaykitPublicEndpoints(defaults: makeIsolatedDefaults()).withdraw(wallet)
+
+        XCTAssertEqual(noted, [true])
+        _ = try await wallet.readFeed()
+        XCTAssertNil(try file.load().hasMissedLook, "The look before the next read counts")
+    }
+
     /// Else what Paykit learns of a payment meanwhile would count as learned before this read.
     func testAnAnswerIsTakenBeforeTheListsReadEarlierAreDropped() async throws {
         try isolatePaykitStorage()
@@ -7425,6 +7440,33 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testRemovalsThatCouldntBeWrittenDownGoWithTheirStoreAndStayWithItsIdentity() throws {
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let automatic = PaykitAutomaticPayments.shared
+        addTeardownBlock { automatic.forgetRemovals() }
+        let contact = Data(repeating: 7, count: 32)
+        for (identity, scopes, stays) in [
+            (pubkyA, WalletScopes(pay: true).recordKey, true), (pubkyB, PaykitSdkEnrollmentSteps.scopes.recordKey, false),
+        ] {
+            var old = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+            old.appId = try PaykitEnrollmentState.secureRandom(16)
+            try KeychainPaykitEnrollmentStateStore().save(old)
+            _ = try saveUnfinishedPayment()
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: Env.paykitStorage.path)
+            XCTAssertThrowsError(try automatic.noteGone(contact))
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Env.paykitStorage.path)
+
+            try clearNow()
+
+            // Any change of the file notes what is still to be noted.
+            automatic.noteEnd(of: Data([1]))
+            let gone = try PaykitStateFile<PaykitAutomaticPaymentState>.live.load().goneAtMs?[contact.hex]
+            XCTAssertEqual(gone != nil, stays, identity)
+            try? FileManager.default.removeItem(at: Env.paykitStorage)
+        }
+    }
+
     func testARefusedEnrollmentEndsUnlessItGoesOnWithWhatAnAppBeforeItLeft() throws {
         try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
         try isolatePaykitStorage()
@@ -8389,8 +8431,12 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         []
     }
 
+    /// Runs as the public endpoints are set.
+    var onEndpointsSet: () -> Void = {}
+
     override func setPublicEndpoints(endpoints _: [PublicEndpoint], expiresAtMs _: UInt64?) async throws -> PublicationState {
-        .published
+        onEndpointsSet()
+        return .published
     }
 
     private let waitEnds = AsyncStream<Void>.makeStream()
