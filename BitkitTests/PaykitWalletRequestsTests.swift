@@ -3066,6 +3066,77 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAnUnansweredPaymentIsAnsweredBeforeItsNoteIsKept() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let unanswered = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", refusal: nil))
+        for isAutomatic in [false, true] {
+            (ledger, effects) = (PaykitMemoryLedger(), FakeEffects())
+            let wallet = FakeWallet(plans: plans, orders: orders)
+            self.wallet = wallet
+            await wallet.set(requests: [request])
+            await wallet.set(begins: "a1")
+            await wallet.set(payResult: PaymentResult(decision: .error(error: unanswered), publicFailures: []))
+            journalStore = PaykitMemoryJournalStore([lightningAttempt("a1", paymentHash: "abcd")])
+            let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+            let host = host(destinations: destinations)
+
+            await wallet.holdPay()
+            var answer: PaykitPayResult?
+            let payment = Task {
+                answer = isAutomatic
+                    ? try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
+                    : try await host.pay(request.id, plan: self.lightningPlan).result
+            }
+            await eventually("Paykit pays") { await wallet.isPaying }
+            await wallet.holdPayments()
+            let reads = await wallet.paymentsReads
+            let other = Task { try await host.handleOutcomes([.failed(attemptId: "other", reason: "no route")], wallet: wallet) }
+            await eventually("another outcome is being handled") { await wallet.paymentsReads > reads }
+            await wallet.endPay()
+
+            if isAutomatic {
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertNil(answer, "An automatic payment waits until the note is kept")
+            } else {
+                await eventually("the payment is answered") { answer != nil }
+            }
+            var noted = await effects.unanswered
+            XCTAssertEqual(noted, [], "Automatic: \(isAutomatic)")
+
+            await wallet.releasePayments()
+            try await payment.value
+            try await other.value
+            await host.outcomesHandled()
+            XCTAssertEqual(answer, .unknown, "Automatic: \(isAutomatic)")
+            noted = await effects.unanswered
+            XCTAssertEqual(noted, [PaykitIncomingRequest.ID(request: request.id)], "Automatic: \(isAutomatic)")
+        }
+    }
+
+    func testAFailedPaymentWhoseAttemptCouldntBeReadCanBePaidAgain() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let unclear = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", refusal: nil))
+        await wallet.set(requests: [request])
+        await wallet.set(begins: "a1")
+        await wallet.set(payResult: PaymentResult(decision: .error(error: unclear), publicFailures: []))
+        journalStore = PaykitMemoryJournalStore([lightningAttempt("a1", paymentHash: "abcd")])
+        let host = host()
+
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(request.id, plan: self.lightningPlan) }
+        while await !wallet.isPaying {
+            await Task.yield()
+        }
+        journalStore.breakStore()
+        await wallet.endPay()
+        _ = try await payment.value
+        journalStore.repairStore()
+        try await host.handleOutcomes([.failed(attemptId: "a1", reason: "no route")], wallet: wallet)
+
+        XCTAssertEqual(host.requestsBeingPaid, [])
+    }
+
     func testARefusedPaymentLeavesTheRequestPayable() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
@@ -5538,6 +5609,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(payResult: PaymentResult(decision: .error(error: answer), publicFailures: []))
 
             _ = try? await host.pay(request.id, plan: lightningPlan)
+            await host.outcomesHandled()
 
             // What a relaunched app reads.
             let reopened = PaykitPaymentChecks(url: checks.url)

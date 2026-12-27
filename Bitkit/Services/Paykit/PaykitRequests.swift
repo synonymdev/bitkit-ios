@@ -53,6 +53,8 @@ enum PaykitPayResult: Equatable {
 struct PaykitPayment: Equatable {
     let result: PaykitPayResult
     let attempt: PaykitMethodAttempt?
+    /// The attempt that began, when its journal entry couldn't be read.
+    var unreadAttemptId: String?
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
