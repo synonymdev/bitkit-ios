@@ -3557,6 +3557,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let service = service()
         await wallet.set(isComplete: false)
+        try await wallet.set(allowances: [allowance()])
 
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
@@ -3593,6 +3594,20 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.payWaiting()?.value
 
         XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testAReadIsMadeThoughItsLookCantBeNotedWhenNothingCouldBePaid() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = service()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        // The second of two reads under way doesn't count.
+        try await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
     }
 
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {

@@ -906,7 +906,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// has looked meanwhile. This look counts only if every Allowance could be looked at and no other read was under way as it began or
     /// before its own ended. After one that didn't count, the next one that does has each new Allowance start anew, unless a pass did
     /// before. That is also kept before the read goes on, as the app can close before the next look. Throws, and the read isn't made,
-    /// when a look that didn't count can't be noted.
+    /// when a look that didn't count can't be noted while something could be paid by itself.
     func beginRead(of wallet: PaykitAutomaticPaymentsWallet) async throws {
         let (isAlone, missed) = lock.withLock {
             let isAlone = looks.readsUnderWay == 0
@@ -918,6 +918,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         var isComplete = false
         var isNoted = false
+        // Whether anything could be paid by itself, also while that can't be told.
+        var couldPay = true
         do {
             if isEnabled(), !PaykitWalletPause.shared.stands {
                 isNoted = true
@@ -928,6 +930,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
                 isComplete = isStoredNoted && paying.isComplete
+                couldPay = !paying.isComplete || !paying.contacts.isEmpty
             }
         } catch WalletError.Closed {
             // Nothing is written for a wallet that closed, as for a wipe.
@@ -949,7 +952,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         } catch {
             // One whose content can't be decoded never gets better, and nothing is paid under an Allowance from it: stopping would
             // only hold back the requests the user pays by hand.
-            guard !(error is DecodingError), lock.withLock({ looks.missed > 0 }) else {
+            guard !(error is DecodingError), couldPay, lock.withLock({ looks.missed > 0 }) else {
                 return Logger.warn("Not noted that the Allowances were looked at: \(error)", context: Self.context)
             }
             // The read isn't made, so no `endRead` follows.
