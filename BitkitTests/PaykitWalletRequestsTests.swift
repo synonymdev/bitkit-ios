@@ -8051,7 +8051,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var subscription = sentOrder(status: .sending, expiresAt: Date(timeIntervalSince1970: 1000))
         subscription.msgId = "msg"
         subscription.frequency = .monthly
-        let host = host()
+        let host = host(now: { [paidAt] in paidAt })
         for order in [current, subscription] {
             try orders.save([order])
             await wallet.set(activity: [[]])
@@ -9984,10 +9984,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var sent = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
         (sent.status, sent.msgId) = (.requested, nil)
         let record = try await recordOfLastSent()
-        let usdt = PaykitUsdtReceived(transfer: "0xab:1", units: 1, receivedAtMs: startMs)
+        let paidAtMs = sent.createdAt.paykitMs + dayMs
+        let usdt = PaykitUsdtReceived(transfer: "0xab:1", units: 1, receivedAtMs: paidAtMs)
         var (failed, paid, credited) = (sent, sent, sent)
         failed.status = .failed
-        (paid.paidAtMs, paid.paidWith) = (startMs, .lightning)
+        (paid.paidAtMs, paid.paidWith) = (paidAtMs, .lightning)
         (credited.status, credited.usdtReceived) = (.paid, usdt)
         credited.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [usdt.transfer])
         // A proof named the same transfer for another request, which it doesn't pay.
@@ -10010,11 +10011,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             try orders.save([sent])
             let received = try restore(paid)
-            XCTAssertEqual([received.paidAtMs, received.paidWith == .lightning ? 1 : 0], [startMs, 1])
+            XCTAssertEqual([received.paidAtMs, received.paidWith == .lightning ? 1 : 0], [paidAtMs, 1])
             XCTAssertEqual(received.shownStatus(), .paid)
-            (paid.paidAtMs, paid.paidWith) = (startMs + 1, .onchain)
+            (paid.paidAtMs, paid.paidWith) = (paidAtMs + 1, .onchain)
             XCTAssertEqual(try restore(paid), received, "What is known here stays")
-            (paid.paidAtMs, paid.paidWith) = (startMs, .lightning)
+            (paid.paidAtMs, paid.paidWith) = (paidAtMs, .lightning)
 
             await wallet.set(activity: [[]])
             try orders.save([sent])
