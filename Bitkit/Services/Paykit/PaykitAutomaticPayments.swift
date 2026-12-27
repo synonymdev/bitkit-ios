@@ -42,8 +42,9 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     /// Whether the last look before a read of the feed missed something, so a new Allowance starts as if it had stopped, see
     /// `beginRead`. Nil when none did, and in a file from before this was kept.
     var hasMissedLook: Bool?
-    /// The open requests that were there as another Allowance with their contact started, by `RequestId.key`, each with the Allowances
-    /// that covered it by then, by record in hex: only these pay it. Nil in a file from before this was kept.
+    /// The open requests that were there before a read of the feed, or as another Allowance with their contact started, by
+    /// `RequestId.key`, each with the Allowances that covered it by then, by record in hex: only these pay it. Nil in a file from
+    /// before this was kept.
     var coveredBefore: [String: Set<String>]?
 }
 
@@ -907,7 +908,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 let (key, contact) = (request.id.key, request.id.payee)
                 let covering = (paying.allowances + paying.leftOut).filter { Self.covers($0, request, in: last) }
                 if !covering.isEmpty, starting.contains(contact) {
-                    state.coveredBefore = (state.coveredBefore ?? [:]).merging([key: Set(covering.map(\.record.hex))]) { $1 }
+                    // One whose acceptance Paykit checks again pays nothing until that is over, and then goes on.
+                    let checked = paying.checked.filter { Self.covers($0, request, in: last) }
+                    state.coveredBefore = (state.coveredBefore ?? [:]).merging([key: Set((covering + checked).map(\.record.hex))]) { $1 }
                 } else if covering.isEmpty, paying.hasAllThatOpen || paying.contacts.contains(contact) {
                     state.manualRequests.insert(key)
                 }
@@ -943,18 +946,25 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private static func decided(
         among requests: OneTimeRequestList, paying: Paying, in state: PaykitAutomaticPaymentState
     ) -> Set<String> {
-        guard paying.hasAllThatOpen else { return [] }
+        Set(covering(requests, paying: paying, in: state).filter(\.value.isEmpty).keys)
+    }
+
+    /// The Allowances that may pay each open request here, by record in hex, by the keys of the requests; see `decided`.
+    private static func covering(
+        _ requests: OneTimeRequestList, paying: Paying, in state: PaykitAutomaticPaymentState
+    ) -> [String: Set<String>] {
+        guard paying.hasAllThatOpen else { return [:] }
         let mayYetPay = paying.mayYetPay.filter { !paying.stopped.contains($0.record.hex) }
-        let decided = requests.entries.filter { request in
-            [.open, .blocked, .unrecorded].contains(request.status) && !mayYetPay.contains { covers($0, request, in: state) }
+        return requests.entries.filter { [.open, .blocked, .unrecorded].contains($0.status) }.reduce(into: [:]) { covering, request in
+            covering[request.id.key] = Set(mayYetPay.filter { covers($0, request, in: state) }.map(\.record.hex))
         }
-        return Set(decided.map(\.id.key))
     }
 
     /// A read can bring an Allowance, and a running payment can hold up the pass over what the last one brought, or the app can have
-    /// closed before it. So what is stored is looked at before each read, see `decided`. False when that failed, so the look doesn't
-    /// count, see `beginRead`. A request the list leaves out doesn't keep it from counting: one that never opens would stop every
-    /// Allowance for good.
+    /// closed before it. So what is stored is looked at before each read: a request that no Allowance covers is the user's, see
+    /// `decided`, and any other is paid only under those that cover it by now. False when that failed, so the look doesn't count, see
+    /// `beginRead`. A request the list leaves out doesn't keep it from counting: one that never opens would stop every Allowance for
+    /// good.
     private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
         do {
             let requests = try await reads.requests(of: wallet)
@@ -962,10 +972,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             // Where nothing waits for a decision, the Allowances aren't asked for.
             guard requests.entries.contains(where: {
                 [.open, .blocked, .unrecorded].contains($0.status) && !state.manualRequests.contains($0.id.key)
+                    && state.coveredBefore?[$0.id.key] == nil
             }) else { return true }
-            let early = try await Self.decided(among: requests, paying: payingAllowances(wallet), in: state)
-            if !early.isEmpty {
-                try mutateState { $0.manualRequests.formUnion(early) }
+            let covering = try await Self.covering(requests, paying: payingAllowances(wallet), in: state)
+            try mutateState { state in
+                for (key, records) in covering {
+                    if records.isEmpty {
+                        state.manualRequests.insert(key)
+                    } else if !state.manualRequests.contains(key), state.coveredBefore?[key] == nil {
+                        state.coveredBefore = (state.coveredBefore ?? [:]).merging([key: records]) { $1 }
+                    }
+                }
             }
             return true
         } catch {
