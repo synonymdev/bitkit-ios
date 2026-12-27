@@ -183,7 +183,8 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             do {
                 let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
                 if allowed?.reply != nil {
-                    try await wallet.removeReply(peer: peer)
+                    // Noted by itself, as the next step can fail for good.
+                    try await notingRemoval(of: peer) { try await wallet.removeReply(peer: peer) }
                 }
                 try await notingRemoval(of: peer) {
                     if allowed?.kept == true {

@@ -110,7 +110,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             delete(peer: peer)
         }
 
+        private var replyRemovalError: WalletError?
+
+        func set(replyRemovalError: WalletError?) {
+            self.replyRemovalError = replyRemovalError
+        }
+
         func removeReply(peer: Data) async throws {
+            if let replyRemovalError {
+                throw replyRemovalError
+            }
             replied.remove(peer)
         }
 
@@ -2309,6 +2318,29 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let since = try request(2)
         await read([deleted, since], by: service)
         XCTAssertEqual(payer.payments.map(\.request), [since.id])
+    }
+
+    /// The wallet takes back what they may answer first, so they are a contact still.
+    func testAContactWhoseDeletionEndedHalfwayIsPaidOnlyForWhatCameSince() async throws {
+        let contact = try peer()
+        let ends: [(name: String, reply: WalletError?, contact: WalletError?)] = [
+            ("the first step has no answer", .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), nil),
+            ("the second step is refused", nil, .Permanent(failure: PaykitFakeFailure(code: "refused"))),
+        ]
+        for (name, reply, removal) in ends {
+            startAfresh()
+            let service = try await service(paying: [allowance()])
+            await wallet.grantReply(to: contact.bytes)
+            await wallet.set(replyRemovalError: reply)
+            await wallet.set(removalError: removal)
+            let older = try request()
+            do {
+                try await contacts(service).removeContact(publicKey: contact.publicKey)
+                XCTFail(name)
+            } catch {}
+
+            try await assertOnlyNewRequestsArePaid(older, by: service, name)
+        }
     }
 
     /// Only a new list of the contacts tells it here.
