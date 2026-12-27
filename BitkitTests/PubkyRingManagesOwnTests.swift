@@ -301,6 +301,29 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky), "Bitkit signs, as the start after it said")
     }
 
+    @MainActor
+    func testTryAgainShowsBelowTheContactsOnceRingRemovedBitkit() async throws {
+        try isolatePaykitStorage()
+        try isolateKeychain(.paykitSession, .paykitWalletBackup)
+        let revoke = PaykitWalletService.revokeRingSession
+        addTeardownBlock { PaykitWalletService.revokeRingSession = revoke }
+        PaykitWalletService.revokeRingSession = { _ in }
+        try addRingRecord()
+        try installRingsApproval()
+        XCTAssertFalse(PubkyProfileManager.needsRingApproval(publicKey: pubky), "Bitkit has its app")
+
+        _ = try await PaykitWalletService.keepRemoval(of: Data([5]), endsSignIn: false)
+        _ = await start(refused: true)
+
+        XCTAssertTrue(PubkyProfileManager.needsRingApproval(publicKey: pubky))
+        XCTAssertEqual(ContactsListView.retryTap(isRetrying: false, needsRingApproval: true), .start)
+        XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: true), .reopenRing)
+        XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: false), .ignore)
+
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        XCTAssertFalse(PubkyProfileManager.needsRingApproval(publicKey: pubky), "A linked pubky's screen is as before")
+    }
+
     /// What a read said gives way once Ring no longer manages the pubky, while the user's own refused start stays in Ring.
     func testOnlyTheUsersRefusedStartStaysInRing() throws {
         let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)

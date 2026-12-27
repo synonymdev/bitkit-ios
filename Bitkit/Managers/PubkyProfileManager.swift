@@ -2489,6 +2489,20 @@ class PubkyProfileManager: ObservableObject {
         isSharedByRing(publicKey: publicKey) && (AdoptedPubkyReference.current != nil || PaykitRingLink.isInstalled())
     }
 
+    /// Whether only Ring's approval opens the wallet of `publicKey`, a pubky made in Bitkit that Ring manages: no app of Bitkit's is
+    /// enrolled for it, as after Ring removed Bitkit.
+    static func needsRingApproval(
+        publicKey: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) -> Bool {
+        guard AdoptedPubkyReference.current == nil, isManagedByRing(publicKey: publicKey) else { return false }
+        do {
+            guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, publicKey) else { return true }
+            return marker.appId == nil
+        } catch {
+            return false
+        }
+    }
+
     /// Whether `publicKey` is linked from Ring, or it was made in Bitkit, Paykit answered last that another installation signs for it, and
     /// Ring shares the same pubky. The marker keeps that answer, or this run of the app does. Ring shares none that it only refers to, so a pubky
     /// another phone signs for stays Bitkit's to say.
