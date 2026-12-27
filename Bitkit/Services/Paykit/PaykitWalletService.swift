@@ -1621,7 +1621,7 @@ final class PaykitWalletService: Sendable {
                 let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
                 let wholeReads = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-                let notable = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let notable = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
                 beside.addTask { await followReads(reads, of: wallet) }
@@ -1642,8 +1642,7 @@ final class PaykitWalletService: Sendable {
                     if let read {
                         lastReads.ended(read)
                         if read.showsWhatWasDone {
-                            feedReads.endsLater()
-                            notable.continuation.yield()
+                            notable.continuation.yield(feedReads.endsLater())
                         }
                         // Behind an event the feed stopped at, a contact can have cancelled what a payment is for.
                         if read.isWhole {
@@ -1756,10 +1755,10 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Notes the first read of a new app's feed after one of `reads`, which then shows what was done before. Only that waits for it.
-    /// After a failure the next read tries again.
-    private static func noteFirstRead(after reads: AsyncStream<Void>, by wallet: NativeWallet, in attempt: PaykitOpenAttempt) async {
-        for await _ in reads {
+    /// Notes the first read of a new app's feed after one of `reads`, by their numbers, which then shows what was done before. Only that
+    /// waits for it. After a failure the next read tries again.
+    private static func noteFirstRead(after reads: AsyncStream<Int>, by wallet: NativeWallet, in attempt: PaykitOpenAttempt) async {
+        for await read in reads {
             await PaykitScreenReads.shared.areDone()
             // It asks the same server as a read of the feed.
             while let wait = feedReads.askedWait {
@@ -1770,19 +1769,19 @@ final class PaykitWalletService: Sendable {
                 if try await noteFirstRead(by: wallet, in: attempt) {
                     NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
                 }
-                feedReads.ended(late: true)
+                feedReads.ended(late: read)
             } catch {
                 Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
                 feedReads.askedToWait(for: pauseAsked(by: error))
-                readFailed(with: error, late: true, in: attempt)
+                readFailed(with: error, late: read, in: attempt)
             }
         }
     }
 
     /// `error` ended a read of the feed, or the question whom the user blocked after it. Has the screens ask for a connection where that
     /// keeps the first read from its end, until which they hide what was done before.
-    private static func readFailed(with error: Error, late: Bool = false, in attempt: PaykitOpenAttempt) {
-        feedReads.ended(late: late)
+    private static func readFailed(with error: Error, late read: Int? = nil, in attempt: PaykitOpenAttempt) {
+        feedReads.ended(late: read)
         let marker = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         guard couldNotReach(error), (try? marker.load())?.awaitsFirstRead == true else { return }
         PaykitWalletStarts.setUnreached(true)
@@ -2550,10 +2549,11 @@ final class PaykitFeedReads: @unchecked Sendable {
     private var waitsUntil = ContinuousClock.now
     private var isFeedRunning = false
     private var isUnderWay = false
-    /// Whether the last one that began `endsLater`.
-    private var hasLateEnd = false
+    /// How many began, which numbers them.
+    private var begun = 0
     private var waiting: [AsyncStream<Void>.Continuation] = []
-    /// Who still waits after the end of a read, see `endsLater`.
+    /// The read that `endsLater`, and who still waits for that.
+    private var lateRead: Int?
     private var waitingOn: [AsyncStream<Void>.Continuation] = []
 
     var lastReadIdentity: String? {
@@ -2618,7 +2618,10 @@ final class PaykitFeedReads: @unchecked Sendable {
     }
 
     func begins() {
-        lock.withLock { (isUnderWay, hasLateEnd) = (true, false) }
+        lock.withLock {
+            begun += 1
+            isUnderWay = true
+        }
     }
 
     /// Ends with the read of the feed that is under way, or else the next one, and at once when none follows.
@@ -2637,23 +2640,26 @@ final class PaykitFeedReads: @unchecked Sendable {
     }
 
     /// A read of the feed ended, but the lists don't show all yet: whom the user blocked isn't known, or the records couldn't be listed.
-    /// Who has waited for that since the read before waits no longer, however long it takes.
-    func endsLater() {
-        let over = lock.withLock {
-            defer { (hasLateEnd, waitingOn, waiting) = (true, waiting, []) }
-            return waitingOn
+    /// Who has waited for that since the read before waits no longer, however long it takes. Returns the read's number, for `ended`.
+    @discardableResult
+    func endsLater() -> Int {
+        let (over, read) = lock.withLock {
+            defer { (lateRead, waitingOn, waiting) = (begun, waiting, []) }
+            return (waitingOn, begun)
         }
         for wait in over {
             wait.finish()
         }
+        return read
     }
 
-    /// A read of the feed ended, however it did, with what follows it before the lists show all. A `late` end is that of one that
-    /// `endsLater`: when a newer one began meanwhile, who asked since then goes on waiting for that one.
-    func ended(late: Bool = false) {
-        let over = lock.withLock {
-            defer { waitingOn = [] }
-            guard !late || hasLateEnd else { return waitingOn }
+    /// A read of the feed ended, however it did, with what follows it before the lists show all. `late` is the number of one that
+    /// `endsLater`: who asked since a newer one began goes on waiting for that one.
+    func ended(late read: Int? = nil) {
+        let over: [AsyncStream<Void>.Continuation] = lock.withLock {
+            guard read == nil || read == lateRead else { return [] }
+            defer { (lateRead, waitingOn) = (nil, []) }
+            guard read == nil || read == begun else { return waitingOn }
             isUnderWay = false
             defer { waiting = [] }
             return waitingOn + waiting

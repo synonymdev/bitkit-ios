@@ -7047,34 +7047,38 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: true), .backOff)
     }
 
+    /// Also when the newer read came to its own late end by then.
     @MainActor
     func testTheLateEndOfAReadLeavesWhoAskedSinceToTheNewerOne() async {
-        let reads = PaykitFeedReads()
-        let ended = OSAllocatedUnfairLock(initialState: [String]())
-        func wait(_ name: String) {
-            let (end, _) = reads.nextEnd()
-            Task {
-                for await _ in end {}
-                ended.withLock { $0.append(name) }
+        for isNewerOver in [false, true] {
+            let reads = PaykitFeedReads()
+            let ended = OSAllocatedUnfairLock(initialState: [String]())
+            func wait(_ name: String) {
+                let (end, _) = reads.nextEnd()
+                Task {
+                    for await _ in end {}
+                    ended.withLock { $0.append(name) }
+                }
             }
+            reads.feedStarted()
+            reads.begins()
+            wait("asked during the first read")
+            let first = reads.endsLater()
+            reads.begins()
+            wait("asked during the second read")
+            var second = isNewerOver ? reads.endsLater() : nil
+
+            reads.ended(late: first)
+
+            XCTAssertTrue(reads.nextEnd().isUnderWay, "The second read goes on")
+            await eventually("the first wait ends") { ended.withLock { $0 } == ["asked during the first read"] }
+
+            second = second ?? reads.endsLater()
+            reads.ended(late: second)
+
+            XCTAssertFalse(reads.nextEnd().isUnderWay)
+            await eventually("the second wait ends") { ended.withLock { $0.count } == 2 }
         }
-        reads.feedStarted()
-        reads.begins()
-        wait("asked during the first read")
-        reads.endsLater()
-        reads.begins()
-        wait("asked during the second read")
-
-        reads.ended(late: true)
-
-        XCTAssertTrue(reads.nextEnd().isUnderWay, "The second read goes on")
-        await eventually("the first wait ends") { ended.withLock { $0 } == ["asked during the first read"] }
-
-        reads.endsLater()
-        reads.ended(late: true)
-
-        XCTAssertFalse(reads.nextEnd().isUnderWay)
-        await eventually("the second wait ends") { ended.withLock { $0.count } == 2 }
     }
 
     func testAClosedFeedForgetsItsReadsAndAResetEndsItsWait() async throws {
