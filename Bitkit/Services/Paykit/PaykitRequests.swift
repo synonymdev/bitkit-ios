@@ -28,6 +28,16 @@ enum PaykitPayResult: Equatable {
         return PaykitOutcomeRank.attemptId(outcome)
     }
 
+    /// For the log.
+    var kind: String {
+        switch self {
+        case let .outcome(outcome): "\(PaykitOutcomeRank(outcome))"
+        case .mayBePaid: "may be paid"
+        case let .refused(code): "refused: \(code)"
+        case .unknown: "unknown"
+        }
+    }
+
     /// Whether Paykit wrote how the payment ended, or made none. Otherwise it still has to ask the payment method, also about an
     /// earlier payment of the same request.
     var isDecided: Bool {
@@ -524,7 +534,9 @@ protocol PaykitRequestsHost: Sendable {
     func hasSentList(_ publicKey: String) -> Bool
     /// Yields each time a private list of the contact arrives, from this call until `wait` is over.
     func listArrivals(from publicKey: String, within wait: Duration) -> AsyncStream<Void>
-    /// Pays a contact without a request exactly as the user approved it.
+    /// Whether a payment of the contact without a request has no answer yet.
+    func isPaying(contact publicKey: String) -> Bool
+    /// Pays a contact without a request exactly as the user approved it, one payment at a time.
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment
 }
 
@@ -648,6 +660,10 @@ extension PaykitRequestsHost {
         AsyncStream { $0.finish() }
     }
 
+    func isPaying(contact _: String) -> Bool {
+        false
+    }
+
     func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
         throw PaykitRequestsError.walletUnavailable
     }
@@ -660,6 +676,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
 
     private let lock = NSLock()
     private var plan: PaykitPaymentPlan?
+    private var hasBegun: (String) -> Void = { _ in }
     private var shownPreview: PaykitPreview?
     private var begunAttemptId: String?
     private var isPaying = false
@@ -675,7 +692,11 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     }
 
     func began(attemptId: String) {
-        lock.withLock { begunAttemptId = attemptId }
+        let hasBegun = lock.withLock {
+            begunAttemptId = attemptId
+            return self.hasBegun
+        }
+        hasBegun(attemptId)
     }
 
     /// Set while Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
@@ -683,9 +704,12 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         lock.withLock { shownPreview }
     }
 
-    /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn.
-    func during<T>(_ plan: PaykitPaymentPlan, _ body: () async throws -> T) async throws -> T {
-        try await inTurn({ self.plan = plan }, body)
+    /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn. `hasBegun` runs with the attempt
+    /// that pays `plan`, before the method sends anything.
+    func during<T>(
+        _ plan: PaykitPaymentPlan, hasBegun: @escaping (String) -> Void = { _ in }, _ body: () async throws -> T
+    ) async throws -> T {
+        try await inTurn({ (self.plan, self.hasBegun) = (plan, hasBegun) }, body)
     }
 
     /// Runs `body`, which previews a payment, while no other payment or preview runs.
@@ -707,6 +731,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         defer {
             lock.withLock {
                 plan = nil
+                hasBegun = { _ in }
                 shownPreview = nil
                 begunAttemptId = nil
                 if waiting.isEmpty {

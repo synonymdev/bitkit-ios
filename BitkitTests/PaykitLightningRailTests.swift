@@ -50,9 +50,10 @@ final class PaykitLightningRailTests: XCTestCase {
         store = PaykitMemoryJournalStore()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         restore()
-        super.tearDown()
+        await hideToasts()
+        try await super.tearDown()
     }
 
     func testAnInvoiceIsPaidOnlyInTimeOnItsNetworkAndForItsAmount() throws {
@@ -561,7 +562,6 @@ final class PaykitLightningRailTests: XCTestCase {
 
     /// It can end right before its pending screen appears, and the user close Send then.
     func testAnEndItsPendingScreenDidNotTakeIsToldOnceSendCloses() async {
-        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
         let paid = Event.paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: nil)
         let failed = Event.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil)
         let cases: [(event: Event, isOpen: Bool, isTaken: Bool, toast: String?)] = [
@@ -572,7 +572,7 @@ final class PaykitLightningRailTests: XCTestCase {
 
         for (event, isOpen, isTaken, toast) in cases {
             let name = "\(event), open: \(isOpen), taken: \(isTaken)"
-            ToastWindowManager.shared.hideToast()
+            await hideToasts()
             let app = AppViewModel()
             app.contactPaymentContext = isOpen ? context : nil
             _ = await following(in: app)
@@ -580,16 +580,37 @@ final class PaykitLightningRailTests: XCTestCase {
             if isTaken {
                 XCTAssertNotNil(app.consumeSendSheetPendingResolution(paymentHash: invoiceHash), name)
             }
-            XCTAssertEqual(ToastWindowManager.shared.currentToast == nil, isOpen, name)
-            ToastWindowManager.shared.hideToast()
+            let toldWithoutScreen = await hideToasts()
+            XCTAssertEqual(toldWithoutScreen.isEmpty, isOpen, name)
 
             app.resetSendState()
-            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, toast, name)
-
-            ToastWindowManager.shared.hideToast()
             app.resetSendState()
-            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(name): told once")
+            let told = await hideToasts()
+            XCTAssertEqual(told.map(\.accessibilityIdentifier), toast.map { [$0] } ?? [], "\(name): told once")
         }
+    }
+
+    /// Also when two ends read the same.
+    func testPaymentsThatEndRightAfterEachOtherAreAllTold() async {
+        await hideToasts()
+        let app = AppViewModel()
+        for hash in ["aa", "bb"] {
+            await app.followPendingPayment(hash, attemptId: hash, context: context) { nil }
+        }
+
+        for hash in ["aa", "bb"] {
+            app.handleLdkNodeEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: nil))
+        }
+        PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+        PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+        for title in ["Copied", "Copied again"] {
+            app.toast(type: .info, title: title)
+        }
+
+        let paid = t("wallet__toast_payment_success_title")
+        let failed = t("slashtags__error_pay_title")
+        let told = await hideToasts()
+        XCTAssertEqual(told.map(\.title), [paid, paid, failed, failed, "Copied again"])
     }
 
     /// A payment dismissed while pending can end while the next one's status is still being read.
@@ -794,18 +815,16 @@ final class PaykitLightningRailTests: XCTestCase {
         let effects = PaykitAppOutcomeEffects(
             checks: PaykitPaymentChecks(url: checks), linkContact: { _, _ in }, notify: { notice in told.withLock { $0.append("\(notice)") } }
         )
-        ToastWindowManager.shared.hideToast()
+        await hideToasts()
         let toasts = ToastWindowManager.shared.$currentToast.compactMap { $0?.accessibilityIdentifier }.sink { id in told.withLock { $0.append(id) } }
-        defer {
-            toasts.cancel()
-            ToastWindowManager.shared.hideToast()
-        }
+        defer { toasts.cancel() }
         let app = if let earlier {
             earlier
         } else {
             await following()
         }
         try await body(app, effects)
+        await hideToasts()
         return told.withLock { $0 }
     }
 

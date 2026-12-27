@@ -118,6 +118,32 @@ final class AppViewModelToastTests: XCTestCase {
         XCTAssertTrue(toasts.canShowNow)
     }
 
+    /// Also those that wait, whose names and amounts the next identity isn't to read.
+    func testTheMessagesAboutPaymentsGoWithTheirIdentity() async {
+        let toasts = ToastWindowManager.shared
+        await hideToasts()
+        let expired = Bitkit.Toast(type: .error, title: "Session expired")
+        let paid = Bitkit.Toast(type: .lightning, title: "Paid", accessibilityIdentifier: "AllowancePaidToast")
+        let spent = Bitkit.Toast(type: .lightning, title: "Sent", accessibilityIdentifier: "PaymentSuccessToast", interruptible: false)
+        for (waiting, left) in [(expired, [expired]), (paid, [])] {
+            PaykitAppOutcomeEffects.show(.paid)
+            PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+            toasts.showToast(waiting)
+
+            toasts.removePaymentToasts()
+
+            let shown = await hideToasts()
+            XCTAssertEqual(shown, left)
+        }
+        toasts.showToast(spent)
+        toasts.showToast(paid)
+
+        toasts.removePaymentToasts()
+
+        let shown = await hideToasts()
+        XCTAssertEqual(shown, [spent], "The wallet that made it stays")
+    }
+
     func testAToastShownRightAfterAnotherOneIsHiddenCanBeSwiped() async throws {
         let toasts = ToastWindowManager.shared
         addTeardownBlock { @MainActor in toasts.hideToast() }
