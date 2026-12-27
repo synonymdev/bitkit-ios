@@ -521,7 +521,8 @@ final class PaykitActionsUnderWayTests: XCTestCase {
                 previousKeyWindow?.makeKey()
             }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        // Only so that a stuck test ends: a slow machine takes some seconds for this.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while !isShown, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }

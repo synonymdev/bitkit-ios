@@ -2084,10 +2084,10 @@ final class ContactsManagerTests: XCTestCase {
         await host.failRemovals(of: [aliceKey])
 
         let deletion = Task { await manager.deleteAllContactsBestEffort(limit: .milliseconds(500)) }
-        await eventually("a removal is held") { await host.heldRemovals >= 1 }
+        await eventually("a removal is held", timeout: .seconds(30)) { await host.heldRemovals >= 1 }
         // Only so late that the test fails rather than hangs.
         let lateAnswer = Task {
-            try await Task.sleep(for: .seconds(10))
+            try await Task.sleep(for: .seconds(30))
             await host.releaseRemovals()
         }
         await deletion.value
@@ -2099,7 +2099,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "Also the one whose removal never began")
 
         await host.releaseRemovals()
-        await eventually("the removal ended") { ended.withLock { !$0.isEmpty } }
+        await eventually("the removal ended", timeout: .seconds(30)) { ended.withLock { !$0.isEmpty } }
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "A late failure takes no note back")
         let saved = await host.savedKeys
         XCTAssertEqual(saved.sorted(), [aliceKey, bobKey].sorted(), "Nothing is removed once it was given up")

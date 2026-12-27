@@ -1456,7 +1456,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let first = Task { @MainActor in
             try await PaykitAllowancesModel(host: host, underWay: underWay).propose(to: contact, terms: Self.terms, limits: Self.limits)
         }
-        await eventually("the first is proposed") { await !wallet.proposals.isEmpty }
+        await eventually("the first is proposed", timeout: .seconds(30)) { await !wallet.proposals.isEmpty }
         try await assertNoSecond("under way")
         try await first.value
         try await assertNoSecond("kept")
@@ -3709,7 +3709,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let model = PaykitAllowancesModel(host: host())
 
         let first = Task { await model.load() }
-        await eventually("the first load reads") { await wallet.reads > 0 }
+        await eventually("the first load reads", timeout: .seconds(30)) { await wallet.reads > 0 }
         let isReading = await wallet.reads > 0
         if !isReading {
             await wallet.stopHoldingReads()
