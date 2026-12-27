@@ -80,7 +80,7 @@ struct PaykitSend {
     }
 
     /// As `result(of:isShown:)`, but nil once the screen that pays is gone, as no other one follows it then.
-    func pay(_ plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment? {
+    func pay(_ plan: PaykitPaymentPlan, isShown: @escaping @MainActor () -> Bool) async throws -> PaykitPayment? {
         let payment = try await result(of: plan, isShown: isShown)
         return isShown() ? payment : nil
     }
@@ -88,13 +88,15 @@ struct PaykitSend {
     /// Pays `plan`. `isShown` tells whether the screen that pays is still there to show the end; without it the app says it
     /// instead. Throws only when nothing was sent, and `PaykitDestinationChanged` when that is because the payee's details are
     /// others than those reviewed, or the request ended.
-    func result(of plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment {
+    func result(of plan: PaykitPaymentPlan, isShown: @escaping @MainActor () -> Bool) async throws -> PaykitPayment {
         let payment: PaykitPayment
         do {
-            payment = if let request = context.incomingPaymentRequest {
-                try await host.pay(request, plan: plan)
-            } else {
-                try await host.payContact(context.publicKey, plan: plan)
+            payment = try await PaykitDispatchWait.$isShown.withValue({ isShown() }) {
+                if let request = context.incomingPaymentRequest {
+                    try await host.pay(request, plan: plan)
+                } else {
+                    try await host.payContact(context.publicKey, plan: plan)
+                }
             }
         } catch {
             if let refused = usdtRefusal(error, of: plan) {
@@ -121,9 +123,9 @@ struct PaykitSend {
             // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
             await effects.link(payment.attempt, to: context.publicKey)
         }
-        // Send shows how a payment ended, but not that it may have been paid already.
+        // Send shows how a payment ended, but not that it may have been paid already. Paykit can doubt one that the app saw settle.
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt),
-           !isShown() || notice == .needsCheck, await !isOnlyUnwritten(outcome, isShown: isShown())
+           notice == .needsCheck ? await !effects.isPaidInApp(PaykitOutcomeRank.attemptId(outcome)) : !isShown()
         {
             await tell(notice)
         }
@@ -139,16 +141,6 @@ struct PaykitSend {
     private func tell(_ notice: PaykitAppOutcomeEffects.Notice) async {
         guard context.isPayerSignedIn else { return }
         effects.notify(notice)
-    }
-
-    /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next
-    /// screen on, so before that its method's word counts. That screen goes on to show it as sent.
-    private func isOnlyUnwritten(_ outcome: PaymentOutcome, isShown: Bool) async -> Bool {
-        guard PaykitOutcomeRank(outcome) == .needsCheck else { return false }
-        if isShown, case .paidOutcomeUnwritten = outcome {
-            return true
-        }
-        return await effects.isPaidInApp(PaykitOutcomeRank.attemptId(outcome))
     }
 
     /// Paykit can throw why it refused a payment instead of returning it. For USDT, whose review stays open on any error, both end
@@ -170,7 +162,7 @@ struct PaykitSend {
     /// The sheet opening `session` pays once (see `UsdtSendAttempts`): another payment for it is refused as pending, unless the
     /// first one surely sent nothing.
     func pay(
-        usdt quote: UsdtQuote, for session: UsdtSendSession, isShown: () -> Bool, onOpen: (SendRoute) -> Void
+        usdt quote: UsdtQuote, for session: UsdtSendSession, isShown: @escaping @MainActor () -> Bool, onOpen: (SendRoute) -> Void
     ) async throws -> PaykitPayment {
         guard UsdtSendAttempts.shared.start(session.id) else { throw UsdtError.PendingTransfer }
         let payment: PaykitPayment

@@ -53,6 +53,8 @@ enum PaykitPayResult: Equatable {
 struct PaykitPayment: Equatable {
     let result: PaykitPayResult
     let attempt: PaykitMethodAttempt?
+    /// The attempt that began, when its journal entry couldn't be read.
+    var unreadAttemptId: String?
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
@@ -851,9 +853,9 @@ enum PaykitOutcomeRank: Int, Codable, Comparable {
 
     init(_ outcome: PaymentOutcome) {
         switch outcome {
-        case .paid, .paidUnreported, .recordHeld: self = .paid
-        // An unwritten outcome is reported again once a later resume wrote it.
-        case .uncertain, .recordDivergent, .paidOutcomeUnwritten: self = .needsCheck
+        // The method paid, also where Paykit still has to write that down.
+        case .paid, .paidUnreported, .recordHeld, .paidOutcomeUnwritten: self = .paid
+        case .uncertain, .recordDivergent: self = .needsCheck
         case .failed: self = .failed
         case .pending, .resolved, .other: self = .open
         }

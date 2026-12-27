@@ -818,9 +818,12 @@ extension AppViewModel {
     /// Says why an Allowance wasn't set, answered, ended or resumed. A wipe or sign-out that ended the call has nothing to report.
     func toastAllowanceFailure(_ error: Error) {
         guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
-        guard PaykitWalletService.lacksConnection(error) else { return toast(error) }
+        // The app ended the wait for the user's Dispatch, and nothing changed.
+        let isWaitEnded = (error as? WalletError).flatMap(PaykitWalletRequests.failure(of:))?.code() == "wait_ended"
+        guard isWaitEnded || PaykitWalletService.lacksConnection(error) else { return toast(error) }
         Logger.error("Allowance may not have changed: \(PaykitWalletService.describe(error))", context: "AppViewModel")
-        toast(type: .error, title: t("common__error"), description: t("pubky_auth__identity_unavailable_desc"))
+        let description = t(isWaitEnded ? "other__try_again" : "pubky_auth__identity_unavailable_desc")
+        toast(type: .error, title: t("common__error"), description: description)
     }
 
     /// Says that another phone took over the Paykit wallet when that is why it refused, and returns whether it was.
@@ -1034,10 +1037,13 @@ extension AppViewModel {
             guard let isPaid = followed.unshownEnd else { continue }
             followedPayments[attemptId]?.unshownEnd = nil
             if followed.paymentHash != nil {
-                toastPaymentEnd(isPaid: isPaid)
+                if followed.context.isPayerSignedIn {
+                    toastPaymentEnd(isPaid: isPaid)
+                }
             } else if followed.isPaid == nil || (isPaid && followed.isPaid == false) {
                 // One shown as failed can still turn out paid, but not the other way round.
                 followedPayments[attemptId]?.isPaid = isPaid
+                guard followed.context.isPayerSignedIn else { continue }
                 let isContact = followed.context.incomingPaymentRequest == nil
                 PaykitAppOutcomeEffects.show(isPaid ? .paid : isContact ? .contactPaymentFailed : .failed)
             }
@@ -1064,6 +1070,7 @@ extension AppViewModel {
             return true
         }
         followedPayments[attemptId]?.isPaid = resolution.success
+        guard followed.context.isPayerSignedIn else { return false }
         guard ownsContactPaymentContext(followed.context) else { return true }
         followedPayments[attemptId]?.unshownEnd = resolution.success
         return false

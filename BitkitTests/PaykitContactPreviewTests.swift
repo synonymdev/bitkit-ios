@@ -538,6 +538,60 @@ final class PaykitContactPreviewTests: XCTestCase {
         }
     }
 
+    /// What failed is nothing to tell the identity that signs in next.
+    func testAPreviewThatFailsAfterASignOutSaysNothing() async throws {
+        let failures: [Error] = [
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")), PaykitRequestsError.walletUnavailable,
+        ]
+        for failure in failures {
+            for leaves in [false, true] {
+                open([way(.onchain, address, sats: 1)])
+                host.contactAnswer = { _, _ in throw failure }
+                host.duringContactAsk = {
+                    if leaves {
+                        ToastWindowManager.shared.removePaymentToasts()
+                    }
+                }
+
+                do {
+                    _ = try await preview(1500)
+                    XCTFail("It didn't fail")
+                } catch {
+                    XCTAssertEqual(error is CancellationError, leaves, "\(failure), signed out: \(leaves), \(error)")
+                }
+            }
+        }
+    }
+
+    /// Nor what the new details of the contact are decoded to, or fail with.
+    func testDetailsDecodedAfterASignOutChangeNothing() async throws {
+        for fails in [false, true] {
+            for leaves in [false, true] {
+                let name = "signed out: \(leaves), fails: \(fails)"
+                open([way(.bolt11, "invoice", sats: 1)])
+                app.scannedLightningInvoice = invoice("invoice")
+                host.contactAnswer = { _, _ in [self.way(.lnurl, "lnurl1", sats: 1500)] }
+
+                do {
+                    _ = try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: 1500), host: host) { value in
+                        if leaves {
+                            ToastWindowManager.shared.removePaymentToasts()
+                        }
+                        if fails {
+                            throw URLError(.timedOut)
+                        }
+                        return try await decoded(value)
+                    }
+                    XCTAssertFalse(leaves || fails, name)
+                } catch {
+                    XCTAssertEqual(error is CancellationError, leaves, "\(name), \(error)")
+                }
+
+                XCTAssertEqual(app.lnurlPayData != nil, !leaves && !fails, name)
+            }
+        }
+    }
+
     // MARK: Helpers
 
     private func open(_ destinations: [PaykitDestination]) {

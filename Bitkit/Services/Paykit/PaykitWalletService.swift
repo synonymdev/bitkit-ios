@@ -179,6 +179,8 @@ final class PaykitWalletService: Sendable {
     private static let foundOtherSigner = OSAllocatedUnfairLock(initialState: false)
     /// What Paykit said as the app was to leave its identity.
     private static let leaveAnswer = OSAllocatedUnfairLock<LeaveOutcome?>(initialState: nil)
+    /// Whether the wallet of a deleted profile knew that the server lost its account.
+    private static let leavesLostAccount = OSAllocatedUnfairLock(initialState: false)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     /// Ends the pause after a read of the feed that stopped or failed, once the account started again.
     private static let retryWaker = PaykitFeedWaker<Void>()
@@ -504,7 +506,8 @@ final class PaykitWalletService: Sendable {
 
     /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store and its
     /// enrollment marker go, whether or not Paykit could tell the Dispatch. The same pubky enrolls a new app when it is used
-    /// again. The signer ID the wallet backup keeps stays for that.
+    /// again here, unless another phone made the copy in the wallet backup or the server had lost the account. The signer ID the
+    /// wallet backup keeps stays for that.
     /// Its copy in the wallet backup goes only once Paykit says that it left. One that another phone took over leaves on this phone
     /// alone, and what is backed up is the other phone's: the wallet tells of it, or a copy further on than this phone got. While
     /// neither can be told, the copy stays.
@@ -611,6 +614,7 @@ final class PaykitWalletService: Sendable {
             PaykitWalletPause.shared.set(false)
         }
         PaykitAccountLoss.shared.reset()
+        leavesLostAccount.withLock { $0 = false }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -666,6 +670,10 @@ final class PaykitWalletService: Sendable {
             // Else what went out can still be paid, maybe also what looked as if it was still being sent.
             let hasLeft = leaveAnswer.withLock { $0 } == .left
             PaykitWalletRequests.shared.appWasRemoved(appId, endsUnknown: true, endsSent: hasLeft)
+            // A lost account starts again only from its app, and no new one can be enrolled until then.
+            if PaykitAccountLoss.shared.offered == .none, !leavesLostAccount.withLock({ $0 }) {
+                PaykitStoreBackups.shared.profileDeleted(appId: appId)
+            }
         }
         keepBackedUpRecords()
         try removeStore()
@@ -772,7 +780,7 @@ final class PaykitWalletService: Sendable {
         foundOtherSigner: Bool = foundOtherSigner.withLock { $0 },
         isApprovedByRing: (String) async throws -> Bool = { try await shared.ringSignIn.isApproved(for: $0) },
         hasBackup: (String) async throws -> Bool = {
-            try await BackupService.shared.storedPaykitStore(of: PaykitWalletContacts.peer($0)) != nil
+            try await restorableBackup(of: PaykitWalletContacts.peer($0)) != nil
         },
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) async throws -> Bool {
@@ -908,6 +916,10 @@ final class PaykitWalletService: Sendable {
                 // the wallet can't tell.
                 if await (try? wallet.paused() != nil) ?? true {
                     PaykitWalletPause.shared.set(true)
+                }
+                // Nothing told of it yet where the wallet opened for this alone.
+                if await (try? wallet.accountLoss() != nil) ?? false {
+                    leavesLostAccount.withLock { $0 = true }
                 }
                 let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
                 leaveAnswer.withLock { $0 = outcome }
@@ -1112,6 +1124,15 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// The Paykit app that a phone without one goes on with. One whose profile the user deleted on this phone is over for it.
+    static func restorableBackup(
+        of identity: Data, backups: PaykitStoreBackups = .shared,
+        stored: (Data) async throws -> PaykitStoreBackup.Store? = { try await BackupService.shared.storedPaykitStore(of: $0) }
+    ) async throws -> PaykitStoreBackup.Store? {
+        guard let backup = try await stored(identity), try !backups.isOfDeletedProfile(backup) else { return nil }
+        return backup
+    }
+
     /// What opening must clear before it enrolls anew.
     struct StoreReset: Equatable {
         var removeStore = false
@@ -1183,6 +1204,13 @@ final class PaykitWalletService: Sendable {
                 }
             }
         }
+    }
+
+    /// Forgets the enrollment of `marker`, whose store goes with the next opening. It stays where Bitkit keeps something beside that
+    /// store, which an app before it left.
+    static func endRefusedEnrollment(_ marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws {
+        guard !PaykitRingRemoval.hasOwnFiles() else { return }
+        try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
     }
 
     /// Before `next`, of the same pubky, takes the place of an app that wasn't removed: its identity still lists that, so what it sent
@@ -1417,10 +1445,11 @@ final class PaykitWalletService: Sendable {
                 if let replaced = state?.replaced {
                     return try await backup(for: replaced, of: peer, attempt: attempt)
                 }
-                let backup = try await BackupService.shared.storedPaykitStore(of: peer)
+                let backup = try await restorableBackup(of: peer)
                 try attempt.check()
                 return backup
             },
+            endRefused: { try endRefusedEnrollment($0, attempt: attempt) },
             removeStore: { endedApp in
                 try clear(
                     StoreReset(removeStore: true, dropMarker: true, enrollsAnew: true), of: stateStore.load(), endedApp: endedApp, attempt: attempt
@@ -1518,7 +1547,8 @@ final class PaykitWalletService: Sendable {
             clientId: PubkySessionService.clientID,
             identity: identity,
             dispatchOrigin: dispatchOrigin,
-            checkStillWanted: { try attempt.check() }
+            checkStillWanted: { try attempt.check() },
+            onRestored: PaykitStoreBackups.shared.restored
         )
     }
 
@@ -1711,7 +1741,7 @@ final class PaykitWalletService: Sendable {
                     keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
                 )
             }
-            await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
+            await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.incomingSubscriptions() }
             guard !Task.isCancelled else { return }
         }
     }

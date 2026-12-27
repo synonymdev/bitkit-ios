@@ -643,7 +643,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     private func whilePaying(_ attemptId: String, _ pay: () async throws -> MethodOutcome?) async throws -> MethodOutcome? {
         beginPaying(attemptId)
-        defer { endPaying(attemptId) }
+        journal.payStarted(attemptId)
+        defer {
+            journal.payEnded(attemptId)
+            endPaying(attemptId)
+        }
         return try await pay()
     }
 

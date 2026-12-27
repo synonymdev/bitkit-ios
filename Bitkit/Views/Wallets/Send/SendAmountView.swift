@@ -29,8 +29,9 @@ final class SendAmountContinue {
         }
     }
 
-    /// The answer of `ask`, or a `CancellationError` once `endQuote` ended the wait for it.
-    func quote<Answer>(_ ask: () async throws -> Answer) async throws -> Answer {
+    /// The answer of `ask`, or a `CancellationError` once `endQuote` ended the wait for it or the identity that pays `context` left,
+    /// so nothing is told of the answer.
+    func quote<Answer>(for context: ContactPaymentContext? = nil, _ ask: () async throws -> Answer) async throws -> Answer {
         isQuoting = true
         let answer: Result<Answer, Error>
         do {
@@ -41,6 +42,7 @@ final class SendAmountContinue {
         // Checked first, as `isQuoting` may be about the next Continue by now.
         try Task.checkCancellation()
         isQuoting = false
+        guard context?.isPayerSignedIn != false else { throw CancellationError() }
         return try answer.get()
     }
 
@@ -696,7 +698,7 @@ struct SendAmountView: View {
         let context = app.contactPaymentContext
         let quotedAmountSats = amountSats
         do {
-            let paykitRoute = try await continuing.quote {
+            let paykitRoute = try await continuing.quote(for: context) {
                 try await PubkySwapsRouteService.quote(
                     amountSats: quotedAmountSats,
                     endpoint: route.endpoint,

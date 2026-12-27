@@ -123,6 +123,11 @@ final class SubscriptionsModel {
         }
     }
 
+    /// `opened`, or as listed once the list calls its proposal expired, which Paykit doesn't accept any more.
+    func reviewed(_ opened: PaykitSubscription) -> PaykitSubscription {
+        subscriptions.first { $0.id == opened.id && $0.lifecycleState == .proposalExpired } ?? opened
+    }
+
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription
     /// runs then or Paykit kept the acceptance. It approves a payment of the amount its review showed, and no other.
     func accept(_ proposal: PaykitSubscription) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
@@ -198,7 +203,7 @@ struct SubscriptionsView: View {
     }
 
     private var subscriptions: [PaykitSubscription] {
-        model.shown(before: paymentRequests.subscriptions)
+        model.shown(before: paymentRequests.subscriptionsOfIdentity)
     }
 
     private var proposals: [PaykitSubscription] {
@@ -607,7 +612,7 @@ struct SubscriptionDetailView: View {
     @State private var now = Date()
 
     private var subscription: PaykitSubscription? {
-        model.shown(before: paymentRequests.subscriptions).first { $0.id == id }
+        model.shown(before: paymentRequests.subscriptionsOfIdentity).first { $0.id == id }
     }
 
     var body: some View {
@@ -993,7 +998,7 @@ struct SubscriptionSheet: View {
 
     private func review(_ subscription: PaykitSubscription) -> some View {
         SubscriptionReviewContent(
-            subscription: subscription,
+            subscription: model.reviewed(subscription),
             now: now,
             isLoading: isAccepting || model.underWay.action(on: .subscription(subscription.id)) != nil,
             onDetails: {
