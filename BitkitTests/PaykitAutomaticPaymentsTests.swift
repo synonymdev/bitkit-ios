@@ -1671,13 +1671,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testOnlyOpenBitcoinRequestsAnActiveAllowanceCoversArePaid() async throws {
-        let refusal = PaymentRefusal(noPointer: .init())
         let left = try [
             request(1, from: 4),
             request(2, amount: PaykitUsdt.amount(units: 1_000_000)),
             request(3, amount: Amount(asset: PaykitBitcoin.asset, value: "0.000000015")),
             request(4, manualOnly: true),
-            request(5, held: refusal),
+            request(5, held: PaykitFakeRefusal(.attemptFailed)),
             request(6, status: .cancelled),
             request(7, status: .expired),
             request(8, status: .mayBePaid),
