@@ -793,6 +793,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             flow: { self.flow(steps, attempt.map { PaykitAttemptStateStore(base: stateStore, attempt: $0) } ?? stateStore, backup) },
             backup: { stateStore.state == nil ? try await stored() : nil },
             keepsRemoval: { appId, _ in try await keepsRemoval(appId) },
+            endRefused: {
+                XCTAssertEqual($0, stateStore.state)
+                stateStore.state = nil
+            },
             removeStore: {
                 stateStore.state = nil
                 steps.joined = []
@@ -837,6 +841,118 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let again = try await open(opening(steps, stateStore, backup) { self.stored })
         XCTAssertNil(again.unfinished)
         XCTAssertEqual(steps.calls.suffix(1), [.load], "The same app opens as any other from now on")
+    }
+
+    /// Paykit itself still lists the app of a deleted profile while nothing told it that the app left.
+    func testAPubkyMadeAgainHereGetsANewAppButGoesOnWithAnotherPhonesAndAfterAWipe() async throws {
+        try isolateKeychain(.paykitDeletedProfileBackups)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try JSONEncoder().encode([Data(SHA256.hash(data: stored.data)).hex]).write(to: PaykitWalletStore.lastBackupUrl(in: directory))
+        let backups = PaykitStoreBackups(directory: directory)
+        backups.profileDeleted(appId: Data([0xC1]))
+        let another = PaykitStoreBackup.Store(appId: Data([0xC1]), cursor: stored.cursor, data: Data([6]))
+
+        func opensWith(_ copy: PaykitStoreBackup.Store) async throws -> String {
+            try await open(opening(FakeSteps(), MemoryStateStore()) {
+                try await PaykitWalletService.restorableBackup(of: Data([0xAB]), backups: backups) { _ in copy }
+            }).wallet
+        }
+        let ofItsOwn = try await opensWith(stored)
+        XCTAssertEqual(ofItsOwn, "wallet")
+        let ofAnother = try await opensWith(another)
+        XCTAssertEqual(ofAnother, "restored")
+
+        try Keychain.delete(key: .paykitDeletedProfileBackups)
+        let afterAWipe = try await opensWith(stored)
+        XCTAssertEqual(afterAWipe, "restored")
+    }
+
+    func testOnlyABackupThisPhoneGoesOnWithIsToldAsRestored() async throws {
+        let steps = FakeSteps()
+        var flow = flow(steps, MemoryStateStore())
+        var restored: [Data] = []
+        flow.onRestored = { restored.append($0.data) }
+
+        (steps.killAt, steps.killWith) = (.restore, WalletError.InvalidInput(field: "backup"))
+        _ = try await flow.restore(stored)
+        XCTAssertEqual(restored, [])
+
+        _ = try await flow.restore(stored)
+        XCTAssertEqual(restored, [stored.data])
+
+        (steps.killAt, steps.killWith) = (.restore, Killed())
+        try? await flow.takeBack(stored)
+        XCTAssertEqual(restored, [stored.data])
+
+        try await flow.takeBack(stored)
+        XCTAssertEqual(restored, [stored.data, stored.data])
+    }
+
+    /// Opens the wallet while Paykit answers its enrollment with `error`.
+    private func openRefused(
+        with error: Error, _ steps: FakeSteps, _ stateStore: MemoryStateStore, signsItself: Bool = true, line: UInt = #line
+    ) async throws {
+        (steps.killAt, steps.killWith) = (.approve, error)
+        do {
+            _ = try await open(opening(steps, stateStore, signsItself: signsItself) { nil })
+            XCTFail("Expected \(error)", line: line)
+        } catch let thrown {
+            XCTAssertEqual(PaykitWalletService.isManagedElsewhere(thrown), PaykitWalletService.isManagedElsewhere(error), line: line)
+        }
+    }
+
+    /// That copy is stored a while after the other phone signs. The one of a profile deleted on this phone counts as none.
+    func testAPubkyAnotherPhoneSignsForGoesOnWithThatPhonesAppOnceItsCopyIsThere() async throws {
+        let (steps, stateStore) = (FakeSteps(), MemoryStateStore())
+        for _ in 0 ..< 2 {
+            try await openRefused(with: WalletError.NotSigner, steps, stateStore)
+            XCTAssertNil(stateStore.state)
+        }
+
+        let opened = try await open(opening(steps, stateStore) { self.stored })
+
+        XCTAssertEqual(opened.wallet, "restored")
+        XCTAssertEqual(stateStore.state?.appId, Data([0xC1]))
+    }
+
+    /// Also one that an earlier opening began, or whose end was cut short.
+    func testAnEnrollmentWithoutAnAnswerGoesOnUntilItIsRefused() async throws {
+        let (steps, stateStore) = (FakeSteps(), MemoryStateStore())
+        try await openRefused(with: Killed(), steps, stateStore)
+        let begun = try XCTUnwrap(stateStore.state)
+        for error in [
+            .RetryLater(failure: PaykitFakeFailure(code: "transport")),
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), .SignerRestoreRequired, .EnrollmentConflict,
+        ] as [WalletError] {
+            try await openRefused(with: error, steps, stateStore)
+            XCTAssertEqual(stateStore.state, begun, "\(error)")
+        }
+
+        try await openRefused(with: WalletError.NotSigner, steps, stateStore)
+        XCTAssertNil(stateStore.state)
+
+        let opened = try await open(opening(steps, stateStore) { self.stored })
+        XCTAssertEqual(opened.wallet, "restored")
+    }
+
+    func testARefusedEnrollmentStaysWhereAnAppCameBeforeItOrPubkyRingHasTheKey() async throws {
+        let fresh = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        for change in [
+            { $0.removedAppId = Data([4]) }, { $0.replaced = .init(reference: Data([9]), appId: Data([4])) },
+        ] as [(inout PaykitEnrollmentState) -> Void] {
+            let stateStore = MemoryStateStore()
+            var marker = fresh
+            change(&marker)
+            stateStore.state = marker
+            try await openRefused(with: WalletError.NotSigner, FakeSteps(), stateStore)
+            XCTAssertEqual(stateStore.state, marker)
+        }
+
+        let stateStore = MemoryStateStore()
+        try await openRefused(with: WalletError.NotSigner, FakeSteps(), stateStore, signsItself: false)
+        XCTAssertEqual(stateStore.state?.isSignedElsewhere, true)
     }
 
     func testAWalletWithoutAUsableBackupIsEnrolled() async throws {
@@ -7302,6 +7418,26 @@ final class PaykitWalletServiceTests: XCTestCase {
                 try? FileManager.default.removeItem(at: directory)
             }
         }
+    }
+
+    func testARefusedEnrollmentEndsUnlessItGoesOnWithWhatAnAppBeforeItLeft() throws {
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let store = KeychainPaykitEnrollmentStateStore()
+        let marker = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        try store.save(marker)
+        let unfinished = try saveUnfinishedPayment()
+
+        try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt())
+        XCTAssertEqual(try store.load(), marker)
+        XCTAssertEqual(try PaykitMethodJournalFile.live.load(), [unfinished])
+
+        try FileManager.default.removeItem(at: PaykitMethodJournalFile.live.url)
+        try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt())
+        XCTAssertNil(try store.load())
+        // The next opening looks for a backup, over an empty store.
+        try clearNow()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path))
     }
 
     /// Ring's next approval, or the end of this one, was kept since the opening read the marker.
