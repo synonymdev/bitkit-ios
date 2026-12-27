@@ -224,7 +224,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var isKept: [Data: Bool] = [:]
     /// Those who are gone though the wallet can have them still, as Paykit may have to send the removal again.
     private var unsentRemovals: Set<Data> = []
-    /// Those who are gone though that couldn't be written down, so their Allowances wouldn't start anew once they are back.
+    /// Those who are gone though that couldn't be written down, so their Allowances wouldn't start anew once they are back. They are paid
+    /// nothing until it is, with the next change of the file. They belong to that file, see `forgetRemovals`.
     private var unnotedRemovals: Set<Data> = []
     /// Whose deletion is under way here, and how many of them are. The wallet has them until it ends.
     private var leaving: [Data: Int] = [:]
@@ -369,8 +370,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             heldForRead = [:]
             heldBeforeRead = [:]
             isKept.removeAll()
-            unsentRemovals.removeAll()
-            unnotedRemovals.removeAll()
         }
     }
 
@@ -379,7 +378,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         await lock.withLock { pass }?.value
     }
 
-    /// A sign-out or a wipe: the next identity's requests start afresh.
+    /// A sign-out or a wipe: the next identity's requests start afresh. The same one can sign in again, so the removals that aren't sent
+    /// or written down stay, see `forgetRemovals`.
     func reset() {
         stop()
         lock.withLock {
@@ -388,6 +388,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             toldLeft.removeAll()
             allowanceHeldAt.removeAll()
             deferred.removeAll()
+        }
+    }
+
+    /// The store went, or the next one is another identity's: the removals that aren't sent or written down go with it.
+    func forgetRemovals() {
+        lock.withLock {
+            unsentRemovals.removeAll()
+            unnotedRemovals.removeAll()
         }
     }
 
@@ -652,13 +660,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard isEnabled(), await isUserHere(), await canPay(sats), let wallet = await wallet() else { return false }
         do {
             let paying = try await payingAllowances(wallet).allowances
-            guard let request = try await wallet.requestNow(id),
-                  try candidates([request], allowances: paying).first?.usable.contains(where: { $0.record == record }) == true,
-                  await openRequest() != id
-            else { return false }
+            guard let request = try await wallet.requestNow(id), await openRequest() != id else { return false }
             // Last, as the user can delete the contact while the rest waits for the wallet.
-            guard try await wallet.admits(peer: id.payee) else { return false }
-            return try await isContactNow(id.payee, wallet)
+            guard try await wallet.admits(peer: id.payee), try await isContactNow(id.payee, wallet), !isRemovalUnnoted(id.payee)
+            else { return false }
+            // By what is noted now, as the contact can be gone and back since.
+            return try candidates([request], allowances: paying).first?.usable.contains { $0.record == record } == true
         } catch {
             let reason = PaykitWalletService.describe(error)
             Logger.warn("A covered request not checked again: \(reason)", context: Self.context)
@@ -691,7 +698,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func noteRemoval(of peer: Data) async -> Bool {
         guard let wallet = await wallet() else { return true }
         do {
-            guard try await !wallet.admits(peer: peer) else { return isDeleted(peer) != false }
+            guard try await !wallet.admits(peer: peer) else { return isDeleted(peer) != false || isRemovalUnnoted(peer) }
             try noteGone(peer)
         } catch {
             Logger.warn("A contact not checked again: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -704,7 +711,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     ///
     /// `isUnsent` when the wallet may have them until Paykit has sent the removal again.
     func noteGone(_ peer: Data, isUnsent: Bool = false) throws {
-        let nowMs = now().paykitMs
         // No Allowance holds back what they ask for any more.
         defer { Self.notifyRequestsChanged() }
         try lock.withLock {
@@ -712,15 +718,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if isUnsent {
                 unsentRemovals.insert(peer)
             }
-            try writeGone([peer], at: nowMs)
+            unnotedRemovals.insert(peer)
+            try writeState()
         }
     }
 
-    /// Called with the lock held.
-    private func writeGone(_ peers: Set<Data>, at nowMs: UInt64) throws {
-        unnotedRemovals.formUnion(peers)
-        try file.mutate { $0.goneAtMs = ($0.goneAtMs ?? [:]).merging(peers.map { ($0.hex, nowMs) }) { $1 } }
-        unnotedRemovals.subtract(peers)
+    private func isRemovalUnnoted(_ peer: Data) -> Bool {
+        lock.withLock { unnotedRemovals.contains(peer) }
     }
 
     /// The wallet saved them as a contact.
@@ -734,13 +738,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The wallet listed its contacts anew, and has `peers`. Whoever was gone and is there again was added back by another app of the
     /// identity, so the wallet is asked about them once more.
     func noteContacts(_ peers: Set<Data>) {
-        let nowMs = now().paykitMs
         let areAnyBack = lock.withLock {
             unsentRemovals.formIntersection(peers)
             var back = peers.subtracting(unsentRemovals).filter { isKept[$0] == false }
             // Nobody is back before it is written down that their Allowances start anew.
             let unnoted = back.intersection(unnotedRemovals)
-            if !unnoted.isEmpty, (try? writeGone(unnoted, at: nowMs)) == nil {
+            if !unnoted.isEmpty, (try? writeState()) == nil {
                 back.subtract(unnoted)
             }
             for peer in back {
@@ -791,8 +794,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             return lock.withLock {
                 // The wallet closed meanwhile.
                 guard !Task.isCancelled else { return false }
+                unsentRemovals.subtract(peers.subtracting(kept))
                 // What changed here meanwhile is newer than the answer.
-                isKept.merge(peers.map { ($0, kept.contains($0)) }) { changed, _ in changed }
+                isKept.merge(peers.map { ($0, kept.contains($0) && !unsentRemovals.contains($0)) }) { changed, _ in changed }
                 return true
             }
         } catch {
@@ -1194,7 +1198,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             let mayPay = isEnabled && Self.pays(allowance) && !isNotResumed(allowance.record) && allowance.isExecuted(by: appId)
                 && state.endingAllowances?.contains(allowance.record.hex) != true
             let isDeleted = mayPay ? isDeleted(allowance.counterparty) : nil
-            guard mayPay, isDeleted != true, try await wallet.admits(peer: allowance.counterparty) else {
+            guard mayPay, isDeleted != true, try await wallet.admits(peer: allowance.counterparty), !isRemovalUnnoted(allowance.counterparty)
+            else {
                 if Self.wasAccepted(allowance) {
                     paying.stopped.insert(allowance.record.hex)
                 } else if allowance.role == .allower, allowance.status == .awaitingConflictCheck, allowance.acceptanceCreatedAtMs != nil {
@@ -1336,6 +1341,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func mutateState(_ change: (inout PaykitAutomaticPaymentState) -> Void) throws {
-        try lock.withLock { try file.mutate(change) }
+        try lock.withLock { try writeState(change) }
+    }
+
+    /// Makes the `change`, and notes who is gone though that couldn't be written down before. Called with the lock held.
+    private func writeState(_ change: (inout PaykitAutomaticPaymentState) -> Void = { _ in }) throws {
+        try file.mutate { state in
+            change(&state)
+            guard !unnotedRemovals.isEmpty else { return }
+            let nowMs = now().paykitMs
+            state.goneAtMs = (state.goneAtMs ?? [:]).merging(unnotedRemovals.map { ($0.hex, nowMs) }) { $1 }
+        }
+        unnotedRemovals.removeAll()
     }
 }

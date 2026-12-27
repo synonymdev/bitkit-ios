@@ -1095,6 +1095,7 @@ final class PaykitWalletService: Sendable {
     private static func removeStore() throws {
         try remove(Env.paykitStorage)
         storeRemoved()
+        PaykitAutomaticPayments.shared.forgetRemovals()
         PaykitContactListFile.live.removed()
     }
 

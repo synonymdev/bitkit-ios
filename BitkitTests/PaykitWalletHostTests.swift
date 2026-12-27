@@ -7325,6 +7325,33 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testRemovalsThatCouldntBeWrittenDownGoWithTheirStoreAndStayWithItsIdentity() throws {
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let automatic = PaykitAutomaticPayments.shared
+        addTeardownBlock { automatic.forgetRemovals() }
+        let contact = Data(repeating: 7, count: 32)
+        for (identity, scopes, stays) in [
+            (pubkyA, WalletScopes(pay: true).recordKey, true), (pubkyB, PaykitSdkEnrollmentSteps.scopes.recordKey, false),
+        ] {
+            var old = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+            old.appId = try PaykitEnrollmentState.secureRandom(16)
+            try KeychainPaykitEnrollmentStateStore().save(old)
+            _ = try saveUnfinishedPayment()
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: Env.paykitStorage.path)
+            XCTAssertThrowsError(try automatic.noteGone(contact))
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Env.paykitStorage.path)
+
+            try clearNow()
+
+            // Any change of the file notes what is still to be noted.
+            automatic.noteEnd(of: Data([1]))
+            let gone = try PaykitStateFile<PaykitAutomaticPaymentState>.live.load().goneAtMs?[contact.hex]
+            XCTAssertEqual(gone != nil, stays, identity)
+            try? FileManager.default.removeItem(at: Env.paykitStorage)
+        }
+    }
+
     /// Ring's next approval, or the end of this one, was kept since the opening read the marker.
     func testNothingIsClearedOnceTheMarkerIsAnotherOne() throws {
         try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)

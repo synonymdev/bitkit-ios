@@ -59,8 +59,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             self.allowListError = allowListError
         }
 
+        private var whileListingContacts: (@Sendable () async -> Void)?
+
+        /// `change` happens while the wallet lists its contacts the next time.
+        func setWhileListingContacts(_ change: @escaping @Sendable () async -> Void) {
+            whileListingContacts = change
+        }
+
         func allowList() async throws -> AllowList {
             allowListReads += 1
+            let change = whileListingContacts
+            whileListingContacts = nil
+            await change?()
             if let allowListError {
                 throw allowListError
             }
@@ -2248,6 +2258,35 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testAContactPaykitMayStillRemoveIsntPaidOnceTheWalletOpensAgainEither() async throws {
+        let contact = try peer()
+        let service = try await service(paying: [allowance()])
+        await wallet.set(removalError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        try? await delete(contact, by: service)
+        service.stop()
+        pass(minutes: 1)
+        await read([], by: service)
+        await read([], by: service)
+        pass(minutes: 1)
+
+        let deleted = try request(1)
+        await read([deleted], by: service)
+        await read([deleted], by: service)
+        XCTAssertEqual(payer.payments, [])
+
+        await wallet.delete(peer: contact.bytes)
+        _ = try await contacts(service).contacts()
+        await wallet.addBack(peer: contact.bytes)
+        feedReads.withLock { $0 = 0 }
+        _ = try await contacts(service).contacts()
+        await eventually("a read the Allowance starts after") { [feedReads] in feedReads.withLock { $0 } == 1 }
+        await read([deleted], by: service)
+        pass(minutes: 1)
+        let since = try request(2)
+        await read([deleted, since], by: service)
+        XCTAssertEqual(payer.payments.map(\.request), [since.id])
+    }
+
     /// Only a new list of the contacts tells it here.
     func testAContactAnotherAppAddedBackIsPaidAgain() async throws {
         let contact = try peer()
@@ -2317,6 +2356,97 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
             XCTAssertEqual(payer.payments.map(\.request), [since.id], "written at once: \(isWrittenAtOnce)")
         }
+    }
+
+    func testARemovalThatCouldntBeWrittenDownCountsAtOnceAlsoBetweenTwoPayments() async throws {
+        try useFileInOwnFolder()
+        let service = try await service(paying: [allowance(1, of: 3), allowance(2, of: 5)])
+        pass(minutes: 1)
+        let (first, second) = try (request(1, from: 3), request(2, from: 5))
+        payer.holdNext()
+        await wallet.set(requests: [first, second])
+        let payments = service.afterReceive(wallet, isReconciled: true)
+        await payer.waitUntilHeld()
+        // Another app of the identity saves them again.
+        try failToNoteGone(peer(5).bytes, by: service)
+        await payer.release()
+        await payments.value
+        XCTAssertEqual(payer.payments.map(\.request), [first.id])
+
+        for _ in 1 ... 3 {
+            pass(minutes: 1)
+            await read([second], by: service)
+        }
+        XCTAssertEqual(payer.payments.map(\.request), [first.id], "It is the user's to pay")
+        pass(minutes: 1)
+        let later = try request(3, from: 5)
+        await read([second, later], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [first.id, later.id])
+    }
+
+    func testARemovalThatCouldntBeWrittenDownCountsAlsoOnceTheWalletOpensAgain() async throws {
+        for isSignedOut in [false, true] {
+            startAfresh()
+            try useFileInOwnFolder()
+            let service = try await service(paying: [allowance()])
+            try failToNoteGone(peer().bytes, by: service)
+            if isSignedOut {
+                service.reset()
+            } else {
+                service.stop()
+            }
+            pass(minutes: 1)
+            let before = try request(1)
+            for _ in 1 ... 3 {
+                await read([before], by: service)
+                pass(minutes: 1)
+            }
+            let since = try request(2)
+            await read([before, since], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.request), [since.id], "signed out: \(isSignedOut)")
+        }
+    }
+
+    func testARemovalThatCouldntBeWrittenDownIsntNotedInTheFileOfTheNextStore() async throws {
+        try useFileInOwnFolder()
+        let service = try await service(paying: [allowance()])
+        try failToNoteGone(peer().bytes, by: service)
+
+        service.reset()
+        service.forgetRemovals()
+        try FileManager.default.removeItem(at: file.url)
+        await read([], by: service)
+        await read([], by: service)
+        pass(minutes: 1)
+        let request = try request()
+        await read([request], by: service)
+
+        XCTAssertNil(try file.load().goneAtMs)
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
+    /// Their Allowances start anew, also when they are back at once.
+    func testNothingIsPaidToAContactWhoWasRemovedWhileTheLastLookAskedForThem() async throws {
+        let contact = try peer()
+        let service = try await service(paying: [allowance()])
+        // The list of deleted contacts has them, though they are a contact again.
+        listFromBackup(contact)
+        try await read([request(1)], by: service)
+        XCTAssertEqual(payer.payments.count, 1)
+        pass(minutes: 1)
+        await wallet.setWhileListingContacts {
+            try? service.noteGone(contact.bytes)
+            service.noteKept(contact.bytes)
+        }
+
+        let request = try request(2)
+        await read([request], by: service)
+        await read([request], by: service)
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.count, 1)
     }
 
     /// They can still answer what was sent to them.
@@ -2572,6 +2702,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// As a wallet backup has them deleted, by another phone or an older one.
     private func listFromBackup(_ contact: (publicKey: String, bytes: Data)) {
         Self.deletedContacts.merge([Self.owner: [contact.publicKey]])
+    }
+
+    /// So that a test can keep the file from being written.
+    private func useFileInOwnFolder() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    }
+
+    /// The contact is gone while the file can't be written.
+    private func failToNoteGone(_ contact: Data, by service: PaykitAutomaticPayments) throws {
+        let folder = file.url.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        XCTAssertThrowsError(try service.noteGone(contact))
     }
 
     /// As the user does it, who has them listed as deleted first.
