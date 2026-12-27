@@ -2149,7 +2149,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return order.shownStatus(at: date) == .expired || order.status == .failed && order.frequency != nil
         }
         let overdue = shown.filter(isOverdue)
-        guard let deadline = overdue.compactMap(\.expiresAt).max() else { return shown }
+        // One that had expired is looked at also while its contact is blocked, as its record can say by now that it was paid.
+        let expiredBefore = lock.withLock { expiredOrders.ids(in: wallet as AnyObject) }
+        let hidden = saved.filter { expiredBefore.contains($0.id) && isOverdue($0) }
+        guard let deadline = (overdue + hidden).compactMap(\.expiresAt).max() else { return shown }
         let list = try await reads.shownActivity(of: wallet, since: deadline, now: now())
         let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
         let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }

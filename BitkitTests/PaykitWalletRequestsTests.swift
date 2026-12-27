@@ -8077,12 +8077,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let unblocked = try await shown(blocked: [], leftOut: 1)
         XCTAssertEqual(unblocked, [.expired, .expired])
 
-        await wallet.set(activity: [sent.map { payee(1, hash: $0.requestHash, status: .receipted) }])
+        await wallet.set(activity: [[payee(1, hash: sent[0].requestHash, status: .receipted)]])
         let paidWhileBlocked = try await shown(blocked: [key(1).bytes], leftOut: 0)
-        XCTAssertEqual(paidWhileBlocked, [.requested])
+        XCTAssertEqual(paidWhileBlocked, [.expired], "The other one was not paid")
         await wallet.set(activity: [[]])
         let unblockedOncePaid = try await shown(blocked: [], leftOut: 1)
-        XCTAssertEqual(unblockedOncePaid, [.requested, .requested], "Their records said that they were paid")
+        XCTAssertEqual(unblockedOncePaid.filter { $0 == .requested }.count, 1, "Its record said that it was paid")
+        XCTAssertEqual(unblockedOncePaid.filter { $0 == .expired }.count, 1)
+    }
+
+    func testASoleSentRequestPaidWhileItsContactWasBlockedShowsSo() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        var order = try PaykitSentRequest(
+            id: UUID(), payer: key(1).publicKey, sats: 1500, note: "", createdAt: paidAt, expiresAt: Date(timeIntervalSince1970: 1000),
+            invoice: nil, address: "bcrt1qrequest", status: .requested
+        )
+        order.requestHash = try key(1).bytes
+        try orders.save([order])
+        func shown(blocked: Set<Data>, leftOut: UInt64, recorded: Bool = false) async throws -> [PaykitSentRequest.Status] {
+            await wallet.set(blocked: blocked)
+            await wallet.set(leftOut: leftOut)
+            await wallet.set(activity: [recorded ? [payee(1, hash: order.requestHash, status: .receipted)] : []])
+            PaykitWalletReads.shared.expire()
+            return try await host.sentRequests().map { $0.shownStatus() }
+        }
+        let first = try await shown(blocked: [], leftOut: 0)
+        XCTAssertEqual(first, [.expired])
+
+        let paidWhileBlocked = try await shown(blocked: [key(1).bytes], leftOut: 0, recorded: true)
+        XCTAssertEqual(paidWhileBlocked, [])
+        let unblocked = try await shown(blocked: [], leftOut: 1)
+        XCTAssertEqual(unblocked, [.requested], "Its record said that it was paid")
     }
 
     func testASentRequestIsNeitherExpiredNorFailedUntilTheWalletHasReadAll() async throws {
