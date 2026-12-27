@@ -1317,7 +1317,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         _ = try await service.open(walletIndex: 0)
         wallet.syncEvents = [Events.received(1)]
 
-        try await service.sync()
+        try await service.syncAndScan()
 
         XCTAssertNotNil(activities.activity(1))
         XCTAssertEqual(wallet.eventCalls.suffix(3), ["list 1", "acknowledge 1", "list 0"])
@@ -1330,7 +1330,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.syncError = OnchainWalletError.Connection(reason: "down")
 
         do {
-            try await service.sync()
+            try await service.syncAndScan()
             XCTFail("the sync did not fail")
         } catch {}
 
@@ -1349,7 +1349,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.fullScanHold = hold
 
         let service = try XCTUnwrap(service)
-        let syncing = Task { try await service.sync() }
+        let syncing = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         XCTAssertNotNil(activities.activity(1))
         XCTAssertNil(activities.activity(2))
@@ -1362,16 +1362,18 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     }
 
     func testAFullScanAppliesWhatItFoundAlsoWhenItFails() async throws {
+        try settings.forgetCreation()
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
+        wallet.scanSkips = [.init(addressType: .nativeSegwit, accountIndex: 0)]
         wallet.fullScanEvents = [Events.confirmed(1, history: true)]
-        try await service.fullScan()
+        try await service.runOwedScan()
         XCTAssertNotNil(activities.activity(1))
 
         wallet.fullScanEvents = [Events.confirmed(2, history: true)]
         wallet.fullScanError = OnchainWalletError.Connection(reason: "down")
         do {
-            try await service.fullScan()
+            try await service.runOwedScan()
             XCTFail("the scan did not fail")
         } catch {}
         XCTAssertNotNil(activities.activity(2))
@@ -1393,7 +1395,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.syncEvents = [Events.received(1)]
         activities.isDatabaseDown = true
 
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.pendingEvents.count, 1)
         do {
             try await service.drainEvents()
@@ -1401,7 +1403,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         } catch {}
 
         activities.isDatabaseDown = false
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertTrue(wallet.pendingEvents.isEmpty)
         XCTAssertNotNil(activities.activity(1))
     }
@@ -1429,7 +1431,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     func testTheFirstCompleteScanOfAUsedSeedHidesWhatTheWalletDoesNotListOnce() async throws {
         let wallet = try await openUsedSeed()
 
-        try await service.sync()
+        try await service.syncAndScan()
 
         XCTAssertEqual(activities.activity(1)?.doesExist, true)
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
@@ -1437,8 +1439,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
 
         // Once per store: from here core tells what leaves its list, and a payment it does not list yet stays
         activities.insert(3, seenAt: 5, confirmed: false)
-        try await service.sync()
-        try await service.fullScan()
+        try await service.syncAndScan()
         XCTAssertEqual(activities.activity(3)?.doesExist, true)
         XCTAssertEqual(wallet.eventCalls.filter { $0 == "transactions" }.count, 1)
 
@@ -1446,7 +1447,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         try await service.stop()
         let reopened = core.willOpen()
         _ = try await service.open(walletIndex: 0)
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(activities.activity(3)?.doesExist, true)
         XCTAssertFalse(reopened.eventCalls.contains("transactions"))
     }
@@ -1456,14 +1457,14 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         settings.ldkReadError = OnchainWalletError.Connection(reason: "down")
         wallet.fullScanError = OnchainWalletError.Connection(reason: "down")
         do {
-            try await service.sync()
+            try await service.syncAndScan()
             XCTFail("the sync did not fail")
         } catch {}
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
 
         // The scan ran, the import has no answer yet
         wallet.fullScanError = nil
-        try await service.fullScan(stopGap: 1000)
+        try await service.runOwedScan()
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
         XCTAssertEqual(try floorRecord().unlistedHidden, false)
         XCTAssertFalse(wallet.eventCalls.contains("transactions"))
@@ -1471,7 +1472,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         // The import and the scan it owes are through
         settings.ldkReadError = nil
         try await service.importLdkIndexes()
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
         XCTAssertEqual(try floorRecord().unlistedHidden, true)
     }
@@ -1480,7 +1481,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         let wallet = try await openUsedSeed()
         wallet.listTransactionsError = OnchainWalletError.Persistence(reason: "broken")
 
-        try await service.sync()
+        try await service.syncAndScan()
 
         // The scan stands: addresses are handed out and no scan is owed
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
@@ -1490,7 +1491,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
 
         // Still failing: nothing else changes
-        try await service.sync()
+        try await service.syncAndScan()
         _ = try await service.newAddress(account: nil)
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
         XCTAssertEqual(try floorRecord().unlistedHidden, false)
@@ -1499,7 +1500,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.listTransactionsError = nil
         wallet.syncEvents = [Events.received(7)]
         wallet.listedTxids.append(Events.txid(7))
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
         XCTAssertEqual(activities.activity(1)?.doesExist, true)
         XCTAssertEqual(activities.activity(7)?.doesExist, true)
@@ -1510,14 +1511,14 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     func testAnAppThatDiedBetweenTheScanAndTheStepMakesUpForItAtTheNextSync() async throws {
         let wallet = try await openUsedSeed()
         wallet.listTransactionsError = OnchainWalletError.Persistence(reason: "died")
-        try await service.sync()
+        try await service.syncAndScan()
         try await service.stop()
 
         let reopened = core.willOpen()
         reopened.listedTxids = [Events.txid(1)]
         _ = try await service.open(walletIndex: 0)
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
-        try await service.sync()
+        try await service.syncAndScan()
 
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
         XCTAssertEqual(activities.activity(1)?.doesExist, true)
@@ -1530,8 +1531,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         _ = try await service.open(walletIndex: 0)
         activities.insert(1, seenAt: 5, confirmed: false)
 
-        try await service.sync()
-        try await service.fullScan()
+        try await service.syncAndScan()
 
         XCTAssertEqual(activities.activity(1)?.doesExist, true)
         XCTAssertFalse(wallet.eventCalls.contains("transactions"))
@@ -1540,12 +1540,12 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     func testAFailedSyncHidesNothing() async throws {
         let wallet = try await openUsedSeed()
         wallet.listTransactionsError = OnchainWalletError.Persistence(reason: "broken")
-        try await service.sync()
+        try await service.syncAndScan()
         wallet.listTransactionsError = nil
         wallet.syncError = OnchainWalletError.Connection(reason: "down")
 
         do {
-            try await service.sync()
+            try await service.syncAndScan()
             XCTFail("the sync did not fail")
         } catch {}
 
@@ -1593,14 +1593,14 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.listEventsHold = hold
 
         let service = try XCTUnwrap(service)
-        let scanning = Task { try await service.fullScan(stopGap: 1000) }
+        let scanning = Task { try await service.runOwedScan() }
         await hold.waitUntilReached()
         // An app that dies here owes no second scan
         XCTAssertFalse(try floorRecord().scanned.isEmpty)
         XCTAssertNil(activities.activity(9))
         wallet.listEventsHold = nil
         hold.release()
-        try await scanning.value
+        _ = try await scanning.value
 
         XCTAssertNotNil(activities.activity(9))
         // A full scan alone, without a sync after it, is followed by the step
@@ -1614,11 +1614,11 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         wallet.fullScanHold = hold
 
         let service = try XCTUnwrap(service)
-        let scanning = Task { try await service.fullScan(stopGap: 1000) }
+        let scanning = Task { try await service.runOwedScan() }
         await hold.waitUntilReached()
         try await service.addMonitoredAddressType(.taproot)
         hold.release()
-        try await scanning.value
+        _ = try await scanning.value
 
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
         XCTAssertEqual(try floorRecord().unlistedHidden, false)

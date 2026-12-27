@@ -96,23 +96,32 @@ final class OnchainWalletFactsTests: XCTestCase {
     }
 
     func testAUsedWalletShowsItsBalanceAfterASyncAndSendsAfterOneThatFollowsTheImport() async throws {
-        settings.ldkIndexes = [index("native_segwit", 5)]
-        let wallet = try await open()
-        wallet.fullScanError = OnchainWalletError.Timeout
+        settings.ldkReadError = URLError(.timedOut)
+        try await open()
         try await assertFacts(synced: false, complete: false)
-
-        // The import comes after this sync, so it did not ask for ldk-node's addresses
-        _ = try? await service.sync()
-        XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 5])
+        try await service.sync()
         try await assertFacts(synced: true, complete: false)
 
-        _ = try? await service.sync()
+        // Once VSS answers, the sync after the import asks for ldk-node's addresses
+        settings.ldkReadError = nil
+        settings.ldkIndexes = [index("native_segwit", 5)]
+        try await service.importLdkIndexes()
+        try await assertFacts(synced: true, complete: false)
+        try await service.sync()
         try await assertFacts(synced: true, complete: true)
         let facts = try await service.facts()
         XCTAssertTrue(facts.scanOwed, "the scan is still owed")
         XCTAssertFalse(facts.importOwed)
         restartApp()
         try await open()
+        try await assertFacts(synced: true, complete: true)
+    }
+
+    func testAnImportThatAnswersInTimeCompletesTheWalletWithTheSameSync() async throws {
+        settings.ldkIndexes = [index("native_segwit", 5)]
+        let wallet = try await open()
+        try await service.sync()
+        XCTAssertEqual(wallet.calls.filter { $0 == "sync" || $0.hasPrefix("reveal") }, ["reveal nativeSegwit/0 to 5", "sync"])
         try await assertFacts(synced: true, complete: true)
     }
 
@@ -136,9 +145,8 @@ final class OnchainWalletFactsTests: XCTestCase {
         core.storeExists = true
         let wallet = core.willOpen()
         wallet.revealErrors["taproot/0"] = OnchainWalletError.Internal(reason: "disk")
-        wallet.fullScanError = OnchainWalletError.Timeout
         _ = try await service.open(walletIndex: 0)
-        _ = try? await service.sync()
+        try await service.sync()
         try await assertFacts(synced: true, complete: false)
 
         // The sync itself tries the reveal again before it asks the server
@@ -151,7 +159,6 @@ final class OnchainWalletFactsTests: XCTestCase {
     func testAnImportThatRaisesAFloorDuringTheSyncDoesNotCompleteTheWallet() async throws {
         settings.ldkIndexes = [index("native_segwit", 5)]
         let wallet = try await open()
-        wallet.fullScanError = OnchainWalletError.Timeout
         try await service.importLdkIndexes()
         let hold = Hold()
         wallet.syncHold = hold
@@ -165,7 +172,7 @@ final class OnchainWalletFactsTests: XCTestCase {
         try await assertFacts(synced: true, complete: false)
 
         wallet.syncHold = nil
-        _ = try? await service.sync()
+        try await service.sync()
         try await assertFacts(synced: true, complete: true)
     }
 
@@ -173,7 +180,6 @@ final class OnchainWalletFactsTests: XCTestCase {
         settings.ldkNodeRan = true
         settings.ldkIndexes = [index("native_segwit", 5)]
         let wallet = try await open()
-        wallet.fullScanError = OnchainWalletError.Timeout
         try await service.importLdkIndexes()
         let hold = Hold()
         wallet.syncHold = hold
@@ -188,7 +194,6 @@ final class OnchainWalletFactsTests: XCTestCase {
 
     func testARecordLostDuringTheSyncDoesNotComeBackAsComplete() async throws {
         let wallet = try await open()
-        wallet.fullScanError = OnchainWalletError.Timeout
         try await service.importLdkIndexes()
         let hold = Hold()
         wallet.syncHold = hold
@@ -205,7 +210,7 @@ final class OnchainWalletFactsTests: XCTestCase {
     func testTheScanCompletesAWalletWhoseImportNeverSucceeds() async throws {
         settings.ldkReadError = URLError(.timedOut)
         try await open()
-        try await service.sync()
+        try await service.syncAndScan()
         try await assertFacts(synced: true, complete: true)
         let facts = try await service.facts()
         XCTAssertFalse(facts.scanOwed)
@@ -228,7 +233,7 @@ final class OnchainWalletFactsTests: XCTestCase {
         let hold = Hold()
         wallet.fullScanHold = hold
         let dead = try XCTUnwrap(service)
-        let sync = Task { try? await dead.sync() }
+        let sync = Task { try? await dead.syncAndScan() }
         await hold.waitUntilReached()
         wallet.listEventsError = OnchainWalletError.Persistence(reason: "died")
         hold.release()
@@ -247,7 +252,7 @@ final class OnchainWalletFactsTests: XCTestCase {
         wallet.fullScanHold = hold
         wallet.scanSkips = [.init(addressType: .taproot, accountIndex: 0)]
         let service = try XCTUnwrap(service)
-        let sync = Task { try? await service.sync() }
+        let sync = Task { try? await service.syncAndScan() }
         await hold.waitUntilReached()
         try await service.addMonitoredAddressType(.taproot)
         hold.release()
@@ -256,13 +261,13 @@ final class OnchainWalletFactsTests: XCTestCase {
 
         wallet.fullScanHold = nil
         wallet.scanSkips = []
-        try await service.sync()
+        try await service.syncAndScan()
         try await assertFacts(synced: true, complete: true)
     }
 
     func testAnAccountAddedLaterClearsNothing() async throws {
         try await open()
-        try await service.sync()
+        try await service.syncAndScan()
         try await service.addMonitoredAddressType(.taproot)
         try await assertFacts(synced: true, complete: true)
         await assertHandsOutNothing(taproot)
@@ -340,7 +345,7 @@ final class OnchainWalletFactsTests: XCTestCase {
             await assertHandsOutNothing()
             try await service.importLdkIndexes(reread: true)
             await assertHandsOutNothing()
-            try await service.sync()
+            try await service.syncAndScan()
             await assertHandsOut(31)
             try await service.wipe(walletIndex: 0)
         }
@@ -428,7 +433,7 @@ final class OnchainWalletFactsTests: XCTestCase {
                     try? await service.importLdkIndexes(reread: random.next(2) == 0)
                 case 5:
                     settings.now.addTimeInterval(61)
-                    try? await service.sync()
+                    try? await service.syncAndScan()
                 case 6:
                     restartApp()
                     let revealed = wallet.revealed

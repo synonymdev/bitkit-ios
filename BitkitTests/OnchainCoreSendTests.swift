@@ -908,6 +908,26 @@ final class OnchainWalletServiceSendTests: XCTestCase {
         XCTAssertEqual(wallet.prepares, ["send bcrt1qto 1234 @500 nil"])
     }
 
+    func testEventsAreAppliedAndTheWalletSyncsWhileABroadcastWaitsForItsAnswer() async throws {
+        let built = FakePreparedSend()
+        let hold = Hold()
+        built.onBroadcast = { await hold.wait() }
+        let wallet = core.willOpen()
+        wallet.onPrepare = { _ in built }
+        _ = try await service.open(walletIndex: 0)
+        let prepared = try await service.prepareSend(address: "bcrt1qto", amountSats: 1234, satsPerVByte: 2, utxos: nil, deadline: nil)
+        let sending = Task { try await prepared.broadcast() }
+        await hold.waitUntilReached()
+
+        try await service.drainEvents()
+        try await service.sync()
+        XCTAssertTrue(wallet.calls.contains("sync"))
+
+        hold.release()
+        let outcome = try await sending.value
+        XCTAssertEqual(outcome, .accepted(txid: prepared.txid))
+    }
+
     func testAPreparedSendOfAWalletThatWasStoppedSendsNothing() async throws {
         let built = FakePreparedSend()
         let wallet = core.willOpen()

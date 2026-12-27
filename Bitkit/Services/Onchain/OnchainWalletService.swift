@@ -29,9 +29,6 @@ actor OnchainWalletService: OnchainBackend {
     /// One open, and one more after each of: a deleted corrupt store, a store in use, accounts left out.
     private static let maxOpenAttempts = 4
 
-    /// The stop gap of a full scan in bitkit-core when none is given.
-    static let defaultStopGap: UInt32 = 20
-
     /// The highest index `revealReceiveAddresses` takes. bitkit-core derives every revealed address again at each open
     /// (about 10 s for 100,000), so an index beyond what a wallet can have reached would slow every later open.
     static let maxRevealIndex: UInt32 = 100_000
@@ -59,10 +56,6 @@ actor OnchainWalletService: OnchainBackend {
     /// the note that its accounts owe a scan, so neither can fall between the two halves of the other. None of these
     /// calls waits for the network.
     private let storeTurn = OnchainTurnGate()
-
-    /// The owed scan that runs. Syncs that find a scan owed meanwhile wait for it and get its result, also when it
-    /// fails. bitkit-core does not join full scans.
-    private var owedScan: (wallet: any OnchainWalletHandle, task: Task<Void, Error>)?
 
     /// A server change is "set, sync, set back on failure". Two at once could each set the other's server back and
     /// leave the wallet on a server the settings do not name.
@@ -152,46 +145,37 @@ actor OnchainWalletService: OnchainBackend {
 
     // MARK: - Sync
 
-    /// Brings the store up to date with the Electrum server. A call made while a sync runs joins it. While a loaded
-    /// account owes a scan, the full scan follows the sync, so the app's usual syncs pay the debt. When that scan
-    /// fails this throws and the scan stays owed; what the sync found is kept.
+    /// Brings the store up to date with the Electrum server. A call made while a sync runs joins it. It never scans,
+    /// see `runOwedScan`, and while a scan runs it throws `OnchainScanRunning` at once: bitkit-core would let it wait
+    /// for the end of the scan, which can take minutes.
     ///
-    /// While the import of ldk-node's indexes is pending it is tried between the two, so that the scan covers what it
-    /// reveals. The scan waits `ldkImportGrace` for it and no longer: a restored wallet shows its balance without the
-    /// VSS server. An import that had not ended when the scan began may reveal more during it, so the sync looks
-    /// once more after the scan and scans again if an account owes one; what ends later still is left to the next
-    /// sync. An import that ended before the scan is covered by it, and the sync scans once. A failed import does not
-    /// fail the sync, and a failed sync does not keep the import from being tried.
+    /// While the import of ldk-node's indexes is pending it is tried first, so that the sync asks for what it reveals.
+    /// The sync waits `ldkImportGrace` for it and no longer: a restored wallet shows its balance without the VSS
+    /// server. An import that ends later is left to the next sync. A failed import does not fail the sync.
     ///
     /// A sync that began with every account at its floor and nothing to import has asked for every address that was
     /// handed out: the wallet is then complete and may send, also while a scan is still owed.
     func sync() async throws {
         let open = try requireOpen()
+        guard !open.work.isScanning else { throw OnchainScanRunning() }
+        // From here on, so also while it waits for the import, no scan starts that the sync would end up behind
+        open.work.syncs += 1
+        defer { open.work.syncs -= 1 }
+        // A wallet with no account left to import starts no import, and so waits for no read
+        if (try? floors(open).importOwed) == true, await (try? accountsToImport(open, reread: false).isEmpty) == false {
+            let task = Task { await importDuringSync(open) }
+            _ = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { await task.value }
+        }
         let view = try await viewBeforeSync(open)
-        let synced: Result<Void, Error>
         do {
             _ = try await open.wallet.sync()
             try await recordSync(open, view)
-            synced = .success(())
         } catch {
-            synced = .failure(error)
+            // A sync that fails half way stored what it found until then
+            await drainEventsLogged()
+            throw error
         }
-        // Before the import and the owed scan, which can take long: what the sync found shows up now
         await drainEventsLogged()
-        // A wallet with no account left to import starts no import, and so waits for no read
-        var importOutlivedGrace = false
-        if (try? floors(open).importOwed) == true, await (try? accountsToImport(open, reread: false).isEmpty) == false {
-            let task = Task { await importDuringSync(open) }
-            let ended: Void? = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { await task.value }
-            importOutlivedGrace = ended == nil
-        }
-        try synced.get()
-        try await runOwedScan(open)
-        if importOutlivedGrace {
-            // For what the import revealed if it ended during the scan. An account the scan itself left uncovered
-            // is not scanned twice in one sync for that.
-            try await runOwedScan(open)
-        }
         // For a store whose scan was recorded and whose step after it failed or never ran
         await hideUnlistedOnce(open)
     }
@@ -231,36 +215,24 @@ actor OnchainWalletService: OnchainBackend {
         }
     }
 
-    private func runOwedScan(_ open: OpenedWallet) async throws {
-        // A scan of another sync may have begun before the import revealed more, so it does not count for those
-        // accounts: after each one this looks again, until nothing is owed or it ran a scan of its own
-        var ended: Task<Void, Error>?
-        while let stopGap = try await owedScanStopGap(open) {
-            // The scan that just ended may still be the one on record, until the sync that began it goes on
-            if let running = owedScan, running.wallet === open.wallet, running.task != ended {
-                try await running.task.value
-                ended = running.task
-                continue
-            }
-            let task = Task { try await scan(open, stopGap: stopGap) }
-            owedScan = (open.wallet, task)
-            defer {
-                if owedScan?.task == task {
-                    owedScan = nil
-                }
-            }
-            return try await task.value
-        }
-    }
-
-    /// Scans every account again until `stopGap` unused addresses in a row: 20 when `nil`, 1 to 1000, and never less
-    /// than the gap the wallet requires.
-    func fullScan(stopGap: UInt32? = nil) async throws {
+    /// Scans every account with the gap the wallet requires, when a loaded one owes that. Returns true when a scan ran
+    /// to its end, and false when none was owed or a sync, a scan or a server change was running. A scan that fails
+    /// stays owed.
+    ///
+    /// The scan runs on when the caller is cancelled. Only a stop, a wipe or a server change ends it.
+    @discardableResult
+    func runOwedScan() async throws -> Bool {
         let open = try requireOpen()
-        let requested = OnchainWalletFloors.clamped(stopGap ?? Self.defaultStopGap)
-        try await scan(open, stopGap: max(requested, floors(open).requiredGap ?? 0))
-        // Not part of the scan itself, which a sync may be waiting for: a sync does this at its own end
-        await hideUnlistedOnce(open)
+        guard let stopGap = try await owedScanStopGap(open) else { return false }
+        // Nothing suspends between these checks and the flag, so of a sync and a scan only one begins
+        guard isOpen(open.wallet) else { throw OnchainWalletNotOpen() }
+        guard !open.work.isScanning, open.work.syncs == 0, open.work.serverChanges == 0 else { return false }
+        open.work.isScanning = true
+        try await Task {
+            try await scan(open, stopGap: stopGap)
+            await hideUnlistedOnce(open)
+        }.value
+        return true
     }
 
     private func owedScanStopGap(_ open: OpenedWallet) async throws -> UInt32? {
@@ -270,6 +242,19 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     private func scan(_ open: OpenedWallet, stopGap: UInt32) async throws {
+        do {
+            // Cleared once the result is on record and before the events are applied, which syncs need not wait for
+            defer { open.work.isScanning = false }
+            try await scanAndRecord(open, stopGap: stopGap)
+        } catch {
+            // A scan that fails half way stored what it found until then
+            await drainEventsLogged()
+            throw error
+        }
+        await drainEventsLogged()
+    }
+
+    private func scanAndRecord(_ open: OpenedWallet, stopGap: UInt32) async throws {
         let wallet = open.wallet
         // Fixed before the scan starts: a scan says how far past the revealed addresses nothing was paid, so it counts
         // for an account that was revealed to its floor then, and that the caller did not reveal further meanwhile
@@ -286,42 +271,26 @@ actor OnchainWalletService: OnchainBackend {
             }
             return ready
         }
-        let result: OnchainSyncResult
-        do {
-            result = try await wallet.fullScan(stopGap: stopGap)
-        } catch {
-            // A scan that fails half way stored what it found until then
-            await drainEventsLogged()
-            throw error
-        }
-        // The scan's result first: an app that dies while the events are applied owes no second scan
-        let recorded: Result<Void, Error>
-        do {
-            try await storeTurn.withTurn {
-                // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own
-                guard let current = opened, current.wallet === wallet else { return }
-                // bitkit-core leaves out an account that was loaded after the scan began
-                let covered = result.syncedAccounts
-                    .filter { $0.kind == .fullScan }
-                    .map { OnchainAccount(core: $0.account) }
-                    .filter { ready[$0] == (current.reveals[$0] ?? 0) }
-                let loaded = try await Self.loadedAccounts(wallet)
-                try updateFloors(open) {
-                    var floors = $0.scanned(stopGap: stopGap, accounts: covered)
-                    // In the same write: a wallet that owes no scan and is not complete would never become complete
-                    if !loaded.contains(where: floors.isScanOwed) {
-                        floors.completeOnce = true
-                    }
-                    return floors
+        let result = try await wallet.fullScan(stopGap: stopGap)
+        try await storeTurn.withTurn {
+            // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own
+            guard let current = opened, current.wallet === wallet else { return }
+            // bitkit-core leaves out an account that was loaded after the scan began
+            let covered = result.syncedAccounts
+                .filter { $0.kind == .fullScan }
+                .map { OnchainAccount(core: $0.account) }
+                .filter { ready[$0] == (current.reveals[$0] ?? 0) }
+            let loaded = try await Self.loadedAccounts(wallet)
+            try updateFloors(open) {
+                var floors = $0.scanned(stopGap: stopGap, accounts: covered)
+                // In the same write: a wallet that owes no scan and is not complete would never become complete
+                if !loaded.contains(where: floors.isScanOwed) {
+                    floors.completeOnce = true
                 }
-                Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
+                return floors
             }
-            recorded = .success(())
-        } catch {
-            recorded = .failure(error)
+            Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
         }
-        await drainEventsLogged()
-        try recorded.get()
     }
 
     /// Moves the open wallet to another Electrum server and syncs with it. When that sync fails, or the caller was
@@ -329,10 +298,17 @@ actor OnchainWalletService: OnchainBackend {
     /// after this returns, so that the next `open` names the server the wallet closed with.
     ///
     /// The wallet is not reopened with the new server: only this call makes it forget what the old server missed.
+    ///
+    /// A scan that runs is ended by bitkit-core at its next request and stays owed. The server the wallet has already
+    /// ends no scan and is not given to bitkit-core again, whose sync would wait for the scan.
     func setElectrumServer(_ url: String) async throws {
         try await serverChange.withTurn {
-            let wallet = try wallet()
+            let open = try requireOpen()
+            open.work.serverChanges += 1
+            defer { open.work.serverChanges -= 1 }
+            let wallet = open.wallet
             let previousUrl = try await wallet.status().electrumUrl
+            guard url != previousUrl else { return }
             try await wallet.setElectrumServer(electrumUrl: url)
             do {
                 // A cancelled caller never saves the new server, so the wallet must not stay on it. bitkit-core
@@ -355,7 +331,7 @@ actor OnchainWalletService: OnchainBackend {
     // MARK: - Events
 
     /// Applies the wallet's pending events to the activities and acknowledges them, see `OnchainEventPump`. `open`,
-    /// `sync`, `fullScan` and `setElectrumServer` do this themselves and only log a failure; this call reports it.
+    /// `sync`, `runOwedScan` and `setElectrumServer` do this themselves and only log a failure; this call reports it.
     @discardableResult
     func drainEvents() async throws -> OnchainEventDrainResult {
         let open = try requireOpen()
@@ -1393,6 +1369,9 @@ struct OnchainWalletNotOpen: Error {}
 /// not looked everywhere once, see `OnchainWalletFloors.completeOnce`.
 struct OnchainWalletScanOwed: Error, Equatable {}
 
+/// A full scan of the wallet is running, and no sync until it ended.
+struct OnchainScanRunning: Error, Equatable {}
+
 /// What `OnchainWalletService.facts` answers.
 struct OnchainWalletFacts: Equatable, Sendable {
     /// The wallet's own balance can be shown.
@@ -1435,6 +1414,17 @@ private struct OpenedWallet {
     var reveals: [OnchainAccount: Int] = [:]
     /// How often an import raised a floor. Changed during the service's store turn.
     var importRaises = 0
+    /// Shared by every copy of this value. A wallet opened later has its own, so its syncs do not wait for the scan of
+    /// a stopped one, which ends only at its next request.
+    let work = NetworkWork()
+}
+
+/// What runs on the network for one opened wallet. Only the service reads and changes it.
+private final class NetworkWork: @unchecked Sendable {
+    var isScanning = false
+    /// Syncs that began and did not end, also those that wait for the import.
+    var syncs = 0
+    var serverChanges = 0
 }
 
 /// What a sync covers: the accounts loaded when it began, revealed up to what was known by then.
@@ -1634,7 +1624,7 @@ struct OnchainWalletEnvironment: Sendable {
     var readLdkIndexes: OnchainLdkIndexReader
     /// How long the import waits for the VSS server, in seconds.
     var ldkImportTimeout: TimeInterval = 30
-    /// How long a sync's full scan waits for the import, in seconds.
+    /// How long a sync waits for the import, in seconds.
     var ldkImportGrace: TimeInterval = 3
     var now: @Sendable () -> Date = { Date() }
     /// The inputs and outputs the event pump stored for a transaction of the main wallet.

@@ -334,7 +334,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         await assertScanOwed()
         await assertScanOwed(taproot)
 
-        try await service.sync()
+        try await service.syncAndScan()
 
         XCTAssertEqual(wallet.calls.filter { $0 == "sync" || $0.hasPrefix("fullScan") }, ["sync", "fullScan(1000)"])
         let floors = try record()
@@ -345,7 +345,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(address.index, 13)
 
         // The debt is paid: the next sync is a sync
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0 == "sync" || $0.hasPrefix("fullScan") }, ["sync", "fullScan(1000)", "sync"])
     }
 
@@ -377,7 +377,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(core.deletes, [storePath()])
         XCTAssertTrue(result.replacedCorruptStore)
         XCTAssertEqual(result.owedScanStopGap, 1000)
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertTrue(wallet.calls.contains("fullScan(1000)"), "\(wallet.calls)")
     }
 
@@ -419,17 +419,15 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(result.owedScanStopGap, 1000)
         XCTAssertEqual(try record().scanned, [])
         await assertScanOwed()
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(1000)"])
     }
 
-    func testAStoreReplacedAfterAWiderScanOwesTheRecoveryGap() async throws {
+    func testAStoreReplacedAfterAPaidNarrowScanOwesTheRecoveryGap() async throws {
         try floorStore.seed(floors: [nativeSegwit: 5], requiredGap: 20, scanned: [nativeSegwit])
         core.storeExists = true
         core.willOpen()
         _ = try await service.open(walletIndex: 0)
-        // This scan can have found and revealed payments up to 200 addresses out
-        try await service.fullScan(stopGap: 200)
         try await service.stop()
 
         core.willFail(.StoreCorrupt(reason: "bad"))
@@ -449,14 +447,14 @@ final class OnchainWalletServiceTests: XCTestCase {
         _ = try await service.open(walletIndex: 0)
 
         do {
-            try await service.sync()
+            try await service.syncAndScan()
             XCTFail("no error")
         } catch OnchainWalletError.Timeout {}
         await assertScanOwed()
         XCTAssertEqual(try record().scanned, [])
 
         wallet.fullScanError = nil
-        try await service.sync()
+        try await service.syncAndScan()
         _ = try await service.newAddress(account: nil)
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(50)", "fullScan(50)"])
     }
@@ -481,29 +479,6 @@ final class OnchainWalletServiceTests: XCTestCase {
         await assertScanOwed()
     }
 
-    func testAFullScanNeverLooksLessFarThanTheWalletRequires() async throws {
-        try floorStore.seed(requiredGap: 200)
-        core.storeExists = true
-        let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0)
-
-        try await service.fullScan(stopGap: 20)
-
-        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(200)"])
-        _ = try await service.newAddress(account: nil)
-    }
-
-    func testAStopGapIsBroughtIntoWhatTheWalletTakes() async throws {
-        let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0)
-
-        try await service.fullScan()
-        try await service.fullScan(stopGap: 0)
-        try await service.fullScan(stopGap: 1001)
-
-        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(20)", "fullScan(1)", "fullScan(1000)"])
-    }
-
     func testNoNewAddressIsHandedOutWhileTheScanRuns() async throws {
         try floorStore.seed(requiredGap: 50)
         core.storeExists = true
@@ -513,7 +488,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.fullScanHold = hold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         await assertScanOwed()
         hold.release()
@@ -522,7 +497,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         _ = try await service.newAddress(account: nil)
     }
 
-    func testSyncsThatFindAScanOwedShareOneScan() async throws {
+    func testASyncIsRefusedAtOnceWhileAScanRunsAndWorksRightAfterIt() async throws {
         try floorStore.seed(requiredGap: 50)
         core.storeExists = true
         let wallet = core.willOpen()
@@ -531,22 +506,164 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.fullScanHold = hold
         let service = try XCTUnwrap(service)
 
-        let first = Task { try await service.sync() }
+        let scan = Task { try await service.runOwedScan() }
         await hold.waitUntilReached()
-        let second = Task { try await service.sync() }
-        let third = Task { try await service.sync() }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        do {
+            try await service.sync()
+            XCTFail("the sync ran beside the scan")
+        } catch {
+            XCTAssertTrue(error is OnchainScanRunning, "\(error)")
+        }
+        // Nor does a second scan
+        let second = try await service.runOwedScan()
+        XCTAssertFalse(second)
+        XCTAssertFalse(wallet.calls.contains("sync"))
+        // What needs no sync goes on
+        _ = try await service.balance()
+        try await service.drainEvents()
         hold.release()
-        try await first.value
-        try await second.value
-        try await third.value
+        let ran = try await scan.value
 
+        XCTAssertTrue(ran)
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(50)"])
-        XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, 3)
+        try await service.sync()
+        XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, 1)
         _ = try await service.newAddress(account: nil)
     }
 
-    func testASyncRunsBeforeTheOwedScanAndIsKeptWhenTheScanFails() async throws {
+    func testASyncNeverScansAndAScanThatIsNotOwedDoesNotRun() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        try await service.sync()
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
+        await assertScanOwed()
+
+        let first = try await service.runOwedScan()
+        XCTAssertTrue(first)
+        let second = try await service.runOwedScan()
+        XCTAssertFalse(second)
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
+    }
+
+    func testNoScanStartsDuringASync() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let hold = Hold()
+        wallet.syncHold = hold
+        let service = try XCTUnwrap(service)
+        let sync = Task { try await service.sync() }
+        await hold.waitUntilReached()
+        let during = try await service.runOwedScan()
+        XCTAssertFalse(during)
+        hold.release()
+        try await sync.value
+        let after = try await service.runOwedScan()
+        XCTAssertTrue(after)
+    }
+
+    func testASyncThatFailedLeavesTheWayFreeForAScan() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        wallet.syncError = OnchainWalletError.Timeout
+        _ = try? await service.sync()
+        let ran = try await service.runOwedScan()
+        XCTAssertTrue(ran)
+    }
+
+    func testNoScanStartsDuringAServerChange() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let hold = Hold()
+        wallet.setServerHold = hold
+        let service = try XCTUnwrap(service)
+        let change = Task { try await service.setElectrumServer("ssl://new.example:50002") }
+        await hold.waitUntilReached()
+        let during = try await service.runOwedScan()
+        XCTAssertFalse(during)
+        hold.release()
+        try await change.value
+        let after = try await service.runOwedScan()
+        XCTAssertTrue(after)
+    }
+
+    func testAServerChangeRunsDuringAScanAndTheSameAddressChangesNothing() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let hold = Hold()
+        wallet.fullScanHold = hold
+        let service = try XCTUnwrap(service)
+        let scan = Task { try await service.runOwedScan() }
+        await hold.waitUntilReached()
+
+        try await service.setElectrumServer(settings.electrumUrl)
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("setServer") || $0 == "sync" })
+
+        try await service.setElectrumServer("ssl://new.example:50002")
+        XCTAssertEqual(wallet.calls.suffix(2), ["setServer ssl://new.example:50002", "sync"])
+
+        // bitkit-core ends the scan, which stays owed and can start again
+        wallet.fullScanError = OnchainWalletError.SyncSuperseded
+        hold.release()
+        do {
+            _ = try await scan.value
+            XCTFail("no error")
+        } catch OnchainWalletError.SyncSuperseded {}
+        await assertScanOwed()
+        wallet.fullScanError = nil
+        let again = try await service.runOwedScan()
+        XCTAssertTrue(again)
+    }
+
+    func testAScanRunsOnWhenItsCallerIsCancelled() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let hold = Hold()
+        wallet.fullScanHold = hold
+        wallet.failsScanWhenCancelled = true
+        let service = try XCTUnwrap(service)
+        let scan = Task { try await service.runOwedScan() }
+        await hold.waitUntilReached()
+        scan.cancel()
+        hold.release()
+        _ = try? await scan.value
+
+        XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
+    }
+
+    func testTheNextWalletSyncsWhileTheScanOfAStoppedOneStillEnds() async throws {
+        try floorStore.seed(requiredGap: 50)
+        core.storeExists = true
+        let first = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let hold = Hold()
+        first.fullScanHold = hold
+        let service = try XCTUnwrap(service)
+        let scan = Task { try await service.runOwedScan() }
+        await hold.waitUntilReached()
+
+        let second = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        try await service.sync()
+        let ran = try await service.runOwedScan()
+        XCTAssertTrue(ran)
+        XCTAssertEqual(second.calls.filter { $0 == "sync" || $0.hasPrefix("fullScan") }, ["sync", "fullScan(50)"])
+        hold.release()
+        _ = try? await scan.value
+    }
+
+    func testAScanThatFailsStaysOwedAndTheSyncBeforeItIsKept() async throws {
         try floorStore.seed(floors: [nativeSegwit: 5], requiredGap: 1000)
         core.storeExists = true
         let wallet = core.willOpen()
@@ -555,7 +672,7 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         for _ in 0 ..< 3 {
             do {
-                try await service.sync()
+                try await service.syncAndScan()
                 XCTFail("the failed scan was not reported")
             } catch OnchainWalletError.Timeout {}
         }
@@ -575,7 +692,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.syncError = OnchainWalletError.Timeout
 
         do {
-            try await service.sync()
+            try await service.syncAndScan()
             XCTFail("no error")
         } catch OnchainWalletError.Timeout {}
 
@@ -594,7 +711,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         } catch OnchainWalletError.Persistence {}
 
         // The reveal still fails when the scan starts: the scan looks from index 0 of taproot, not from 200
-        try await service.sync()
+        try await service.syncAndScan()
 
         XCTAssertEqual(try record().scanned, [])
         await assertScanOwed(taproot)
@@ -602,45 +719,11 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         // Once the account can be revealed, the scan starts from its floor and counts
         wallet.revealError = nil
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.revealed[.init(addressType: .taproot, accountIndex: 0)], 200)
         XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey, taproot.floorKey])
         let address = try await service.newAddress(account: taproot)
         XCTAssertEqual(address.index, 201)
-    }
-
-    func testASyncThatWaitedForAScanThatFailedGetsItsFailure() async throws {
-        try floorStore.seed(requiredGap: 50)
-        core.storeExists = true
-        let wallet = core.willOpen()
-        _ = try await service.open(walletIndex: 0)
-        let hold = Hold()
-        wallet.fullScanHold = hold
-        wallet.fullScanError = OnchainWalletError.Timeout
-        let service = try XCTUnwrap(service)
-
-        let first = Task { try await service.sync() }
-        await hold.waitUntilReached()
-        let second = Task { try await service.sync() }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        hold.release()
-
-        do {
-            try await first.value
-            XCTFail("no error")
-        } catch OnchainWalletError.Timeout {}
-        do {
-            try await second.value
-            XCTFail("a sync returned although the account is still owed a scan")
-        } catch OnchainWalletError.Timeout {}
-        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1, "the waiting sync got the result of the scan it waited for")
-        await assertScanOwed()
-
-        // The next sync starts a new scan
-        wallet.fullScanError = nil
-        try await service.sync()
-        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 2)
-        _ = try await service.newAddress(account: nil)
     }
 
     func testARevealAtOrBelowTheFloorOwesNoScan() async throws {
@@ -669,7 +752,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.scanSyncsOnly = [.init(addressType: .legacy, accountIndex: 0)]
         _ = try await service.open(walletIndex: 0)
 
-        try await service.sync()
+        try await service.syncAndScan()
 
         XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
         _ = try await service.newAddress(account: nativeSegwit)
@@ -735,7 +818,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.fullScanHold = hold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         try await service.setPrimaryAddressType(.taproot)
         // bitkit-core plans its accounts when a scan starts, so taproot is not in the result
@@ -747,7 +830,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         _ = try await service.newAddress(account: nativeSegwit)
 
         wallet.fullScanHold = nil
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 2)
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.address, "taproot/0/0")
@@ -763,7 +846,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.fullScanHold = hold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         try await service.addAccount(account, xpub: FakeOnchainWallet.xpub)
         hold.release()
@@ -783,7 +866,7 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         await assertScanOwed(taproot)
         _ = try await service.newAddress(account: nativeSegwit)
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(50)"])
         _ = try await service.newAddress(account: taproot)
     }
@@ -801,7 +884,7 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         let address = try await service.newAddress(account: taproot)
         XCTAssertEqual(address.index, 8)
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
     }
 
@@ -829,13 +912,14 @@ final class OnchainWalletServiceTests: XCTestCase {
         _ = try await service.newAddress(account: nil)
         _ = try await service.newAddress(account: nativeSegwit)
         _ = try await service.newAddress(account: OnchainAccount(addressType: .nativeSegwit, accountIndex: 1))
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
         XCTAssertNil(try record().requiredGap)
     }
 
     func testARevealByTheCallerDuringTheScanStillOwesOne() async throws {
-        // The account owes no scan, or the reveal would be refused; the caller scans for its own reasons
+        // The scan is for taproot. Native segwit owes none, or the reveal would be refused.
+        settings.addressTypes = (.nativeSegwit, [.taproot])
         try floorStore.seed(requiredGap: 50, scanned: [nativeSegwit])
         core.storeExists = true
         let wallet = core.willOpen()
@@ -844,15 +928,15 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.fullScanHold = hold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.fullScan(stopGap: 50) }
+        let sync = Task { try await service.runOwedScan() }
         await hold.waitUntilReached()
         try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 30)
         hold.release()
-        try await sync.value
+        _ = try await sync.value
 
         await assertScanOwed()
         wallet.fullScanHold = nil
-        try await service.sync()
+        try await service.syncAndScan()
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 31)
     }
@@ -868,7 +952,7 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         await assertScanOwed()
         _ = try await service.newAddress(account: taproot)
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(50)"])
         _ = try await service.newAddress(account: nil)
     }
@@ -961,7 +1045,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.fullScanHold = hold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         try FileManager.default.removeItem(at: floorsUrl())
         try makeFloorsUnreadable()
@@ -987,7 +1071,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(result.owedScanStopGap, 1000)
         XCTAssertTrue(core.deletes.isEmpty)
         await assertScanOwed()
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(1000)"])
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 9)
@@ -1013,7 +1097,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         core.willOpen()
         try settings.forgetCreation()
         _ = try await service.open(walletIndex: 0)
-        try await service.sync()
+        try await service.syncAndScan()
         _ = try await service.newAddress(account: nil)
         try await service.stop()
         XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
@@ -1025,7 +1109,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(result.owedScanStopGap, 1000)
         XCTAssertEqual(try record().scanned, [])
         await assertScanOwed()
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(1000)"])
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 1)
@@ -1084,7 +1168,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         await assertImportPending()
         await assertImportPending(taproot)
         XCTAssertEqual(try record().requiredGap, 1000)
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(1000)"])
         _ = try await service.newAddress(account: nil)
 
@@ -1104,7 +1188,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.syncHold = hold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         try await service.wipe(walletIndex: 0)
         hold.release()
@@ -1124,7 +1208,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertNil(wallet.revealed[.init(addressType: .nativeSegwit, accountIndex: 0)])
         XCTAssertEqual(try record().floors, [taproot.floorKey: 6])
         // The floor is raised again from what the wallet hands out
-        try await service.sync()
+        try await service.syncAndScan()
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(try record().floors[nativeSegwit.floorKey], address.index)
     }
@@ -1142,7 +1226,7 @@ final class OnchainWalletServiceTests: XCTestCase {
             wallet.calls.filter { $0.hasPrefix("reveal") },
             ["reveal nativeSegwit/0 to 12000", "reveal nativeSegwit/0 to 9999", "reveal nativeSegwit/0 to 12000"]
         )
-        try await service.sync()
+        try await service.syncAndScan()
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 12001, "no index that was handed out before the store was lost")
     }
@@ -1186,7 +1270,7 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         // The indexes ldk-node handed out are imported by the sync, before its scan
         settings.ldkIndexes = [OnchainLdkRevealIndex(storageSuffix: "native_segwit", receiveIndex: 30, unidentifiedIndex: nil)]
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 30])
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(1000)"])
         let address = try await service.newAddress(account: nil)
@@ -1263,7 +1347,7 @@ final class OnchainWalletServiceTests: XCTestCase {
             last = try await service.newAddress(account: nil).index
         }
         try FileManager.default.removeItem(at: floorsUrl())
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: last])
         try await service.stop()
 
@@ -1272,7 +1356,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         service = OnchainWalletService(core: core.seam, environment: settings.seam, floorStore: floorStore, createdMark: settings.createdMark)
         core.willOpen()
         _ = try await service.open(walletIndex: 0)
-        try await service.sync()
+        try await service.syncAndScan()
 
         let next = try await service.newAddress(account: nil)
         XCTAssertEqual(next.index, last + 1)
@@ -1307,7 +1391,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         let service = try XCTUnwrap(service)
         let floorStore = try XCTUnwrap(floorStore)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         try floorStore.update(walletIndex: 0) { $0?.requireGap(400) }
         hold.release()
@@ -1326,7 +1410,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertNil(result.owedScanStopGap)
         XCTAssertNil(try record().requiredGap)
         _ = try await service.newAddress(account: nil)
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
 
         // Nor does a wallet that is created after a wipe
@@ -1386,7 +1470,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(result.owedScanStopGap, 1000)
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("reveal") })
         await assertImportPending()
-        try await service.sync()
+        try await service.syncAndScan()
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }, ["fullScan(1000)"])
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 0)
@@ -1413,7 +1497,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         first.fullScanHold = hold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await hold.waitUntilReached()
         core.willOpen()
         _ = try await service.open(walletIndex: 0)
@@ -1607,7 +1691,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(result.accountsBelowFloor, [taproot])
         XCTAssertFalse(wallet.isStopped)
         _ = try await service.balance()
-        try await service.sync()
+        try await service.syncAndScan()
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 4)
         do {
@@ -1771,7 +1855,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         let wallet = core.willOpen()
         try settings.forgetCreation()
         _ = try await service.open(walletIndex: 0)
-        try await service.sync()
+        try await service.syncAndScan()
 
         do {
             try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 100_001)
@@ -1891,7 +1975,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(wallet.calls.filter { $0 == "stop" }.count, 1)
         await assertNotOpen()
         do {
-            try await service.sync()
+            try await service.syncAndScan()
             XCTFail("no error")
         } catch {
             XCTAssertTrue(error is OnchainWalletNotOpen)
@@ -2015,7 +2099,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.stopHold = stopHold
         let service = try XCTUnwrap(service)
 
-        let sync = Task { try await service.sync() }
+        let sync = Task { try await service.syncAndScan() }
         await syncHold.waitUntilReached()
         let stop = Task { try await service.stop() }
         await stopHold.waitUntilReached()
@@ -2601,6 +2685,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var syncError: Error?
     var syncHold: Hold?
     var fullScanError: Error?
+    /// As a call that ends with its task: the service must not run the scan in its caller's.
+    var failsScanWhenCancelled = false
     /// The highest paid index a full scan finds for native segwit, and reveals up to.
     var scanReveals: UInt32?
     var fullScanHold: Hold?
@@ -2798,6 +2884,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
             ([state.primary] + state.monitored).map { OnchainWalletAccount(addressType: $0, accountIndex: 0) } + state.accounts
         }
         await fullScanHold?.wait()
+        if failsScanWhenCancelled {
+            try Task.checkCancellation()
+        }
         addEvents(fullScanEvents)
         fullScanEvents = []
         return try call("fullScan(\(stopGap.map(String.init) ?? "nil"))", logsAcrossWallets: true) { state in
@@ -3145,6 +3234,14 @@ final class FakePreparedSend: PreparedOnchainSendProtocol, @unchecked Sendable {
 
     func weightUnits() -> UInt64 {
         564
+    }
+}
+
+extension OnchainWalletService {
+    /// What the app does when it is in front: a sync, then the scan the wallet owes.
+    func syncAndScan() async throws {
+        try await sync()
+        try await runOwedScan()
     }
 }
 

@@ -356,6 +356,8 @@ final class OnchainGapRuleTests: XCTestCase {
                 floors.scanned = [self.nativeSegwit.floorKey]
                 floors.imported = [self.nativeSegwit.floorKey]
                 floors.nodeIndexCurrent = true
+                // Left by an open of that seed that failed
+                floors.requestedGap = 1000
                 return floors
             }
             core.storeExists = false
