@@ -3738,6 +3738,34 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
+    /// Paykit can read the feed more than once for it.
+    func testAnAllowancePaysNothingThatPaykitReadByItselfForAWithdrawalNorWhatWasThereBefore() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        var offered = new
+        offered.status = .proposed
+        offered.acceptanceCreatedAtMs = nil
+        // The contact's clock can be ahead.
+        let earlier = try request(1, from: 5, madeAt: nowMs + 1000)
+        let between = try request(2, from: 5, madeAt: nowMs + 1000)
+        let before = await service(paying: [offered])
+        await wallet.set(requests: [earlier])
+        try await before.editingRecord(of: wallet) {
+            await wallet.set(requests: [earlier, between])
+            await wallet.set(allowances: [new])
+        }
+
+        let after = service()
+        await look(by: after)
+        await read([earlier, between], by: after)
+        await read([earlier, between], by: after)
+        pass(minutes: 1)
+        let later = try request(3, from: 5, madeAt: nowMs)
+        await read([earlier, between, later], by: after)
+
+        XCTAssertEqual(payer.payments.map(\.request), [later.id])
+    }
+
     /// As while a running payment holds up the pass over what the first of the two reads brought.
     func testARequestStaysTheUsersWhenTheNextReadBringsTheAllowanceBeforeAPass() async throws {
         var new = try allowance(3, of: 5)

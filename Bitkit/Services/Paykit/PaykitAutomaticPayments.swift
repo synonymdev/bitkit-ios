@@ -1001,7 +1001,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// start anew, unless a pass did before. That is also kept before the read goes on, as the app can close before the next look, and
     /// while nothing was looked at with Allowances off or the wallet paused, as the read can bring an acceptance all the same. Throws, and
     /// the read isn't made, when a look that didn't count can't be noted while something could be paid by itself.
-    func beginRead(of wallet: PaykitAutomaticPaymentsWallet) async throws {
+    ///
+    /// The look doesn't count for more than `isOneRead`: the second one can judge what the first one brought.
+    func beginRead(of wallet: PaykitAutomaticPaymentsWallet, isOneRead: Bool = true) async throws {
         let (isAlone, missed) = lock.withLock {
             let isAlone = looks.readsUnderWay == 0
             if !isAlone {
@@ -1022,7 +1024,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
                 let wasEnabledSince = try isEnabled() && lock.withLock { try file.load() }.enabledAtMs == enabledAtMs
-                isComplete = isStoredNoted && wasEnabledSince && paying.isComplete
+                isComplete = isOneRead && isStoredNoted && wasEnabledSince && paying.isComplete
             }
         } catch WalletError.Closed {
             // Nothing is written for a wallet that closed, as for a wipe.
@@ -1063,6 +1065,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     func endRead() {
         lock.withLock { looks.readsUnderWay -= 1 }
+    }
+
+    /// Runs the `edit` of the own record of `wallet`, before which Paykit can read the feed by itself, and more than once.
+    func editingRecord<T>(of wallet: PaykitAutomaticPaymentsWallet, _ edit: () async throws -> T) async throws -> T {
+        try await beginRead(of: wallet, isOneRead: false)
+        defer { endRead() }
+        return try await edit()
     }
 
     /// Those whose start isn't noted yet.

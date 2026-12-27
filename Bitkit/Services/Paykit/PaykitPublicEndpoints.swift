@@ -9,13 +9,21 @@ protocol PaykitPublicEndpointsWallet: Sendable {
     func appId() async throws -> Data
     func ownPublicEndpoints() async throws -> [PublicEndpoint]
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState
+    /// Sets none, also on a wallet that is open for that alone and never read the feed.
+    func withdrawPublicEndpoints() async throws -> PublicationState
     func removePublicEndpoint(identifier: String) async throws -> PublicationState
     func notices() async throws -> [WalletNotice]
     func acknowledgeNotice(id: String) async throws
     func catchUp() async throws -> PaykitFeedReadEnd
 }
 
-extension NativeWallet: PaykitPublicEndpointsWallet {}
+extension NativeWallet: PaykitPublicEndpointsWallet {
+    func withdrawPublicEndpoints() async throws -> PublicationState {
+        try await PaykitAutomaticPayments.shared.editingRecord(of: self) {
+            try await setPublicEndpoints(endpoints: [], expiresAtMs: nil)
+        }
+    }
+}
 
 /// The wallet's public Paykit endpoints, signed into its app record (`publishesRecord`): an amountless invoice, a
 /// reserved on-chain address and, with USDT on, the USDT address, as 3.2.0 published them. They follow the Paykit UI:
@@ -382,7 +390,7 @@ actor PaykitPublicEndpoints {
             do {
                 // The empty set also when the own copy is empty already: that one only says that a withdrawal was
                 // signed, and the edit may first read a newer record that offers endpoints again.
-                let state = try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
+                let state = try await wallet.withdrawPublicEndpoints()
                 Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
                 switch state {
                 case .published:

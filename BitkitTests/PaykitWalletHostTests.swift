@@ -5712,6 +5712,21 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(state.stoppedAllowances, [Data([1]).hex])
     }
 
+    /// Paykit can read the feed by itself for it, also that of a wallet that is open for this alone.
+    func testAWithdrawalOfThePublicEndpointsCountsAsALookThatMissedSomething() async throws {
+        try isolatePaykitStorage()
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>.live
+        let wallet = FeedWallet()
+        var noted: [Bool?] = []
+        wallet.onEndpointsSet = { noted.append((try? file.load())?.hasMissedLook) }
+
+        try await PaykitPublicEndpoints(defaults: makeIsolatedDefaults()).withdraw(wallet)
+
+        XCTAssertEqual(noted, [true])
+        _ = try await wallet.readFeed()
+        XCTAssertNil(try file.load().hasMissedLook, "The look before the next read counts")
+    }
+
     /// Else what Paykit learns of a payment meanwhile would count as learned before this read.
     func testAnAnswerIsTakenBeforeTheListsReadEarlierAreDropped() async throws {
         try isolatePaykitStorage()
@@ -8254,8 +8269,12 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         []
     }
 
+    /// Runs as the public endpoints are set.
+    var onEndpointsSet: () -> Void = {}
+
     override func setPublicEndpoints(endpoints _: [PublicEndpoint], expiresAtMs _: UInt64?) async throws -> PublicationState {
-        .published
+        onEndpointsSet()
+        return .published
     }
 
     private let waitEnds = AsyncStream<Void>.makeStream()
