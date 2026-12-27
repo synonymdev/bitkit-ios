@@ -3378,6 +3378,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testARequestAboveTheLimitWaitsForAnAllowanceLeftOutSinceTheAppStarted() async throws {
+        _ = try await service(paying: [allowance(1), allowance(2, perPayment: 500)])
+        await wallet.leaveOut(allowances: [1])
+        let restarted = service()
+        let request = try request()
+        await read([request], by: restarted)
+        await read([request], by: restarted)
+        XCTAssertEqual(told.withLock { $0 }, [])
+
+        await wallet.leaveOut()
+        await read([request], by: restarted)
+
+        XCTAssertEqual(payer.payments, [Payment(request: request.id, allowance: 1, sats: 1500)])
+        XCTAssertEqual(told.withLock { $0 }, [])
+    }
+
     func testARequestTheMonthHasNoRoomForWaitsForAnAllowanceThatCameMeanwhile() async throws {
         var (first, other) = try (allowance(1), allowance(2))
         (first.acceptanceCreatedAtMs, other.acceptanceCreatedAtMs) = (nowMs, nowMs)

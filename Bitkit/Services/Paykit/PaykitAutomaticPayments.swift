@@ -703,6 +703,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard let wallet = await wallet() else { return true }
         do {
             let paying = try await payingAllowances(wallet)
+            // One that is left out isn't known here after a restart.
+            guard paying.hasAllThatOpen else { return true }
             let state = try lock.withLock { try file.load() }
             let tried = Set(candidate.usable.map(\.record))
             return Self.payers(paying, in: state).contains {
