@@ -70,7 +70,14 @@ final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
             return new
         }
         let value = try await given.task.value
-        return (value, given.began.readTime(endedAt: now()))
+        return lock.withLock {
+            let began = given.began.readTime(endedAt: now())
+            // For who asks later as well.
+            if began != given.began, answer?.id == given.id {
+                answer?.began = began
+            }
+            return (value, began)
+        }
     }
 
     /// Who asks from now on gets a new answer. One still being read began before the change, so it is only for those who wait for it.

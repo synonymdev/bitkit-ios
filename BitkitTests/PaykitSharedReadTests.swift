@@ -112,6 +112,9 @@ final class PaykitSharedReadTests: XCTestCase {
                 return next()
             }
             XCTAssertEqual(answer.began, began, "Ended at \(end)")
+            let later = try await shared.timed(of: wallet, now: Date(timeIntervalSince1970: 2000)) { [self] in next() }
+            XCTAssertEqual(later.value, answer.value)
+            XCTAssertEqual(later.began, began, "Ended at \(end), and asked for once the clock is past its beginning")
             shared.expire()
         }
     }
