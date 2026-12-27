@@ -6246,11 +6246,45 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    func testRestoreSessionBackupStateRemovesTheSharedRecordsAlsoWhenTheSessionStays() async throws {
+        for backup in [nil, PubkySessionBackupV1(kind: .localSeed)] {
+            var store = makeKeychainStore(
+                mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                paykitSession: "stale-session", pubkySecretKey: "stale-secret"
+            )
+            var removals = 0
+            do {
+                try await PubkyProfileManager.restoreSessionBackupState(
+                    backup,
+                    loadKeychainString: { store[$0.storageKey] },
+                    persistKeychainString: { store[$0.storageKey] = $1 },
+                    deleteKeychainValue: { key in
+                        guard key.storageKey != KeychainEntryType.paykitSession.storageKey else {
+                            throw Bitkit.KeychainError.failedToDelete
+                        }
+                        store.removeValue(forKey: key.storageKey)
+                    },
+                    removeOwnSharedRecords: { removals += 1 },
+                    forgetSessionAccess: { throw Bitkit.KeychainError.failedToDelete },
+                    signInWithSecretKey: { _ in
+                        XCTFail("No sign-in beside another profile's session")
+                        return "unused-session"
+                    },
+                    activateRestoredIdentity: { _ in XCTFail("The restored identity isn't in place") }
+                )
+                XCTFail("Expected the restore to fail")
+            } catch {
+                XCTAssertTrue(error is Bitkit.KeychainError, "\(error)")
+            }
+            XCTAssertEqual(removals, 1, backup == nil ? "no backup" : "from the seed")
+        }
+    }
+
     func testRestoreSessionBackupStateFailsWhileCredentialsItReplacesStay() async throws {
         let cases: [(backup: PubkySessionBackupV1?, failure: String)] = [
             (nil, "session"), (nil, "secret"), (nil, "shared"),
             (PubkySessionBackupV1(kind: .localSeed), "secret"), (PubkySessionBackupV1(kind: .localSeed), "session"),
-            (PubkySessionBackupV1(kind: .localSeed), "shared"),
+            (PubkySessionBackupV1(kind: .localSeed), "shared"), (PubkySessionBackupV1(kind: .localSeed), "replacement"),
         ]
         for (backup, failure) in cases {
             let store = makeKeychainStore(
@@ -6262,7 +6296,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     backup,
                     loadKeychainString: { store[$0.storageKey] },
                     persistKeychainString: { _, _ in
-                        if failure == "secret" {
+                        if failure == "replacement" {
                             throw Bitkit.KeychainError.failedToSave
                         }
                     },

@@ -2575,10 +2575,10 @@ class PubkyProfileManager: ObservableObject {
                 Logger.warn("Failed to forget existing Pubky session before restore: \(error)", context: "PubkyProfileManager")
             }
 
-            try deleteKeychainValue(.paykitSession)
-            // Before the records, as nothing publishes the former key again once it is gone.
+            // The key goes before the records, as nothing publishes it again once it is gone.
             try deleteKeychainValue(.pubkySecretKey)
             try removeOwnSharedRecords()
+            try deleteKeychainValue(.paykitSession)
             switch backup?.kind {
             case .none:
                 // No kind, or one this version no longer restores: the backup carries no usable pubky credentials.
