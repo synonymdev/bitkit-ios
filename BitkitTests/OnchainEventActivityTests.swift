@@ -45,6 +45,8 @@ final class OnchainEventActivityTests: XCTestCase {
             return true
         }
         environment.now = { Self.now }
+        // All fixtures pay to one address, and history that pays a shown one is announced, see `OnchainEventPumpTests`
+        environment.shownAddresses = { [] }
         pump = OnchainEventPump(environment: environment)
         let log = NoticeLog()
         notices = log
