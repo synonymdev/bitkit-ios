@@ -17,16 +17,31 @@ class TransferViewModel: ObservableObject {
     @Published private(set) var isRecheckingSparkFee = false
     /// Why the last transfer's Spark withdrawal failed, so the progress screen shows it instead of success.
     @Published private(set) var sparkWithdrawError: String?
-    @Published var channelsToClose: [ChannelDetails] = []
+    /// The channels the confirmed Transfer to Savings closes.
+    @Published private(set) var channelsToClose: [ChannelDetails] = []
 
     private let lightningService: LightningService
     private let transferService: TransferService
     private let sheetViewModel: SheetViewModel
     private let onBalanceRefresh: (() async -> Void)?
 
-    private let retryInterval: TimeInterval = 60 // 1 min
-    private let giveUpInterval: TimeInterval = 30 * 60 // 30 min
-    private var coopCloseRetryTask: Task<Void, Never>?
+    /// How often and how long closing with the other side is tried again; tests shorten them.
+    var retryInterval: TimeInterval = 60 // 1 min
+    var giveUpInterval: TimeInterval = 30 * 60 // 30 min
+    private(set) var coopCloseRetryTask: Task<Void, Never>?
+    /// Raised by each retry, so the prompt of one that was replaced doesn't open any more.
+    private var coopCloseRetryNumber = 0
+    /// Closes a channel, by force or together with the other side; tests replace it.
+    var closeChannel: @Sendable (_ channel: ChannelDetails, _ force: Bool) async throws -> Void = { channel, force in
+        try await LightningService.shared.closeChannel(
+            channel,
+            force: force,
+            forceCloseReason: force ? "User requested force close after cooperative close failed" : nil
+        )
+    }
+
+    /// The wallet's channels, nil while they aren't known; tests replace it.
+    var openChannels: @MainActor () -> [ChannelDetails]? = { LightningService.shared.channels }
 
     /// Whether the committed transfer withdraws Spark's balance to savings.
     private var withdrawsSpark = false
@@ -501,7 +516,7 @@ class TransferViewModel: ObservableObject {
                 group.addTask {
                     do {
                         Logger.info("Closing channel: \(channel.channelId)")
-                        try await self.lightningService.closeChannel(channel)
+                        try await self.closeChannel(channel, false)
                         return nil
                     } catch {
                         Logger.error("Error closing channel: \(channel.channelId)", context: error.localizedDescription)
@@ -546,21 +561,26 @@ class TransferViewModel: ObservableObject {
     }
 
     func startCoopCloseRetries(channels: [ChannelDetails], startTime: Date = Date()) {
-        channelsToClose = channels
         coopCloseRetryTask?.cancel()
+        coopCloseRetryNumber += 1
+        let number = coopCloseRetryNumber
 
         coopCloseRetryTask = Task { @MainActor [weak self] in
             guard let self else { return }
 
+            var channels = channels
             let giveUpTime = startTime.addingTimeInterval(giveUpInterval)
 
             while !Task.isCancelled && Date() < giveUpTime {
                 Logger.info("Trying coop close...")
                 do {
-                    let channelsFailedToCoopClose = try await closeChannels(channels: channelsToClose)
+                    // A channel closed meanwhile needs no further try, and the open prompt keeps those it asks about.
+                    channels = channels.filter { self.isOpen($0) }
+                    let leftToPrompt = channels.filter { self.isInOpenPrompt($0) }
+                    let channelsFailedToCoopClose = try await closeChannels(channels: channels.filter { !self.isInOpenPrompt($0) })
+                    channels = leftToPrompt + channelsFailedToCoopClose
 
-                    if channelsFailedToCoopClose.isEmpty {
-                        channelsToClose = []
+                    if channels.isEmpty {
                         Logger.info("Coop close success.")
 
                         // Final sync after successful closure
@@ -569,8 +589,7 @@ class TransferViewModel: ObservableObject {
 
                         return
                     } else {
-                        channelsToClose = channelsFailedToCoopClose
-                        Logger.info("Coop close failed: \(channelsFailedToCoopClose.map(\.channelId))")
+                        Logger.info("Coop close failed: \(channels.map(\.channelId))")
                     }
                 } catch {
                     Logger.error("Error during coop close retry", context: error.localizedDescription)
@@ -579,32 +598,52 @@ class TransferViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(retryInterval * 1_000_000_000))
             }
 
+            guard !Task.isCancelled else { return }
+
             Logger.info("Giving up on coop close.")
-            sheetViewModel.showSheet(.forceTransfer)
+            await offerForceTransfer(channels: channels) { [weak self] in self?.coopCloseRetryNumber == number }
         }
     }
 
-    /// Force close all channels that failed to cooperatively close
-    func forceCloseChannel() async throws {
-        guard !channelsToClose.isEmpty else {
-            Logger.warn("No channels to force close")
-            return
-        }
+    private func isOpen(_ channel: ChannelDetails) -> Bool {
+        openChannels()?.contains { $0.channelId == channel.channelId } ?? true
+    }
 
-        let channels = channelsToClose
+    private func isInOpenPrompt(_ channel: ChannelDetails) -> Bool {
+        sheetViewModel.forceTransferChannels?.contains { $0.channelId == channel.channelId } == true
+    }
+
+    /// Opens the Force Transfer prompt for those of `channels` that aren't closed, once no other one is open. It opens only if
+    /// `isCurrent` still holds then.
+    func offerForceTransfer(channels: [ChannelDetails], isCurrent: @escaping () -> Bool = { true }) async {
+        while sheetViewModel.forceTransferChannels != nil {
+            _ = await sheetViewModel.$activeSheetConfiguration.values.first { $0?.id != .forceTransfer }
+            // It animates out first.
+            try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+            guard !Task.isCancelled else { return }
+        }
+        let channels = channels.filter { isOpen($0) }
+        guard !channels.isEmpty else { return }
+        sheetViewModel.showSheet(.forceTransfer, data: channels, isCurrent: isCurrent)
+    }
+
+    /// Makes the transfer that `prompt` asks about, and then closes that prompt alone: another one can be open by then.
+    func forceTransfer(_ prompt: ForceTransferSheetItem) async throws {
+        try await forceCloseChannels(prompt.channels)
+        sheetViewModel.hideSheetIfActive(presentationID: prompt.presentationID)
+    }
+
+    /// Force close those of `channels` that aren't closed, also by an earlier transfer that failed for others
+    private func forceCloseChannels(_ channels: [ChannelDetails]) async throws {
         Logger.info("Force closing \(channels.count) channel(s)")
 
         var errors: [(channelId: String, error: Error)] = []
         var successfulChannels: [ChannelDetails] = []
 
-        for channel in channels {
+        for channel in channels where isOpen(channel) {
             do {
                 // Force close the channel first
-                try await lightningService.closeChannel(
-                    channel,
-                    force: true,
-                    forceCloseReason: "User requested force close after cooperative close failed"
-                )
+                try await closeChannel(channel, true)
                 Logger.info("Successfully initiated force close for channel: \(channel.channelId)")
                 successfulChannels.append(channel)
 
@@ -629,8 +668,8 @@ class TransferViewModel: ObservableObject {
             }
         }
 
-        channelsToClose.removeAll { channel in
-            successfulChannels.contains { $0.channelId == channel.channelId }
+        guard !successfulChannels.isEmpty || !errors.isEmpty else {
+            throw AppError(message: "No channels to force close", debugMessage: nil)
         }
 
         try? await transferService.syncTransferStates()

@@ -1,8 +1,11 @@
+import LDKNode
 import SwiftUI
 
 struct ForceTransferSheetItem: SheetItem {
     let id: SheetID = .forceTransfer
     let size: SheetSize = .large
+    var channels: [ChannelDetails] = []
+    var presentationID = UUID()
 }
 
 struct ForceTransferSheet: View {
@@ -42,8 +45,7 @@ struct ForceTransferSheet: View {
 
         Task { @MainActor in
             do {
-                try await transfer.forceCloseChannel()
-                sheets.hideSheet()
+                try await transfer.forceTransfer(config)
                 app.toast(type: .success, title: t("lightning__force_init_title"), description: t("lightning__force_init_msg"))
             } catch {
                 Logger.error("Force transfer failed", context: error.localizedDescription)
