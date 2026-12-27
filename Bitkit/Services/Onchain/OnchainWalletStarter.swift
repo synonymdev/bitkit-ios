@@ -58,6 +58,8 @@ final class OnchainWalletStarter: ObservableObject {
         static let addressPoll: TimeInterval = 5
         /// How long screens hold an owed scan back in all, per start of the app.
         static let hold: TimeInterval = 600
+        /// How long a wallet that is not open yet says nothing about it.
+        static let opening: TimeInterval = 5
         static let openRetries: [TimeInterval] = [1, 2, 4, 8, 16, 30]
         static let scanRetries: [TimeInterval] = [60, 120, 240, 480, 600]
     }
@@ -76,6 +78,9 @@ final class OnchainWalletStarter: ObservableObject {
 
     private var openTask: Task<Bool, Never>?
     private var openRetry: Task<Void, Never>?
+    private var openingTimer: Task<Void, Never>?
+    /// The user has been waiting for the first look at the wallet for longer than `Interval.opening`.
+    private var isOpeningLate = false
     private var openFailures = 0
     private var didMoveStoreAside = false
     /// The last open failed for a reason that another try does not change.
@@ -133,6 +138,7 @@ final class OnchainWalletStarter: ObservableObject {
         }
         openRetry?.cancel()
         openRetry = nil
+        startOpeningTimer()
         let task = Task { await open(walletIndex) }
         openTask = task
         return await task.value
@@ -160,6 +166,25 @@ final class OnchainWalletStarter: ObservableObject {
         return true
     }
 
+    /// An open is a matter of a moment, and nothing is said about it until it takes longer.
+    private func startOpeningTimer() {
+        guard readiness.state == .opening, openingTimer == nil else { return }
+        openingTimer = Task {
+            guard await sleep(Interval.opening) else { return }
+            openingTimer = nil
+            isOpeningLate = true
+            if readiness.state == .opening {
+                readiness.state = .catchingUp
+            }
+        }
+    }
+
+    private func stopOpeningTimer() {
+        openingTimer?.cancel()
+        openingTimer = nil
+        isOpeningLate = false
+    }
+
     private func openOrMoveAside(_ walletIndex: Int) async throws {
         do {
             try await logged(wallet.open(walletIndex: walletIndex))
@@ -181,6 +206,7 @@ final class OnchainWalletStarter: ObservableObject {
 
     private func opened() async {
         closeSession()
+        startOpeningTimer()
         isOpened = true
         didMoveStoreAside = false
         isOpenFinal = false
@@ -227,6 +253,7 @@ final class OnchainWalletStarter: ObservableObject {
         openRetry = nil
         openFailures = 0
         isOpenFinal = false
+        stopOpeningTimer()
         closeSession()
     }
 
@@ -243,7 +270,7 @@ final class OnchainWalletStarter: ObservableObject {
         scanFailures = 0
         nextScanAt = nil
         stopHoldClock()
-        readiness = OnchainReadiness(isOffline: !isOnline)
+        readiness = OnchainReadiness(state: isOpeningLate ? .catchingUp : .opening, isOffline: !isOnline)
     }
 
     // MARK: - Settings
@@ -450,6 +477,7 @@ final class OnchainWalletStarter: ObservableObject {
             guard session == self.session else { return false }
             if error is OnchainWalletNotOpen {
                 closeSession()
+                startOpeningTimer()
             } else if !(error is OnchainScanRunning) {
                 readiness.lastSyncFailed = true
                 Logger.warn("On-chain sync failed: \(OnchainWalletService.redacted(error))", context: Self.context)
@@ -496,6 +524,7 @@ final class OnchainWalletStarter: ObservableObject {
         if next != readiness {
             readiness = next
         }
+        stopOpeningTimer()
         if !facts.scanOwed {
             stopHoldClock()
         }

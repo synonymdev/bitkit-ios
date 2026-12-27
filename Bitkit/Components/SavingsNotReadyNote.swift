@@ -5,7 +5,7 @@ struct SavingsNotReadyNote: View {
     @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     var body: some View {
-        if let refusal = onchain.current.sendRefusal {
+        if let refusal = onchain.current.shownRefusal {
             HStack(alignment: .center, spacing: 16) {
                 BodySText(refusal, textColor: .textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

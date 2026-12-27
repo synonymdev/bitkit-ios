@@ -13,13 +13,16 @@ struct OnchainReadiness: Equatable, Sendable {
     }
 
     enum State: Equatable, Sendable {
+        /// Not looked at yet, for a moment after the app started. Sends are refused as in `catchingUp`, but no screen says
+        /// or marks anything by itself. After `OnchainWalletStarter.Interval.opening` it becomes `catchingUp`.
+        case opening
         /// The wallet has not looked everywhere it can have been paid once, so it sends nothing.
         case catchingUp
         case ready
         case unavailable(Unavailable)
     }
 
-    var state = State.catchingUp
+    var state = State.opening
     /// The wallet's own balance can be shown.
     var syncedOnce = false
     /// Earlier payments may still be found.
@@ -37,6 +40,12 @@ struct OnchainReadiness: Equatable, Sendable {
 
     /// Nothing is owed. What screens read as long as the app's on-chain wallet is ldk-node's.
     static let ready = OnchainReadiness(state: .ready, syncedOnce: true, isOpen: true)
+
+    /// The wallet was looked at, and it has found everything it ever will from before this moment. Address types without
+    /// money may be switched off then. False for a wallet that is not open: owing nothing is no knowledge there.
+    var isHistoryComplete: Bool {
+        isOpen && state == .ready && syncedOnce && !scanOwed && !importOwed
+    }
 
     /// The number shown is not final.
     var isSyncing: Bool {

@@ -75,9 +75,14 @@ extension OnchainReadiness {
     var sendRefusal: String? {
         switch state {
         case .ready: nil
-        case .catchingUp: Self.catchingUpText
+        case .opening, .catchingUp: Self.catchingUpText
         case .unavailable: unavailableText
         }
+    }
+
+    /// `sendRefusal` for a screen that says it without a try. Nil in the moment in which the wallet opens.
+    var shownRefusal: String? {
+        state == .opening ? nil : sendRefusal
     }
 
     /// Why a send cannot be cancelled now. A cancel needs a sync, and none runs beside a scan.

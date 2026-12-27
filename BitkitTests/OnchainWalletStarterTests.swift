@@ -163,9 +163,61 @@ final class OnchainWalletStarterTests: XCTestCase {
         wallet.openErrors = [OnchainWalletOpenError.restorePending]
         let starter = makeStarter()
         await starter.ensureOpen()
-        XCTAssertEqual(starter.readiness.state, .catchingUp)
+        XCTAssertEqual(starter.readiness.state, .opening)
         await clock.advance(1)
         XCTAssertEqual(starter.readiness.state, .ready)
+    }
+
+    func testAnOpenThatTakesLongerThanAMomentReadsAsCatchingUp() async {
+        let hold = Hold()
+        wallet.openHold = hold
+        let starter = makeStarter()
+        XCTAssertEqual(starter.readiness.state, .opening)
+        let open = Task { await starter.ensureOpen() }
+        await hold.waitUntilReached()
+        await clock.advance(4)
+        XCTAssertEqual(starter.readiness.state, .opening)
+        await clock.advance(2)
+        XCTAssertEqual(starter.readiness.state, .catchingUp)
+
+        wallet.openHold = nil
+        wallet.openErrors = [OnchainWalletOpenError.restorePending]
+        hold.release()
+        _ = await open.value
+        XCTAssertEqual(starter.readiness.state, .catchingUp, "it does not go back to saying nothing")
+        await clock.advance(2)
+        XCTAssertEqual(starter.readiness.state, .ready)
+        starter.reset()
+        XCTAssertEqual(starter.readiness.state, .opening, "the next wallet has its own moment")
+    }
+
+    func testAnOpenWalletThatCannotBeLookedAtReadsAsCatchingUp() async {
+        wallet.hasFacts = false
+        let starter = makeStarter()
+        await starter.ensureOpen()
+        XCTAssertEqual(starter.readiness.state, .opening)
+        await clock.advance(6)
+        XCTAssertEqual(starter.readiness.state, .catchingUp)
+        XCTAssertFalse(starter.readiness.isHistoryComplete)
+    }
+
+    func testAWalletThatWasReadyAndClosedDoesNotStaySilentEither() async {
+        let starter = await startedStarter()
+        wallet.syncError = OnchainWalletNotOpen()
+        await starter.sync()
+        XCTAssertEqual(starter.readiness.state, .opening)
+        await clock.advance(6)
+        XCTAssertEqual(starter.readiness.state, .catchingUp)
+
+        wallet.syncError = nil
+        await starter.ensureOpen()
+        XCTAssertEqual(starter.readiness.state, .ready)
+        wallet.openWalletIndex = nil
+        wallet.hasFacts = false
+        await starter.ensureOpen()
+        XCTAssertEqual(starter.readiness.state, .opening)
+        await clock.advance(6)
+        XCTAssertEqual(starter.readiness.state, .catchingUp)
     }
 
     func testNothingStartsWhileAWipeIsAskedFor() async {
@@ -513,6 +565,8 @@ final class OnchainWalletStarterTests: XCTestCase {
     /// The settings add an address type while the wallet opens, which asks for the first sync at once.
     func testTheFirstSyncKnowsThatTheImportIsOwed() async {
         gate.addressTypes = (.nativeSegwit, [.nativeSegwit, .taproot])
+        // The sync for the new type begins while the open still reads what is owed
+        wallet.factsYields = 5
         wallet.current = .starter(completeOnce: false, scanOwed: true, importOwed: true)
         wallet.onSyncEnd = { [wallet] in
             // The first one began with the import owed, the second one counts
@@ -817,6 +871,8 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     var openHold: Hold?
     var onAside: (() -> Void)?
     var current = OnchainWalletFacts.starter()
+    var hasFacts = true
+    var factsYields = 0
     var types: [Bitkit.AddressType] = [.nativeSegwit]
     var loadedAccounts: [OnchainAccount] = []
     var failingAccounts: Set<UInt32> = []
@@ -879,8 +935,12 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         onAside?()
     }
 
-    func facts() -> OnchainWalletFacts {
-        current
+    func facts() async throws -> OnchainWalletFacts {
+        for _ in 0 ..< factsYields {
+            await Task.yield()
+        }
+        guard hasFacts else { throw OnchainWalletNotOpen() }
+        return current
     }
 
     func sync() async throws {

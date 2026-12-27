@@ -34,6 +34,38 @@ final class OnchainReadinessSourceTests: XCTestCase {
         XCTAssertFalse(readiness(.ready, scanOwed: true, scanRunning: true).keepsScreenAwake)
     }
 
+    func testAWalletThatOpensRefusesASendAndSaysNothingByItself() {
+        let opening = OnchainReadiness()
+        XCTAssertEqual(opening.state, .opening)
+        XCTAssertEqual(opening.sendRefusal, catchingUp)
+        XCTAssertNil(opening.shownRefusal)
+        XCTAssertEqual(readiness(.catchingUp).shownRefusal, catchingUp)
+        XCTAssertNil(opening.unavailableText)
+        XCTAssertFalse(opening.isSyncing)
+        XCTAssertFalse(opening.keepsScreenAwake)
+        XCTAssertFalse(opening.syncedOnce)
+        XCTAssertEqual(opening.addressWait(), .loading)
+    }
+
+    /// Address types without money are switched off once the history is complete.
+    func testTheHistoryIsCompleteOnlyOnceAnOpenWalletOwesNothing() {
+        XCTAssertTrue(OnchainReadiness.ready.isHistoryComplete)
+        XCTAssertFalse(OnchainReadiness().isHistoryComplete, "owing nothing is no knowledge before the first look")
+        var changes: [String: (inout OnchainReadiness) -> Void] = [:]
+        changes["closed"] = { $0.isOpen = false }
+        changes["opening"] = { $0.state = .opening }
+        changes["catching up"] = { $0.state = .catchingUp }
+        changes["unavailable"] = { $0.state = .unavailable(.other) }
+        changes["never synced"] = { $0.syncedOnce = false }
+        changes["scan owed"] = { $0.scanOwed = true }
+        changes["import owed"] = { $0.importOwed = true }
+        for (name, change) in changes {
+            var readiness = OnchainReadiness.ready
+            change(&readiness)
+            XCTAssertFalse(readiness.isHistoryComplete, name)
+        }
+    }
+
     func testACancelIsAlsoRefusedWhileAScanRuns() {
         XCTAssertEqual(readiness(.catchingUp).cancelRefusal, catchingUp)
         XCTAssertNil(readiness(.ready, scanOwed: true).cancelRefusal)
