@@ -181,6 +181,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Requests whose Allowance Paykit held, by `RequestId.key`, each with the read of the feed it did so after.
     private var allowanceHeldAt: [String: Int] = [:]
     private var readCount = 0
+    private var lastRead: UUID?
     /// Allowances whose executor was refused for good, by record: no wait clears that, so nothing is paid under them.
     private var notResumed: Set<Data> = []
     /// The requests the running pass still has to pay, by `RequestId.key`: from its start, so none shows while an earlier one
@@ -267,13 +268,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @discardableResult
     func afterReceive(
         _ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, at version: Int? = nil, end: PaykitFeedReadEnd = .complete,
-        keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: [String: Int] = [:]
+        keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: [String: Int] = [:], read: UUID? = nil
     ) -> Task<Void, Never> {
         guard !PaykitWalletPause.shared.stands else { return Task {} }
         return lock.withLock {
             let isCurrent = version == nil || version == reconciliationsAwaited
             reconciled = isReconciled && isCurrent ? wallet as AnyObject : nil
-            readCount += 1
+            // The last read followed again, as when the node starts, brought nothing new.
+            if read == nil || read != lastRead {
+                readCount += 1
+                lastRead = read
+            }
             isAnswerDeferred = end == .deferred
             self.keepsBatches = keepsBatches
             goneBeforeRead = end == .complete ? gone : [:]
@@ -827,7 +832,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             let last = state
             // Those of a blocked contact are open again once it is unblocked, and one that isn't recorded yet once it is.
             let uncovered = requests.entries.filter { request in
-                [.open, .blocked, .unrecorded].contains(request.status) && (paying.isWhole || paying.contacts.contains(request.id.payee))
+                [.open, .blocked, .unrecorded].contains(request.status) && (paying.hasAllThatOpen || paying.contacts.contains(request.id.payee))
                     && !(paying.allowances + paying.leftOut).contains { Self.covers($0, request, in: last) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))

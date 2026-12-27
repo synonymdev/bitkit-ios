@@ -465,6 +465,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     private func allowance(
         _ record: UInt8 = 1,
+        of seed: UInt8 = 3,
         role: AllowanceRole = .allower,
         status: AllowanceStatus = .accepted,
         perPayment: UInt64 = 5000,
@@ -476,7 +477,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         blocked: Bool? = false
     ) throws -> AllowanceView {
         var view = try AllowanceView(
-            record: Data([record]), counterparty: peer().bytes, allowanceId: "a\(record)", role: role,
+            record: Data([record]), counterparty: peer(seed).bytes, allowanceId: "a\(record)", role: role,
             terms: PaykitWalletAllowances.terms(perPaymentSats: perPayment, monthlySats: monthly), status: status, consented: consented,
             confirmationNeeded: confirmationNeeded, resumeNeeded: resumeNeeded, paidSats: paidSats
         )
@@ -3368,9 +3369,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// A record that couldn't be read can look like a held Allowance, so nothing is left to the user before the next read says so too.
     func testARequestOfAHeldAllowanceIsAskedForAgainAfterTheNextReadBeforeItIsTheUsers() async throws {
         let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
-        payer.answer(held, held)
+        payer.answer(held, held, held)
         let service = try await service(paying: [allowance()])
         let request = try request()
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
 
         await read([request], by: service)
         await service.payWaiting()?.value
@@ -3381,8 +3385,46 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await read([request], by: service)
 
         XCTAssertEqual(payer.payments.count, 3)
+        XCTAssertEqual(handedBack.withLock { $0 }, 1)
         let covered = await service.covered(among: [request])
         XCTAssertEqual(covered, .init(), "It is the user's now")
+    }
+
+    /// As when the node starts, which has what follows a read go by the last one again.
+    func testAReadFollowedAgainIsNoNewReadForAHeldAllowance() async throws {
+        let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
+        payer.answer(held, held)
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        let last = UUID()
+        await wallet.set(requests: [request])
+
+        for _ in 0 ..< 2 {
+            await service.afterReceive(wallet, isReconciled: true, read: last).value
+        }
+
+        XCTAssertEqual(payer.payments.count, 2)
+        XCTAssertEqual(handedBack.withLock { $0 }, 0)
+    }
+
+    func testARequestFromBeforeAnAllowanceStaysTheUsersBesideARecordThatNeverOpens() async throws {
+        let unreadable = try allowance(2)
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        await wallet.leaveOut(allowances: [2], forGood: true)
+        let service = await service(paying: [unreadable])
+        // By the contact's clock, which is ahead, newer than the acceptance.
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+
+        await read([request], by: service)
+        await wallet.set(allowances: [unreadable, new])
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
