@@ -247,6 +247,34 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "own")
     }
 
+    @MainActor
+    func testAnAppThatReplacesOneOfBitkitsOwnPubkyEndsRingsSessionOfThatOne() async throws {
+        try isolatePaykitStorage()
+        try isolateKeychain(.paykitSession, .paykitWalletBackup)
+        let revoke = PaykitWalletService.revokeRingSession
+        addTeardownBlock { PaykitWalletService.revokeRingSession = revoke }
+        let removed = expectation(description: "removed")
+        let replaced = expectation(description: "replaced")
+        PaykitWalletService.revokeRingSession = { session in
+            (session == "removed" ? removed : replaced).fulfill()
+        }
+
+        // Ring removed the app.
+        try installRingsApproval(session: "removed")
+        let isKept = try await PaykitWalletService.keepRemoval(of: Data([5]), endsSignIn: false)
+        XCTAssertTrue(isKept)
+        await fulfillment(of: [removed], timeout: 10)
+
+        // The app left, or its store can't be restored, so another one comes in its place.
+        try Keychain.delete(key: .paykitEnrollment)
+        try installRingsApproval(session: "replaced")
+        try PaykitWalletService.clear(
+            .init(dropMarker: true, enrollsAnew: true), of: KeychainPaykitEnrollmentStateStore().load(), attempt: PaykitOpenAttempt()
+        )
+        await fulfillment(of: [replaced], timeout: 10)
+        XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load()?.ringSession)
+    }
+
     func testAStartSaidToBeInRingBecomesOneToMakeHereOnceRingNoLongerManages() {
         let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
         let lost = PaykitAccountLoss(defaults: { UserDefaults(suiteName: #function)! }, appId: { nil })

@@ -1172,6 +1172,7 @@ final class PaykitWalletService: Sendable {
     static func clear(_ reset: StoreReset, of state: PaykitEnrollmentState?, endedApp: Data? = nil, attempt: PaykitOpenAttempt) throws {
         guard reset != StoreReset() else { return }
         let store = KeychainPaykitEnrollmentStateStore()
+        var givenUpSession: String?
         try attempt.write {
             try store.changing {
                 let marker = try store.load()
@@ -1200,11 +1201,22 @@ final class PaykitWalletService: Sendable {
                 }
                 if let next {
                     try store.save(next)
+                    if AdoptedPubkyReference.current == nil {
+                        givenUpSession = marker?.ringSession
+                    }
                 } else if reset.dropMarker {
                     try Keychain.delete(key: .paykitEnrollment)
                 }
             }
         }
+        endGivenUpSession(givenUpSession)
+    }
+
+    /// Ends, on the server, the session Ring granted an app of Bitkit's own pubky that another one replaces.
+    private static func endGivenUpSession(_ session: String?) {
+        guard let session else { return }
+        let revoke = revokeRingSession
+        Task.detached { await endOnServer(session, revoke) }
     }
 
     /// Forgets the enrollment of `marker`, whose store goes with the next opening. It stays where Bitkit keeps something beside that
@@ -2282,7 +2294,14 @@ final class PaykitWalletService: Sendable {
         let adopted = adopted ?? AdoptedPubkyReference.current
         PaykitWalletRequests.shared.appWasRemoved(appId, endsSent: !mayBeListed)
         if !mayBeListed, adopted == nil {
-            guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
+            let store = KeychainPaykitEnrollmentStateStore()
+            let (isAnew, ringSession) = try store.changing {
+                let ringSession = try store.load()?.ringSession
+                return try (store.enrollAnew(insteadOf: appId), ringSession)
+            }
+            guard isAnew else { return false }
+            // The next app's marker doesn't carry it, so nothing else would end it.
+            endGivenUpSession(ringSession)
             Logger.warn("This app was removed from its identity, enrolling a new one", context: context)
             await PaykitActionsUnderWay.shared.reset()
             // Not awaited: the close waits for the feed.
