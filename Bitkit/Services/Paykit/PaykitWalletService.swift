@@ -730,25 +730,119 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// When each subscription that still runs ends, for the deletion of the profile: by a read of the feed made for it, and none
-    /// where this phone can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end in
-    /// time, or stands still as another phone took over.
-    static func subscriptionEndsBeforeProfileDeletion(
+    /// Whether deleting the profile ends subscriptions, by what this phone read last, for what the user is asked before. Not where one
+    /// keeps the profile, which `requireDeletableProfile` refuses then.
+    static func hasSubscriptionsToEnd(
+        within timeout: Duration = .seconds(2),
+        isOfRing: @escaping () -> Bool = { AdoptedPubkyReference.current != nil },
+        requests: PaykitWalletRequests = .shared
+    ) async -> Bool {
+        await withDeadline(timeout) {
+            do {
+                return try await !PaykitBeforeProfileDeletion(running: requests.runningSubscriptions(), canEnd: !isOfRing()).toEnd().isEmpty
+            } catch {
+                Logger.info("Found no Paykit subscriptions to end: \(describe(error))", context: context)
+                return false
+            }
+        } ?? false
+    }
+
+    /// Refuses the deletion of the profile while a subscription runs. With `endsSubscriptions`, as the user was told, those end first,
+    /// and it returns only once each did and the contacts know. Where the user wasn't told of any it ends none, and throws
+    /// `subscriptionsToEnd`. None ends either where one can't, as for a pubky of Pubky Ring, which stays.
+    static func requireDeletableProfile(
+        endsSubscriptions: Bool,
+        within timeout: Duration = deletionLimit,
+        found: () async throws -> PaykitBeforeProfileDeletion? = { try await subscriptionsBeforeProfileDeletion() },
+        requests: PaykitWalletRequests = .shared,
+        flush: @escaping @Sendable () async -> Void = {
+            guard let wallet = await shared.nativeWallet else { return }
+            await sendWaiting(wallet)
+        }
+    ) async throws {
+        guard let found = try await found() else { return }
+        let toEnd = try found.toEnd()
+        guard toEnd.isEmpty || endsSubscriptions else { throw PaykitContactsError.subscriptionsToEnd }
+        guard !toEnd.isEmpty || found.isCancelOnItsWay else { return }
+        // Tasks of their own, so what began to end does also when nobody waits for it any more. All beside each other, and so are the
+        // messages to the contacts: one whose server stays silent holds up no other.
+        let ends = toEnd.map { subscription in
+            Task { () -> String? in
+                do {
+                    return try await requests.end(subscription)
+                } catch {
+                    Logger.warn("A Paykit subscription not ended: \(describe(error))", context: context)
+                    return nil
+                }
+            }
+        }
+        let areOver = OSAllocatedUnfairLock(initialState: false)
+        let ended: Result<Void, Error>? = await withDeadline(timeout) {
+            do {
+                var sent: Set<String> = []
+                for end in ends {
+                    if let msgId = await end.value {
+                        sent.insert(msgId)
+                    }
+                }
+                areOver.withLock { $0 = true }
+                try await requireAllEnded(requests, canEnd: found.canEnd)
+                try await awaitCancels(sent, requests, flush)
+                try await requireAllEnded(requests, canEnd: found.canEnd)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let ended else {
+            throw areOver.withLock { $0 } ? PaykitRequestsError.walletUnavailable : PaykitContactsError.activeSubscription(endsAt: nil)
+        }
+        try ended.get()
+    }
+
+    private static func requireAllEnded(_ requests: PaykitWalletRequests, canEnd: Bool) async throws {
+        try await requests.requireNotPaused()
+        guard try await PaykitBeforeProfileDeletion(running: requests.runningSubscriptions(), canEnd: canEnd).toEnd().isEmpty else {
+            throw PaykitContactsError.activeSubscription(endsAt: nil)
+        }
+    }
+
+    /// Returns once no payer still has to hear of a cancel. Throws once each message was tried and one didn't arrive.
+    private static func awaitCancels(
+        _ sent: Set<String>, _ requests: PaykitWalletRequests, _ flush: @escaping @Sendable () async -> Void
+    ) async throws {
+        guard try await requests.isCancelOnItsWay(justSent: sent) else { return }
+        let sending = Task { await flush() }
+        while true {
+            let isTried = await withDeadline(.seconds(1)) { await sending.value } != nil
+            guard try await requests.isCancelOnItsWay(justSent: sent) else { return }
+            try Task.checkCancellation()
+            guard !isTried else { throw PaykitRequestsError.walletUnavailable }
+        }
+    }
+
+    /// The subscriptions still running, for the deletion of the profile: by a read of the feed made for it, and nil where this phone
+    /// can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end in time, or stands still
+    /// as another phone took over.
+    static func subscriptionsBeforeProfileDeletion(
         isOpen: () async -> Bool = { await shared.nativeWallet != nil },
         hasWallet: () async throws -> Bool = { try await mayHaveWallet() },
         isOfRing: () -> Bool = { AdoptedPubkyReference.current != nil },
         within timeout: Duration = deletionLimit,
-        readNow: @escaping () async throws -> [Date?] = { try await PaykitWalletRequests.shared.activeSubscriptionEndsNow() },
-        held: () async throws -> [Date?] = { try await PaykitWalletRequests.shared.activeSubscriptionEnds() },
+        readNow: @escaping (_ canEnd: Bool) async throws -> PaykitBeforeProfileDeletion = {
+            try await PaykitWalletRequests.shared.readBeforeProfileDeletion(canEnd: $0)
+        },
+        held: () async throws -> PaykitRunningSubscriptions = { try await PaykitWalletRequests.shared.runningSubscriptions() },
         wakeFeed: () -> Void = { feedWaker.wake() }
-    ) async throws -> [Date?] {
+    ) async throws -> PaykitBeforeProfileDeletion? {
         guard await isOpen() else {
             guard try await !hasWallet() else { throw PaykitRequestsError.walletUnavailable }
-            return []
+            return nil
         }
-        let read: Result<[Date?], Error>? = await withDeadline(timeout) {
+        let canEnd = !isOfRing()
+        let read: Result<PaykitBeforeProfileDeletion, Error>? = await withDeadline(timeout) {
             do {
-                return try await .success(readNow())
+                return try await .success(readNow(canEnd))
             } catch {
                 return .failure(error)
             }
@@ -757,9 +851,9 @@ final class PaykitWalletService: Sendable {
         do {
             return try read.get()
         } catch where isRemoved(error) {
-            if isOfRing() {
+            if !canEnd {
                 // Pubky Ring removed the app, so no read gets further. The feed isn't woken, as its next read closes the wallet.
-                return try await held()
+                return try await PaykitBeforeProfileDeletion(running: held(), canEnd: false)
             }
             // A pubky made in Bitkit gets a new app, which reads on, once the feed's next read ends this one.
             wakeFeed()

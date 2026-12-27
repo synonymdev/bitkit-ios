@@ -20,6 +20,12 @@ struct EditProfileView: View {
     @State private var isDeleting = false
     @State private var showDeleteConfirmation = false
     @State private var showDeleteFailureOptions = false
+    @State private var isAskingBeforeDelete = false
+    /// Whether the user is told that the deletion ends the active subscriptions, which it does only then.
+    @State private var endsSubscriptions = false
+    @State private var showActiveSubscriptions = false
+    /// When the last one that keeps the profile ends, where each has an end date.
+    @State private var subscriptionsEndAt: Date?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var avatarImage: UIImage?
 
@@ -47,7 +53,7 @@ struct EditProfileView: View {
                 deleteActionStyle: .buttonWithIcon(icon: copy.icon, isSystemIcon: copy.isSystemIcon),
                 onSave: { await saveProfile() },
                 onCancel: { navigation.navigateBack() },
-                onDelete: { showDeleteConfirmation = !app.showWalletPaused() }
+                onDelete: { Task { await askBeforeDelete() } }
             ) {
                 avatarPicker
             }
@@ -75,12 +81,12 @@ struct EditProfileView: View {
             bio = capped
         }
         .alert(copy.title, isPresented: $showDeleteConfirmation) {
-            Button(copy.confirm, role: .destructive) {
+            Button(endsSubscriptions ? t("profile__delete_subscriptions_confirm") : copy.confirm, role: .destructive) {
                 Task { await deleteProfile() }
             }
-            Button(t("common__dialog_cancel"), role: .cancel) {}
+            Button(t(endsSubscriptions ? "common__cancel" : "common__dialog_cancel"), role: .cancel) {}
         } message: {
-            Text(copy.description)
+            Text(endsSubscriptions ? t("profile__delete_subscriptions_description") : copy.description)
         }
         .alert(copy.errorTitle, isPresented: $showDeleteFailureOptions) {
             Button(t("common__retry")) {
@@ -92,6 +98,14 @@ struct EditProfileView: View {
             Button(t("common__dialog_cancel"), role: .cancel) {}
         } message: {
             Text(copy.errorDescription)
+        }
+        .alert(copy.errorTitle, isPresented: $showActiveSubscriptions) {
+            Button(t("profile__manage_subscriptions")) {
+                navigation.navigate(.subscriptions(showPayments: false))
+            }
+            Button(t("common__cancel"), role: .cancel) {}
+        } message: {
+            Text(activeSubscriptionsDescription)
         }
     }
 
@@ -176,6 +190,21 @@ struct EditProfileView: View {
 
     // MARK: - Delete Profile
 
+    private var activeSubscriptionsDescription: String {
+        let expires = subscriptionsEndAt.map {
+            t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
+        }
+        return [t("profile__delete_active_subscription"), expires].compactMap(\.self).joined(separator: "\n")
+    }
+
+    private func askBeforeDelete() async {
+        guard !isAskingBeforeDelete, !app.showWalletPaused() else { return }
+        isAskingBeforeDelete = true
+        defer { isAskingBeforeDelete = false }
+        endsSubscriptions = await PaykitWalletService.hasSubscriptionsToEnd()
+        showDeleteConfirmation = !isSaving && !isDeleting
+    }
+
     private func deleteProfile() async {
         guard !isDeleting else { return }
         guard let session = pubkyProfile.currentSession else {
@@ -189,12 +218,14 @@ struct EditProfileView: View {
             try await pubkyProfile.performProfileDeletion {
                 do {
                     try await performDeleteProfile(session: session)
+                } catch PaykitContactsError.subscriptionsToEnd {
+                    guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
+                    endsSubscriptions = true
+                    showDeleteConfirmation = true
                 } catch let PaykitContactsError.activeSubscription(endsAt) {
                     guard !Task.isCancelled, pubkyProfile.isCurrent(session) else { return }
-                    let description = endsAt.map {
-                        t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
-                    }
-                    app.toast(type: .error, title: t("profile__delete_active_subscription"), description: description)
+                    subscriptionsEndAt = endsAt
+                    showActiveSubscriptions = true
                 } catch {
                     guard !Task.isCancelled, pubkyProfile.publicKey == session.publicKey else { return }
                     showDeleteFailure(error)
@@ -215,7 +246,7 @@ struct EditProfileView: View {
     /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity
     /// created again starts with none, and a failed profile delete keeps them. A failed contact delete doesn't stop the sign-out.
     private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
-        try await pubkyProfile.deleteProfile(expectedSession: session) {
+        try await pubkyProfile.deleteProfile(expectedSession: session, endsSubscriptions: endsSubscriptions) {
             await contactsManager.deleteAllContactsBestEffort()
         }
         navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]

@@ -840,33 +840,117 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// When each subscription that runs with this contact, or with anyone when it is nil, ends, whichever side pays it; nil for
-    /// one without an end. Only one the Subscriptions screen shows counts, as the user can end no other, and one it will show
-    /// once a new app's first read is noted.
-    func activeSubscriptionEnds(with publicKey: String? = nil) async throws -> [Date?] {
-        let peer = try publicKey.map(Self.peer)
+    /// When each subscription that runs with this contact ends, whichever side pays it; nil for one without an end. Only one the
+    /// Subscriptions screen shows counts, as the user can end no other, and one it will show once a new app's first read is noted.
+    func activeSubscriptionEnds(with publicKey: String) async throws -> [Date?] {
+        let peer = try Self.peer(publicKey)
         let paid = try await incomingSubscriptions()
         let blocked = try await reads.blockedCounterparties(of: openWallet())
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
         let sent = try Self.orders(savedOrders()) { blocked.contains($0) }.compactMap(PaykitSubscription.init)
         let running = (paid + sent).filter {
-            $0.lifecycleState == .activeRecurring && (peer == nil || (try? Self.peer($0.counterparty)) == peer)
+            $0.lifecycleState == .activeRecurring && (try? Self.peer($0.counterparty)) == peer
         }
         let date = now()
         return running.map(\.recurrence.endDate).filter { $0.map { $0 > date } ?? true }
     }
 
-    /// As `activeSubscriptionEnds`, by a read of the feed to its end that begins now, as the contact or another phone may have
-    /// changed a subscription since the last one. Throws when that doesn't get to the end, finds that another phone took over, or
-    /// leaves open whether a subscription the user sent went out, as the contact may have accepted it.
-    func activeSubscriptionEndsNow() async throws -> [Date?] {
+    /// The subscriptions still running, whichever side pays them, for the deletion of the profile, which has to end each. Unlike
+    /// `activeSubscriptionEnds` it has those with a blocked contact too, as they go on, and one whose cancel isn't recorded yet:
+    /// until then another app of the user pays it.
+    func runningSubscriptions() async throws -> PaykitRunningSubscriptions {
+        let wallet = try await openWallet()
+        let blocked = try await reads.blockedCounterparties(of: wallet)
+        let listed = try await recurringRequests(wallet).list.listed()
+        let hasAllPaid = try await reads.recurringRequests(of: wallet).isWhole
+        let hasAllSent = await (try? reads.activity(of: wallet).isWhole) == true
+        let (beingPaid, date) = (Set(requestsBeingPaid.map(\.request)), now())
+        func running(_ subscription: PaykitSubscription?, isShown: Bool, mayBePaid: Bool = false) -> PaykitRunningSubscription? {
+            guard let subscription, subscription.lifecycleState == .activeRecurring else { return nil }
+            let endsAt = subscription.recurrence.endDate
+            guard endsAt.map({ $0 > date }) ?? true else { return nil }
+            return PaykitRunningSubscription(id: subscription.id, endsAt: endsAt, isShown: isShown, mayBePaid: mayBePaid)
+        }
+        let paid = listed.compactMap { request -> PaykitRunningSubscription? in
+            guard let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
+            var open = request
+            if request.isCancelUnrecorded {
+                open.status = .subscribed
+            }
+            return running(
+                PaykitSubscription(open, payee: payee), isShown: !request.isCancelUnrecorded && !blocked.contains(request.id.payee),
+                mayBePaid: beingPaid.contains(request.id) || request.periods.contains { $0.mayBePaid || $0.beingPaidHere }
+            )
+        }
+        // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
+        let sent = try savedOrders().compactMap { order in
+            running(PaykitSubscription(order), isShown: (try? Self.peer(order.payer)).map { !blocked.contains($0) } ?? true)
+        }
+        return PaykitRunningSubscriptions(subscriptions: paid + sent, isWhole: hasAllPaid && hasAllSent)
+    }
+
+    /// Ends a subscription as the user would by hand; one that ended meanwhile is no error. Returns the message that tells the payer
+    /// of one this identity created, nil for any other and for a cancel that Paykit kept.
+    func end(_ subscription: PaykitRunningSubscription) async throws -> String? {
+        do {
+            switch subscription.id {
+            case let .incoming(request):
+                try await endSubscription(request)
+                return nil
+            case let .sent(order):
+                return try await orderWork { try await cancelSentRequestNow(order) }
+            }
+        } catch PaykitRequestsError.requestUnavailable {
+            return nil
+        }
+    }
+
+    /// Whether a payer may still have to hear that this identity canceled a subscription, and could pay it until then: Paykit kept
+    /// the cancel, or tries to send it, or can't say. One it gave up on doesn't count any more, nor does one it no longer knows,
+    /// unless it is of `justSent`.
+    func isCancelOnItsWay(justSent: Set<String> = []) async throws -> Bool {
+        let wallet = try await openWallet()
+        for order in try savedOrders() where order.frequency != nil {
+            if order.isCancelKept == true {
+                return true
+            }
+            if let msgId = order.cancelMsgId, await isOnItsWay(msgId, wallet, isJustSent: justSent.contains(msgId)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func isOnItsWay(_ msgId: String, _ wallet: PaykitRequestsWallet, isJustSent: Bool) async -> Bool {
+        do {
+            return switch try await wallet.messageDelivery(msgId: msgId) {
+            case .accepted: false
+            case .failed, nil: isJustSent
+            default: true
+            }
+        } catch {
+            Logger.warn("A cancel not looked up: \(PaykitWalletService.describe(error))", context: Self.context)
+            return true
+        }
+    }
+
+    /// Throws once another phone took over.
+    func requireNotPaused() async throws {
+        guard try await openWallet().paused() == nil else { throw PaykitRequestsError.walletPaused }
+    }
+
+    /// What has to end before the profile goes, by a read of the feed to its end that begins now, as the contact or another phone may
+    /// have changed a subscription since the last one. `canEnd` tells whether this wallet may end one. Throws when that doesn't get to
+    /// the end, finds that another phone took over, or leaves open whether a subscription the user sent went out, as the contact may
+    /// have accepted it.
+    func readBeforeProfileDeletion(canEnd: Bool) async throws -> PaykitBeforeProfileDeletion {
         let wallet = try await openWallet()
         let unclear = try unclearSends()
         // Paykit's calls don't stop once nobody waits, and a retry reads the same wallet.
         let end = try await readWholeFeed(wallet, beforeRead: { try Task.checkCancellation() })
         try Task.checkCancellation()
         // The read that finds it out still answers.
-        guard try await wallet.paused() == nil else { throw PaykitRequestsError.walletPaused }
+        try await requireNotPaused()
         switch end {
         case .complete:
             // Until a first read is noted, nothing the user sent shows. This one is as good.
@@ -889,7 +973,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case .more, .deferred, .stopped, .incomplete:
             throw PaykitRequestsError.walletUnavailable
         }
-        return try await activeSubscriptionEnds()
+        return try await PaykitBeforeProfileDeletion(
+            running: runningSubscriptions(), canEnd: canEnd && end == .complete, isCancelOnItsWay: isCancelOnItsWay()
+        )
     }
 
     @discardableResult
@@ -2360,10 +2446,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func cancelSentRequest(_ id: UUID) async throws {
-        try await orderWork { try await cancelSentRequestNow(id) }
+        _ = try await orderWork { try await cancelSentRequestNow(id) }
     }
 
-    private func cancelSentRequestNow(_ id: UUID) async throws {
+    /// Returns the message that tells the payer, nil when Paykit kept it to send it later.
+    private func cancelSentRequestNow(_ id: UUID) async throws -> String? {
         let wallet = try await openWallet()
         if try order(id)?.record == nil {
             try await decideUnclearSends(wallet)
@@ -2372,12 +2459,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
         guard let record = try order(id)?.record else { throw PaykitRequestsError.unknownRequest }
         // A record that isn't found doesn't say that it had ended: the payer can still have the request.
-        let end = try await ending(endedCodes: [Self.cancelledCode]) { try await wallet.cancelSentRequest(record: record, reason: nil) }
-        try setCancelled(id, isKept: end == .kept)
+        var msgId: String?
+        let end = try await ending(endedCodes: [Self.cancelledCode]) {
+            let sent = try await wallet.cancelSentRequest(record: record, reason: nil)
+            msgId = sent
+            return sent
+        }
+        try setCancelled(id, isKept: end == .kept, msgId: msgId)
         notifyChanged()
         if end == .before {
             throw PaykitRequestsError.requestUnavailable
         }
+        return msgId
     }
 
     /// Ends the open requests of an app that was removed from its identity, as nobody can pay them any more. Paykit's record of
@@ -2697,7 +2790,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// `isKept` when Paykit still has to send the cancel.
-    private func setCancelled(_ id: UUID, isKept: Bool = false) throws {
+    private func setCancelled(_ id: UUID, isKept: Bool = false, msgId: String? = nil) throws {
         if isKept {
             // First, so the last read doesn't count for it.
             lock.withLock { _ = keptCancels.insert(id) }
@@ -2706,6 +2799,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if let index = orders.firstIndex(where: { $0.id == id }) {
                 orders[index].status = .cancelled
                 orders[index].isCancelKept = isKept ? true : nil
+                orders[index].cancelMsgId = msgId ?? orders[index].cancelMsgId
             }
         }
     }

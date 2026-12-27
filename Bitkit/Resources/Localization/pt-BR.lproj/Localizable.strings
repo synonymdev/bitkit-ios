@@ -1487,6 +1487,9 @@
 "profile__edit_public_note" = "Este é o seu perfil do pubky.app. Ele é público, e as alterações que você faz aqui também aparecem no pubky.app.";
 "profile__edit_tags_error" = "O Bitkit não conseguiu salvar suas tags. Suas outras alterações foram salvas, então tente as tags novamente.";
 "profile__delete_active_subscription" = "As assinaturas ativas impedem a remoção deste perfil.";
+"profile__delete_subscriptions_confirm" = "Confirmar";
+"profile__delete_subscriptions_description" = "Isso cancelará todas as suas assinaturas ativas e excluirá seu perfil.";
+"profile__manage_subscriptions" = "Gerenciar Assinaturas";
 "profile__edit_link_error" = "Corrija o link {label} para salvar seu perfil.";
 "profile__link_error_label_length" = "O rótulo deve ter no máximo 100 caracteres.";
 "profile__link_error_label_stored" = "Não é possível salvar o rótulo deste link. Remova o link e adicione-o novamente.";

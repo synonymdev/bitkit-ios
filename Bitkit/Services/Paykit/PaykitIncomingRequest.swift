@@ -376,6 +376,11 @@ extension RecurringRequest {
         subscriptionState == .activeRecurring && !isUnavailable
     }
 
+    /// Whether the user ended it and its server hasn't recorded that yet, as Paykit names who canceled a request only then.
+    var isCancelUnrecorded: Bool {
+        status == .cancelled && stoppedBy == nil && wasAccepted
+    }
+
     /// As it is once the user ended it.
     var ended: RecurringRequest {
         var request = self

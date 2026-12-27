@@ -855,13 +855,13 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     func testAProfileWithARunningSubscriptionIsNotDeleted() async throws {
         try await withEmptyIdentityStorage {
-            let end = Date(timeIntervalSince1970: 2_000_000_000)
-            let later = end.addingTimeInterval(60)
-            let cases: [(ends: [Date?], expected: Date?)] = [([nil], nil), ([end, later], later), ([end, nil], nil)]
-            for (ends, expected) in cases {
+            let refusals: [PaykitContactsError] = [
+                .activeSubscription(endsAt: nil), .activeSubscription(endsAt: Date(timeIntervalSince1970: 2_000_000_000)), .subscriptionsToEnd,
+            ]
+            for refusal in refusals {
                 let manager = PubkyProfileManager(
                     profileDeleter: { _ in XCTFail("A refused deletion must not reach profile storage") },
-                    activeSubscriptionEnds: { ends }
+                    requireDeletable: { _ in throw refusal }
                 )
                 manager.publicKey = "pubky" + String(repeating: "y", count: 52)
                 manager.authState = .authenticated
@@ -871,11 +871,30 @@ final class PubkyProfileManagerTests: XCTestCase {
                     try await manager.deleteProfile { XCTFail("A refused deletion keeps the contacts") }
                     XCTFail("Expected the deletion to be refused")
                 } catch {
-                    XCTAssertEqual(error as? PaykitContactsError, .activeSubscription(endsAt: expected))
+                    XCTAssertEqual(error as? PaykitContactsError, refusal)
                 }
 
                 XCTAssertEqual(manager.currentSession, session)
                 XCTAssertFalse(manager.isDeletingProfile)
+            }
+        }
+    }
+
+    @MainActor
+    func testADeletionEndsSubscriptionsOnlyWhereTheUserWasToldAndBeforeTheProfileGoes() async throws {
+        try await withEmptyIdentityStorage {
+            for endsSubscriptions in [true, false] {
+                let steps = OSAllocatedUnfairLock(initialState: [String]())
+                let manager = PubkyProfileManager(
+                    profileDeleter: { _ in steps.withLock { $0.append("profile") } },
+                    requireDeletable: { endsSubscriptions in steps.withLock { $0.append("ends: \(endsSubscriptions)") } }
+                )
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+
+                try await manager.deleteProfile(endsSubscriptions: endsSubscriptions) { steps.withLock { $0.append("contacts") } }
+
+                XCTAssertEqual(steps.withLock { $0 }, ["ends: \(endsSubscriptions)", "profile", "contacts"])
             }
         }
     }
@@ -893,7 +912,11 @@ final class PubkyProfileManagerTests: XCTestCase {
             }
             let manager = PubkyProfileManager(
                 profileDeleter: { _ in XCTFail("A refused deletion must not reach profile storage") },
-                activeSubscriptionEnds: { isWalletOpen.withLock { $0 } ? [nil] : [] }
+                requireDeletable: { _ in
+                    if isWalletOpen.withLock({ $0 }) {
+                        throw PaykitContactsError.activeSubscription(endsAt: nil)
+                    }
+                }
             )
             manager.publicKey = "pubky" + String(repeating: "y", count: 52)
             manager.authState = .authenticated
@@ -967,10 +990,10 @@ final class PubkyProfileManagerTests: XCTestCase {
             }
             let manager = PubkyProfileManager(
                 profileDeleter: { [self] _ in deletions += 1 },
-                activeSubscriptionEnds: { [self] in
-                    try await PaykitWalletService.subscriptionEndsBeforeProfileDeletion(
+                requireDeletable: { [self] _ in
+                    _ = try await PaykitWalletService.subscriptionsBeforeProfileDeletion(
                         isOpen: { self.isOpen }, hasWallet: hasWallet, isOfRing: { false },
-                        readNow: { throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, wakeFeed: {}
+                        readNow: { _ in throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")) }, wakeFeed: {}
                     )
                 }
             )
@@ -1085,11 +1108,10 @@ final class PubkyProfileManagerTests: XCTestCase {
                         XCTFail("The other phone goes on with the profile")
                         throw CancellationError()
                     },
-                    activeSubscriptionEnds: {
+                    requireDeletable: { _ in
                         XCTAssertFalse(isKnown, "Nothing is asked for")
                         // The feed finds it out meanwhile.
                         PaykitWalletPause.shared.set(true)
-                        return []
                     }
                 )
                 manager.publicKey = "pubky" + String(repeating: "y", count: 52)
