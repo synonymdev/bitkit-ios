@@ -241,14 +241,10 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let session = QuickPayPaymentCoordinator.SessionID(
             presentationID: UUID(), sendStateGeneration: app.sendStateGeneration, attempt: 0
         )
-        let started = expectation(description: "Submission waiting")
-        let reviewed = expectation(description: "Current screen opens the review")
+        var reviews = 0
         var continuation: CheckedContinuation<Void, Never>?
         func waitToSubmit() async {
-            await withCheckedContinuation {
-                continuation = $0
-                started.fulfill()
-            }
+            await withCheckedContinuation { continuation = $0 }
         }
         let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission in
             await waitToSubmit()
@@ -261,15 +257,15 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
                         presentation: presentation(onRoute: { _ in }, onConfirm: { _ in XCTFail("Retired screen must not navigate") }),
                         sessionID: session)
-        await fulfillment(of: [started], timeout: 2)
+        await eventually("the payment waits to be sent") { continuation != nil }
         // The QuickPay screen reattaches while the payment waits to be submitted, then the app locks.
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
-                        presentation: presentation(onRoute: { _ in }, onConfirm: { _ in reviewed.fulfill() }),
+                        presentation: presentation(onRoute: { _ in }, onConfirm: { _ in reviews += 1 }),
                         sessionID: session)
         app.noteAppLocked()
         try XCTUnwrap(continuation).resume()
 
-        await fulfillment(of: [reviewed], timeout: 2)
+        await eventually("the review opens") { reviews == 1 }
         XCTAssertNil(store.record(matching: invoiceHash))
     }
 
@@ -278,14 +274,10 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let app = appWithInvoice
         let invoice = app.scannedLightningInvoice
         app.noteQuickPayChosen()
-        let started = expectation(description: "Submission waiting")
-        let reviewed = expectation(description: "Rescanned screen opens the review")
+        var reviews = 0
         var continuation: CheckedContinuation<Void, Never>?
         func waitToSubmit() async {
-            await withCheckedContinuation {
-                continuation = $0
-                started.fulfill()
-            }
+            await withCheckedContinuation { continuation = $0 }
         }
         let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission in
             await waitToSubmit()
@@ -301,7 +293,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
                         presentation: presentation(onRoute: { _ in }, onConfirm: { _ in XCTFail("Retired screen must not navigate") }),
                         sessionID: firstSession)
-        await fulfillment(of: [started], timeout: 2)
+        await eventually("the payment waits to be sent") { continuation != nil }
 
         // The payer rescans the same invoice while its payment waits: a new send attaches to the open payment.
         app.resetSendState()
@@ -311,13 +303,13 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             presentationID: UUID(), sendStateGeneration: app.sendStateGeneration, attempt: 0
         )
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
-                        presentation: presentation(onRoute: { _ in }, onConfirm: { _ in reviewed.fulfill() }),
+                        presentation: presentation(onRoute: { _ in }, onConfirm: { _ in reviews += 1 }),
                         sessionID: rescanSession)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        await eventually("the new send joins the open payment") { app.isQuickPayActive }
         app.noteAppLocked()
         try XCTUnwrap(continuation).resume()
 
-        await fulfillment(of: [reviewed], timeout: 2)
+        await eventually("the rescanned screen opens the review") { reviews == 1 }
         XCTAssertFalse(app.isQuickPayActive)
         XCTAssertNil(store.record(matching: invoiceHash))
     }
@@ -326,18 +318,12 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let invoiceHash = try Self.invoiceHash
         let app = appWithInvoice
         app.noteQuickPayChosen()
-        let started = expectation(description: "Submission waiting")
-        let stopped = expectation(description: "Submission stopped")
         var continuation: CheckedContinuation<Void, Never>?
         func waitToSubmit() async {
-            await withCheckedContinuation {
-                continuation = $0
-                started.fulfill()
-            }
+            await withCheckedContinuation { continuation = $0 }
         }
         let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission in
             await waitToSubmit()
-            defer { stopped.fulfill() }
             try beforeSubmission()
             return invoiceHash
         }, listRows: { [] })
@@ -347,17 +333,15 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             presentation: presentation(onRoute: { _ in }, onConfirm: { _ in XCTFail("A replaced send must not navigate") })
         )
-        await fulfillment(of: [started], timeout: 2)
+        await eventually("the payment waits to be sent") { continuation != nil }
         // Another send takes over and starts its own QuickPay, then the app locks.
         app.resetSendState()
         app.beginQuickPay(paymentHash: "other")
         app.noteAppLocked()
         try XCTUnwrap(continuation).resume()
-        await fulfillment(of: [stopped], timeout: 2)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        await eventually("the stopped payment is over") { store.record(matching: invoiceHash) == nil }
 
         XCTAssertTrue(app.isQuickPayActive, "The other send's QuickPay must stay marked")
-        XCTAssertNil(store.record(matching: invoiceHash))
     }
 
     func testRecoveryOnlyStartWhoseRecordIsGoneOpensReviewWithoutSending() async throws {
@@ -370,16 +354,16 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             sendCount += 1
             return invoiceHash
         }, listRows: { [] })
-        let reviewed = expectation(description: "Falls back to review")
+        var reviews = 0
         coordinator.pay(
             app: appWithInvoice,
             wallet: WalletViewModel(),
             settings: settings,
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
-            presentation: presentation(onRoute: { XCTFail("Unexpected route \($0)") }, onConfirm: { _ in reviewed.fulfill() }),
+            presentation: presentation(onRoute: { XCTFail("Unexpected route \($0)") }, onConfirm: { _ in reviews += 1 }),
             recoveryOnly: true
         )
-        await fulfillment(of: [reviewed], timeout: 2)
+        await eventually("the review opens") { reviews == 1 }
         XCTAssertEqual(sendCount, 0)
         XCTAssertNil(store.record(matching: invoiceHash))
 
@@ -745,7 +729,6 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
 
     func testZombieRescanReplaysPendingAfterDetach() async throws {
         let invoiceHash = try Self.invoiceHash
-        let sendStarted = expectation(description: "send started")
         var sendCount = 0
         var didConfirm = false
         var sendCont: CheckedContinuation<String, Never>?
@@ -753,10 +736,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             store: store,
             sendBolt11: { _ in
                 sendCount += 1
-                return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-                    sendCont = cont
-                    sendStarted.fulfill()
-                }
+                return await withCheckedContinuation { sendCont = $0 }
             },
             listRows: { [] }
         )
@@ -768,7 +748,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             presentation: presentation(onRoute: { _ in }, onConfirm: { _ in })
         )
-        await fulfillment(of: [sendStarted], timeout: 2)
+        await eventually("the payment is sent") { sendCont != nil }
         coordinator.detach()
 
         var liveSendShouldNotEmit = true
@@ -797,17 +777,13 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
 
     func testPayIgnoresReentryUntilDetach() async throws {
         let invoiceHash = try Self.invoiceHash
-        let sendStarted = expectation(description: "send started")
         var sendCount = 0
         var sendCont: CheckedContinuation<String, Never>?
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
             sendBolt11: { _ in
                 sendCount += 1
-                return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-                    sendCont = cont
-                    sendStarted.fulfill()
-                }
+                return await withCheckedContinuation { sendCont = $0 }
             },
             listRows: { [] }
         )
@@ -819,7 +795,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             presentation: presentation(onRoute: { _ in }, onConfirm: { _ in })
         )
-        await fulfillment(of: [sendStarted], timeout: 2)
+        await eventually("the payment is sent") { sendCont != nil }
         coordinator.pay(
             app: appWithInvoice,
             wallet: WalletViewModel(),
@@ -838,16 +814,12 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let session = QuickPayPaymentCoordinator.SessionID(
             presentationID: UUID(), sendStateGeneration: app.sendStateGeneration, attempt: 0
         )
-        let started = expectation(description: "Dispatch suspended")
-        let delivered = expectation(description: "Reattached result delivered")
+        var deliveries = 0
         var continuation: CheckedContinuation<Void, Never>?
         var sendCount = 0
         let coordinator = QuickPayPaymentCoordinator(store: store, sendBolt11: { _ in
             sendCount += 1
-            await withCheckedContinuation {
-                continuation = $0
-                started.fulfill()
-            }
+            await withCheckedContinuation { continuation = $0 }
             throw NodeError.InvalidInvoice(message: "Fixture rejection")
         }, listRows: { [] })
         defer { coordinator.detach() }
@@ -856,14 +828,14 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
                         presentation: presentation(onRoute: { _ in XCTFail("Retired callback must not navigate") }, onConfirm: { _ in }),
                         sessionID: session)
-        await fulfillment(of: [started], timeout: 2)
+        await eventually("the payment waits to be sent") { continuation != nil }
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
                         presentation: presentation(onRoute: { route in
                             guard case .failure = route else { return XCTFail("Expected rejection result") }
-                            delivered.fulfill()
+                            deliveries += 1
                         }, onConfirm: { _ in }), sessionID: session)
         try XCTUnwrap(continuation).resume()
-        await fulfillment(of: [delivered], timeout: 2)
+        await eventually("the result is delivered") { deliveries == 1 }
         XCTAssertEqual(sendCount, 1)
     }
 
@@ -873,14 +845,10 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         let session = QuickPayPaymentCoordinator.SessionID(
             presentationID: UUID(), sendStateGeneration: app.sendStateGeneration, attempt: 0
         )
-        let started = expectation(description: "Dispatch suspended before return")
-        let delivered = expectation(description: "Reattached settled result delivered")
+        var deliveries = 0
         var continuation: CheckedContinuation<Void, Never>?
         let coordinator = QuickPayPaymentCoordinator(store: store, sendBolt11: { _ in
-            await withCheckedContinuation {
-                continuation = $0
-                started.fulfill()
-            }
+            await withCheckedContinuation { continuation = $0 }
             return invoiceHash
         }, listRows: { [] })
         defer { coordinator.detach() }
@@ -889,15 +857,15 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
                         presentation: presentation(onRoute: { _ in XCTFail("Retired callback must not navigate") }, onConfirm: { _ in }),
                         sessionID: session)
-        await fulfillment(of: [started], timeout: 2)
+        await eventually("the payment waits to be sent") { continuation != nil }
         XCTAssertTrue(coordinator.complete(paymentId: nil, paymentHash: invoiceHash, success: true).wasQuickPay)
         coordinator.pay(app: app, wallet: wallet, settings: settings, currency: currency,
                         presentation: presentation(onRoute: { route in
                             guard case .success = route else { return XCTFail("Expected settled result") }
-                            delivered.fulfill()
+                            deliveries += 1
                         }, onConfirm: { _ in }), sessionID: session)
         try XCTUnwrap(continuation).resume()
-        await fulfillment(of: [delivered], timeout: 2)
+        await eventually("the result is delivered") { deliveries == 1 }
     }
 
     func testHasOpenIsTrueForLiveOpOrRecoveredRow() async throws {
@@ -950,15 +918,11 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
 
     func testReconcileDuringLiveDispatchedOpDoesNotStealCompletion() async throws {
         let invoiceHash = try Self.invoiceHash
-        let sendStarted = expectation(description: "send started")
         var sendCont: CheckedContinuation<String, Never>?
         let coordinator = QuickPayPaymentCoordinator(
             store: store,
             sendBolt11: { _ in
-                return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-                    sendCont = cont
-                    sendStarted.fulfill()
-                }
+                return await withCheckedContinuation { sendCont = $0 }
             },
             listRows: {
                 [
@@ -979,7 +943,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             presentation: presentation(onRoute: { _ in }, onConfirm: { _ in })
         )
-        await fulfillment(of: [sendStarted], timeout: 2)
+        await eventually("the payment is sent") { sendCont != nil }
         XCTAssertNotNil(store.record(matching: invoiceHash))
         let spent = store.spentCentsToday()
         XCTAssertGreaterThan(spent, 0)
@@ -1047,8 +1011,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
 
     func testSecondPayOfInFlightHashDoesNotFallBackToConfirm() async throws {
         let invoiceHash = try Self.invoiceHash
-        let sendStarted = expectation(description: "send started")
-        let firstSettled = expectation(description: "first settled")
+        var routes = 0
         var sendCount = 0
         var didConfirm = false
         var sendCont: CheckedContinuation<Void, Never>?
@@ -1057,10 +1020,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             store: store,
             sendBolt11: { [store] _ in
                 sendCount += 1
-                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    sendCont = cont
-                    sendStarted.fulfill()
-                }
+                await withCheckedContinuation { sendCont = $0 }
                 store?.signalCompletion(paymentId: nil, paymentHash: invoiceHash, success: true)
                 return invoiceHash
             },
@@ -1073,11 +1033,11 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             settings: settings,
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             presentation: presentation(
-                onRoute: { _ in firstSettled.fulfill() },
+                onRoute: { _ in routes += 1 },
                 onConfirm: { _ in didConfirm = true }
             )
         )
-        await fulfillment(of: [sendStarted], timeout: 2)
+        await eventually("the payment is sent") { sendCont != nil }
 
         coordinator.pay(
             app: appWithInvoice,
@@ -1094,7 +1054,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertFalse(didConfirm)
 
         sendCont?.resume()
-        await fulfillment(of: [firstSettled], timeout: 2)
+        await eventually("the first payment settles") { routes == 1 }
         XCTAssertEqual(sendCount, 1)
         XCTAssertFalse(didConfirm)
     }
@@ -1141,10 +1101,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.hasOpen(invoiceHash))
 
         coordinator.reconcileAgainstLdk()
-        for _ in 0 ..< 200 where store.record(matching: invoiceHash) != nil {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        XCTAssertNil(store.record(matching: invoiceHash))
+        await eventually("the failed payment is over") { store.record(matching: invoiceHash) == nil }
 
         let outcome = await firstOutcome(from: coordinator)
 
@@ -1272,26 +1229,20 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         app: AppViewModel? = nil,
         wallet: WalletViewModel? = nil
     ) async -> PayOutcome? {
-        var outcome: PayOutcome?
-        let exp = expectation(description: "outcome")
+        var outcomes: [PayOutcome] = []
         coordinator.pay(
             app: app ?? appWithInvoice,
             wallet: wallet ?? WalletViewModel(),
             settings: settings,
             currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
             presentation: presentation(
-                onRoute: {
-                    outcome = .route($0)
-                    exp.fulfill()
-                },
-                onConfirm: {
-                    outcome = .confirm($0)
-                    exp.fulfill()
-                }
+                onRoute: { outcomes.append(.route($0)) },
+                onConfirm: { outcomes.append(.confirm($0)) }
             )
         )
-        await fulfillment(of: [exp], timeout: 2)
-        return outcome
+        await eventually("QuickPay opens its next screen") { !outcomes.isEmpty }
+        XCTAssertLessThan(outcomes.count, 2)
+        return outcomes.first
     }
 
     private func presentation(
