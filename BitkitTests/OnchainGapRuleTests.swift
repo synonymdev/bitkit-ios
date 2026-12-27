@@ -315,6 +315,19 @@ final class OnchainGapRuleTests: XCTestCase {
         }
     }
 
+    /// An open that found the store corrupt, and died before the next one ended, leaves such a record.
+    func testAnUntaggedRecordOfALossWithoutAStoreIsNoneWhileTheMarkMatches() async throws {
+        try settings.markCreated()
+        try floorStore.update(walletIndex: 0) { _ in OnchainWalletFloors.lost }
+        core.storeExists = false
+        core.willOpen()
+        let result = try await service.open(walletIndex: 0)
+        XCTAssertNil(result.owedScanStopGap)
+        XCTAssertFalse(result.importPending)
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 0)
+    }
+
     func testAStoreWithoutARecordIsALossAlsoWhileTheMarkMatches() async throws {
         try settings.markCreated()
         core.storeExists = true
