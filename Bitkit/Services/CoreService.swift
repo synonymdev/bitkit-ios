@@ -271,11 +271,6 @@ class ActivityService {
         return false
     }
 
-    func isOnchainActivitySeen(txid: String, walletId: String = WalletScope.default) async -> Bool {
-        let activity = try? await getOnchainActivityByTxId(txid: txid, walletId: walletId)
-        return activity?.seenAt != nil
-    }
-
     func markActivityAsSeen(id: String, walletId: String = WalletScope.default, seenAt: UInt64? = nil) async {
         let timestamp = seenAt ?? UInt64(Date().timeIntervalSince1970)
 
@@ -289,26 +284,11 @@ class ActivityService {
         }
     }
 
-    func markOnchainActivityAsSeen(txid: String, walletId: String = WalletScope.default, seenAt: UInt64? = nil) async {
-        do {
-            guard let activity = try await getOnchainActivityByTxId(txid: txid, walletId: walletId) else {
-                return
-            }
-            await markActivityAsSeen(id: activity.id, walletId: activity.walletId, seenAt: seenAt)
-        } catch {
-            Logger.error("Failed to mark an onchain activity as seen: \(error)", context: "ActivityService")
-        }
-    }
-
     /// Marks every unseen activity across all wallets as seen, each under its own wallet id.
-    ///
-    /// `startedBefore` limits the pass to activity that already existed at that time. The restore
-    /// sweep passes the moment the restore began, so a payment that genuinely arrives while the
-    /// restore is still running keeps its unseen state and still notifies the user. #588
     ///
     /// Returns `false` when the pass did not complete, so callers can keep any suppression they hold.
     @discardableResult
-    func markAllUnseenActivitiesAsSeen(startedBefore cutoff: UInt64? = nil) async -> Bool {
+    func markAllUnseenActivitiesAsSeen() async -> Bool {
         let timestamp = UInt64(Date().timeIntervalSince1970)
 
         do {
@@ -319,23 +299,16 @@ class ActivityService {
                 let id: String
                 let walletId: String
                 let isSeen: Bool
-                let createdAt: UInt64
 
                 switch activity {
                 case let .onchain(onchain):
                     id = onchain.id
                     walletId = onchain.walletId
                     isSeen = onchain.seenAt != nil
-                    createdAt = onchain.timestamp
                 case let .lightning(lightning):
                     id = lightning.id
                     walletId = lightning.walletId
                     isSeen = lightning.seenAt != nil
-                    createdAt = lightning.timestamp
-                }
-
-                if let cutoff, createdAt > cutoff {
-                    continue
                 }
 
                 if !isSeen {
@@ -358,77 +331,6 @@ class ActivityService {
     }
 
     // MARK: - Transaction Status Checks
-
-    func wasTransactionReplaced(txid: String) async -> Bool {
-        // Check if the activity exists and is marked as replaced
-        if let onchain = try? await getOnchainActivityByTxId(txid: txid),
-           !onchain.doesExist
-        {
-            return true
-        }
-
-        return false
-    }
-
-    func shouldShowReceivedSheet(txid: String, value: UInt64) async -> Bool {
-        if value == 0 {
-            return false
-        }
-
-        // Don't show sheet for channel closure transactions (commitment tx)
-        if await findClosedChannelForTransaction(txid: txid, transactionDetails: nil) != nil {
-            Logger.info("Skipping received sheet for a channel close", context: "CoreService.shouldShowReceivedSheet")
-            return false
-        }
-
-        let onchainActivity = try? await getOnchainActivityByTxId(txid: txid)
-
-        // Don't show sheet for transfer transactions (channel open/close)
-        if let onchainActivity, onchainActivity.isTransfer {
-            Logger.info("Skipping received sheet for a transfer", context: "CoreService.shouldShowReceivedSheet")
-            return false
-        }
-
-        // Don't show sheet for transactions with a channel ID (part of a channel lifecycle)
-        if let onchainActivity, onchainActivity.channelId != nil {
-            Logger.info("Skipping received sheet for a channel-related transaction", context: "CoreService.shouldShowReceivedSheet")
-            return false
-        }
-
-        if let onchainActivity, onchainActivity.seenAt != nil {
-            return false
-        }
-
-        // If this is a replacement transaction with same value as original, skip the sheet
-        if let boostTxIds = onchainActivity?.boostTxIds, !boostTxIds.isEmpty {
-            for replacedTxid in boostTxIds {
-                if let replaced = try? await getOnchainActivityByTxId(txid: replacedTxid),
-                   replaced.value == value
-                {
-                    Logger.info(
-                        "Skipping received sheet for a replacement with the value of the transaction it replaces",
-                        context: "CoreService.shouldShowReceivedSheet"
-                    )
-                    return false
-                }
-            }
-        }
-
-        return true
-    }
-
-    func isReceivedTransaction(txid: String) async -> Bool {
-        guard let payments = await LightningService.shared.listPayments(),
-              let payment = payments.first(where: { payment in
-                  if case let .onchain(paymentTxid, _) = payment.kind {
-                      return paymentTxid == txid
-                  }
-                  return false
-              })
-        else { return false }
-
-        return payment.direction == .inbound
-    }
 
     /// Get doesExist status for boostTxIds to determine RBF vs CPFP. RBF transactions have doesExist = false (replaced), CPFP transactions have
     /// doesExist = true (child transactions).

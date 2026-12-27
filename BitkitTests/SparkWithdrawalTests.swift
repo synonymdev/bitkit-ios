@@ -524,12 +524,12 @@ final class SparkWithdrawalTests: XCTestCase {
 
     // MARK: - Withdrawal receipt
 
-    func testWithdrawalReceiptIsMatchedByItsTxid() {
+    func testSentAndListedWithdrawalsAreKnownByTheirTxid() {
         let listed = [SparkWithdrawal(txid: "listed", amountSats: 97711, feeSats: 2190)]
 
-        XCTAssertTrue(SparkManager.isWithdrawal(txid: "sent", sent: ["sent"], withdrawals: []))
-        XCTAssertTrue(SparkManager.isWithdrawal(txid: "listed", sent: [], withdrawals: listed))
-        XCTAssertFalse(SparkManager.isWithdrawal(txid: "payment", sent: ["sent"], withdrawals: listed))
+        XCTAssertEqual(SparkManager.withdrawalTxids(sent: ["sent"], withdrawals: []), ["sent"])
+        XCTAssertEqual(SparkManager.withdrawalTxids(sent: [], withdrawals: listed), ["listed"])
+        XCTAssertEqual(SparkManager.withdrawalTxids(sent: ["sent"], withdrawals: listed), ["sent", "listed"])
     }
 
     func testASparkWithdrawalIsNeverBoosted() {

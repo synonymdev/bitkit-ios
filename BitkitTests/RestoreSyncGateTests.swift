@@ -6,8 +6,7 @@ import XCTest
 final class RestoreSyncGateTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        snapshotAppDefaults("pendingRestoreActivitySeenSince", "pendingRestoreAddressTypePrune", "restoreSyncedBlockHeight")
-        SettingsViewModel.shared.pendingRestoreActivitySeenSince = 0
+        snapshotAppDefaults("pendingRestoreAddressTypePrune")
         SettingsViewModel.shared.pendingRestoreAddressTypePrune = false
     }
 
