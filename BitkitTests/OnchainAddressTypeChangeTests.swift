@@ -270,6 +270,70 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         ])
     }
 
+    /// The wipe began, ended and another wallet is set up, all while the last step before the change stores something ran.
+    private func replaceWallet(_ isSame: OpenFlag) {
+        isSame.value = false
+        UserDefaults.standard.set("next-address", forKey: "onchainAddress")
+        UserDefaults.standard.set("bitcoin:next-address", forKey: "bip21")
+        settings.selectedAddressType = .nativeSegwit
+        settings.addressTypesToMonitor = [.nativeSegwit]
+    }
+
+    private func assertNextWalletIsUntouched(_ message: String, line: UInt = #line) {
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), "next-address", message, line: line)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "bip21"), "bitcoin:next-address", message, line: line)
+        XCTAssertEqual(settings.selectedAddressType, .nativeSegwit, message, line: line)
+        XCTAssertEqual(saved, "nativeSegwit", message, line: line)
+    }
+
+    func testAnAddressTakenBeforeAWipeIsNotStoredForTheNextWallet() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        for (answer, message) in [("bcrt1ptaken", "an address"), (nil, "a failure")] as [(String?, String)] {
+            isSame.value = true
+            UserDefaults.standard.set("bcrt1qfirst", forKey: "onchainAddress")
+            settings.addressTypeWork.newAddress = { [weak self] _, _ in
+                self?.replaceWallet(isSame)
+                guard let answer else { throw Refused() }
+                return answer
+            }
+            let isDone = await settings.updateAddressType(.taproot)
+            XCTAssertFalse(isDone, message)
+            assertNextWalletIsUntouched(message)
+        }
+
+        // Without a wipe the same address is stored
+        isSame.value = true
+        settings.addressTypeWork.newAddress = { _, _ in "bcrt1ptaken" }
+        let isDone = await settings.updateAddressType(.taproot)
+        XCTAssertTrue(isDone)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "onchainAddress"), "bcrt1ptaken")
+    }
+
+    func testAChangeThatFailsAfterAWipePutsNoOldAddressBack() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        UserDefaults.standard.set("bcrt1qfirst", forKey: "onchainAddress")
+        UserDefaults.standard.set("bitcoin:bcrt1qfirst", forKey: "bip21")
+        wallet.onTypeChange = { [weak self] _ in
+            self?.replaceWallet(isSame)
+            throw Refused()
+        }
+        let isDone = await settings.updateAddressType(.taproot)
+        XCTAssertFalse(isDone)
+        assertNextWalletIsUntouched("a refused change")
+    }
+
+    func testAChangeThatEndsAfterAWipeStoresNoType() async {
+        let isSame = OpenFlag()
+        settings.addressTypeWork.sameWallet = { { isSame.value } }
+        wallet.onTypeChange = { [weak self] _ in self?.replaceWallet(isSame) }
+        let isDone = await settings.updateAddressType(.taproot)
+        XCTAssertFalse(isDone)
+        assertNextWalletIsUntouched("a change that worked")
+        XCTAssertEqual(steps, [], "The node of the next wallet was asked")
+    }
+
     func testTheSettingStaysWhenTheWalletCannotSayWhatItMonitors() async {
         settings.addressTypesToMonitor = [.nativeSegwit, .legacy]
         wallet.monitored = nil

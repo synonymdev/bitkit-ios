@@ -733,6 +733,8 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
+    /// A wipe does not wait for this. Once one began, nothing is stored any more: the address and the type would be
+    /// those of the wiped wallet, shown for the next one.
     func updateAddressType(_ addressType: AddressScriptType, wallet: WalletViewModel? = nil) async -> Bool {
         guard !isChangingAddressType else { return false }
         guard addressType != selectedAddressType else { return true }
@@ -750,14 +752,17 @@ class SettingsViewModel: NSObject, ObservableObject {
         let previousAddressTypesToMonitor = addressTypesToMonitor
         let previousOnchainAddress = UserDefaults.standard.string(forKey: "onchainAddress") ?? ""
         let previousBip21 = UserDefaults.standard.string(forKey: "bip21") ?? ""
+        let isSameWallet = addressTypeWork.sameWallet()
 
         do {
             try await onchainBackend.setPrimaryAddressType(addressType)
+            guard isSameWallet() else { return false }
             selectedAddressType = addressType
             ensureMonitoring(addressType)
             do {
                 try await nodeFollows(enabled: true) { try await $0.setPrimaryAddressType(addressType) }
             } catch {
+                guard isSameWallet() else { throw error }
                 do {
                     try await onchainBackend.setPrimaryAddressType(previousSelectedAddressType)
                     if !previousAddressTypesToMonitor.contains(addressType) {
@@ -771,6 +776,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         } catch {
             Logger.error("Failed to set primary address type: \(error)")
+            guard isSameWallet() else { return false }
             lastAddressTypeError = error
             selectedAddressType = previousSelectedAddressType
             addressTypesToMonitor = previousAddressTypesToMonitor
@@ -784,6 +790,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             return false
         }
 
+        guard isSameWallet() else { return false }
         if !previousAddressTypesToMonitor.contains(addressType) {
             addressTypeWork.accountAdded()
         }
@@ -796,15 +803,19 @@ class SettingsViewModel: NSObject, ObservableObject {
             Logger.warn("Set primary address type to \(addressType) but sync failed: \(error)")
         }
 
-        await generateAndUpdateAddress(addressType: addressType, wallet: wallet)
+        await generateAndUpdateAddress(addressType: addressType, wallet: wallet, isSameWallet: isSameWallet)
+        guard isSameWallet() else { return false }
 
         wallet?.syncState()
         return true
     }
 
-    private func generateAndUpdateAddress(addressType: AddressScriptType, wallet: WalletViewModel?) async {
+    private func generateAndUpdateAddress(
+        addressType: AddressScriptType, wallet: WalletViewModel?, isSameWallet: @escaping @Sendable () -> Bool
+    ) async {
         do {
-            let newAddress = try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+            let newAddress = try await addressTypeWork.newAddress(addressType, isSameWallet)
+            guard isSameWallet() else { return }
             guard addressType.matchesAddressFormat(newAddress, network: Env.network) else {
                 Logger.error("Generated address did not match expected format for \(addressType.stringValue)")
                 return
@@ -816,6 +827,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         } catch {
             Logger.error("Failed to generate new address: \(error)")
+            guard isSameWallet() else { return }
             UserDefaults.standard.set("", forKey: "onchainAddress")
             if let wallet {
                 wallet.onchainAddress = ""

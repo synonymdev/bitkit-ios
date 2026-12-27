@@ -18,6 +18,14 @@ struct OnchainAddressTypeWork {
         return facts.syncedOnce && facts.completeOnce && !facts.scanOwed && !facts.importOwed
     }
 
+    /// Called when a change begins. The answer tells whether the app still has the wallet of that moment.
+    var sameWallet: @MainActor () -> @Sendable () -> Bool = { WipeCoordinator.shared.notWipedSinceNow() }
+
+    /// The receive address after the selected type changed.
+    var newAddress: (AddressType, @escaping @Sendable () -> Bool) async throws -> String = {
+        try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: $0, isCurrent: $1)
+    }
+
     /// The wallet looks for payments to the new type, and hands out no address of it before that.
     var accountAdded: @MainActor () -> Void = { OnchainWalletStarter.shared.accountAdded() }
 }

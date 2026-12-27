@@ -102,6 +102,16 @@ final class WipeCoordinator: ObservableObject {
         walletWorkAdmission.withLock { $0 }
     }
 
+    /// How many wipes this process has begun.
+    private nonisolated let wipesBegun = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Answers true until a wipe begins, and never again after that: also not once the wipe is done and the next wallet
+    /// may work. For work that must not store what it took from this wallet for the next one.
+    nonisolated func notWipedSinceNow() -> @Sendable () -> Bool {
+        let begun = wipesBegun.withLock { $0 }
+        return { [wipesBegun] in wipesBegun.withLock { $0 == begun } }
+    }
+
     @Published private(set) var progress: Progress = .idle
     /// The last attempt failed because a wallet was still being set up, before anything was deleted.
     @Published private(set) var isBlockedByWalletSetup = false
@@ -341,6 +351,7 @@ final class WipeCoordinator: ObservableObject {
         isIntentDurable = false
         permitsRemoteCleanup = false
         scheduledRetryCount = 0
+        wipesBegun.withLock { $0 += 1 }
         gate = .wiping
     }
 
