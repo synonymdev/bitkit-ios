@@ -19,13 +19,13 @@ final class PaymentRequestsModel {
 
     /// The subscriptions as last read.
     var subscriptions: [PaykitSubscription] {
-        lists.subscriptions.value
+        lists.subscriptions.value.list
     }
 
     /// The subscriptions, none once another identity is signed in than they were read for, for which the next load empties them, nor
     /// when they were read later than now: the clock was ahead then, so they say nothing of what expired.
     var subscriptionsOfIdentity: [PaykitSubscription] {
-        host.identity == listedIdentity && lists.readAt.value <= now() ? subscriptions : []
+        host.identity == listedIdentity && lists.subscriptions.value.readAt <= now() ? subscriptions : []
     }
 
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
@@ -48,8 +48,8 @@ final class PaymentRequestsModel {
         /// Nil until they were read, and while some stay hidden.
         var legacy = Part<[LegacyPaykitPayment]?>(nil)
         var checked = Part<[PaykitPaymentCheck]?>([])
-        /// As they were last read, which say when the next payment falls due.
-        var subscriptions = Part<[PaykitSubscription]>([])
+        /// As they were last read, which say when the next payment falls due, and when the load that read them began.
+        var subscriptions = Part<(list: [PaykitSubscription], readAt: Date)>(([], .distantPast))
         var isHistoryLoading = Part(false)
         /// When the last load that worked began, `distantPast` without one since the wallet opened. A payment that fell due
         /// since isn't listed yet.
@@ -61,7 +61,7 @@ final class PaymentRequestsModel {
             sent.take([], of: load)
             legacy.take(nil, of: load)
             checked.take([], of: load)
-            subscriptions.take([], of: load)
+            subscriptions.take(([], .distantPast), of: load)
             isHistoryLoading.take(false, of: load)
             readAt.take(.distantPast, of: load)
         }
@@ -435,7 +435,7 @@ final class PaymentRequestsModel {
             let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
             try await lists.isHistoryLoading.take(isEmpty ? host.isHistoryLoading() : false, of: load)
             if let subscriptions = await subscriptions {
-                lists.subscriptions.take(subscriptions, of: load)
+                lists.subscriptions.take((subscriptions, started), of: load)
             }
             update()
             if lists.readAt.take(started, of: load) {
@@ -453,7 +453,7 @@ final class PaymentRequestsModel {
             if error is Swift.DecodingError {
                 // No later load gets past the damaged file. The renewals are those the user pays, which don't need it.
                 if let paid = try? await host.incomingSubscriptions() {
-                    lists.subscriptions.take(paid, of: load)
+                    lists.subscriptions.take((paid, started), of: load)
                 }
                 do {
                     try await lists.isHistoryLoading.take(incoming.isEmpty ? host.isHistoryLoading() : false, of: load)

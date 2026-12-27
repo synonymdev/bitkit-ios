@@ -706,6 +706,11 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         date = start
         XCTAssertEqual(model.subscriptionsOfIdentity, [])
+        host.subscriptionsFailure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.subscriptionsOfIdentity, [], "Only the payments were read since")
+        host.subscriptionsFailure = nil
         await model.load()
         XCTAssertEqual(model.subscriptionsOfIdentity, host.subscribed)
     }
