@@ -92,6 +92,20 @@ final class SharedPubkyKeychainTests: XCTestCase {
         XCTAssertEqual(ownRecord(pubky), secretKeyHex)
     }
 
+    /// Such as one that a sign-out couldn't remove.
+    func testTheOwnRecordsGoWithoutAKeyToPublish() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+        for key in [nil, ""] {
+            SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+            XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+
+            try SharedPubkyKeychain.publishOwn { key }
+
+            XCTAssertNil(ownRecord(pubky))
+        }
+    }
+
     func testReadSecretDistinguishesMissingAndUnreadableRecords() throws {
         let (secretKeyHex, pubky) = try makeSecretAndPubky()
         let cases: [(status: OSStatus, data: Data?, expected: String?, fails: Bool)] = [
@@ -242,13 +256,13 @@ final class SharedPubkyKeychainTests: XCTestCase {
     }
 
     func testStrictOwnCleanupPreservesForeignRecordsAndRequiresDeletionAcknowledgement() throws {
-        let own = "\(SharedPubkyKeychain.ownSourceApp):owned"
+        let own = ["owned", "earlier"].map { "\(SharedPubkyKeychain.ownSourceApp):\($0)" }
         let foreign = "\(SharedPubkyKeychain.ringSourceApp):foreign"
         for deletionStatus in [errSecSuccess, errSecItemNotFound, errSecInteractionNotAllowed] {
             var deleted: [String] = []
             let operation = {
                 try SharedPubkyKeychain.removeAllOwnOrThrow(copyMatching: { _, result in
-                    result?.pointee = [[kSecAttrAccount as String: own], [kSecAttrAccount as String: foreign]] as CFArray
+                    result?.pointee = (own + [foreign]).map { [kSecAttrAccount as String: $0] } as CFArray
                     return errSecSuccess
                 }, delete: { query in
                     deleted.append((query as NSDictionary)[kSecAttrAccount] as! String)
@@ -260,7 +274,7 @@ final class SharedPubkyKeychainTests: XCTestCase {
             } else {
                 XCTAssertNoThrow(try operation())
             }
-            XCTAssertEqual(deleted, [own])
+            XCTAssertEqual(deleted, own, "One that stays keeps no other")
         }
     }
 
