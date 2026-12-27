@@ -2922,35 +2922,77 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testAPaymentCancelledWhileWaitingItsTurnPaysNothing() async throws {
-        let first = PaykitPaymentPlan.spending(sats: 100, onchainFeeCapSats: nil)
-        let second = PaykitPaymentPlan(rail: .onchain, amountSats: 200, satsPerVbyte: 5)
+        for isToAnotherContact in [false, true] {
+            var first = PaykitPaymentPlan.spending(sats: 100, onchainFeeCapSats: nil)
+            var second = PaykitPaymentPlan(rail: .onchain, amountSats: 200, satsPerVbyte: 5)
+            (first.payee, second.payee) = try (key(1).bytes, key(isToAnotherContact ? 2 : 1).bytes)
+            let plans = try XCTUnwrap(plans)
+            let (started, firstStarted) = AsyncStream.makeStream(of: Void.self)
+            let (release, releaseFirst) = AsyncStream.makeStream(of: Void.self)
+            let paying = Task { [first] in
+                try await plans.during(first) {
+                    firstStarted.yield()
+                    for await _ in release {
+                        break
+                    }
+                }
+            }
+            for await _ in started {
+                break
+            }
+            let paid = OSAllocatedUnfairLock(initialState: false)
+            let waiting = Task { [second] in try await plans.during(second) { paid.withLock { $0 = true } } }
+            try? await Task.sleep(for: .milliseconds(50))
+            waiting.cancel()
+
+            releaseFirst.yield()
+            try await paying.value
+            do {
+                try await waiting.value
+                XCTFail("A cancelled payment ends with a cancellation")
+            } catch is CancellationError {}
+            XCTAssertFalse(paid.withLock { $0 })
+            XCTAssertNil(plans.current)
+            XCTAssertTrue(plans.isIdle, "Nothing is kept of either contact")
+        }
+    }
+
+    func testAPaymentAndAPreviewGoOnWhileOneToAnotherContactWaitsForItsAnswer() async throws {
         let plans = try XCTUnwrap(plans)
-        let (started, firstStarted) = AsyncStream.makeStream(of: Void.self)
-        let (release, releaseFirst) = AsyncStream.makeStream(of: Void.self)
-        let paying = Task {
-            try await plans.during(first) {
-                firstStarted.yield()
-                for await _ in release {
-                    break
+        var (first, second) = (lightningPlan, lightningPlan)
+        (first.payee, second.payee) = try (key(1).bytes, key(2).bytes)
+        let preview = PaykitPreview(paysFor: "request")
+        let (unanswered, answer) = AsyncStream<Void>.makeStream()
+        let began = OSAllocatedUnfairLock(initialState: [String]())
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        func pay(_ plan: PaykitPaymentPlan, as name: String) -> Task<Void, Error> {
+            Task {
+                try await plans.during(plan, hasBegun: { id in began.withLock { $0.append(id) } }) {
+                    calls.withLock { $0.append(name) }
+                    XCTAssertEqual(plans.current, plan, name)
+                    plans.began(attemptId: name)
+                    if name == "first" {
+                        for await _ in unanswered {}
+                    }
                 }
             }
         }
-        for await _ in started {
-            break
-        }
-        let paid = OSAllocatedUnfairLock(initialState: false)
-        let waiting = Task { try await plans.during(second) { paid.withLock { $0 = true } } }
-        try? await Task.sleep(for: .milliseconds(50))
-        waiting.cancel()
 
-        releaseFirst.yield()
-        try await paying.value
-        do {
-            try await waiting.value
-            XCTFail("A cancelled payment ends with a cancellation")
-        } catch is CancellationError {}
-        XCTAssertFalse(paid.withLock { $0 })
-        XCTAssertNil(plans.current)
+        let paying = pay(first, as: "first")
+        await eventually("the first payment began") { began.withLock { $0 } == ["first"] }
+        let payingAgain = pay(first, as: "again")
+        let payingOther = pay(second, as: "other")
+        await eventually("the other contact is paid") { began.withLock { $0 } == ["first", "other"] }
+        let previewed = Task { try await plans.previewing(preview) { calls.withLock { $0.append("preview, \(plans.preview == preview)") } } }
+        await eventually("a payment is previewed") { calls.withLock { $0.last } == "preview, true" }
+        XCTAssertEqual(calls.withLock { $0 }, ["first", "other", "preview, true"], "The same contact waits")
+
+        answer.finish()
+        for payment in [paying, payingAgain, payingOther, previewed] {
+            try await payment.value
+        }
+        XCTAssertEqual(began.withLock { $0 }, ["first", "other", "again"])
+        XCTAssertTrue(plans.isIdle, "Nothing is kept of either contact")
     }
 
     func testClosingTheSheetWhilePayingKeepsTheChosenBalanceAndFeeLimit() async throws {
@@ -4084,7 +4126,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")))
     }
 
-    func testAPaymentByHandWaitsWhileItsReadGoesOnOrAnotherPaymentRunsAndEndsSoonAfter() async throws {
+    func testAPaymentByHandWaitsWhileItsReadGoesOnAndEndsSoonAfterAlsoWhileAnotherPaymentRuns() async throws {
         let (plans, plan) = try (XCTUnwrap(plans), lightningPlan)
         let isAnswered = await holdReads()
         defer { isAnswered.withLock { $0 = true } }
@@ -4101,7 +4143,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             try await plans.during(plan) {
                 plans.began(attemptId: "other")
                 hasStarted.yield()
-                try await Task.sleep(for: .milliseconds(300))
+                try? await Task.sleep(for: .seconds(5))
                 isOtherOver.withLock { $0 = true }
             }
         }
@@ -4110,7 +4152,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let next = try await host(answerWait: wait).pay(requestId, plan: plan).result
         XCTAssertEqual(next, unanswered)
-        XCTAssertTrue(isOtherOver.withLock { $0 })
+        XCTAssertFalse(isOtherOver.withLock { $0 })
+        other.cancel()
         try await other.value
         let calls = await wallet.calls
         XCTAssertFalse(calls.contains("pay"))
@@ -4477,6 +4520,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: shown.first)
     }
 
+    @MainActor
+    func testAnotherContactIsPaidWhileAPaymentWaitsForPaykitsAnswer() async throws {
+        let (contact, other) = try (key(1), key(2))
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        await destinations.set(begins: "a1")
+        let (unanswered, answer) = AsyncStream<Void>.makeStream()
+        await destinations.set(beforeFirstAnswer: { for await _ in unanswered {} })
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let (plan, otherPlan) = try await (reviewedPlan(contact, host), reviewedPlan(other, host))
+        let paying = Task { try await host.payContact(contact.publicKey, plan: plan) }
+        await eventually("Paykit is asked for the payment") { await destinations.paid.count == 1 }
+
+        var sent: PaykitPayment?
+        let payingOther = Task { sent = try await host.payContact(other.publicKey, plan: otherPlan) }
+        await eventually("the other contact is paid") { sent != nil }
+
+        XCTAssertTrue(host.isPaying(contact: contact.publicKey))
+        answer.finish()
+        _ = try await paying.value
+        try await payingOther.value
+        let paid = await destinations.paid
+        XCTAssertEqual(paid.map(\.payee), [contact.bytes, other.bytes])
+        XCTAssertTrue(plans.isIdle, "Nothing is kept of either contact")
+    }
+
     func testAPaymentToAnotherContactIsNotRefused() async throws {
         let (contact, other) = try (key(1), key(2))
 
@@ -4550,7 +4618,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let payment = try await host().pay(requestId, plan: lightningPlan)
 
         XCTAssertEqual(payment, PaykitPayment(result: .unknown, attempt: attempt), "Its pending screen follows the attempt")
-        XCTAssertNil(plans.attemptId, "The next payment starts without one")
+        XCTAssertTrue(plans.isIdle)
     }
 
     func testPayingARequestNeverUsesThePayeesPublicEndpoints() async throws {

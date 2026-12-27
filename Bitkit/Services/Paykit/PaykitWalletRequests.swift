@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 import Paykit
 
 /// Whose wallet this is and whom that identity blocks.
@@ -1343,8 +1344,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// `plan` with the invoice of the LNURL it pays. It is asked for before Paykit is told to pay: the wallet does nothing
-    /// else until the payment method returns, so a cancel that arrives while a server is slow would go unread.
+    /// `plan` with the invoice of the LNURL it pays. It is asked for before Paykit is told to pay: Paykit waits only so long for the
+    /// payment method, and a slow server would use that up.
     private func invoiced(_ plan: PaykitPaymentPlan, to destination: PaykitDestination) async throws -> PaykitPaymentPlan {
         guard destination.kind == .lnurl, let msats = PaykitBitcoin.msats(destination.amount) else { return plan }
         var plan = plan
@@ -1392,9 +1393,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 try await Task.sleep(until: start + answerWait, clock: .continuous)
                 if let write = lastStoreWrite(), write > start {
                     start = write
-                } else if plans.attemptId != nil {
-                    // The wallet does nothing else while the payment method pays.
-                    start = .now
                 } else {
                     break
                 }
@@ -1531,14 +1529,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         Logger.info("Paykit is asked to pay: \(plan.rail.rawValue)", context: Self.context)
         var answer = "error"
         defer { Logger.info("Paykit answered a payment: \(answer)", context: Self.context) }
-        var attemptId: String?
+        let begun = OSAllocatedUnfairLock<String?>(initialState: nil)
+        var attemptId: String? {
+            begun.withLock { $0 }
+        }
         var result: PaykitPayResult
         do {
             result = try await decide(wallet: wallet, isShown: isShown, hasBegun: { attemptId != nil }) {
-                try await plans.during(plan, hasBegun: hasBegun) {
-                    defer { attemptId = plans.attemptId }
+                try await plans.during(plan, hasBegun: { id in
+                    begun.withLock { $0 = id }
+                    hasBegun(id)
+                }) {
                     let answer = try await body()
-                    if plans.attemptId == nil, case let .outcome(outcome) = answer.decision {
+                    if attemptId == nil, case let .outcome(outcome) = answer.decision {
                         plans.refuse(attemptId: PaykitOutcomeRank.attemptId(outcome))
                     }
                     return answer

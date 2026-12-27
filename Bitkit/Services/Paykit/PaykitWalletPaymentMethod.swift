@@ -323,8 +323,8 @@ struct PaykitPaymentPlan: Equatable {
     var tags: [String] = []
     /// What the user writes to the payee of an LNURL, sent as its invoice is asked for.
     var lnurlComment: String?
-    /// The invoice an LNURL gave for exactly this payment, asked for before Paykit pays, as nothing else runs in the wallet
-    /// until the payment method returns.
+    /// The invoice an LNURL gave for exactly this payment, asked for before Paykit pays, which waits only so long for the payment
+    /// method.
     var lnurlInvoice: String?
     /// The USDT quote the user reviewed, the only one sent; nil to quote the transfer as it is paid.
     var usdtQuoteId: String?
