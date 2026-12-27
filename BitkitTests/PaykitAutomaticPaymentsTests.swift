@@ -148,10 +148,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         /// What the lists leave out: the Allowances of these records, and as many requests.
         private var leftOut: (allowances: Set<UInt8>, requests: UInt64) = ([], 0)
+        private var isLeftOutForGood = false
         private var awaitsKey = false
+        /// Whether it listed all it holds, which it hasn't after a restore until it first read all from its server.
+        private var isComplete = true
 
-        func leaveOut(allowances: Set<UInt8> = [], requests: UInt64 = 0, awaitsKey: Bool = false) {
+        func set(isComplete: Bool) {
+            self.isComplete = isComplete
+            PaykitWalletReads.shared.expire()
+        }
+
+        func leaveOut(allowances: Set<UInt8> = [], requests: UInt64 = 0, awaitsKey: Bool = false, forGood: Bool = false) {
             leftOut = (allowances, requests)
+            isLeftOutForGood = forGood
             self.awaitsKey = awaitsKey
             PaykitWalletReads.shared.expire()
         }
@@ -164,7 +173,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             }
             guard !awaitsKey else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "value_awaits_key")) }
             let readable = views.filter { !leftOut.allowances.contains($0.record[0]) }
-            return AllowanceList(entries: readable, leftOut: UInt64(views.count - readable.count))
+            let missing = UInt64(views.count - readable.count)
+            return AllowanceList(entries: readable, leftOut: missing, neverOpen: isLeftOutForGood ? missing : 0, complete: isComplete)
         }
 
         func appId() async throws -> Data {
@@ -188,7 +198,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 }
                 return request
             }
-            return OneTimeRequestList(entries: entries, leftOut: leftOut.requests)
+            return OneTimeRequestList(entries: entries, leftOut: leftOut.requests, notLoaded: 0, complete: isComplete)
         }
 
         private var arrivals: (lists: Int, allowances: [AllowanceView], requests: [OneTimeRequest])?
@@ -630,6 +640,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             XCTAssertEqual(payer.payments.map(\.request), [request.id], "restarted: \(isRestarted), waits for its key: \(awaitsKey)")
             startOver()
         }
+    }
+
+    func testNothingIsPaidOrForgottenByAListThatIsntComplete() async throws {
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        // The contact's clock is ahead, so only the note taken at the user's yes says that it was asked for before.
+        let (older, newer) = try (request(1, madeAt: nowMs + 60000), request(2, madeAt: nowMs + 60000))
+        try await wallet.set(allowances: [allowance(status: .proposed)])
+        await wallet.set(requests: [older])
+        let service = service()
+        try await service.leaveOpenRequests()
+        await wallet.set(allowances: [accepted])
+
+        await wallet.set(isComplete: false)
+        for listed in [[], [newer]] {
+            await read(listed, by: service)
+            XCTAssertEqual(payer.payments, [])
+        }
+
+        await wallet.set(isComplete: true)
+        await read([older, newer], by: service)
+        XCTAssertEqual(payer.payments.map(\.request), [newer.id], "The other stays the user's to pay")
     }
 
     func testAfterARestartAnotherAllowanceOfTheContactDecidesOnlyWhileItMayPay() async throws {
@@ -1290,6 +1322,27 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await read([before, during, after], by: service)
 
         XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    /// Else no look before a read would ever count.
+    func testANewAllowanceStartsWithItsAcceptanceBesideOnePaykitNeverReads() async throws {
+        for isLastingly in [true, false] {
+            let unread = try allowance(9)
+            await wallet.set(allowances: [unread])
+            await wallet.leaveOut(allowances: [9], forGood: isLastingly)
+            let service = service()
+            await look(by: service)
+            var accepted = try allowance()
+            accepted.acceptanceCreatedAtMs = nowMs
+            await wallet.set(allowances: [unread, accepted])
+            await look(by: service)
+            pass(minutes: 1)
+            let first = try request(1)
+            await read([first], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.request), isLastingly ? [first.id] : [], "for good: \(isLastingly)")
+            startAfresh()
+        }
     }
 
     func testAMessageFoundWaitingSinceAPassAskedKeepsItsAllowanceStoppedUntilTheNextOne() async throws {

@@ -49,11 +49,19 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             failure = nil
         }
 
-        /// The records Paykit holds and can't read for now.
+        /// The records Paykit holds and can't read for now, or never.
         private var leftOut: Set<Data> = []
+        private var isLeftOutForGood = false
 
-        func leaveOut(_ records: Set<Data>) {
-            leftOut = records
+        func leaveOut(_ records: Set<Data>, forGood: Bool = false) {
+            (leftOut, isLeftOutForGood) = (records, forGood)
+        }
+
+        /// Whether it listed all it holds, which it hasn't after a restore until it first read all from its server.
+        private var isComplete = true
+
+        func set(isComplete: Bool) {
+            self.isComplete = isComplete
         }
 
         private var holdsNextRead = false
@@ -98,7 +106,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
                 holdsNextRead = false
                 await withCheckedContinuation { heldReads.append($0) }
             }
-            return AllowanceList(entries: answer, leftOut: missing)
+            return AllowanceList(
+                entries: answer, leftOut: isComplete ? missing : 0, neverOpen: isComplete && isLeftOutForGood ? missing : 0, complete: isComplete
+            )
         }
 
         private var proposeError: Error?
@@ -589,7 +599,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
-    func testTheAllowancesLoadUntilTheWalletHasReadWhatItHolds() async {
+    func testTheAllowancesLoadUntilTheWalletHasReadWhatItHolds() async throws {
         let isOpen = OSAllocatedUnfairLock(initialState: true)
         let host = PaykitWalletAllowances(
             wallet: { [wallet] in isOpen.withLock { $0 } ? wallet : nil }, state: stateFile, walletBackup: walletBackup, identity: { nil },
@@ -601,9 +611,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await model.load()
         XCTAssertTrue(model.hasLoaded)
 
-        await wallet.failReads(after: 0, with: .RetryLater(failure: PaykitFakeFailure(code: "records_not_listed")))
+        await wallet.set(isComplete: false)
         await model.load()
         XCTAssertFalse(model.hasLoaded, "An empty list would say that there is nothing")
+
+        let (shown, missing) = try (view(1), offer(2))
+        await wallet.set(views: [shown])
+        await model.load()
+        XCTAssertEqual(model.entries.map(\.record), [shown.record])
+        XCTAssertNil(model.paused)
+
+        await wallet.set(isComplete: true)
+        await wallet.set(views: [shown, missing])
+        await model.load()
+        XCTAssertEqual(model.entries.map(\.record), [shown.record, missing.record])
+        XCTAssertTrue(model.entries.contains(where: model.isGone), "One is accepted, so there is nothing to answer")
+        XCTAssertTrue(model.hasLoaded)
+
+        // As for a moment after the wallet's certificate was renewed.
+        await wallet.set(isComplete: false)
+        await wallet.set(views: [shown])
+        await model.load()
+        XCTAssertEqual(Set(model.entries.map(\.record)), [shown.record, missing.record])
+        XCTAssertFalse(model.entries.contains(where: model.isGone), "Nothing says that a proposal was withdrawn or answered")
 
         isOpen.withLock { $0 = false }
         await model.load()
@@ -1615,6 +1645,27 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// Such a record would keep every contact from an Allowance for good.
+    @MainActor
+    func testAnAllowanceIsSetBesideARecordPaykitNeverReads() async throws {
+        let contact = try counterparty().publicKey
+        for isLastingly in [true, false] {
+            startAnew()
+            try await wallet.set(views: [view(1, status: .proposed)])
+            await wallet.leaveOut([Data([1])], forGood: isLastingly)
+            let model = PaykitAllowancesModel(host: host(), underWay: PaykitActionsUnderWay())
+            do {
+                try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+                XCTAssertTrue(isLastingly, "The one that can still be read may be the contact's")
+            } catch PaykitAllowanceError.unavailable {
+                XCTAssertFalse(isLastingly)
+            }
+
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, isLastingly ? 1 : 0, "for good: \(isLastingly)")
+        }
+    }
+
     /// Paykit lists it only once its server took it.
     @MainActor
     func testNoAllowanceIsSetBesideOneThatPaykitStillKeeps() async throws {
@@ -2231,7 +2282,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func requests() async throws -> OneTimeRequestList {
             reads += 1
-            return OneTimeRequestList(entries: [], leftOut: 0)
+            return OneTimeRequestList(entries: [], leftOut: 0, notLoaded: 0, complete: true)
         }
     }
 
@@ -2341,6 +2392,32 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.leaveOut([])
         await relaunched.afterReceive(wallet)
 
+        XCTAssertEqual(told.withLock { $0 }, try [.offersAccepted(counterparties: [counterparty().publicKey])])
+    }
+
+    func testAListThatIsntCompleteAcceptsNoOfferAndForgetsNone() async throws {
+        try await wallet.set(views: [offer()])
+        await wallet.set(isComplete: false)
+        let host = host()
+        await host.afterReceive(wallet)
+        var calls = await wallet.calls
+        XCTAssertEqual(calls, [])
+
+        await wallet.set(isComplete: true)
+        await wallet.failReadsAfterAccept()
+        await host.afterReceive(wallet)
+        await wallet.restoreReads()
+        calls = await wallet.calls
+        XCTAssertEqual(calls, ["accept 01"])
+
+        await wallet.set(isComplete: false)
+        await wallet.leaveOut([Data([1])])
+        await host.afterReceive(wallet)
+        XCTAssertEqual(told.withLock { $0 }, [])
+
+        await wallet.set(isComplete: true)
+        await wallet.leaveOut([])
+        await host.afterReceive(wallet)
         XCTAssertEqual(told.withLock { $0 }, try [.offersAccepted(counterparties: [counterparty().publicKey])])
     }
 
@@ -2943,7 +3020,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         func allowances() async throws -> AllowanceList {
-            AllowanceList(entries: views, leftOut: 0)
+            AllowanceList(entries: views, leftOut: 0, neverOpen: 0, complete: true)
         }
 
         func appId() async throws -> Data {
@@ -2970,7 +3047,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
                 id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
                 held: nil, manualOnly: false, divergent: false, receipt: nil
-            )], leftOut: 0)
+            )], leftOut: 0, notLoaded: 0, complete: true)
         }
     }
 

@@ -52,6 +52,17 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             away.withLock { $0 = isAway }
         }
 
+        /// Why the wallet's list isn't complete, nil when it is.
+        private var refusal: PaykitRequestsError?
+
+        func set(refusal: PaykitRequestsError?) {
+            self.refusal = refusal
+        }
+
+        func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
+            try await PaykitShownList(entries: subscriptions(), refusal: refusal)
+        }
+
         func release() {
             held?.resume()
             held = nil
@@ -212,16 +223,24 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(model.subscriptions.map(\.id), [], "After a sign-out nothing shows")
     }
 
-    func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async {
-        let host = FakeHost()
+    func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async throws {
+        let shown = try subscription(1)
+        let host = FakeHost(subscriptions: [[], [], [shown], [shown]])
         let starts = PaykitWalletStarts()
         let model = subscriptions(host, walletStarts: starts)
         await model.load()
         XCTAssertTrue(model.hasLoaded)
 
-        await host.fail(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_not_listed")), isAway: false)
+        await host.set(refusal: .recordsNotListed)
         await model.load()
         XCTAssertFalse(model.hasLoaded, "An empty list would say that there is nothing")
+        await model.load()
+        XCTAssertEqual(model.subscriptions.map(\.id), [shown.id], "What the wallet has shows at once")
+        XCTAssertFalse(model.hasLoaded)
+
+        await host.set(refusal: .walletPaused)
+        await model.load()
+        XCTAssertTrue(model.hasLoaded, "A phone that another one took over lists nothing more")
 
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
         await model.load()
@@ -437,7 +456,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         request.periods = try [PeriodView(
             record: Data([9]), billingPeriod: XCTUnwrap(due.period), details: [], paid: false, recordUnread: false, mayBePaid: true,
             beingPaidHere: true,
-            credited: false, receipt: nil, allowance: nil
+            credited: false, receipt: nil, allowance: nil, proofJson: nil
         )]
         let periods = PaykitIncomingRequest.requests(request, payee: payee, payments: [], now: Date(paykitMs: startMs + 90_000_000))
         let model = requests(FakeHost(incoming: periods))

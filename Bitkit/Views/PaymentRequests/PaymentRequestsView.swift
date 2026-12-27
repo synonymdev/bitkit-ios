@@ -385,7 +385,8 @@ struct PaymentRequestsView: View {
         Group {
             if paymentRequests.active.isEmpty, paymentRequests.history.isEmpty {
                 PaykitEmptyList(
-                    hasLoaded: paymentRequests.hasLoaded, isIncomplete: paymentRequests.isIncomplete, lacksWallet: paymentRequests.lacksWallet
+                    hasLoaded: paymentRequests.hasLoaded && !paymentRequests.isHistoryLoading, isIncomplete: paymentRequests.isIncomplete,
+                    lacksWallet: paymentRequests.lacksWallet
                 ) {
                     emptyState
                 }

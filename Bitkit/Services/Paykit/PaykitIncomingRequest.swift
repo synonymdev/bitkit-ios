@@ -73,6 +73,8 @@ struct PaykitIncomingRequest: Identifiable {
     var awaitsAutomaticPayment = false
     /// An Allowance is paying it, so no list shows it, while a screen that was already open says so.
     private(set) var isBeingPaidAutomatically = false
+    /// The wallet hasn't listed all it holds, so its record can be behind and nothing says that it expired.
+    private(set) var mayBeBehind = false
     /// It was paid under an Allowance, as the proof its record holds says, so also after a restore.
     let isAutoPaid: Bool
 
@@ -136,7 +138,23 @@ struct PaykitIncomingRequest: Identifiable {
     }
 
     func isExpired(at date: Date) -> Bool {
-        expiresAt.map { $0 <= date } ?? false
+        !mayBeBehind && expiresAt.map { $0 <= date } ?? false
+    }
+
+    /// The request as shown while the wallet hasn't listed all it holds.
+    func shownBehind() -> PaykitIncomingRequest {
+        var request = notExpiring()
+        if status == .expired {
+            request.status = .payable
+        }
+        return request
+    }
+
+    /// The request as shown from when the wallet has to list all again: a record still to come may say that it was paid.
+    func notExpiring() -> PaykitIncomingRequest {
+        var request = self
+        request.mayBeBehind = true
+        return request
     }
 
     /// The request as shown while an Allowance is paying it.
@@ -216,14 +234,18 @@ struct PaykitIncomingRequest: Identifiable {
 
     /// What a subscription asks for at `now`: a payment for each Billing Period that has started and ended after the user
     /// accepted it, missed ones included. Subscribing schedules nothing, so the user pays each, and a proposal asks for none.
-    /// Once canceled only the periods paid, or perhaps paid, stay. `payments` are the wallet's own attempts.
-    static func requests(_ request: RecurringRequest, payee: String, payments: [PaymentEntry], now: Date) -> [PaykitIncomingRequest] {
+    /// Once canceled only the periods paid, or perhaps paid, stay, as while the wallet hasn't listed all it holds: any other can be paid
+    /// by a record that is still to come. `payments` are the wallet's own attempts.
+    static func requests(
+        _ request: RecurringRequest, payee: String, payments: [PaymentEntry], isListed: Bool = true, now: Date
+    ) -> [PaykitIncomingRequest] {
         guard request.wasAccepted else { return [] }
         let recorded = request.periods.map(\.billingPeriod)
-        let due = request.asksForPeriods ? periods(of: request, now: now) : []
+        let showsDue = request.asksForPeriods && isListed
+        let due = showsDue ? periods(of: request, now: now) : []
         return Set(recorded + due).sorted { $0.startsAt < $1.startsAt }
             .map { PaykitIncomingRequest(request, payee: payee, period: $0, status: status(of: $0, in: request, payments: payments)) }
-            .filter { request.asksForPeriods || [.paid, .beingPaid, .mayBePaid].contains($0.status) }
+            .filter { showsDue || [.paid, .beingPaid, .mayBePaid].contains($0.status) }
     }
 
     /// As many periods as 3.2 listed at most.

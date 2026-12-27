@@ -147,7 +147,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
         PaymentEntry(
             attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]), payee: Data([2]), requestHash: nil,
             period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: stage,
-            commitPending: false, restored: false, paidByMethod: paidByMethod, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            commitPending: false, restored: false, paidByMethod: paidByMethod, proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
 

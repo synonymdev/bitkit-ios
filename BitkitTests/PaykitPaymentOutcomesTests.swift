@@ -346,7 +346,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: payee), requestHash: Data([1]), period: nil,
             allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .finished,
-            commitPending: false, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            commitPending: false, restored: false, paidByMethod: true, proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
         var attempt = PaykitMethodAttempt(
             attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015", rail: .lightning, createdAtMs: 1
@@ -378,7 +378,8 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             let payment = PaymentEntry(
                 attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: payee, requestHash: requestHash,
                 period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11,
-                stage: .finished, commitPending: false, restored: isRestored, paidByMethod: false, recordHeld: false, paid: nil, rate: nil,
+                stage: .finished, commitPending: false, restored: isRestored, paidByMethod: false, proofJson: nil, recordHeld: false, paid: nil,
+                rate: nil,
                 receipt: nil
             )
 
@@ -452,7 +453,8 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: BitkitCore.normalizePubkyPublicKey(value: payee)), requestHash: nil, period: nil,
             allowance: nil, amount: PaykitBitcoin.amount(sats: 1000),
-            endpoint: "bitcoin-p2wpkh", stage: .finished, commitPending: false, restored: false, paidByMethod: true, recordHeld: false,
+            endpoint: "bitcoin-p2wpkh", stage: .finished, commitPending: false, restored: false, paidByMethod: true, proofJson: nil,
+            recordHeld: false,
             paid: nil, rate: nil, receipt: nil
         )
 

@@ -334,7 +334,7 @@ extension OneTimeRequest {
             id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
             proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
             acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: metadataJson, status: status, stopReason: stopReason,
-            stoppedBy: stoppedBy, held: held, manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil
+            stoppedBy: stoppedBy, held: held, manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil, proofJson: nil
         )
     }
 }
@@ -384,7 +384,7 @@ extension PeriodView {
         self.init(
             record: record, billingPeriod: billingPeriod, details: details, paid: paid, recordUnread: false, mayBePaid: mayBePaid,
             beingPaidHere: false,
-            credited: credited, receipt: receipt, allowance: allowance
+            credited: credited, receipt: receipt, allowance: allowance, proofJson: nil
         )
     }
 }

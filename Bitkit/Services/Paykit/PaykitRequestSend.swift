@@ -47,7 +47,7 @@ final class PaykitRequestSend: @unchecked Sendable {
     static let answerLimit = Duration.seconds(5)
 
     private let limit: Duration
-    private let answerLimit: Duration
+    let answerLimit: Duration
     private let openIdentity: () -> String?
     private let lock = NSLock()
     private var state = State.preparing
