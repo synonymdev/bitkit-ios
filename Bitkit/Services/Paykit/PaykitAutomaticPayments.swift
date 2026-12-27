@@ -201,6 +201,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var isAnswerDeferred = false
     /// Whether the last read of the feed left something unsent that Paykit kept, as the removal of a contact.
     private var keepsBatches = false
+    /// The wallet whose stored requests were looked at, see `noteStored`.
+    private weak var storedOf: AnyObject?
     /// Since when contacts were gone as the last read of the feed began, for the pass after it. Empty unless that read brought all there
     /// is, as Paykit can still lack an Allowance with one of them before.
     private var goneBeforeRead: [String: UInt64] = [:]
@@ -882,6 +884,22 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return Set(decided.map(\.id.key))
     }
 
+    /// The app can have closed once a request was shown and before what follows its read. The first read of a wallet can bring an
+    /// Allowance already, so what is stored before it is looked at first, see `decided`.
+    private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async {
+        guard lock.withLock({ storedOf !== wallet as AnyObject }) else { return }
+        do {
+            let requests = try await wallet.requests().listed()
+            let early = try await decided(among: requests, paying: payingAllowances(wallet), wallet)
+            if !early.isEmpty {
+                try mutateState { $0.manualRequests.formUnion(early) }
+            }
+            lock.withLock { storedOf = wallet as AnyObject }
+        } catch {
+            Logger.warn("The stored requests not looked at: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
     /// Before each read of the feed, which `endRead` ends: it can judge a message that waited since the last one, and maybe no pass
     /// has looked meanwhile. This look counts only if every Allowance could be looked at and no other read was under way as it began or
     /// before its own ended. After one that didn't count, the next one that does has each new Allowance start anew, unless a pass did
@@ -898,6 +916,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var isComplete = false
         do {
             if isEnabled(), !PaykitWalletPause.shared.stands {
+                await noteStored(wallet)
                 let paying = try await payingAllowances(wallet)
                 _ = try await awaitingMessages(
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0

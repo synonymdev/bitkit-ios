@@ -3485,6 +3485,23 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(handedBack.withLock { $0 }, 0)
     }
 
+    /// The app can have closed once a request was shown and before what follows its read. The next read can bring an Allowance.
+    func testARequestStoredAsTheAppClosedStaysTheUsersWhenTheFirstReadBringsAnAllowance() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let service = await service(paying: [])
+        await wallet.set(requests: [request])
+
+        await service.beginRead(of: wallet)
+        await wallet.set(allowances: [new])
+        service.endRead()
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])
