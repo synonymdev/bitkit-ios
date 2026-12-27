@@ -1443,6 +1443,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// The clock was ahead at a read and was put right since, so its deadline hasn't passed by what that read gave.
+    func testAProposalReadWithTheClockAheadDoesntStayExpired() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        var received = try recurring(status: .open, payee: key(1).bytes)
+        received.proposalExpiresAtMs = startMs + 60000
+        for wasAhead in [true, false] {
+            let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
+            let host = host(now: { clock.withLock { $0 } })
+            func isExpired(at time: UInt64, listed: Bool) async throws -> [Bool] {
+                clock.withLock { $0 = Date(paykitMs: time) }
+                await wallet.set(requestsLeftOut: listed ? 0 : 1)
+                await wallet.set(recurring: listed ? [received] : [])
+                PaykitWalletReads.shared.expire()
+                return try await host.shownSubscriptions().entries.map { $0.isExpired(at: Date(paykitMs: time)) }
+            }
+            let first = try await isExpired(at: wasAhead ? startMs + dayMs : startMs + 120_000, listed: true)
+            XCTAssertEqual(first, [true])
+
+            let second = try await isExpired(at: wasAhead ? startMs : startMs + 150_000, listed: false)
+            XCTAssertEqual(second, [!wasAhead], "Ahead: \(wasAhead)")
+            let third = try await isExpired(at: startMs + 180_000, listed: false)
+            XCTAssertEqual(third, [!wasAhead], "Ahead: \(wasAhead)")
+        }
+    }
+
     /// As once the same identity was restored: the wallet that knew it is gone.
     func testAProposalThatExpiredInOneWalletCanBeOpenInTheNext() async throws {
         let first = try XCTUnwrap(wallet)
@@ -8123,6 +8148,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(paidWhileBlocked, [])
         let unblocked = try await shown(blocked: [], leftOut: 1)
         XCTAssertEqual(unblocked, [.requested], "Its record said that it was paid")
+    }
+
+    /// As for a proposal: the clock was ahead at a read and was put right since.
+    func testASentRequestReadWithTheClockAheadDoesntStayExpired() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        try orders.save([sentOrder(expiresAt: Date(paykitMs: startMs + 60000))])
+        for wasAhead in [true, false] {
+            let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
+            let host = host(now: { clock.withLock { $0 } })
+            func shown(at time: UInt64, leftOut: UInt64) async throws -> [PaykitSentRequest.Status] {
+                clock.withLock { $0 = Date(paykitMs: time) }
+                await wallet.set(leftOut: leftOut)
+                PaykitWalletReads.shared.expire()
+                return try await host.sentRequests().map { $0.shownStatus(at: Date(paykitMs: time)) }
+            }
+            let first = try await shown(at: wasAhead ? startMs + dayMs : startMs + 120_000, leftOut: 0)
+            XCTAssertEqual(first, [.expired])
+
+            // Before the deadline once the clock was put right, when nothing is overdue.
+            let second = try await shown(at: wasAhead ? startMs : startMs + 150_000, leftOut: 1)
+            XCTAssertEqual(second, [wasAhead ? .requested : .expired])
+            let third = try await shown(at: startMs + 180_000, leftOut: 1)
+            XCTAssertEqual(third, [wasAhead ? .requested : .expired], "Ahead: \(wasAhead)")
+        }
     }
 
     func testASentRequestIsNeitherExpiredNorFailedUntilTheWalletHasReadAll() async throws {
