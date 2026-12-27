@@ -1504,13 +1504,32 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(namesDuringSave.withLock { $0 }, [:], "A sign-out or a crash right after the save leaves nobody to block")
     }
 
+    /// The next run would block Robin again.
+    func testAContactIsNotAddedWhileItCantBeNotedAsTheUsersOwn() async throws {
+        let manager = manager()
+        isLocked.withLock { $0 = true }
+        do {
+            try await manager.addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
+            XCTFail("The user can try again")
+        } catch is Dropped {}
+        await assertLists(saved: [], blocked: [])
+
+        isLocked.withLock { $0 = false }
+        try await manager.addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
+        await assertLists(saved: [Self.robin], blocked: [])
+
+        saved.withLock { $0 = Data("damaged".utf8) }
+        try await manager.addContact(publicKey: Self.alex, ownPublicKey: Self.owner)
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [])
+    }
+
     func testAnotherPhonesCopyDoesNotMakeWhomTheUserAddedAContactOf32Again() async throws {
         walletBackup = backupWithCopy()
         copy = .success(uploaded)
         state = .failure(LegacyPaykitBackupError.StateUnavailable)
         try await run(start())
         let otherPhones = try store.current()
-        start().forget(Self.robin, of: Self.owner)
+        try start().forget(Self.robin, of: Self.owner)
         try store.update { $0.add(otherPhones) }
         XCTAssertEqual(try names, [Self.alex: "Alex"])
 
@@ -1525,10 +1544,10 @@ final class LegacyPaykitImportTests: XCTestCase {
         try await run(start())
         let done = try store.current()
 
-        start().forget(Self.seller, of: Self.owner)
+        try start().forget(Self.seller, of: Self.owner)
         XCTAssertEqual(try store.current(), done)
 
-        start().forget(Self.alex, of: Self.owner)
+        try start().forget(Self.alex, of: Self.owner)
         XCTAssertEqual(try names, [:])
     }
 
@@ -1556,7 +1575,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private func addBack(_ contact: String) async {
-        running?.forget(contact, of: Self.owner)
+        try? running?.forget(contact, of: Self.owner)
         try? await contacts.saveContact(publicKey: contact) { true }
     }
 

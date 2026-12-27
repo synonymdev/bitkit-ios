@@ -993,7 +993,7 @@ class ContactsManager: ObservableObject {
     /// overtook the save nothing is noted, as a wipe leaves nothing behind.
     private func savePicked(_ publicKey: String, of owner: String?, while isCurrent: @escaping @MainActor () -> Bool) async throws {
         if let owner {
-            legacyPaykitImport.forget(publicKey, of: owner)
+            try legacyPaykitImport.forget(publicKey, of: owner)
         }
         do {
             try await contactsHost.saveContact(publicKey: publicKey) { await isCurrent() }

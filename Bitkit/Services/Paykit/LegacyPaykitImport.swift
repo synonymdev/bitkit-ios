@@ -243,9 +243,9 @@ final class LegacyPaykitImport {
     }
 
     /// The user adds `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
-    /// block. Called before it is saved.
-    func forget(_ contact: String, of publicKey: String) {
-        changeAdded(contact, of: publicKey) { saved, contact, identity in
+    /// block. Called before it is saved, which only goes on once this is kept.
+    func forget(_ contact: String, of publicKey: String) throws {
+        try changeAdded(contact, of: publicKey) { saved, contact, identity in
             guard !saved.isLegacyImportDone(of: identity) || saved.legacyContactNames(of: identity)[contact] != nil else { return }
             saved.setLegacyAdded([contact], of: identity)
         }
@@ -253,18 +253,23 @@ final class LegacyPaykitImport {
 
     /// `contact`, which the user was adding, could not be saved, so it stays what it was on 3.2.
     func remember(_ contact: String, of publicKey: String) {
-        changeAdded(contact, of: publicKey) { saved, contact, identity in
-            saved.removeLegacyAdded([contact], of: identity)
+        do {
+            try changeAdded(contact, of: publicKey) { saved, contact, identity in
+                saved.removeLegacyAdded([contact], of: identity)
+            }
+        } catch {
+            Logger.warn("Whom the user couldn't add is not saved: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
-    private func changeAdded(_ contact: String, of publicKey: String, _ change: (inout PaykitWalletBackup, String, Data) -> Void) {
+    private func changeAdded(_ contact: String, of publicKey: String, _ change: (inout PaykitWalletBackup, String, Data) -> Void) throws {
         guard let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
+        let identity = try PaykitWalletContacts.peer(publicKey)
         do {
-            let identity = try PaykitWalletContacts.peer(publicKey)
             try saved.update { change(&$0, contact, identity) }
-        } catch {
-            Logger.warn("Whom the user adds is not saved: \(PaykitWalletService.describe(error))", context: Self.context)
+        } catch is Swift.DecodingError {
+            // Damaged, so no run gets to block anyone either.
+            Logger.warn("Whom the user adds is not saved, as what is saved can't be read", context: Self.context)
         }
     }
 
