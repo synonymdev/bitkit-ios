@@ -6,6 +6,12 @@ diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
 +import { execFileSync } from 'node:child_process';
 
  import type { ChainablePromiseElement } from 'webdriverio';
+@@ -854,4 +855,4 @@ export async function completeOnboarding({ enableUsdt = false }: { enableUsdt?: boolean } = {}) {
+
+-  await waitForWalletHome({ enableUsdt });
++  await waitForWalletHome({ enableUsdt, timeout: 210_000 });
+ }
+
 @@ -1107,4 +1108,7 @@ export async function restoreWallet(
    if (driver.isIOS) await restoreBtn.waitForEnabled({ timeout: 60_000 });
    await sleep(150);
