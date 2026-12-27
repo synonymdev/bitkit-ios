@@ -601,6 +601,29 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         XCTAssertEqual(settings.monitoringFailure(.taproot, enabled: false).description, balance)
     }
 
+    func testASecondTapDuringAChangeDoesNotSayThatATypeHasABalance() async {
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot, .legacy]
+        wallet.typeBalances[.taproot] = 1
+        var second: AddressTypeChange?
+        var told: String?
+        settings.addressTypeWork.isHistoryComplete = { @MainActor [settings] in
+            second = await settings.setMonitoring(.legacy, enabled: false)
+            told = settings.monitoringFailure(.legacy, enabled: false).description
+            return true
+        }
+        let first = await settings.setMonitoring(.taproot, enabled: false)
+
+        XCTAssertEqual(second, .failed)
+        XCTAssertEqual(told, t("settings__adv__addr_type_monitored_failed_desc"))
+        // The first one still tells its own reason
+        XCTAssertEqual(first, .failed)
+        XCTAssertEqual(
+            settings.monitoringFailure(.taproot, enabled: false).description,
+            t("settings__adv__addr_type_cannot_disable_balance_desc", variables: ["type": Bitkit.AddressType.taproot.localizedTitle])
+        )
+        XCTAssertEqual(steps, [])
+    }
+
     func testNoChangeBeginsWhileAWipeRuns() async {
         settings.addressTypeWork.sameWallet = { { false } }
         let changes = await [settings.updateAddressType(.taproot), settings.setMonitoring(.taproot, enabled: true)]

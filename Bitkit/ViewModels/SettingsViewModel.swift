@@ -476,7 +476,12 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// A wipe does not wait for this. Once one began nothing is stored and no wallet or node is changed any more: with one
     /// type too few the next wallet would leave out the coins of that type.
     func setMonitoring(_ addressType: AddressScriptType, enabled: Bool, wallet: WalletViewModel? = nil) async -> AddressTypeChange {
-        guard !isChangingAddressType, enabled || addressType != .nativeSegwit else { return .failed }
+        // Two types can be tapped before the first change begins and the screen is disabled
+        guard !isChangingAddressType else {
+            lastAddressTypeError = AddressTypeChangeRunning()
+            return .failed
+        }
+        guard enabled || addressType != .nativeSegwit else { return .failed }
         let isSameWallet = addressTypeWork.sameWallet()
         guard isSameWallet() else { return .stopped }
 
@@ -502,7 +507,11 @@ class SettingsViewModel: NSObject, ObservableObject {
                 guard try await addressTypeWork.isHistoryComplete() else { throw OnchainWalletScanOwed(refusesSends: false) }
                 let balance = try await getBalanceForAddressType(addressType)
                 guard isSameWallet() else { return .stopped }
-                guard balance == 0 else { return .failed }
+                guard balance == 0 else {
+                    // A second tap that was refused meanwhile left its own
+                    lastAddressTypeError = nil
+                    return .failed
+                }
                 try await stopMonitoring(addressType, isSameWallet)
             } catch {
                 Logger.error("Failed to stop monitoring \(addressType): \(error)")

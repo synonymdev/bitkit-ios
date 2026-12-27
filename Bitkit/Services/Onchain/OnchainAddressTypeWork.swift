@@ -46,6 +46,9 @@ enum AddressTypeChange {
     case stopped
 }
 
+/// One change of the address types at a time.
+struct AddressTypeChangeRunning: Error {}
+
 /// The address types cannot change while the Lightning node starts.
 struct AddressTypeNodeStarting: LocalizedError {
     var errorDescription: String? {
