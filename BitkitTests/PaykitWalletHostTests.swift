@@ -5039,7 +5039,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             try KeychainPaykitEnrollmentStateStore().load()?.awaitsFirstRead == true
         }
         func shown() async throws -> [Int] {
-            try await [requests.incomingRequests().count, requests.sentRequests().count, requests.legacyPayments().count]
+            try await [requests.incomingRequests().count, requests.sentRequests().count, requests.legacyPayments()?.count ?? 0]
         }
         var counts = try await shown()
         XCTAssertEqual(counts, [0, 0, 0])
@@ -7199,6 +7199,16 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(try PaykitWalletService.signerKeyHex(adopted: ring, storedKey: { throw Locked() }), "Ring signs for it")
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { throw Locked() }))
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { nil }), "A sign-out removed it")
+    }
+
+    func testAKeyThatCannotBeReadNowIsNotOneThatIsMissing() throws {
+        struct Locked: Error {}
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubkyA)
+
+        XCTAssertNil(try PaykitWalletService.readSecretKeyHex(adopted: nil, storedKey: { nil }))
+        XCTAssertNil(try PaykitWalletService.readSecretKeyHex(adopted: ring, sharedKey: { _, _ in nil }))
+        XCTAssertThrowsError(try PaykitWalletService.readSecretKeyHex(adopted: nil, storedKey: { throw Locked() }))
+        XCTAssertThrowsError(try PaykitWalletService.readSecretKeyHex(adopted: ring, sharedKey: { _, _ in throw Locked() }))
     }
 
     func testAWalletAwayInTheBackgroundKeepsItsIdentityButNoRead() {

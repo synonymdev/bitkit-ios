@@ -1927,11 +1927,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
-    func legacyPayments() async -> [LegacyPaykitPayment] {
+    func legacyPayments() async -> [LegacyPaykitPayment]? {
         guard let wallet = await wallet(), let identity else { return [] }
         do {
+            let payments = try walletBackup.current().legacyPayments(of: identity)
+            guard try payments.isEmpty || !awaitsFirstRead() else { return nil }
             let isHidden = try await hiddenPeers(wallet)
-            return try walletBackup.current().legacyPayments(of: identity).filter { payment in
+            return payments.filter { payment in
                 (try? PaykitWalletContacts.peer(payment.contact)).map { !isHidden($0) } ?? false
             }
         } catch {

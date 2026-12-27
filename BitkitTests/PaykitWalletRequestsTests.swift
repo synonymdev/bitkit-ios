@@ -1145,11 +1145,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(blocked: [blocked.bytes])
 
         var shown = await host.legacyPayments()
-        XCTAssertEqual(shown.map(\.id), ["shown"])
+        XCTAssertEqual(shown?.map(\.id), ["shown"])
 
         await wallet.set(blocked: [])
         shown = await host.legacyPayments()
-        XCTAssertEqual(Set(shown.map(\.id)), ["shown", "blocked"], "Unblocked, they show again")
+        XCTAssertEqual(shown.map { Set($0.map(\.id)) }, ["shown", "blocked"], "Unblocked, they show again")
 
         for host in [self.host(walletAvailable: false, openIdentity: identity.publicKey), self.host()] {
             shown = await host.legacyPayments()
@@ -1173,7 +1173,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         var (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
         XCTAssertEqual(incoming.map(\.status), [.payable], "What can be paid shows at once")
-        XCTAssertTrue(sent.isEmpty && legacy.isEmpty)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertNil(legacy, "There are some")
         var isHidden = await host.hidesWhatWasDone()
         XCTAssertTrue(isHidden)
 
@@ -1181,7 +1182,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         isHidden = await host.hidesWhatWasDone()
         XCTAssertFalse(isHidden)
         (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
-        XCTAssertEqual([incoming.count, sent.count, legacy.count], [2, 1, 1])
+        XCTAssertEqual([incoming.count, sent.count, legacy?.count], [2, 1, 1])
     }
 
     func testABlockMadeInAnotherAppHidesTheContactAfterTheNextReceive() async throws {

@@ -1222,10 +1222,19 @@ final class PaykitWalletService: Sendable {
         storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
         sharedKey: (String, String) -> String? = SharedPubkyKeychain.loadSecret
     ) -> String? {
+        try? readSecretKeyHex(adopted: adopted, storedKey: storedKey, sharedKey: sharedKey)
+    }
+
+    /// As `heldSecretKeyHex`, but a key that can't be read now throws.
+    static func readSecretKeyHex(
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () throws -> String? = { try Keychain.loadString(key: .pubkySecretKey) },
+        sharedKey: (String, String) throws -> String? = { try SharedPubkyKeychain.readSecret(sourceApp: $0, pubky: $1) }
+    ) throws -> String? {
         let key = if let adopted {
-            sharedKey(adopted.sourceApp, adopted.pubky)
+            try sharedKey(adopted.sourceApp, adopted.pubky)
         } else {
-            storedKey()
+            try storedKey()
         }
         guard let key, !key.isEmpty else { return nil }
         return key

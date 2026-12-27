@@ -13,7 +13,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         var subscriptionsFailure: Error?
         private(set) var reads = 0
         var sent: [PaykitSentRequest] = []
-        var legacy: [LegacyPaykitPayment] = []
+        var legacy: [LegacyPaykitPayment]? = []
         var subscribed: [PaykitSubscription] = []
         var beingPaid: Set<PaykitIncomingRequest.ID> = []
         private(set) var declined: [RequestId] = []
@@ -63,7 +63,7 @@ final class PaymentRequestsModelTests: XCTestCase {
             return sent
         }
 
-        func legacyPayments() async -> [LegacyPaykitPayment] {
+        func legacyPayments() async -> [LegacyPaykitPayment]? {
             legacy
         }
 
@@ -240,6 +240,48 @@ final class PaymentRequestsModelTests: XCTestCase {
         host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
         await model.load()
         XCTAssertTrue(model.hasLoaded, "Any other failure ends the load, as before")
+    }
+
+    func testAFailedReadStillShowsWhatTheImportFrom32BroughtAndThatItIsOver() async {
+        var progress = LegacyPaykitImport.Progress.due
+        let model = PaymentRequestsModel(host: host, checks: checks, legacyImport: { progress })
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .due)
+
+        progress = .over
+        host.legacy = [LegacyPaykitPayment(id: "paid", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+        host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .over)
+        XCTAssertEqual(model.history.map(\.id), [.legacy("paid")])
+
+        host.legacy = []
+        await model.load()
+        XCTAssertEqual(model.history.map(\.id), [.legacy("paid")], "They can't be read now either")
+
+        host.legacy = nil
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .due, "They are hidden")
+        XCTAssertTrue(model.history.isEmpty)
+    }
+
+    /// Until the first read of the feed nobody knows whom the user blocked.
+    func testPaymentsOf32ThatAreStillHiddenCountAsToCome() async {
+        var progress = LegacyPaykitImport.Progress.over
+        let model = PaymentRequestsModel(host: host, checks: checks, legacyImport: { progress })
+        (host.hidesOld, host.legacy) = (true, nil)
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .due)
+        XCTAssertTrue(model.history.isEmpty)
+
+        progress = .unreached
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .unreached)
+
+        progress = .over
+        host.legacy = []
+        await model.load()
+        XCTAssertEqual(model.legacyImport, .over, "There are none")
     }
 
     func testAWalletThatDidntOpenLeavesTheListsEmpty() async {
