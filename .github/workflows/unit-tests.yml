@@ -61,7 +61,6 @@ jobs:
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 300 \
             -maximum-test-execution-time-allowance 300 \
-            -skip-testing:BitkitTests/UtxoSelectionTests \
             -skip-testing:BitkitTests/AddressTypeIntegrationTests \
             -skip-testing:BitkitTests/RNMigrationCleanupTests \
             | xcbeautify --report junit
