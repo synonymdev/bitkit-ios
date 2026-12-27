@@ -52,6 +52,8 @@ class WalletViewModel: ObservableObject {
 
     @Published private var receiveAddressTypeChange = ReceiveAddressTypeChange.ready(UUID())
     private var pendingReceiveAddress: ReceiveAddressAllocation?
+    /// False while a wipe runs. A test stands in for the shared coordinator, whose wipe would be a real one.
+    var allowsWalletWork: @Sendable () -> Bool = { [wipe = WipeCoordinator.shared] in wipe.allowsWalletWork }
 
     private enum ReceiveAddressTypeChange {
         case ready(UUID)
@@ -2196,10 +2198,9 @@ class WalletViewModel: ObservableObject {
         pendingReceiveAddress?.task.cancel()
         let id = UUID()
         let storedAddressType = UserDefaults.standard.string(forKey: "selectedAddressType")
-        let wipe = WipeCoordinator.shared
         let cancelled = OSAllocatedUnfairLock(initialState: false)
-        let canAllocate: @Sendable () -> Bool = { [receiveSessionIsCurrent] in
-            !cancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && wipe.allowsWalletWork &&
+        let canAllocate: @Sendable () -> Bool = { [receiveSessionIsCurrent, allowsWalletWork] in
+            !cancelled.withLock { $0 } && receiveSessionIsCurrent.withLock { $0 } && allowsWalletWork() &&
                 UserDefaults.standard.string(forKey: "selectedAddressType") == storedAddressType
         }
         let task = Task {

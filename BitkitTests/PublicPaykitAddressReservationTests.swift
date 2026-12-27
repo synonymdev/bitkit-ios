@@ -147,6 +147,50 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     }
 
     @MainActor
+    func testAWipeWaitsForAPrivateReservedAddressBeforeItClearsTheReservations() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let wallet = AddressWallet()
+        let held = expectation(description: "Private address derivation entered")
+        var finish: CheckedContinuation<Void, Never>?
+        var operations = wallet.operations
+        operations.next = { type, _ in
+            let info = await wallet.next(addressType: type)
+            await withCheckedContinuation {
+                finish = $0
+                held.fulfill()
+            }
+            return info
+        }
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: operations)
+        let allocation = Task { try await store.currentOrRotatedAddress(for: alice) }
+        await fulfillment(of: [held], timeout: 2)
+        let admission = ProfileOperationAdmission.shared
+        let wipe = try admission.reserve(kind: .walletWipe, id: UUID(), expected: admission.snapshot())
+        defer { admission.release(wipe) }
+        let drainStarted = expectation(description: "Wipe drain entered")
+        var drained = false
+        let drain = Task {
+            drainStarted.fulfill()
+            try await admission.drain(before: wipe)
+            drained = true
+        }
+        await fulfillment(of: [drainStarted], timeout: 2)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(drained, "The wipe passed an address that is still being reserved")
+        finish?.resume()
+        do {
+            _ = try await allocation.value
+            XCTFail("An address was reserved for a contact of the wiped wallet")
+        } catch ProfileRemovalStore.StoreError.changed {
+        } catch is CancellationError {}
+        try await drain.value
+
+        XCTAssertNil(defaults.string(forKey: "onchainAddress"))
+        await store.clear()
+        try await store.validateWipedState()
+    }
+
+    @MainActor
     func testRemovalAndWipeDrainPublicPreparationAndPublicationCallbacks() async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(true, forKey: PaykitFeatureFlags.uiEnabledKey)

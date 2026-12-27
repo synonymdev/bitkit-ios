@@ -682,6 +682,54 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.onchainAddress, "bcrt1qreceive0")
     }
 
+    func testNoAddressIsRevealedOnceAWipeHasBegun() async throws {
+        snapshotAppDefaultsDomain()
+        let derivation = ReceiveGate("Derivation queued")
+        let allowsWork = OpenFlag()
+        let allocations = OSAllocatedUnfairLock(initialState: UInt32(0))
+        let reservations = try PrivatePaykitAddressReservationStore(
+            defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
+            operations: .init(
+                next: { _, isCurrent in
+                    await derivation.wait()
+                    guard isCurrent() else { throw CancellationError() }
+                    return allocations.withLock { count in
+                        defer { count += 1 }
+                        return .init(address: "bcrt1qreceive\(count)", index: count, keychain: .receive)
+                    }
+                },
+                resolve: { _, index in "bcrt1qreceive\(index)" },
+                reveal: { _, _, _ in },
+                isUsed: { _ in false }
+            )
+        )
+        let wallet = ReceiveWalletSpy(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            receiveAddressReservations: reservations
+        )
+        wallet.allowsWalletWork = { allowsWork.value }
+        wallet.onchainAddress = ""
+        wallet.bolt11 = ""
+        wallet.bip21 = ""
+        wallet.nodeLifecycleState = .running
+        let refresh = Task { try await wallet.refreshBip21(syncPublicPaykit: false) }
+        defer {
+            derivation.release()
+            refresh.cancel()
+        }
+
+        await fulfillment(of: [derivation.started], timeout: 5)
+        allowsWork.value = false
+        derivation.release()
+        _ = try? await refresh.value
+
+        XCTAssertEqual(allocations.withLock { $0 }, 0)
+        XCTAssertEqual(wallet.onchainAddress, "")
+        XCTAssertEqual(wallet.bip21, "")
+    }
+
     @MainActor
     private final class ReceiveGate {
         let started: XCTestExpectation
