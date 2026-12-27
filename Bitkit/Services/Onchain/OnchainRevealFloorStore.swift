@@ -76,8 +76,8 @@ struct OnchainWalletFloors: Codable, Equatable {
 
     /// The floor rises to an index that is known from elsewhere: a contact's address, one ldk-node handed out, one the
     /// caller gives to a payer. The account owes a sync for it and hands out nothing before. No scan: a sync asks for
-    /// every revealed address and some past it, so a scan that was done stays good. For main accounts only, as
-    /// bitkit-core looks less far ahead on the others.
+    /// every revealed address and some past it, so a scan that was done stays good. For main accounts, and
+    /// for a watch-only one only where the raise continues what is revealed, as bitkit-core looks less far ahead there.
     func reserved(_ account: OnchainAccount, upTo index: UInt32) -> OnchainWalletFloors {
         guard floors[account.floorKey].map({ $0 < index }) ?? true else { return self }
         var copy = raise(account, to: index)
@@ -204,9 +204,8 @@ struct OnchainWalletFloors: Codable, Equatable {
     }
 
     /// ldk-node's index of `account` is not one a wallet reaches, so what it handed out is not known and no scan so far
-    /// says that nothing was paid there. Once, until an answer that is good.
+    /// says that nothing was paid there. For the first such answer only, see the field.
     func refusedIndex(_ account: OnchainAccount) -> OnchainWalletFloors {
-        guard !refusedIndex.contains(account.floorKey) else { return self }
         var copy = unscanned(account)
         copy.refusedIndex.insert(account.floorKey)
         return copy

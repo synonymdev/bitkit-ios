@@ -42,6 +42,8 @@ actor OnchainWalletService: OnchainBackend {
     /// How far released versions revealed a watch-only account in advance. Its floor when ldk-node's index for it
     /// cannot be had.
     static let watchOnlyPreReveal: UInt32 = 999
+    /// A watch-only account with fewer revealed addresses than this above its highest paid one gets more.
+    static let watchOnlyLookAheadLeft: UInt32 = 500
 
     private let core: OnchainWalletCore
     private let environment: OnchainWalletEnvironment
@@ -76,6 +78,9 @@ actor OnchainWalletService: OnchainBackend {
     private let spenderMemory = OnchainSpenderMemory()
     /// The addresses handed to cancels, by attempt. Emptied when the wallet stops.
     private var cancelAddresses: [UUID: String] = [:]
+
+    /// Told when an account comes to owe a sync, see `setSyncOwedHandler`.
+    private var onSyncOwed: @Sendable () -> Void = {}
 
     /// Wallets whose stop failed. They may still hold their store, so they are stopped again when a store is in use.
     private var unstopped: [any OnchainWalletHandle] = []
@@ -115,6 +120,17 @@ actor OnchainWalletService: OnchainBackend {
         // What the last session stored and did not get to apply
         await drainEventsLogged()
         return result
+    }
+
+    /// The index of the wallet that is open.
+    var openWalletIndex: Int? {
+        opened?.walletIndex
+    }
+
+    /// `handler` runs each time an account's floor rose to an index known from elsewhere: the account hands out no
+    /// address before the next sync. It is called in the store turn, so it returns at once and calls nothing here.
+    func setSyncOwedHandler(_ handler: @escaping @Sendable () -> Void) {
+        onSyncOwed = handler
     }
 
     /// Stops the open wallet, if any. After it every wallet call fails until `open`.
@@ -575,6 +591,69 @@ actor OnchainWalletService: OnchainBackend {
     ) throws {
         opened?.floorRaises[account, default: 0] += 1
         try updateFloors(open) { then($0.reserved(account, upTo: index)) }
+        onSyncOwed()
+    }
+
+    /// Keeps the revealed addresses of each watch-only account far enough ahead of its highest paid one. bitkit-core
+    /// itself looks 20 past the last revealed address, and whoever hands these addresses out can skip more unpaid
+    /// ones than that; ldk-node looked 1000 ahead.
+    ///
+    /// The floor rises in steps, and only for an account that had its scan: every index below the new floor is then
+    /// asked for by the next sync, so the raise owes that and no scan.
+    func extendWatchOnlyLookAhead() async throws {
+        let open = try requireOpen()
+        let isWaiting = try await !lookAheadAccounts(open).isEmpty
+        guard isWaiting else { return }
+        let paid = try await paidAddresses(open)
+        try await storeTurn.withTurn {
+            guard isOpen(open.wallet) else { return }
+            for account in try await lookAheadAccounts(open) {
+                let floor = try floors(open).floorOf(account)
+                let paidIndex = try await highestPaidIndex(of: account, floor: floor, in: open.wallet, paid: paid)
+                let left = floor.map { floor in paidIndex.map { floor > $0 ? floor - $0 : 0 } ?? floor + 1 } ?? 0
+                guard left < Self.watchOnlyLookAheadLeft else { continue }
+                let index = min((paidIndex ?? 0) + Self.watchOnlyPreReveal, Self.maxRevealIndex)
+                guard floor.map({ index > $0 }) ?? true else { continue }
+                try raiseMainFloor(open, account, to: index)
+                try await Self.reveal(open.wallet, account, to: index)
+                Logger.info("Revealed \(account.floorKey) further, up to \(index)", context: Self.context)
+            }
+        }
+    }
+
+    private func lookAheadAccounts(_ open: OpenedWallet) async throws -> [OnchainAccount] {
+        let floors = try floors(open)
+        return try await Self.loadedAccounts(open.wallet).filter { $0.accountIndex > 0 && !floors.isScanOwed($0) }
+    }
+
+    /// The addresses the wallet's transactions pay. bitkit-core does not tell which addresses were used, so they come
+    /// from the stored details, each transaction read once while the wallet is open.
+    private func paidAddresses(_ open: OpenedWallet) async throws -> Set<String> {
+        let known = opened?.readForLookAhead ?? []
+        var read: Set<String> = []
+        var addresses: Set<String> = []
+        for transaction in try await open.wallet.listTransactions() where !known.contains(transaction.txid) {
+            guard let details = await environment.transactionDetails(transaction.txid) else { continue }
+            read.insert(transaction.txid)
+            addresses.formUnion(details.outputs.compactMap(\.scriptpubkeyAddress))
+        }
+        guard isOpen(open.wallet) else { throw OnchainWalletNotOpen() }
+        opened?.readForLookAhead.formUnion(read)
+        opened?.paidAddresses.formUnion(addresses)
+        return opened?.paidAddresses ?? []
+    }
+
+    /// Looks only where a paid address would call for a raise: at the last addresses up to the floor, and past it as
+    /// far as a payment can have moved the wallet since.
+    private func highestPaidIndex(
+        of account: OnchainAccount, floor: UInt32?, in wallet: any OnchainWalletHandle, paid: Set<String>
+    ) async throws -> UInt32? {
+        guard !paid.isEmpty else { return nil }
+        let start = floor.map { $0 > Self.watchOnlyLookAheadLeft ? $0 - Self.watchOnlyLookAheadLeft : 0 } ?? 0
+        return try await wallet.addressInfosForAccount(
+            addressType: account.addressType.core, accountIndex: account.accountIndex, keychain: .external, startIndex: start,
+            count: Self.watchOnlyLookAheadLeft + Self.watchOnlyPreReveal
+        ).filter { paid.contains($0.address) }.map(\.index).max()
     }
 
     private func raiseWatchOnlyFloor(
@@ -629,6 +708,21 @@ actor OnchainWalletService: OnchainBackend {
         let open = try requireOpen()
         guard try reread || floors(open).importOwed else { return }
         try await open.importTurn.withTurn { try await importPending(open, reread: reread) }
+    }
+
+    /// Waits for an import that is running, and answers whether one was. No scan starts beside it.
+    func waitForRunningImport() async -> Bool {
+        guard let open = opened, open.work.imports > 0 else { return false }
+        await open.importTurn.withTurn {}
+        return true
+    }
+
+    /// Makes the indexes reserved for contacts floors now, after a backup brought them, and not at the next address.
+    func applyReservations() async throws {
+        let open = try requireOpen()
+        try await storeTurn.withTurn {
+            try await applyReservedIndexesLogged(open, Self.loadedAccounts(open.wallet))
+        }
     }
 
     /// What is known and owed of the open wallet, for what the app shows and lets the user do.
@@ -1617,6 +1711,9 @@ private struct OpenedWallet {
     /// How often an import or the reservation ledger raised a floor. A sync that runs now does not make the wallet
     /// complete.
     var importRaises = 0
+    /// The transactions whose outputs are in `paidAddresses`, see `extendWatchOnlyLookAhead`.
+    var readForLookAhead: Set<String> = []
+    var paidAddresses: Set<String> = []
     /// Shared by every copy of this value. A wallet opened later has its own, so its syncs do not wait for the scan of
     /// a stopped one, which ends only at its next request.
     let work = NetworkWork()

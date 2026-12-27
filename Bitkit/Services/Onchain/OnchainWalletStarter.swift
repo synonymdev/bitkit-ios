@@ -1,0 +1,649 @@
+import BitkitCore
+import Combine
+import Foundation
+
+// This file must stay out of the notification extension target, see `OnchainWalletService`.
+
+/// The calls of `OnchainWalletService` the starter makes, so that a test can stand in for it.
+protocol OnchainStarterWallet: Sendable {
+    var openWalletIndex: Int? { get async }
+    func setEventEffects(_ effects: OnchainEventEffects) async
+    func setSyncOwedHandler(_ handler: @escaping @Sendable () -> Void) async
+    func open(walletIndex: Int) async throws -> OnchainWalletOpenResult
+    func moveStoreAside(walletIndex: Int) async throws
+
+    func facts() async throws -> OnchainWalletFacts
+    func sync() async throws
+    func runOwedScan() async throws -> Bool
+    func importLdkIndexes(reread: Bool) async throws
+    func waitForRunningImport() async -> Bool
+    func applyReservations() async throws
+    func extendWatchOnlyLookAhead() async throws
+    func addressBalanceSats(address: String) async throws -> UInt64
+
+    func monitoredAddressTypes() async throws -> [AddressType]
+    func setPrimaryAddressType(_ type: AddressType) async throws
+    func addMonitoredAddressType(_ type: AddressType) async throws
+    func accounts() async throws -> [OnchainAccount]
+    func addAccount(_ account: OnchainAccount, xpub: String, revealToIndex: UInt32?) async throws
+}
+
+extension OnchainWalletService: OnchainStarterWallet {}
+
+/// Opens bitkit-core's on-chain wallet and keeps it up to date: the one caller of `OnchainWalletService.open` and
+/// `runOwedScan`, and the one place that decides when to sync.
+///
+/// - `ensureOpen` runs before every start of ldk-node and never throws into one: Lightning and Spark money stay usable
+///   when the on-chain store cannot be opened. A failed open is tried again.
+/// - In front, a sync follows 10 s after the last sync or scan ended, so that a payment shows within that time on every
+///   screen. bitkit-core has no subscription.
+/// - An owed scan can take minutes. It starts only in front and after a sync that succeeded, and never under a screen
+///   that needs syncs, see `holdScan`. While it runs there are no syncs.
+///
+/// Everything here is on the main actor and only starts work: nothing of the wallet runs there.
+@MainActor
+final class OnchainWalletStarter: ObservableObject {
+    static let shared = OnchainWalletStarter(wallet: OnchainWalletService.shared, environment: .live)
+
+    /// The screens that hold an owed scan back.
+    enum Hold: Hashable {
+        /// Shows an on-chain address somebody may pay now. Not while it waits for a scan itself.
+        case receive
+        /// Offers to cancel a send, which no scan may run beside.
+        case cancel
+    }
+
+    enum Interval {
+        static let sync: TimeInterval = 10
+        static let addressPoll: TimeInterval = 5
+        /// How long screens hold an owed scan back in all, per start of the app.
+        static let hold: TimeInterval = 600
+        static let openRetries: [TimeInterval] = [1, 2, 4, 8, 16, 30]
+        static let scanRetries: [TimeInterval] = [60, 120, 240, 480, 600]
+    }
+
+    private static let context = "OnchainWalletStarter"
+
+    @Published private(set) var readiness = OnchainReadiness()
+
+    private let wallet: any OnchainStarterWallet
+    private let environment: OnchainWalletStarterEnvironment
+    private var effects = OnchainEventEffects()
+    private var hasHandlers = false
+
+    private var isInFront = false
+    private var isOnline = true
+
+    private var openTask: Task<Bool, Never>?
+    private var openRetry: Task<Void, Never>?
+    private var openFailures = 0
+    private var didMoveStoreAside = false
+    /// The last open failed for a reason that another try does not change.
+    private var isOpenFinal = false
+
+    /// Counts the opened wallets. Work that began for an earlier one changes nothing here when it ends.
+    private var session = 0
+    private var isOpened = false
+
+    private var syncTask: Task<Void, Never>?
+    private var syncTimer: Task<Void, Never>?
+    /// Something changed that the sync that runs did not ask for.
+    private var needsAnotherSync = false
+    private var didRaise = false
+    /// A sync succeeded since the wallet was opened or the app came to the front.
+    private var isFresh = false
+
+    private var scanTask: Task<Void, Never>?
+    private var scanFailures = 0
+    private var nextScanAt: Date?
+    private var addedAccounts = 0
+
+    private var holds: Set<Hold> = []
+    private var heldSince: Date?
+    private var heldBefore: TimeInterval = 0
+    private var holdTimer: Task<Void, Never>?
+
+    init(wallet: any OnchainStarterWallet, environment: OnchainWalletStarterEnvironment) {
+        self.wallet = wallet
+        self.environment = environment
+    }
+
+    /// What the app does with the wallet's events. Set before the first open, which applies what an earlier run of the
+    /// app left.
+    func setEventEffects(_ effects: OnchainEventEffects) {
+        self.effects = effects
+        hasHandlers = false
+    }
+
+    // MARK: - Open
+
+    /// Opens the wallet unless it is open, and answers whether it is. Joins an open that runs. Refused while a wipe is
+    /// asked for. A failure is in `readiness`, and the next try is under way.
+    @discardableResult
+    func ensureOpen(walletIndex: Int = 0) async -> Bool {
+        guard environment.allowsWork() else { return false }
+        if let openTask {
+            return await openTask.value
+        }
+        openRetry?.cancel()
+        openRetry = nil
+        let task = Task { await open(walletIndex) }
+        openTask = task
+        return await task.value
+    }
+
+    private func open(_ walletIndex: Int) async -> Bool {
+        defer { openTask = nil }
+        if isOpened, await wallet.openWalletIndex == walletIndex {
+            return true
+        }
+        if !hasHandlers {
+            hasHandlers = true
+            await wallet.setEventEffects(effects)
+            await wallet.setSyncOwedHandler { [weak self] in
+                Task { @MainActor [weak self] in self?.floorRose() }
+            }
+        }
+        do {
+            try await openOrMoveAside(walletIndex)
+        } catch {
+            openFailed(error, walletIndex)
+            return false
+        }
+        await opened()
+        return true
+    }
+
+    private func openOrMoveAside(_ walletIndex: Int) async throws {
+        do {
+            try await logged(wallet.open(walletIndex: walletIndex))
+        } catch OnchainWalletOpenError.storeOfAnotherWallet where !didMoveStoreAside {
+            // The seed in the keychain is the wallet the user has. Once: a second time the comparison is at fault
+            didMoveStoreAside = true
+            try await wallet.moveStoreAside(walletIndex: walletIndex)
+            try await logged(wallet.open(walletIndex: walletIndex))
+        }
+    }
+
+    private func logged(_ result: OnchainWalletOpenResult) {
+        if !result.failedAccounts.isEmpty || result.accountStoreError != nil {
+            Logger.warn("Opened the on-chain wallet without \(result.failedAccounts.count) watch-only accounts", context: Self.context)
+        }
+    }
+
+    private func opened() async {
+        closeSession()
+        isOpened = true
+        didMoveStoreAside = false
+        isOpenFinal = false
+        openFailures = 0
+        await reconcileWithSettings()
+        await refreshFacts()
+        requestSync()
+    }
+
+    private func openFailed(_ error: Error, _ walletIndex: Int) {
+        closeSession()
+        Logger.error("Failed to open the on-chain wallet: \(OnchainWalletService.redacted(error))", context: Self.context)
+        switch error {
+        case OnchainWalletOpenError.restorePending:
+            // Not a failure: the settings it opens with are on their way
+            break
+        case OnchainWalletOpenError.appUpdateRequired:
+            isOpenFinal = true
+            readiness.state = .unavailable(.updateRequired)
+        case OnchainWalletOpenError.storeOfAnotherWallet:
+            isOpenFinal = true
+            readiness.state = .unavailable(.otherWallet)
+        case OnchainWalletOpenError.mnemonicNotFound:
+            isOpenFinal = true
+            readiness.state = .unavailable(.other)
+        case OnchainWalletError.Persistence:
+            readiness.state = .unavailable(.storage)
+        default:
+            readiness.state = .unavailable(.other)
+        }
+        guard !isOpenFinal else { return }
+        let delay = Interval.openRetries[min(openFailures, Interval.openRetries.count - 1)]
+        openFailures += 1
+        openRetry = Task {
+            guard await sleep(delay) else { return }
+            openRetry = nil
+            await ensureOpen(walletIndex: walletIndex)
+        }
+    }
+
+    /// Forgets what is known of the wallet, which was stopped or wiped, and stops asking for it.
+    func reset() {
+        openRetry?.cancel()
+        openRetry = nil
+        openFailures = 0
+        isOpenFinal = false
+        closeSession()
+    }
+
+    private func closeSession() {
+        session += 1
+        isOpened = false
+        syncTimer?.cancel()
+        syncTimer = nil
+        syncTask = nil
+        scanTask = nil
+        needsAnotherSync = false
+        didRaise = false
+        isFresh = false
+        scanFailures = 0
+        nextScanAt = nil
+        stopHoldClock()
+        readiness = OnchainReadiness()
+    }
+
+    // MARK: - Settings
+
+    /// Adds the address types and watch-only accounts the settings name and the open wallet lacks, and sets the primary
+    /// type. A backup can bring them after the open. It removes none.
+    func reconcileWithSettings() async {
+        do {
+            let types = environment.addressTypes()
+            let loaded = try await wallet.monitoredAddressTypes()
+            var didAdd = false
+            if loaded.first != types.selected {
+                try await wallet.setPrimaryAddressType(types.selected)
+                didAdd = !loaded.contains(types.selected)
+            }
+            for type in types.monitored where type != types.selected && !loaded.contains(type) {
+                try await wallet.addMonitoredAddressType(type)
+                didAdd = true
+            }
+            let accounts = try await wallet.accounts()
+            for record in try environment.watchOnlyAccounts(0) {
+                guard let type = AddressType.from(string: record.addressType) else { continue }
+                let account = OnchainAccount(addressType: type, accountIndex: record.accountIndex)
+                guard !accounts.contains(account) else { continue }
+                do {
+                    try await wallet.addAccount(account, xpub: record.xpub, revealToIndex: nil)
+                    didAdd = true
+                } catch {
+                    // One account must not keep the others out
+                    Logger.error("Failed to load \(account.floorKey): \(OnchainWalletService.redacted(error))", context: Self.context)
+                }
+            }
+            if didAdd {
+                accountAdded()
+            }
+        } catch {
+            Logger.error("Failed to load what the settings name: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+    }
+
+    /// An address type was switched on or an account added: somebody waits for its first address.
+    func accountAdded() {
+        addedAccounts += 1
+        somebodyWaits()
+    }
+
+    /// A backup was merged: it can bring address types, accounts and indexes that are reserved for contacts.
+    func afterBackupRestored() async {
+        guard await ensureOpen() else { return }
+        await reconcileWithSettings()
+        do {
+            try await wallet.applyReservations()
+        } catch {
+            Logger.error("Failed to apply reserved indexes: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+        if await refreshFacts()?.syncOwed == true {
+            requestSync(afterChange: true)
+        }
+    }
+
+    // MARK: - Triggers
+
+    func setInFront(_ isInFront: Bool) {
+        guard self.isInFront != isInFront else { return }
+        self.isInFront = isInFront
+        if isInFront {
+            isFresh = false
+            resetScanDelay()
+            openAndSync()
+        } else {
+            syncTimer?.cancel()
+            syncTimer = nil
+            stopHoldClock()
+        }
+    }
+
+    func setOnline(_ isOnline: Bool) {
+        guard self.isOnline != isOnline else { return }
+        self.isOnline = isOnline
+        if isOnline {
+            resetScanDelay()
+            openAndSync()
+        }
+    }
+
+    private func openAndSync() {
+        // An open that failed for good is not repeated because the app came back
+        guard isOpened || openRetry != nil else { return }
+        Task {
+            guard await ensureOpen() else { return }
+            requestSync()
+        }
+    }
+
+    /// ldk-node revealed addresses on its own while it started.
+    func afterNodeStarted() async {
+        guard await ensureOpen() else { return }
+        do {
+            try await wallet.importLdkIndexes(reread: true)
+        } catch {
+            Logger.warn("Failed to read ldk-node's address indexes again: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+        await refreshFacts()
+        requestSync()
+    }
+
+    /// Pull to refresh. It ends at once while a first sync or a scan runs, which can take minutes.
+    func refresh() async {
+        guard readiness.syncedOnce, scanTask == nil else { return requestSync() }
+        await sync()
+    }
+
+    /// Syncs, or joins the sync that runs, and returns when it ended.
+    func sync() async {
+        requestSync()
+        await syncTask?.value
+    }
+
+    /// The retry button of a screen that waits for the wallet.
+    func retry() async {
+        guard await ensureOpen() else { return }
+        readiness.lastSyncFailed = false
+        readiness.lastScanFailed = false
+        resetScanDelay()
+        do {
+            try await wallet.importLdkIndexes(reread: false)
+        } catch {
+            Logger.warn("Failed to read ldk-node's address indexes: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+        requestSync(afterChange: true)
+    }
+
+    /// A screen shows its loading state for want of a sync or a scan: the next try does not wait.
+    func somebodyWaits() {
+        resetScanDelay()
+        requestSync(afterChange: true)
+    }
+
+    // MARK: - Sync
+
+    /// `afterChange`: a sync that runs already did not see what changed, so another one follows it.
+    func requestSync(afterChange: Bool = false) {
+        guard isOpened, environment.allowsWork() else { return }
+        syncTimer?.cancel()
+        syncTimer = nil
+        if syncTask != nil {
+            needsAnotherSync = needsAnotherSync || afterChange
+            return
+        }
+        // A sync follows every scan
+        guard scanTask == nil else { return }
+        let session = session
+        syncTask = Task { await runSyncs(session) }
+    }
+
+    private func floorRose() {
+        didRaise = true
+        if isInFront, syncTask == nil {
+            requestSync()
+        }
+    }
+
+    private func runSyncs(_ session: Int) async {
+        var didSucceed: Bool
+        repeat {
+            needsAnotherSync = false
+            didRaise = false
+            didSucceed = await syncOnce(session)
+            guard session == self.session else { return }
+            let facts = await refreshFacts()
+            guard session == self.session else { return }
+            // Only what succeeded is repeated at once, so that nothing here can spin
+            if didSucceed, didRaise, facts?.syncOwed == true {
+                needsAnotherSync = true
+            }
+        } while didSucceed && needsAnotherSync
+        syncTask = nil
+        startTimer()
+        if didSucceed {
+            await startScanAfterImport(session)
+        }
+    }
+
+    private func syncOnce(_ session: Int) async -> Bool {
+        do {
+            try await wallet.sync()
+        } catch {
+            guard session == self.session else { return false }
+            if error is OnchainWalletNotOpen {
+                closeSession()
+            } else if !(error is OnchainScanRunning) {
+                readiness.lastSyncFailed = true
+                Logger.warn("On-chain sync failed: \(OnchainWalletService.redacted(error))", context: Self.context)
+            }
+            return false
+        }
+        guard session == self.session else { return false }
+        isFresh = true
+        readiness.lastSyncFailed = false
+        readiness.lastSyncAt = environment.now()
+        do {
+            try await wallet.extendWatchOnlyLookAhead()
+        } catch {
+            Logger.warn("Failed to reveal further watch-only addresses: \(OnchainWalletService.redacted(error))", context: Self.context)
+        }
+        return true
+    }
+
+    private func startTimer() {
+        syncTimer?.cancel()
+        syncTimer = nil
+        guard isInFront, isOpened, scanTask == nil else { return }
+        syncTimer = Task {
+            guard await sleep(Interval.sync) else { return }
+            syncTimer = nil
+            // The return of the network syncs
+            guard isOnline else { return }
+            requestSync()
+        }
+    }
+
+    @discardableResult
+    private func refreshFacts() async -> OnchainWalletFacts? {
+        let session = session
+        guard let facts = try? await wallet.facts(), session == self.session, isOpened else { return nil }
+        var next = readiness
+        next.state = facts.completeOnce ? .ready : .catchingUp
+        next.syncedOnce = facts.syncedOnce
+        next.scanOwed = facts.scanOwed
+        next.importOwed = facts.importOwed
+        if next != readiness {
+            readiness = next
+        }
+        if !facts.scanOwed {
+            stopHoldClock()
+        }
+        return facts
+    }
+
+    // MARK: - The owed scan
+
+    /// A try of the import that is still running ends first: an answer that comes a second late would otherwise wait for
+    /// the whole scan. When it brought the indexes one more sync goes before the scan.
+    private func startScanAfterImport(_ session: Int) async {
+        guard readiness.scanOwed, isInFront else { return }
+        if await wallet.waitForRunningImport() {
+            guard session == self.session else { return }
+            let owedImport = readiness.importOwed
+            guard let facts = await refreshFacts() else { return }
+            if owedImport, !facts.importOwed {
+                return requestSync()
+            }
+        }
+        guard session == self.session else { return }
+        startScan()
+    }
+
+    private func startScan() {
+        guard isOpened, isInFront, isFresh, readiness.scanOwed, scanTask == nil, syncTask == nil, environment.allowsWork() else { return }
+        if let nextScanAt, environment.now() < nextScanAt {
+            return
+        }
+        guard !isHeldBack() else { return }
+        syncTimer?.cancel()
+        syncTimer = nil
+        readiness.scanRunning = true
+        let session = session
+        scanTask = Task { await runScan(session) }
+    }
+
+    private func runScan(_ session: Int) async {
+        let added = addedAccounts
+        var didEnd = true
+        do {
+            let didRun = try await wallet.runOwedScan()
+            guard session == self.session else { return }
+            // Not started beside a server change or an import: the next sync tries again
+            didEnd = didRun
+            let facts = await refreshFacts()
+            guard session == self.session else { return }
+            if didRun {
+                readiness.lastScanFailed = false
+                scanFailures = 0
+                nextScanAt = nil
+                if facts?.scanOwed == true, added == addedAccounts {
+                    // It looked everywhere and still does not count, as for an account that cannot be revealed to its floor
+                    delayNextScan()
+                }
+            }
+        } catch {
+            guard session == self.session else { return }
+            Logger.warn("Full scan failed: \(OnchainWalletService.redacted(error))", context: Self.context)
+            if case OnchainWalletError.SyncSuperseded = error {
+                // Ended by a server change
+            } else {
+                readiness.lastScanFailed = true
+                delayNextScan()
+            }
+        }
+        scanTask = nil
+        readiness.scanRunning = false
+        if didEnd {
+            requestSync()
+        } else {
+            startTimer()
+        }
+    }
+
+    private func delayNextScan() {
+        let delay = Interval.scanRetries[min(scanFailures, Interval.scanRetries.count - 1)]
+        scanFailures += 1
+        nextScanAt = environment.now().addingTimeInterval(delay)
+    }
+
+    private func resetScanDelay() {
+        scanFailures = 0
+        nextScanAt = nil
+    }
+
+    /// Keeps an owed scan from starting while the screen is shown, for `Interval.hold` in all.
+    func holdScan(_ hold: Hold) {
+        holds.insert(hold)
+    }
+
+    func releaseScan(_ hold: Hold) {
+        guard holds.remove(hold) != nil else { return }
+        stopHoldClock()
+        startScan()
+    }
+
+    /// Only the time counts in which a scan that could start is held back.
+    private func isHeldBack() -> Bool {
+        // Without a complete wallet no cancel is offered: the scan is what makes it possible
+        guard holds.contains(.receive) || holds.contains(.cancel) && readiness.state == .ready else {
+            stopHoldClock()
+            return false
+        }
+        let heldNow = heldSince.map { environment.now().timeIntervalSince($0) } ?? 0
+        let left = Interval.hold - heldBefore - heldNow
+        guard left > 0 else {
+            stopHoldClock()
+            return false
+        }
+        if heldSince == nil {
+            heldSince = environment.now()
+            holdTimer = Task {
+                guard await sleep(left) else { return }
+                holdTimer = nil
+                startScan()
+            }
+        }
+        return true
+    }
+
+    private func stopHoldClock() {
+        if let heldSince {
+            heldBefore += environment.now().timeIntervalSince(heldSince)
+        }
+        heldSince = nil
+        holdTimer?.cancel()
+        holdTimer = nil
+    }
+
+    // MARK: - The shown address
+
+    /// Asks the server what `address` holds, at once and every 5 s, until the caller's task ends. `onBalance` gets the
+    /// first answer and each change. A sync follows a change, where one can run.
+    func watchAddress(_ address: String, onBalance: (UInt64) async -> Void) async {
+        var last: UInt64?
+        while !Task.isCancelled {
+            if isInFront, isOnline, environment.allowsWork(), let sats = try? await wallet.addressBalanceSats(address: address),
+               !Task.isCancelled, sats != last
+            {
+                if sats > 0 || last != nil {
+                    requestSync(afterChange: true)
+                }
+                last = sats
+                await onBalance(sats)
+            }
+            guard await sleep(Interval.addressPoll) else { return }
+        }
+    }
+
+    /// False when the task was cancelled.
+    private func sleep(_ seconds: TimeInterval) async -> Bool {
+        do {
+            try await environment.sleep(seconds)
+        } catch {
+            return false
+        }
+        return !Task.isCancelled
+    }
+}
+
+struct OnchainWalletStarterEnvironment: Sendable {
+    /// False from the moment a wipe is asked for until it ended.
+    var allowsWork: @Sendable () -> Bool
+    var addressTypes: @Sendable () -> (selected: AddressType, monitored: [AddressType])
+    var watchOnlyAccounts: @Sendable (_ walletIndex: Int) throws -> [WatchOnlyAccountRecord]
+    var now: @Sendable () -> Date = { Date() }
+    /// Throws when its task is cancelled.
+    var sleep: @Sendable (_ seconds: TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+}
+
+extension OnchainWalletStarterEnvironment {
+    static let live = OnchainWalletStarterEnvironment(
+        allowsWork: { WipeCoordinator.shared.allowsWalletWork },
+        addressTypes: OnchainWalletEnvironment.live.addressTypes,
+        watchOnlyAccounts: OnchainWalletEnvironment.live.watchOnlyAccounts
+    )
+}
