@@ -203,34 +203,35 @@ actor OnchainWalletService: OnchainBackend {
         try await recordSync(open, view)
     }
 
-    /// Tries again to reveal the accounts below their floor. Returns what the sync that follows covers, `nil` when an
-    /// account stayed below its floor or owes the import.
-    private func viewBeforeSync(_ open: OpenedWallet) async throws -> SyncView? {
+    /// Tries again to reveal the accounts below their floor. Returns what the sync that follows covers.
+    private func viewBeforeSync(_ open: OpenedWallet) async throws -> SyncView {
         try await storeTurn.withTurn {
             let floors = try floors(open)
             let accounts = try await Self.loadedAccounts(open.wallet)
-            var isWhole = !accounts.contains(where: floors.isImportOwed)
+            var atFloor: [OnchainAccount: Int] = [:]
             for account in accounts {
                 do {
                     try await Self.revealToFloor(open.wallet, floors, account)
+                    atFloor[account] = opened?.floorRaises[account] ?? 0
                 } catch {
                     Logger.error("Failed to reveal \(account.floorKey) before a sync: \(Self.redacted(error))", context: Self.context)
-                    isWhole = false
                 }
             }
-            return isWhole ? SyncView(accounts: accounts, importRaises: opened?.importRaises ?? 0) : nil
+            let isWhole = atFloor.count == accounts.count && !accounts.contains(where: floors.isImportOwed)
+            return SyncView(accounts: accounts, atFloor: atFloor, isWhole: isWhole, importRaises: opened?.importRaises ?? 0)
         }
     }
 
-    private func recordSync(_ open: OpenedWallet, _ view: SyncView?) async throws {
+    private func recordSync(_ open: OpenedWallet, _ view: SyncView) async throws {
         try await storeTurn.withTurn {
             // An import that raised a floor during the sync added addresses it did not ask for
-            let isWhole = view.map { $0.importRaises == opened?.importRaises } ?? false
+            let isWhole = view.isWhole && view.importRaises == opened?.importRaises
+            let covered = view.atFloor.filter { $0.value == opened?.floorRaises[$0.key] ?? 0 }.map(\.key)
             try updateFloors(open) {
-                var floors = $0
+                var floors = $0.synced(covered)
                 floors.syncedOnce = true
                 // Asked of the record again: it may have been lost during the sync
-                if isWhole, let view, !view.accounts.contains(where: floors.isImportOwed) {
+                if isWhole, !view.accounts.contains(where: floors.isImportOwed) {
                     floors.completeOnce = true
                 }
                 return floors
@@ -280,16 +281,17 @@ actor OnchainWalletService: OnchainBackend {
     private func scanAndRecord(_ open: OpenedWallet, stopGap: UInt32) async throws {
         let wallet = open.wallet
         // Fixed before the scan starts: a scan says how far past the revealed addresses nothing was paid, so it counts
-        // for an account that was revealed to its floor then, and that the caller did not reveal further meanwhile
-        let ready: [OnchainAccount: Int] = try await storeTurn.withTurn {
+        // for an account that was revealed to its floor then. A watch-only account that the caller revealed further
+        // meanwhile owes another; a main account whose floor rose meanwhile owes a sync, see `reserved`
+        let ready: [OnchainAccount: ReadyAccount] = try await storeTurn.withTurn {
             let accounts = try await Self.loadedAccounts(wallet)
             try applyReservedIndexesLogged(open, accounts)
             let floors = try floors(open)
-            var ready: [OnchainAccount: Int] = [:]
+            var ready: [OnchainAccount: ReadyAccount] = [:]
             for account in accounts {
                 do {
                     try await Self.revealToFloor(wallet, floors, account)
-                    ready[account] = opened?.reveals[account] ?? 0
+                    ready[account] = ReadyAccount(reveals: opened?.reveals[account] ?? 0, floorRaises: opened?.floorRaises[account] ?? 0)
                 } catch {
                     Logger.error("Failed to reveal \(account.floorKey) before a scan: \(Self.redacted(error))", context: Self.context)
                 }
@@ -301,13 +303,12 @@ actor OnchainWalletService: OnchainBackend {
             // Only for the wallet that was scanned: a store replaced or wiped meanwhile needs a scan of its own
             guard let current = opened, current.wallet === wallet else { return }
             // bitkit-core leaves out an account that was loaded after the scan began
-            let covered = result.syncedAccounts
-                .filter { $0.kind == .fullScan }
-                .map { OnchainAccount(core: $0.account) }
-                .filter { ready[$0] == (current.reveals[$0] ?? 0) }
+            let scanned = result.syncedAccounts.filter { $0.kind == .fullScan }.map { OnchainAccount(core: $0.account) }
+            let covered = scanned.filter { ready[$0]?.reveals == current.reveals[$0] ?? 0 }
+            let synced = scanned.filter { ready[$0]?.floorRaises == current.floorRaises[$0] ?? 0 }
             let loaded = try await Self.loadedAccounts(wallet)
             try updateFloors(open) {
-                var floors = $0.scanned(stopGap: stopGap, accounts: covered)
+                var floors = $0.scanned(stopGap: stopGap, accounts: covered).synced(synced)
                 // In the same write: a wallet that owes no scan and is not complete would never become complete
                 if !loaded.contains(where: floors.isScanOwed) {
                     floors.completeOnce = true
@@ -387,7 +388,7 @@ actor OnchainWalletService: OnchainBackend {
                 let floors = try floors(open)
                 guard floors.requiredGap != nil, !floors.unlistedHidden else { return }
                 let loaded = try await Self.loadedAccounts(open.wallet)
-                guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) }) else { return }
+                guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) || floors.isSyncOwed($0) }) else { return }
                 // The payments of a watch-only account that did not load are activities of this wallet, and it does not
                 // list them. Accounts that cannot be read are not known to be loaded.
                 let tracked = try environment.watchOnlyAccounts(open.walletIndex)
@@ -511,9 +512,9 @@ actor OnchainWalletService: OnchainBackend {
         ).map(OnchainAddress.init(core:))
     }
 
-    /// The addresses up to `toIndex` count as handed out. On a wallet that requires a gap the account owes a scan
-    /// afterwards, because the addresses it now has may have been paid. An index above `maxRevealIndex` is refused
-    /// with `OnchainRevealLimitError`.
+    /// The addresses up to `toIndex` count as handed out. The account owes a sync afterwards, because the addresses it
+    /// now has may have been paid, and a watch-only account of a wallet that requires a gap owes a scan. An index
+    /// above `maxRevealIndex` is refused with `OnchainRevealLimitError`.
     ///
     /// A caller reveals addresses to give them to payers. So an index above the floor is refused with
     /// `OnchainWalletScanOwed` when `newAddress` would be. At or below the floor it returns in every state.
@@ -533,15 +534,43 @@ actor OnchainWalletService: OnchainBackend {
                 return
             }
             try applyReservedIndexes(open, [account])
-            guard try self.floors(open).mayHandOut(account) else { throw OnchainWalletScanOwed() }
+            let current = try self.floors(open)
+            // It can be the reserved index itself
+            if let floor = current.floorOf(account), toIndex <= floor {
+                return
+            }
+            guard current.mayHandOut(account) else { throw OnchainWalletScanOwed() }
             guard isCurrent() else { throw CancellationError() }
             try await raiseFloor(open, account, to: toIndex, isLoaded: true) { $0 }
         }
     }
 
-    /// Reveals `account` up to `index` and makes that its floor; `then` is written together with the floor. For an
+    /// Makes `index` the floor of `account` and reveals up to it; `then` is written together with the floor. For an
     /// account that is not loaded only the floor is written, and the wallet reveals up to it when the account loads.
     private func raiseFloor(
+        _ open: OpenedWallet, _ account: OnchainAccount, to index: UInt32, isLoaded: Bool,
+        then: (OnchainWalletFloors) -> OnchainWalletFloors
+    ) async throws {
+        guard account.accountIndex == 0 else {
+            return try await raiseWatchOnlyFloor(open, account, to: index, isLoaded: isLoaded, then: then)
+        }
+        try raiseMainFloor(open, account, to: index, then: then)
+        if isLoaded {
+            // When it fails the floor stands and the account hands out nothing: every sync and scan reveals again
+            try await Self.reveal(open.wallet, account, to: index)
+        }
+    }
+
+    /// Before the wallet has the addresses, and what they owe in the same write: a death at any point costs a sync and
+    /// never an address. A sync or scan that runs now does not pay for it.
+    private func raiseMainFloor(
+        _ open: OpenedWallet, _ account: OnchainAccount, to index: UInt32, then: (OnchainWalletFloors) -> OnchainWalletFloors = { $0 }
+    ) throws {
+        opened?.floorRaises[account, default: 0] += 1
+        try updateFloors(open) { then($0.reserved(account, upTo: index)) }
+    }
+
+    private func raiseWatchOnlyFloor(
         _ open: OpenedWallet, _ account: OnchainAccount, to index: UInt32, isLoaded: Bool,
         then: (OnchainWalletFloors) -> OnchainWalletFloors
     ) async throws {
@@ -578,7 +607,7 @@ actor OnchainWalletService: OnchainBackend {
     ///
     /// `reread` reads the accounts that were imported before as well. It is for an app that still runs ldk-node
     /// beside this wallet: the node reveals addresses on its own, and each start has to pick up the ones since the
-    /// last read. An account whose index went up owes a scan again.
+    /// last read. An account whose index went up owes a sync, a watch-only one a scan.
     ///
     /// - An account ldk-node has no index for revealed nothing there.
     /// - Account 0 of every address type is asked for each time.
@@ -604,7 +633,8 @@ actor OnchainWalletService: OnchainBackend {
             syncedOnce: floors.syncedOnce,
             completeOnce: floors.completeOnce,
             scanOwed: accounts.contains(where: floors.isScanOwed),
-            importOwed: accounts.contains(where: floors.isImportOwed)
+            importOwed: accounts.contains(where: floors.isImportOwed),
+            syncOwed: accounts.contains(where: floors.isSyncOwed)
         )
     }
 
@@ -756,9 +786,17 @@ actor OnchainWalletService: OnchainBackend {
             try updateFloors(open) { $0.imported(account, isIndexed: isIndexed) }
             return
         }
-        // Before the reveal: a sync that runs now does not ask for these addresses, see `recordSync`
+        let isWholeAnswer = stored.map { $0.count == inRange.count } ?? false
+        if !isWholeAnswer {
+            // What lies above the index is not known, so a scan that runs now or was done does not cover it
+            opened?.reveals[account, default: 0] += 1
+        }
+        // A sync that runs now does not ask for these addresses, see `recordSync`
         opened?.importRaises += 1
-        try await raiseFloor(open, account, to: index, isLoaded: isLoaded) { $0.imported(account, isIndexed: isIndexed) }
+        try await raiseFloor(open, account, to: index, isLoaded: isLoaded) {
+            let floors = $0.imported(account, isIndexed: isIndexed)
+            return isWholeAnswer ? floors : floors.unscanned(account)
+        }
     }
 
     // MARK: - Address types and accounts
@@ -1331,10 +1369,9 @@ actor OnchainWalletService: OnchainBackend {
     /// Called in the store turn. Throws `OnchainReservedIndexesUnreadable` when they cannot be read.
     private func applyReservedIndexes(_ open: OpenedWallet, _ accounts: [OnchainAccount]) throws {
         for (account, index) in try reservedAboveFloor(floors(open), accounts) {
-            // A scan or sync that runs now did not ask for these addresses
-            opened?.reveals[account, default: 0] += 1
+            // See `recordSync`
             opened?.importRaises += 1
-            try updateFloors(open) { $0.reserved(account, upTo: index) }
+            try raiseMainFloor(open, account, to: index)
         }
     }
 
@@ -1512,8 +1549,8 @@ enum OnchainWalletOpenError: Error, Equatable {
 struct OnchainWalletNotOpen: Error {}
 
 /// The seed was used before this store existed, or a store of it was lost. For an address: no full scan has covered the
-/// account since, and its next address could be one that was handed out, or paid, before. For a send: the wallet has
-/// not looked everywhere once, see `OnchainWalletFloors.completeOnce`.
+/// account since, or no sync since its floor rose, and its next address could be one that was handed out, or paid,
+/// before. For a send: the wallet has not looked everywhere once, see `OnchainWalletFloors.completeOnce`.
 struct OnchainWalletScanOwed: Error, Equatable {}
 
 /// A full scan of the wallet is running, and no sync until it ended.
@@ -1533,6 +1570,8 @@ struct OnchainWalletFacts: Equatable, Sendable {
     let scanOwed: Bool
     /// What ldk-node handed out of a loaded account is not known.
     let importOwed: Bool
+    /// The floor of a loaded account rose, and it hands out no address before the next sync.
+    let syncOwed: Bool
 }
 
 /// The index is further than `revealReceiveAddresses` takes, or the wallet did not get closer to it.
@@ -1561,9 +1600,13 @@ private struct OpenedWallet {
     let importTurn = OnchainTurnGate()
     /// The floors as this session last read or wrote them.
     var floors: [String: UInt32]
-    /// How often the caller revealed addresses of an account. Changed during the service's store turn.
+    /// How often an account came to owe a scan that one that runs now does not pay for. Changed during the service's
+    /// store turn, as the two below.
     var reveals: [OnchainAccount: Int] = [:]
-    /// How often an import raised a floor. Changed during the service's store turn.
+    /// How often the floor of a main account rose. A sync or scan that runs now does not pay for the sync it then owes.
+    var floorRaises: [OnchainAccount: Int] = [:]
+    /// How often an import or the reservation ledger raised a floor. A sync that runs now does not make the wallet
+    /// complete.
     var importRaises = 0
     /// Shared by every copy of this value. A wallet opened later has its own, so its syncs do not wait for the scan of
     /// a stopped one, which ends only at its next request.
@@ -1583,7 +1626,17 @@ private final class NetworkWork: @unchecked Sendable {
 /// What a sync covers: the accounts loaded when it began, revealed up to what was known by then.
 private struct SyncView {
     let accounts: [OnchainAccount]
+    /// Those that were at their floor, with their count of `floorRaises`.
+    let atFloor: [OnchainAccount: Int]
+    /// No account stayed below its floor or owed the import.
+    let isWhole: Bool
     let importRaises: Int
+}
+
+/// The counts of an account that was at its floor when a scan began.
+private struct ReadyAccount {
+    let reveals: Int
+    let floorRaises: Int
 }
 
 private struct OpenedStore {

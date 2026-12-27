@@ -1637,6 +1637,30 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(try floorRecord().unlistedHidden, true)
     }
 
+    func testNothingIsHiddenWhileASyncIsOwed() async throws {
+        let wallet = try await openUsedSeed()
+        try await service.importLdkIndexes()
+        let hold = Hold()
+        wallet.fullScanHold = hold
+        let service = try XCTUnwrap(service)
+        let scan = Task { try await service.runOwedScan() }
+        await hold.waitUntilReached()
+        // Another phone's reservation arrives: the scan counts, and does not ask for these addresses
+        settings.reservedIndexes = [.nativeSegwit: 9]
+        do {
+            _ = try await service.newAddress(account: nil)
+            XCTFail("an address was handed out")
+        } catch is OnchainWalletScanOwed {}
+        hold.release()
+        _ = try await scan.value
+        XCTAssertEqual(activities.activity(2)?.doesExist, true)
+        XCTAssertEqual(try floorRecord().unlistedHidden, false)
+
+        try await service.sync()
+        XCTAssertEqual(activities.activity(2)?.doesExist, false)
+        XCTAssertEqual(try floorRecord().unlistedHidden, true)
+    }
+
     func testAStepThatFailsLeavesTheScanDoneAndIsMadeUpForByALaterSync() async throws {
         let wallet = try await openUsedSeed()
         wallet.listTransactionsError = OnchainWalletError.Persistence(reason: "broken")

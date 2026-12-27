@@ -50,6 +50,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// owed scan. Until then nothing is sent. An account added later or an import that raises a floor later does not
     /// clear it: a wallet that misses a coin leaves it where it is.
     var completeOnce = false
+    /// The accounts whose floor rose to an index known from elsewhere, until a sync that began after that. It is
+    /// written together with the floor. A lost store does not clear it: the scan the wallet then owes does.
+    var syncOwed: Set<String> = []
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -68,10 +71,26 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// Addresses up to `index` were given to contacts, which no scan so far knew of.
+    /// The floor rises to an index that is known from elsewhere: a contact's address, one ldk-node handed out, one the
+    /// caller gives to a payer. The account owes a sync for it and hands out nothing before. No scan: a sync asks for
+    /// every revealed address and some past it, so a scan that was done stays good. For main accounts only, as
+    /// bitkit-core looks less far ahead on the others.
     func reserved(_ account: OnchainAccount, upTo index: UInt32) -> OnchainWalletFloors {
         guard floors[account.floorKey].map({ $0 < index }) ?? true else { return self }
-        return raise(account, to: index).unscanned(account)
+        var copy = raise(account, to: index)
+        copy.syncOwed.insert(account.floorKey)
+        return copy
+    }
+
+    /// A sync or full scan ended without an error that began with `accounts` revealed up to their floors of now.
+    func synced(_ accounts: [OnchainAccount]) -> OnchainWalletFloors {
+        var copy = self
+        copy.syncOwed.subtract(accounts.map(\.floorKey))
+        return copy
+    }
+
+    func isSyncOwed(_ account: OnchainAccount) -> Bool {
+        syncOwed.contains(account.floorKey)
     }
 
     /// Floors above `maxIndex` are not ones this app wrote. They are dropped, and what was handed out is no longer
@@ -99,9 +118,10 @@ struct OnchainWalletFloors: Codable, Equatable {
     }
 
     /// The one test for a new address of `account`. An owed import comes with an owed scan, so it needs no test of its
-    /// own: when the scan is done first, the next address is the one after the last that was paid.
+    /// own: when the scan is done first, the next address is the one after the last that was paid. A floor that rose
+    /// needs a sync first: another phone may have been paid on the addresses after it.
     func mayHandOut(_ account: OnchainAccount) -> Bool {
-        !isScanOwed(account) || indexed.contains(account.floorKey)
+        (!isScanOwed(account) || indexed.contains(account.floorKey)) && !isSyncOwed(account)
     }
 
     /// Nothing is owed, so a new wallet has everything there is.
@@ -297,5 +317,6 @@ extension OnchainWalletFloors {
         indexed = try container.decodeIfPresent(Set<String>.self, forKey: .indexed) ?? []
         syncedOnce = try container.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
         completeOnce = try container.decodeIfPresent(Bool.self, forKey: .completeOnce) ?? false
+        syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []
     }
 }

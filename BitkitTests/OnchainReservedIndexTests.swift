@@ -62,7 +62,10 @@ final class OnchainReservedIndexTests: XCTestCase {
         XCTAssertTrue(wallet.calls.contains("reveal nativeSegwit/0 to 7"))
         await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
 
-        try await service.syncAndScan()
+        XCTAssertEqual(try record().syncOwed, [nativeSegwit.floorKey])
+        // The scan alone: it also pays for the sync
+        try await service.runOwedScan()
+        XCTAssertEqual(try record().syncOwed, [])
         let first = try await service.newAddress(account: nil)
         XCTAssertEqual(first.index, 8)
         try await service.syncAndScan()
@@ -89,33 +92,120 @@ final class OnchainReservedIndexTests: XCTestCase {
         }
     }
 
-    func testANewWalletOwesNoScanForReservedIndexes() async throws {
+    func testANewWalletOwesASyncAndNoScanForReservedIndexes() async throws {
         try settings.markCreated()
         settings.reservedIndexes = [.nativeSegwit: 2]
-        try await open()
-        let address = try await service.newAddress(account: nil)
-        XCTAssertEqual(address.index, 3)
+        let wallet = try await open()
         let facts = try await service.facts()
         XCTAssertFalse(facts.scanOwed)
-    }
-
-    func testReservationsThatArriveWhileTheWalletIsOpenAreNotHandedOut() async throws {
-        let wallet = try await open()
-        try await service.syncAndScan()
-        settings.reservedIndexes = [.nativeSegwit: 5]
+        XCTAssertTrue(facts.syncOwed)
+        XCTAssertTrue(facts.completeOnce)
         await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
-        do {
-            try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 4)
-        } catch {
-            XCTFail("an index below the floor needs nothing: \(error)")
-        }
         try await service.syncAndScan()
         let address = try await service.newAddress(account: nil)
-        XCTAssertEqual(address.index, 6)
-        XCTAssertEqual(scans(wallet).count, 2)
+        XCTAssertEqual(address.index, 3)
+        XCTAssertEqual(scans(wallet), [])
     }
 
-    func testReservationsThatArriveDuringAScanAreNotCoveredByIt() async throws {
+    func testAReservationMadeHereOwesNothing() async throws {
+        let wallet = try await open()
+        try await service.syncAndScan()
+        let calls = wallet.calls.count
+        for index in UInt32(0) ..< 3 {
+            let address = try await service.newAddress(account: nil)
+            XCTAssertEqual(address.index, index)
+            settings.reservedIndexes = [.nativeSegwit: address.index]
+        }
+        XCTAssertEqual(try record().syncOwed, [])
+        XCTAssertFalse(wallet.calls.dropFirst(calls).contains { $0 == "sync" || $0.hasPrefix("fullScan") })
+    }
+
+    func testEachReservationOfAnotherPhoneCostsOneSyncAndNoScan() async throws {
+        let wallet = try await open()
+        try await service.syncAndScan()
+        let syncs = wallet.calls.filter { $0 == "sync" }.count
+        for round in UInt32(1) ... 10 {
+            let ceiling = round * 5
+            settings.reservedIndexes = [.nativeSegwit: ceiling]
+            await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
+            XCTAssertEqual(try record().syncOwed, [nativeSegwit.floorKey])
+            try await service.syncAndScan()
+            let address = try await service.newAddress(account: nil)
+            XCTAssertEqual(address.index, ceiling + 1)
+            XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, syncs + Int(round))
+        }
+        XCTAssertEqual(scans(wallet).count, 1)
+    }
+
+    func testARevealUpToAReservedIndexNeedsNothing() async throws {
+        try await open()
+        try await service.syncAndScan()
+        settings.reservedIndexes = [.nativeSegwit: 5]
+        // The first call that sees the reservation, and it asks for exactly that index
+        try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 5)
+        XCTAssertEqual(try record().floors[nativeSegwit.floorKey], 5)
+        do {
+            try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 6)
+            XCTFail("addresses were revealed for a payer")
+        } catch {
+            XCTAssertTrue(error is OnchainWalletScanOwed, "\(error)")
+        }
+    }
+
+    func testASyncThatRanWhenAFloorRoseDoesNotPayForIt() async throws {
+        let wallet = try await open()
+        try await service.syncAndScan()
+        let hold = Hold()
+        wallet.syncHold = hold
+        let service = try XCTUnwrap(service)
+        let sync = Task { try await service.sync() }
+        await hold.waitUntilReached()
+        settings.reservedIndexes = [.nativeSegwit: 5]
+        await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
+        wallet.syncHold = nil
+        hold.release()
+        try await sync.value
+        await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
+        try await service.sync()
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 6)
+    }
+
+    func testAnOwedSyncOutlivesTheAppAndEverythingThatFails() async throws {
+        var wallet = try await open()
+        try await service.syncAndScan()
+        settings.reservedIndexes = [.nativeSegwit: 5]
+        // Written before any reveal: the reveal is left to the next call
+        await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
+        XCTAssertFalse(wallet.calls.contains("reveal nativeSegwit/0 to 5"))
+
+        service = OnchainWalletService(core: core.seam, environment: settings.seam, floorStore: floorStore, createdMark: settings.createdMark)
+        core.storeExists = true
+        wallet = try await open()
+        // Revealed at the open, and not asked for yet
+        XCTAssertTrue(wallet.calls.contains("reveal nativeSegwit/0 to 5"))
+        await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
+
+        wallet.syncError = FakeFailure()
+        do {
+            try await service.sync()
+            XCTFail("no error")
+        } catch {}
+        await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
+        let facts = try await service.facts()
+        XCTAssertTrue(facts.syncOwed)
+        XCTAssertFalse(facts.scanOwed)
+        XCTAssertTrue(facts.completeOnce)
+        _ = try await service.prepareSend(address: "bcrt1qto", amountSats: 1, satsPerVByte: 1, utxos: nil, deadline: nil)
+
+        wallet.syncError = nil
+        try await service.sync()
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 6)
+        XCTAssertEqual(scans(wallet), [])
+    }
+
+    func testReservationsThatArriveDuringAScanLeaveItGoodAndOweASync() async throws {
         let wallet = try await open()
         let hold = Hold()
         wallet.fullScanHold = hold
@@ -127,10 +217,14 @@ final class OnchainReservedIndexTests: XCTestCase {
         wallet.fullScanHold = nil
         hold.release()
         _ = try await scan.value
+        XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
         await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
         try await service.runOwedScan()
+        await assertHandsOutNothing { $0 is OnchainWalletScanOwed }
+        try await service.sync()
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 6)
+        XCTAssertEqual(scans(wallet).count, 1)
     }
 
     func testReservationsAreReadAgainRightBeforeTheScan() async throws {
@@ -168,6 +262,7 @@ final class OnchainReservedIndexTests: XCTestCase {
         settings.reservedIndexes = [.nativeSegwit: OnchainWalletService.maxRevealIndex + 1]
         try await open()
         XCTAssertNil(try record().floors[nativeSegwit.floorKey])
+        XCTAssertEqual(try record().syncOwed, [])
         try await service.syncAndScan()
         _ = try await service.newAddress(account: nil)
     }

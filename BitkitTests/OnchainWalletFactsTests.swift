@@ -180,7 +180,12 @@ final class OnchainWalletFactsTests: XCTestCase {
         settings.ldkNodeRan = true
         settings.ldkIndexes = [index("native_segwit", 5)]
         let wallet = try await open()
-        try await service.importLdkIndexes()
+        try await service.sync()
+        try floorStore.update(walletIndex: 0) {
+            var floors = $0
+            floors?.completeOnce = false
+            return floors
+        }
         let hold = Hold()
         wallet.syncHold = hold
         let service = try XCTUnwrap(service)
@@ -297,20 +302,27 @@ final class OnchainWalletFactsTests: XCTestCase {
         settings.ldkNodeRan = true
         settings.addressTypes = (.nativeSegwit, [.taproot])
         settings.ldkIndexes = [index("native_segwit", 30)]
-        try await open()
+        let wallet = try await open()
         await assertHandsOutNothing()
         try await service.importLdkIndexes()
+        await assertHandsOutNothing()
+        try await service.sync()
         await assertHandsOut(31)
         // ldk-node had no index for this type
         await assertHandsOutNothing(taproot)
         try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 40)
+        await assertHandsOutNothing()
+        try await service.sync()
         await assertHandsOut(41)
 
         // What the node revealed since is picked up, and the account goes on after it
         settings.ldkIndexes = [index("native_segwit", 50), index("taproot", 2)]
         try await service.importLdkIndexes(reread: true)
+        await assertHandsOutNothing()
+        try await service.sync()
         await assertHandsOut(51)
         await assertHandsOut(3, taproot)
+        XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
         restartApp()
         try await open()
         await assertHandsOut(52)
@@ -371,9 +383,11 @@ final class OnchainWalletFactsTests: XCTestCase {
         settings.ldkIndexes = [index("native_segwit", 30)]
         try await open()
         try await service.importLdkIndexes()
+        try await service.sync()
         await assertHandsOut(31)
         settings.ldkIndexes = [index("native_segwit", 150_000)]
         try await service.importLdkIndexes(reread: true)
+        try await service.sync()
         await assertHandsOutNothing()
     }
 
@@ -392,6 +406,7 @@ final class OnchainWalletFactsTests: XCTestCase {
             if let ldkIndex, random.next(2) == 0 {
                 paid = UInt32(random.next(UInt64(ldkIndex) + 1))
             }
+            settings.reservedIndexes = [:]
             settings.ldkNodeRan = random.next(2) == 0
             settings.ldkReadError = random.next(2) == 0 ? URLError(.timedOut) : nil
             settings.ldkIndexes = ldkIndex.map { [index("native_segwit", $0)] } ?? []
@@ -401,11 +416,19 @@ final class OnchainWalletFactsTests: XCTestCase {
             }
             var handedOut: Set<UInt32> = []
             var recordWasLost = false
+            // The highest index the ledger got from another phone, and whether a floor rose since the last sync began
+            var ceiling: UInt32?
+            var isRaised = false
+            func floor() throws -> Int {
+                try record().floorOf(nativeSegwit).map(Int.init) ?? -1
+            }
             var wallet = try await open()
             wallet.scanReveals = paid
+            isRaised = try floor() >= 0
 
             for _ in 0 ..< 25 {
-                let step = random.next(9)
+                let step = random.next(10)
+                let floorBefore = try floor()
                 history.append("\(step)")
                 switch step {
                 case 0, 1, 2:
@@ -415,11 +438,17 @@ final class OnchainWalletFactsTests: XCTestCase {
                     do {
                         address = try await service.newAddress(account: nil)
                     } catch is OnchainWalletScanOwed {
+                        isRaised = try isRaised || floor() > floorBefore
                         continue
                     }
                     addresses += 1
                     let context = "\(seed): \(history) -> \(address.index)"
                     XCTAssertTrue(isCreated || imported || scanned, context)
+                    XCTAssertFalse(isRaised, "before the sync, \(context)")
+                    XCTAssertGreaterThan(Int(address.index), floorBefore, context)
+                    if let ceiling {
+                        XCTAssertGreaterThan(address.index, ceiling, context)
+                    }
                     if !recordWasLost {
                         XCTAssertTrue(handedOut.insert(address.index).inserted, context)
                     }
@@ -440,7 +469,12 @@ final class OnchainWalletFactsTests: XCTestCase {
                     try? await service.importLdkIndexes(reread: random.next(2) == 0)
                 case 5:
                     settings.now.addTimeInterval(61)
-                    try? await service.syncAndScan()
+                    if await (try? service.syncAndScan()) != nil {
+                        isRaised = false
+                    }
+                case 9:
+                    ceiling = max(ceiling ?? 0, UInt32(random.next(60)))
+                    settings.reservedIndexes = ceiling.map { [.nativeSegwit: $0] } ?? [:]
                 case 6:
                     restartApp()
                     let revealed = wallet.revealed
@@ -467,6 +501,9 @@ final class OnchainWalletFactsTests: XCTestCase {
                     wallet = core.willOpen()
                     wallet.scanReveals = paid
                     _ = try await service.open(walletIndex: 0)
+                }
+                if step > 2, step != 5 {
+                    isRaised = try isRaised || floor() > floorBefore
                 }
             }
             try await service.wipe(walletIndex: 0)
