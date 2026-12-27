@@ -1335,9 +1335,13 @@ struct PaykitLnurlPay: Sendable {
         if let refusal = limits.refusal(amountMsats: amountMsats) {
             throw PaykitSendRefused(refusal, minimumSats: limits.minimumSats)
         }
-        let bolt11 = try await invoice(data, amountMsats, comment)
-        guard PaykitLivePaymentRails.invoiceMsats(bolt11) == amountMsats else { throw PaykitSendRefused(.invoiceAmountDiffers) }
-        return bolt11
+        do {
+            let bolt11 = try await invoice(data, amountMsats, comment)
+            guard PaykitLivePaymentRails.invoiceMsats(bolt11) == amountMsats else { throw PaykitSendRefused(.invoiceAmountDiffers) }
+            return bolt11
+        } catch LnurlError.AmountMismatch {
+            throw PaykitSendRefused(.invoiceAmountDiffers)
+        }
     }
 }
 

@@ -122,6 +122,20 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         XCTAssertEqual(LnurlHelper.invoiceLimit, .seconds(15))
     }
 
+    func testAnInvoiceForAnotherAmountSaysWhyItIsntPaid() async throws {
+        let server = try LnurlCallbackServer(hold: false, invoices: Self.invoices)
+        defer { server.stop() }
+        try await server.waitReady()
+        var data = lnurl(callback: server.callbackURL)
+        data.maxSendable = 600_000
+        do {
+            _ = try await LnurlHelper.fetchLnurlInvoice(data: data, amountMsats: data.maxSendable)
+            XCTFail("It is for less")
+        } catch {
+            XCTAssertEqual(sendFailureMessage(for: error), t("wallet__payment_request_mismatch"))
+        }
+    }
+
     func testNewPresentationAndExplicitRetryStartNewQuickpaySessions() async throws {
         for replace in [false, true] {
             let server = try LnurlCallbackServer(hold: true, invoices: Self.invoices)
