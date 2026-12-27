@@ -402,12 +402,21 @@ final class OnchainWalletStarter: ObservableObject {
 
     private func floorRose() {
         didRaise = true
+        // A screen that waits for the sync asks again when this ends, so it has to see it begin
+        if isOpened, !readiness.syncOwed {
+            readiness.syncOwed = true
+        }
         if isInFront, syncTask == nil {
             requestSync()
         }
     }
 
     private func runSyncs(_ session: Int) async {
+        // The settings, or a screen, can ask for a sync before `opened` has read what is owed
+        if !readiness.isOpen {
+            await refreshFacts()
+            guard session == self.session else { return }
+        }
         var didSucceed: Bool
         repeat {
             needsAnotherSync = false

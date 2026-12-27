@@ -357,6 +357,24 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(wallet.count("sync"), 3)
     }
 
+    /// The receive screen: an address was refused for want of a sync, while the readiness owed nothing.
+    func testARaiseWhileReadyIsPublishedAndBringsTheAddressAfterTheSync() async {
+        let starter = await startedStarter()
+        XCTAssertFalse(starter.readiness.syncOwed)
+        let hold = Hold()
+        wallet.syncHold = hold
+        wallet.raise()
+        await hold.waitUntilReached()
+        let waiting = starter.readiness
+        XCTAssertTrue(waiting.syncOwed)
+        XCTAssertNil(waiting.sendRefusal, "an owed sync holds no send back")
+        wallet.syncHold = nil
+        hold.release()
+        await clock.settle()
+        XCTAssertFalse(starter.readiness.syncOwed)
+        XCTAssertTrue(ReceiveQr.mayBringAddress(from: waiting, to: starter.readiness))
+    }
+
     func testTheWatchOnlyAccountsAreRevealedFurtherAfterASyncThatSucceeded() async {
         let starter = await startedStarter()
         XCTAssertEqual(wallet.count("ahead"), 1)
@@ -490,6 +508,23 @@ final class OnchainWalletStarterTests: XCTestCase {
         await clock.settle()
         XCTAssertEqual(wallet.calls.filter { ["sync", "scan"].contains($0) }, ["sync", "sync", "scan", "sync"])
         XCTAssertEqual(statesAtScan, [.ready])
+    }
+
+    /// The settings add an address type while the wallet opens, which asks for the first sync at once.
+    func testTheFirstSyncKnowsThatTheImportIsOwed() async {
+        gate.addressTypes = (.nativeSegwit, [.nativeSegwit, .taproot])
+        wallet.current = .starter(completeOnce: false, scanOwed: true, importOwed: true)
+        wallet.onSyncEnd = { [wallet] in
+            // The first one began with the import owed, the second one counts
+            guard wallet.count("sync") <= 2 else { return }
+            wallet.current = .starter(completeOnce: wallet.count("sync") == 2, scanOwed: true)
+        }
+        let starter = makeStarter()
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        await clock.settle()
+        XCTAssertEqual(wallet.calls.filter { ["sync", "scan"].contains($0) }, ["sync", "sync", "scan", "sync"])
+        XCTAssertEqual(starter.readiness.state, .ready)
     }
 
     func testTheSyncAfterAnImportIsNotRepeatedWhenItDoesNotHelp() async {
