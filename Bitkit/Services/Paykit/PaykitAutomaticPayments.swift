@@ -204,8 +204,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var isAnswerDeferred = false
     /// Whether the last read of the feed left something unsent that Paykit kept, as the removal of a contact.
     private var keepsBatches = false
-    /// The wallet whose stored requests were looked at, see `noteStored`.
-    private weak var storedOf: AnyObject?
     /// Since when contacts were gone as the last read of the feed began, for the pass after it. Empty unless that read brought all there
     /// is, as Paykit can still lack an Allowance with one of them before.
     private var goneBeforeRead: [String: UInt64] = [:]
@@ -269,17 +267,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// As a read of the feed is answered. `afterReceive` can come much later, and Paykit knows by the answer all that the read brought,
     /// so a payment it holds back after that needs another read.
-    /// With `goesOn` the next read goes on where this one stopped, and can begin before what follows this one: it looks at what is
-    /// stored by then, see `noteStored`.
-    func noteRead(counts: Bool = true, goesOn: Bool = false) {
-        lock.withLock {
-            if counts {
-                readCount += 1
-            }
-            if goesOn {
-                storedOf = nil
-            }
-        }
+    func noteRead() {
+        lock.withLock { readCount += 1 }
     }
 
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
@@ -458,15 +447,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         let isAnswerDeferred = lock.withLock { self.isAnswerDeferred }
         // A message that waits puts nothing off for the requests of contacts it isn't from.
-        let look = isAnswerDeferred ? try await decided(among: requests, paying: paying, wallet) : (keys: [], isToldOfAll: paying.hasAllThatOpen)
-        // The next read can bring an Allowance.
-        if !look.isToldOfAll {
-            lock.withLock { storedOf = nil }
-        }
+        let early = isAnswerDeferred ? try await decided(among: requests, paying: paying, wallet) : []
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         try noteStarts(
             &paying, requests: requests, gone: gone, startable: startable.filter { !held.contains($0.key) },
-            leavesOpen: isAnswerDeferred, early: look.keys
+            leavesOpen: isAnswerDeferred, early: early
         )
         let isUserHere = await isUserHere()
         let openRequest = await openRequest()
@@ -887,42 +872,32 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The keys of the open requests that stay the user's though nothing may start yet: those of a contact without an Allowance that may
     /// pay here, as their date doesn't tell that they were there before one, the contact's clock can be ahead. Not those of a contact
     /// whose message waits, which can be their acceptance, or while that can't be told, nor any while Paykit can't read every open
-    /// Allowance. `isToldOfAll` is false when some of them could be missing for that reason.
+    /// Allowance.
     private func decided(
         among requests: OneTimeRequestList, paying: Paying, _ wallet: PaykitAutomaticPaymentsWallet
-    ) async throws -> (keys: Set<String>, isToldOfAll: Bool) {
-        guard paying.hasAllThatOpen else { return ([], false) }
+    ) async throws -> Set<String> {
+        guard paying.hasAllThatOpen else { return [] }
         var decided = requests.entries.filter {
             [.open, .blocked, .unrecorded].contains($0.status) && !paying.mayYetPay.contains($0.id.payee)
         }
-        var isToldOfAll = true
-        for payee in Set(decided.map(\.id.payee)) {
-            let isWaiting = try await isMessageWaiting(from: payee, wallet)
-            isToldOfAll = isToldOfAll && isWaiting != nil
-            if isWaiting != false {
-                decided.removeAll { $0.id.payee == payee }
-            }
+        for payee in Set(decided.map(\.id.payee)) where try await mayWait(from: payee, wallet) {
+            decided.removeAll { $0.id.payee == payee }
         }
-        return (Set(decided.map(\.id.key)), isToldOfAll)
+        return Set(decided.map(\.id.key))
     }
 
-    /// A read can bring an Allowance, so what is stored before it is looked at first, see `decided`: before the first one of a wallet,
-    /// as the app can have closed once a request was shown, before one that goes on where the last one stopped, and after a look or a
-    /// pass that couldn't tell of all.
+    /// A read can bring an Allowance, and a running payment can hold up the pass over what the last one brought, or the app can have
+    /// closed before it. So what is stored is looked at before each read, see `decided`.
     private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async {
-        guard lock.withLock({ storedOf !== wallet as AnyObject }) else { return }
         do {
             let requests = try await wallet.requests().listed()
+            let manual = try lock.withLock { try file.load() }.manualRequests
             // Where nothing waits for a decision, the Allowances aren't asked for.
-            guard requests.entries.contains(where: { [.open, .blocked, .unrecorded].contains($0.status) }) else {
-                return lock.withLock { storedOf = wallet as AnyObject }
-            }
+            guard requests.entries.contains(where: { [.open, .blocked, .unrecorded].contains($0.status) && !manual.contains($0.id.key) })
+            else { return }
             let early = try await decided(among: requests, paying: payingAllowances(wallet), wallet)
-            if !early.keys.isEmpty {
-                try mutateState { $0.manualRequests.formUnion(early.keys) }
-            }
-            if early.isToldOfAll {
-                lock.withLock { storedOf = wallet as AnyObject }
+            if !early.isEmpty {
+                try mutateState { $0.manualRequests.formUnion(early) }
             }
         } catch {
             Logger.warn("The stored requests not looked at: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -1018,18 +993,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Whether a message of the contact with this identity waits to be judged, or that can't be told. Throws once the wallet closes or
     /// iOS took its store.
     private func mayWait(from peer: Data, _ wallet: PaykitAutomaticPaymentsWallet) async throws -> Bool {
-        try await isMessageWaiting(from: peer, wallet) ?? true
-    }
-
-    /// As `mayWait`, nil when it can't be told.
-    private func isMessageWaiting(from peer: Data, _ wallet: PaykitAutomaticPaymentsWallet) async throws -> Bool? {
         do {
             return try await wallet.hasUnjudgedMessageFrom(counterparty: peer)
         } catch WalletError.Closed {
             throw WalletError.Closed
         } catch where !Task.isCancelled && !isStoreLost() {
             Logger.warn("Not known whether a contact's message waits: \(PaykitWalletService.describe(error))", context: Self.context)
-            return nil
+            return true
         }
     }
 

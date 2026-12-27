@@ -3542,14 +3542,15 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
-    func testWhatIsStoredIsLookedAtBeforeAReadThatGoesOnWhereTheLastOneStopped() async throws {
+    /// As while a running payment holds up the pass over what the first of the two reads brought.
+    func testARequestStaysTheUsersWhenTheNextReadBringsTheAllowanceBeforeAPass() async throws {
         var new = try allowance(3, of: 5)
         new.acceptanceCreatedAtMs = nowMs
         let request = try request(1, from: 5, madeAt: nowMs + 1000)
         let service = await service(paying: [])
         await look(by: service)
         await wallet.set(requests: [request])
-        service.noteRead(goesOn: true)
+        service.noteRead()
 
         await service.beginRead(of: wallet)
         await wallet.set(allowances: [new])
