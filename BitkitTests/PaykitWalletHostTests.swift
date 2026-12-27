@@ -5162,7 +5162,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             try KeychainPaykitEnrollmentStateStore().load()?.awaitsFirstRead == true
         }
         func shown() async throws -> [Int] {
-            try await [requests.incomingRequests().count, requests.sentRequests().count, requests.legacyPayments().count]
+            try await [requests.incomingRequests().count, requests.sentRequests().count, requests.legacyPayments()?.count ?? 0]
         }
         var counts = try await shown()
         XCTAssertEqual(counts, [0, 0, 0])
@@ -6741,7 +6741,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         ))
         let requests = PaykitWalletRequests(
             wallet: { wallet }, orders: PaykitMemorySentRequests(), journal: PaykitMethodJournal(store: PaykitMemoryJournalStore()),
-            ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, awaitsFirstRead: { false }
+            ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, walletBackup: memoryBackup(),
+            openIdentity: { Self.owner }, awaitsFirstRead: { false }
         )
         let screenReads = PaykitScreenReads(limit: .seconds(30))
         let model = await PaymentRequestsModel(host: requests, screenReads: screenReads)
@@ -6812,10 +6813,13 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
+    /// Whose wallet is open. An open one always has an identity.
+    private static let owner = try? PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "09", count: 32))
+
     /// What the screens go by, with nothing of the app's own.
     private func requests(
         of wallet: FeedWallet, orders: PaykitMemorySentRequests = PaykitMemorySentRequests(), walletBackup: PaykitWalletBackupStore? = nil,
-        identity: String? = nil, awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false }
+        identity: String? = PaykitWalletServiceTests.owner, awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false }
     ) -> PaykitWalletRequests {
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(
             url: FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
@@ -6827,7 +6831,8 @@ final class PaykitWalletServiceTests: XCTestCase {
             wallet: { wallet }, orders: orders, journal: journal,
             ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, automaticPayments: { automaticPayments },
             reminders: { _ in }, destinationWallet: { wallet }, walletBackup: walletBackup ?? memoryBackup(),
-            openIdentity: { identity }, awaitsFirstRead: awaitsFirstRead, storeChanged: {}
+            openIdentity: { identity }, shown: PaykitShownRequests(load: { _ in [] }, save: { _, _ in }), awaitsFirstRead: awaitsFirstRead,
+            storeChanged: {}
         )
     }
 
@@ -7394,6 +7399,16 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(try PaykitWalletService.signerKeyHex(adopted: ring, storedKey: { throw Locked() }), "Ring signs for it")
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { throw Locked() }))
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { nil }), "A sign-out removed it")
+    }
+
+    func testAKeyThatCannotBeReadNowIsNotOneThatIsMissing() throws {
+        struct Locked: Error {}
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubkyA)
+
+        XCTAssertNil(try PaykitWalletService.readSecretKeyHex(adopted: nil, storedKey: { nil }))
+        XCTAssertNil(try PaykitWalletService.readSecretKeyHex(adopted: ring, sharedKey: { _, _ in nil }))
+        XCTAssertThrowsError(try PaykitWalletService.readSecretKeyHex(adopted: nil, storedKey: { throw Locked() }))
+        XCTAssertThrowsError(try PaykitWalletService.readSecretKeyHex(adopted: ring, sharedKey: { _, _ in throw Locked() }))
     }
 
     func testAWalletAwayInTheBackgroundKeepsItsIdentityButNoRead() {

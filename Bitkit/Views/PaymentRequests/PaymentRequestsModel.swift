@@ -92,12 +92,16 @@ final class PaymentRequestsModel {
         listRead != .read
     }
 
+    /// How far the import from Bitkit 3.2 was as the list was read. Until it is over it can still bring payments.
+    private(set) var legacyImport = LegacyPaykitImport.Progress.over
+
     /// Whether the list is empty because no wallet was open to read it from.
     var lacksWallet: Bool {
         listRead == .noWallet
     }
 
     private var listRead = PaykitListRead.unread
+    private let importProgress: () -> LegacyPaykitImport.Progress
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [PaykitIncomingRequest.ID] = []
     private(set) var expirations = 0
@@ -140,6 +144,7 @@ final class PaymentRequestsModel {
         isWalletPaused: @escaping () -> Bool = { PaykitWalletPause.shared.stands },
         walletStarts: PaykitWalletStarts? = nil,
         screenReads: PaykitScreenReads = .shared,
+        legacyImport: @escaping () -> LegacyPaykitImport.Progress = { .over },
         retryDelay: TimeInterval = 30,
         prepareFeeRates: @escaping () -> Void = {},
         now: @escaping () -> Date = { Date() }
@@ -149,6 +154,7 @@ final class PaymentRequestsModel {
         self.isWalletPaused = isWalletPaused
         self.walletStarts = walletStarts ?? .shared
         self.screenReads = screenReads
+        importProgress = legacyImport
         self.retryDelay = retryDelay
         self.prepareFeeRates = prepareFeeRates
         self.now = now
@@ -368,6 +374,8 @@ final class PaymentRequestsModel {
         let change = screenReads.change
         defer { screenReads.readEnded(change) }
         var isRead = false
+        // Before the payments it can bring.
+        let progress = importProgress()
         do {
             let isInPart = await host.hidesWhatWasDone()
             // Asked for with the requests, so that one read of the wallet answers both.
@@ -380,10 +388,10 @@ final class PaymentRequestsModel {
             await take(incoming, isWhole: true, of: load)
             let sent = try await host.sentRequests()
             lists.sent.take(list.refusal == nil ? sent : sent.map { $0.notExpiring(from: now()) }, of: load)
-            await lists.legacy.take(host.legacyPayments(), of: load)
             if let refusal = list.refusal {
                 throw refusal
             }
+            let legacyProgress = try await takeLegacyPayments(progress, of: load)
             let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
             try await lists.isHistoryLoading.take(isEmpty ? host.isHistoryLoading() : false, of: load)
             if let subscriptions = await subscriptions {
@@ -392,25 +400,53 @@ final class PaymentRequestsModel {
             update()
             if lists.readAt.take(started, of: load) {
                 listRead = isInPart ? .readInPart : .read
+                legacyImport = legacyProgress
             }
             isRead = true
-        } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
-            // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
-            return false
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
-            // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
-            // notification loads them once it opens.
-            guard load == loads else { return false }
-            lists.clear(of: load)
-            listRead = .noWallet
+            guard clearWithoutWallet(load) else { return false }
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
-            listRead = PaykitListRead(failure: error)
+            do {
+                // The payments of Bitkit 3.2 don't need what failed.
+                let legacyProgress = try await takeLegacyPayments(progress, of: load)
+                guard load == loads else { return false }
+                listRead = PaykitListRead(failure: error)
+                legacyImport = legacyProgress
+            } catch {
+                guard clearWithoutWallet(load) else { return false }
+            }
         }
         scheduleNextExpiration()
         scheduleNextRenewal(afterFailure: !isRead)
         return isRead
+    }
+
+    /// No wallet, as after a sign-out or one that closed while this `load` read, shows no requests; the next change notification
+    /// loads them once it opens. While the app was in the background, what was read last stays until the wallet is open again, which
+    /// loads anew. Answers whether the lists were emptied.
+    private func clearWithoutWallet(_ load: Int) -> Bool {
+        guard !host.isWalletAway, load == loads else { return false }
+        lists.clear(of: load)
+        listRead = .noWallet
+        legacyImport = .over
+        return true
+    }
+
+    /// Shows the payments of Bitkit 3.2, or leaves those shown if they can't be read, and throws only without an open wallet. Answers
+    /// how far their import is: the `progress` before them, unless some that are in are still hidden.
+    private func takeLegacyPayments(_ progress: LegacyPaykitImport.Progress, of load: Int) async throws -> LegacyPaykitImport.Progress {
+        do {
+            let legacy = try await host.legacyPayments()
+            lists.legacy.take(legacy ?? [], of: load)
+            return legacy == nil && progress == .over ? .due : progress
+        } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
+            throw PaykitRequestsError.walletUnavailable
+        } catch {
+            Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
+            return progress
+        }
     }
 
     /// One that isn't complete shows until the first that is. After that the last complete one stays, as no Billing Period falls due in

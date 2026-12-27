@@ -170,9 +170,10 @@ struct AppScene: View {
         let pubkyProfile = PubkyProfileManager()
         _pubkyProfile = StateObject(wrappedValue: pubkyProfile)
         // Contacts load only while the sign-in they were asked for is still the current one.
-        _contactsManager = StateObject(wrappedValue: ContactsManager(
+        let contactsManager = ContactsManager(
             currentSignIn: { [weak pubkyProfile] in pubkyProfile?.currentSession.map(AnyHashable.init) }
-        ))
+        )
+        _contactsManager = StateObject(wrappedValue: contactsManager)
         let walletVm = WalletViewModel(
             transferService: transferService,
             sheetViewModel: sheetViewModel,
@@ -188,7 +189,9 @@ struct AppScene: View {
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
-        _paymentRequests = State(initialValue: PaymentRequestsModel(prepareFeeRates: { feeEstimatesManager.prepareRefresh() }))
+        _paymentRequests = State(initialValue: PaymentRequestsModel(
+            legacyImport: contactsManager.legacyPaykitImport.progress, prepareFeeRates: { feeEstimatesManager.prepareRefresh() }
+        ))
         _activity = StateObject(wrappedValue: ActivityListViewModel(transferService: transferService))
 
         // Created ahead of `transfer` so the hardware-wallet transfer flow can reach the funding
@@ -368,6 +371,7 @@ struct AppScene: View {
             .environmentObject(channelDetails)
             .environmentObject(pubkyProfile)
             .environmentObject(contactsManager)
+            .environment(\.startContactImport, startContactImport)
             .environment(keyboardManager)
             .environment(trezorManager)
             .environment(trezorViewModel)
@@ -1438,6 +1442,9 @@ struct AppScene: View {
     }
 
     private func startContactImport() {
+        if !network.isConnected {
+            contactsManager.legacyPaykitImport.waitForConnection()
+        }
         guard contactImport == nil, let session = foregroundContactSession,
               pubkyProfile.automaticPaykitSession == session
         else { return }
