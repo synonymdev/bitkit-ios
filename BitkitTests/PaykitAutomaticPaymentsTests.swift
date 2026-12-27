@@ -3427,6 +3427,42 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
+    func testARequestStaysTheUsersThroughAReadThatPutsOffAnotherContactsMessage() async throws {
+        let other = try allowance(2, of: 6)
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let service = await service(paying: [other])
+        // By the contact's clock, which is ahead, newer than the acceptance.
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        unjudged.withLock { $0 = [other.counterparty] }
+        await wallet.set(requests: [request])
+        await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
+
+        unjudged.withLock { $0 = [] }
+        await wallet.set(allowances: [other, new])
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testARequestWhoseContactsMessageWaitsIsStillPaidUnderTheAllowanceThatMessageBrings() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs - 1000
+        let service = await service(paying: [])
+        let request = try request(1, from: 5, madeAt: nowMs)
+        unjudged.withLock { [counterparty = new.counterparty] in $0 = [counterparty] }
+        await wallet.set(requests: [request])
+        await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
+
+        unjudged.withLock { $0 = [] }
+        await wallet.set(allowances: [new])
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])
