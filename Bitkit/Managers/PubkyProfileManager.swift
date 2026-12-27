@@ -753,21 +753,10 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Publishes Bitkit's own pubky into the shared keychain group so Pubky Ring can offer it. Best effort.
-    @discardableResult
-    nonisolated static func publishOwnSharedRecord(
-        loadSecretKey: @escaping @Sendable () throws -> String? = { try Keychain.loadString(key: .pubkySecretKey) }
-    ) -> Task<Void, Never> {
+    nonisolated static func publishOwnSharedRecord() {
         Task.detached {
             do {
-                guard let secretKeyHex = try loadSecretKey(), !secretKeyHex.isEmpty else {
-                    return
-                }
-                let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
-                SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
-                // A sign-out deletes the key before it removes the records, so one that ran meanwhile shows here.
-                if (try? loadSecretKey()) != secretKeyHex {
-                    SharedPubkyKeychain.removeOwn(pubky: pubky)
-                }
+                try SharedPubkyKeychain.publishOwn { try Keychain.loadString(key: .pubkySecretKey) }
             } catch {
                 Logger.warn("Failed to publish the shared pubky record: \(error)", context: "PubkyProfileManager")
             }
@@ -2584,16 +2573,17 @@ class PubkyProfileManager: ObservableObject {
                 Logger.warn("Failed to forget existing Pubky session before restore: \(error)", context: "PubkyProfileManager")
             }
 
+            try deleteKeychainValue(.paykitSession)
+            // Before the records, as nothing publishes the former key again once it is gone.
+            try deleteKeychainValue(.pubkySecretKey)
             try removeOwnSharedRecords()
             switch backup?.kind {
             case .none:
                 // No kind, or one this version no longer restores: the backup carries no usable pubky credentials.
-                try deleteKeychainValue(.paykitSession)
-                try deleteKeychainValue(.pubkySecretKey)
+                break
             case .localSeed:
                 let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
                 try persistKeychainString(.pubkySecretKey, secretKeyHex)
-                try deleteKeychainValue(.paykitSession)
                 // The restored identity owns the cached metadata from here, also when the sign-in below fails and is deferred.
                 let publicKey = try publicKeyFromSecretKey(secretKeyHex)
                 await activateRestoredIdentity(publicKey)

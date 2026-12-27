@@ -38,22 +38,58 @@ final class SharedPubkyKeychainTests: XCTestCase {
         XCTAssertFalse(SharedPubkyKeychain.isValidSecret(otherSecretKeyHex, pubky: pubky))
     }
 
-    func testTheOwnRecordIsTakenOutWhenASignOutRanWhileItWasWritten() async throws {
+    private func ownRecord(_ pubky: String) -> String? {
+        SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky)
+    }
+
+    /// The key goes before the records, so a record whose key was read already is out before they are removed.
+    func testARemovalWaitsForTheOwnRecordThatIsBeingPublished() throws {
         let (secretKeyHex, pubky) = try makeSecretAndPubky()
         defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
-        let cases: [(after: String?, isKept: Bool)] = [(secretKeyHex, true), (nil, false), (String(repeating: "01", count: 32), false)]
-        for (after, isKept) in cases {
-            let reads = OSAllocatedUnfairLock(initialState: 0)
-            await PubkyProfileManager.publishOwnSharedRecord {
-                reads.withLock { count in
-                    count += 1
-                    return count == 1 ? secretKeyHex : after
-                }
-            }.value
+        let removals: [(name: String, remove: @Sendable () -> Void)] = [
+            ("the one", { SharedPubkyKeychain.removeOwn(pubky: pubky) }),
+            ("all", { SharedPubkyKeychain.removeAllOwn() }),
+            ("all or throw", { try? SharedPubkyKeychain.removeAllOwnOrThrow() }),
+        ]
+        for (name, remove) in removals {
+            let key = OSAllocatedUnfairLock<String?>(initialState: secretKeyHex)
+            let removed = DispatchSemaphore(value: 0)
 
-            let record = SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky)
-            XCTAssertEqual(record, isKept ? secretKeyHex : nil, after ?? "no key")
+            try SharedPubkyKeychain.publishOwn {
+                let read = key.withLock { $0 }
+                DispatchQueue.global().async {
+                    key.withLock { $0 = nil }
+                    remove()
+                    removed.signal()
+                }
+                XCTAssertEqual(removed.wait(timeout: .now() + 0.2), .timedOut, name)
+                return read
+            }
+            XCTAssertEqual(removed.wait(timeout: .now() + 10), .success, name)
+
+            XCTAssertNil(ownRecord(pubky), name)
+            try SharedPubkyKeychain.publishOwn { key.withLock { $0 } }
+            XCTAssertNil(ownRecord(pubky), "\(name): no key, no record")
         }
+    }
+
+    func testTheOwnRecordStaysWhileItsKeyCantBeRead() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+        var reads = 0
+        let publish = {
+            try SharedPubkyKeychain.publishOwn {
+                reads += 1
+                guard reads == 1 else { throw Bitkit.KeychainError.failedToLoad }
+                return secretKeyHex
+            }
+        }
+
+        try publish()
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+
+        XCTAssertThrowsError(try publish())
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
     }
 
     func testReadSecretDistinguishesMissingAndUnreadableRecords() throws {

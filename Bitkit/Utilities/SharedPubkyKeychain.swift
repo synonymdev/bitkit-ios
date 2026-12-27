@@ -18,6 +18,8 @@ enum SharedPubkyKeychain {
     }
 
     private static let pubkyPrefix = "pubky"
+    /// Held while Bitkit's own record is published, from the read of its key on, and while its records are removed.
+    private static let ownRecords = NSLock()
 
     private static func account(sourceApp: String, pubky: String) -> String {
         "\(sourceApp):\(pubky)"
@@ -102,6 +104,15 @@ enum SharedPubkyKeychain {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound
     }
 
+    /// Publishes the record of the key that `loadSecretKey` reads, if there is one. Whoever takes the records out for good deletes the
+    /// key first, so one published before that goes with them.
+    static func publishOwn(loadSecretKey: () throws -> String?) throws {
+        ownRecords.lock()
+        defer { ownRecords.unlock() }
+        guard let secretKeyHex = try loadSecretKey(), !secretKeyHex.isEmpty else { return }
+        try publishOwn(pubky: derivedPubky(fromSecretKeyHex: secretKeyHex), secretKeyHex: secretKeyHex)
+    }
+
     static func publishOwn(pubky: String, secretKeyHex: String) {
         var query = baseQuery
         query[kSecAttrAccount as String] = account(sourceApp: ownSourceApp, pubky: pubky)
@@ -123,12 +134,16 @@ enum SharedPubkyKeychain {
     }
 
     static func removeOwn(pubky: String) {
+        ownRecords.lock()
+        defer { ownRecords.unlock() }
         var query = baseQuery
         query[kSecAttrAccount as String] = account(sourceApp: ownSourceApp, pubky: pubky)
         SecItemDelete(query as CFDictionary)
     }
 
     static func removeAllOwn() {
+        ownRecords.lock()
+        defer { ownRecords.unlock() }
         for account in accounts(withPrefix: "\(ownSourceApp):") {
             var query = baseQuery
             query[kSecAttrAccount as String] = account
@@ -141,6 +156,8 @@ enum SharedPubkyKeychain {
         copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching,
         delete: (CFDictionary) -> OSStatus = SecItemDelete
     ) throws {
+        ownRecords.lock()
+        defer { ownRecords.unlock() }
         var query = baseQuery
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitAll

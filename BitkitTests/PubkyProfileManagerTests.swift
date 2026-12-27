@@ -6206,6 +6206,30 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(didRemoveSharedRecords)
     }
 
+    /// Else a start of the app that is still publishing the former key could do so after its record was removed.
+    func testRestoreSessionBackupStateRemovesTheSharedRecordsOnceTheFormerKeyIsGone() async throws {
+        for backup in [nil, PubkySessionBackupV1(kind: .localSeed)] {
+            var store = makeKeychainStore(
+                mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                paykitSession: "stale-session", pubkySecretKey: "stale-secret"
+            )
+            var keysAtRemoval: [String?] = []
+
+            try await PubkyProfileManager.restoreSessionBackupState(
+                backup,
+                loadKeychainString: { store[$0.storageKey] },
+                persistKeychainString: { store[$0.storageKey] = $1 },
+                deleteKeychainValue: { store.removeValue(forKey: $0.storageKey) },
+                removeOwnSharedRecords: { keysAtRemoval.append(store[KeychainEntryType.pubkySecretKey.storageKey]) },
+                forgetSessionAccess: { throw PubkyServiceError.authFailed("offline") },
+                signInWithSecretKey: { _ in "fresh-session" },
+                activateRestoredIdentity: { _ in }
+            )
+
+            XCTAssertEqual(keysAtRemoval, [nil], backup == nil ? "no backup" : "from the seed")
+        }
+    }
+
     func testRestoreSessionBackupStateFailsWhileCredentialsItReplacesStay() async throws {
         let cases: [(backup: PubkySessionBackupV1?, failure: String)] = [
             (nil, "session"), (nil, "secret"), (nil, "shared"),
