@@ -28,6 +28,20 @@ final class PaykitAllowanceEventsTests: XCTestCase {
         XCTAssertEqual(scene.received, events)
     }
 
+    /// The next one isn't to read whom it paid, or how much.
+    func testAnEventStillOnItsWayIsDroppedOnceItsIdentityLeft() async {
+        let scene = Scene<PaykitAllowanceEvent>()
+        let window = show(SceneView(scene: scene, publisher: { PaykitWalletAllowances.eventPublisher }))
+        defer { window.isHidden = true }
+
+        events.forEach(PaykitWalletAllowances.tell)
+        ToastWindowManager.shared.removePaymentToasts()
+        PaykitWalletAllowances.tell(events[0])
+        await settle()
+
+        XCTAssertEqual(scene.received, [events[0]])
+    }
+
     func testARequestHandedBackWhileTheScreenUpdatesMayOpen() async {
         let received: [Void] = await received(from: PaykitAutomaticPayments.handBackPublisher) {
             [{ PaykitAutomaticPayments.handBacks.send() }]

@@ -237,10 +237,12 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private static let context = "PaykitWalletAllowances"
 
-    private static let events = PassthroughSubject<PaykitAllowanceEvent, Never>()
+    /// With the `paymentToastRemovals` as it was told, so that one still on its way when its identity leaves isn't told to the next.
+    private static let events = PassthroughSubject<(event: PaykitAllowanceEvent, removals: Int), Never>()
     /// Received on the main thread. One publisher for all: a view that names a new one each time it updates subscribes anew,
     /// and loses the event that is on its way to the main thread just then.
-    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main).eraseToAnyPublisher()
+    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main)
+        .filter { $0.removals == ToastWindowManager.paymentToastRemovals }.map(\.event).eraseToAnyPublisher()
 
     private let wallet: @Sendable () async -> PaykitAllowancesWallet?
     private let state: PaykitStateFile<PaykitAllowanceState>
@@ -311,7 +313,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
-        events.send(event)
+        events.send((event, ToastWindowManager.paymentToastRemovals))
     }
 
     /// Whether the wallet is closed only while the app is in the background, so the list stays as last read.
@@ -450,7 +452,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey),
               let attempt = lock.withLock({ try? state.load() })?.openTry(of: identity, for: peer)
         else { return }
-        let isAnother = lock.withLock { lastShown.allowances }.contains { $0.record == record && !attempt.isOf($0) }
+        let isAnother = lastRead.contains { $0.record == record && !attempt.isOf($0) }
         guard attempt.record != nil || isAnother else { return }
         if let limits = attempt.limits, attempt.record == record, !keep(limits, for: record, identity) {
             return

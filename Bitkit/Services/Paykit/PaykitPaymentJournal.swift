@@ -141,7 +141,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
     /// Told of each attempt that began or ended.
     private let changed: @Sendable (PaykitMethodAttempt) -> Void
     /// Whoever waits for an attempt to go through, by its ID.
-    private var waiting: [String: @Sendable (PaykitMethodAttempt) -> Void] = [:]
+    private(set) var waiting: [String: @Sendable (PaykitMethodAttempt) -> Void] = [:]
 
     init(store: PaykitMethodJournalStoring, changed: @escaping @Sendable (PaykitMethodAttempt) -> Void = { _ in }) {
         self.store = store
@@ -327,8 +327,12 @@ final class PaykitMethodJournal: @unchecked Sendable {
         return updated
     }
 
-    /// Runs `body` once the payment of the attempt just begun went through.
+    /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.
     func whenPaid(_ attemptId: String, _ body: @escaping @Sendable (PaykitMethodAttempt) -> Void) {
         lock.withLock { waiting[attemptId] = body }
+    }
+
+    func stopWaiting(for attemptId: String) {
+        lock.withLock { waiting[attemptId] = nil }
     }
 }

@@ -706,9 +706,13 @@ final class PaykitLightningRailTests: XCTestCase {
                         case .quickPayEnds:
                             app.handleLdkNodeEvent(ended("quickpay", isPaid: isQuickPayPaid))
                         case .paykitAnswers:
-                            _ = await following(in: app)
+                            let send = PaykitSend(context: context, rails: rails)
+                            let payment = PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: admitted(on: .ldk))
+                            let route = await send.route(after: payment)
+                            XCTAssertEqual(route, .pending(paymentHash: invoiceHash, retryRoute: .confirm, paymentRequest: Self.invoice), name)
+                            await send.follow(payment, to: route, in: app)
                         case .paymentEnds:
-                            listNodePayment(isPaid ? .succeeded : .failed)
+                            listNodePayment(isPaid ? .succeeded : .failed, changedAt: 1)
                             app.handleLdkNodeEvent(ended(invoiceHash, isPaid: isPaid))
                         }
                         done.insert(step)

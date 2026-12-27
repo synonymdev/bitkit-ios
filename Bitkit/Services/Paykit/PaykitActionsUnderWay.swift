@@ -55,7 +55,8 @@ final class PaykitActionsUnderWay {
     /// Makes `call`, once the user confirmed it with Face ID or the PIN, unless an action on the same subject is under way. One that
     /// failed is over at once and can be made again. One that went through is over when `isListed` says that the list shows it, and
     /// else once the feed was read to its end: Paykit may have kept it. One that isn't `busyUntilRead` can be made again before that.
-    /// `record` is for `wentThrough`. Nobody hears why one failed that a sign-out ended before.
+    /// `record` is for `wentThrough`. Nobody hears why one failed that a sign-out ended before. An end that may have been refused while
+    /// the call ran throws `CancellationError`: its sheet stays, and only an error frees its swipe for another try.
     func run<T>(
         _ action: Action, on subject: Subject, busyUntilRead: Bool = true, _ call: () async throws -> T,
         record: (T) -> Data? = { _ in nil }, isListed: (T) async -> Bool = { _ in true }
@@ -69,34 +70,42 @@ final class PaykitActionsUnderWay {
         } catch {
             throw end(started, on: subject) ? error : CancellationError()
         }
-        guard underWay[subject]?.id == started.id else { return answer }
-        let record = record(answer)
-        underWay[subject]?.sentAt = .now
-        underWay[subject]?.record = record
-        wentThrough.send((action, subject, record))
+        guard var sent = underWay[subject], sent.id == started.id else { return answer }
+        sent.sentAt = .now
+        sent.record = record(answer)
+        underWay[subject] = sent
+        tell(sent, on: subject)
         let isListed = await isListed(answer)
         // The read that the call had asked for can have begun before `sentAt`, and the next one comes up to a minute later.
         if !isListed, underWay[subject]?.id == started.id {
             readFeed()
         }
-        guard isListed || !busyUntilRead else { return answer }
-        if end(started, on: subject) {
-            wentThrough.send((action, subject, record))
+        if isListed || !busyUntilRead {
+            endSent(started, on: subject)
         }
+        guard action != .end || !sent.mayBeRefused else { throw CancellationError() }
         return answer
     }
 
-    /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then. What may have been
-    /// refused instead tells nobody that it went through, so a sheet about it stays, and the lists say how it ended. The one for a new
-    /// Allowance closes all the same: left open, it could send a second one beside the first.
+    /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then.
     func feedWasRead(since start: ContinuousClock.Instant) {
         for (subject, sent) in underWay {
             guard let sentAt = sent.sentAt, sentAt <= start else { continue }
-            end(sent, on: subject)
-            if !sent.mayBeRefused || sent.action == .propose {
-                wentThrough.send((sent.action, subject, sent.record))
-            }
+            endSent(sent, on: subject)
         }
+    }
+
+    /// Ends one whose call went through and tells of it.
+    private func endSent(_ started: UnderWay, on subject: Subject) {
+        guard let sent = underWay[subject], end(started, on: subject) else { return }
+        tell(sent, on: subject)
+    }
+
+    /// What may have been refused instead tells nobody that it went through, so a sheet about it stays, and the lists say how it ended.
+    /// The one for a new Allowance closes all the same: left open, it could send a second one beside the first.
+    private func tell(_ sent: UnderWay, on subject: Subject) {
+        guard !sent.mayBeRefused || sent.action == .propose else { return }
+        wentThrough.send((sent.action, subject, sent.record))
     }
 
     /// The server refused for good something that Paykit had kept, which can be any of what is under way.

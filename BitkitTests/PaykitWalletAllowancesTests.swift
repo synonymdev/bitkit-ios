@@ -788,9 +788,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     ) async throws {
         var last = try rendered(window)
         await eventually("\(name) shows \(shown): \(last.text)", pollEvery: .milliseconds(50), line: line) {
-            guard !shown.allSatisfy(last.text.contains) || hidden.contains(where: last.text.contains) else { return true }
             last = (try? rendered(window)) ?? last
-            return false
+            return shown.allSatisfy(last.text.contains) && !hidden.contains(where: last.text.contains)
         }
         let attachment = XCTAttachment(image: last.image)
         attachment.name = "\(name): \(shown[0])"
@@ -1146,6 +1145,34 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let found = try await earlier(than: (1000, 10000), besides: [first.record])
         XCTAssertEqual(found?.record, first.record)
         XCTAssertEqual(found?.limits, Self.limits)
+    }
+
+    /// The list read last is that of the earlier identity until the next one's is read.
+    func testATryNotesAnotherAllowanceTheUserSawOnceAndOnlyFromItsOwnIdentitysList() async throws {
+        let contact = try counterparty()
+        await wallet.failProposals(with: noAnswer)
+        _ = try? await host().propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
+        try await wallet.set(views: [view(2, proposedHere: false)])
+        let signedIn = OSAllocatedUnfairLock<Data?>(initialState: identity)
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in wallet }, state: stateFile, walletBackup: walletBackup, identity: { signedIn.withLock { $0 } },
+            automaticPayments: idlePayments(), isEnabled: { true }, tell: { _ in }, storeChanged: {}
+        )
+        func seen() throws -> [Data]? {
+            try stateFile.load().openTry(of: identity, for: contact.bytes)?.seen
+        }
+
+        signedIn.withLock { $0 = Data(repeating: 5, count: 32) }
+        _ = try await host.allowances()
+        signedIn.withLock { $0 = identity }
+        host.shows(Data([2]), for: contact.publicKey)
+        XCTAssertEqual(try seen(), [], "Of another identity's list")
+
+        _ = try await host.allowances()
+        for _ in 0 ..< 2 {
+            host.shows(Data([2]), for: contact.publicKey)
+            XCTAssertEqual(try seen(), [Data([2])])
+        }
     }
 
     func testTheDollarsPickedAreKeptUntilTheWalletBackupHasThem() async throws {

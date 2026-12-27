@@ -183,8 +183,12 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
 /// What a payment outcome does in the app before Paykit is told it was handled: the payee's contact goes on the
 /// payment's activity, and request screens reload.
 protocol PaykitOutcomeEffects: Sendable {
-    /// `isShown` when the screen that paid shows how it ended, so nothing else has to say it.
-    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws
+    /// `isShown` when the screen that paid shows how it ended, so nothing else has to say it. `removals` are the
+    /// `ToastWindowManager.paymentToastRemovals` from before Paykit was asked for the outcome. With another one since, the identity that
+    /// paid has left, and nothing is said.
+    func apply(
+        _ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool, removals: Int
+    ) async throws
     /// Keeps, also across a restart, that `attempt` may have paid the request or Billing Period `id`: it began, and Paykit
     /// didn't answer how it ended.
     func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) async throws
@@ -1570,11 +1574,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         resumes.callBegan()
         defer { resumes.callEnded(end, attemptId: attemptId) }
         let screen = UUID()
-        lock.withLock { paymentsOnScreen[screen] = isShown ? begun : nil }
         defer { lock.withLock { paymentsOnScreen[screen] = nil } }
         Logger.info("Paykit is asked to pay: \(plan.rail.rawValue)", context: Self.context)
         var answer = "error"
         defer { Logger.info("Paykit answered a payment: \(answer)", context: Self.context) }
+        // However it ended, the call's own answer tells it now.
+        defer {
+            if let attemptId {
+                journal.stopWaiting(for: attemptId)
+            }
+        }
         var result: PaykitPayResult
         do {
             result = try await decide(wallet: wallet, isShown: isShown, hasBegun: { attemptId != nil }) {
@@ -1583,6 +1592,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     resumes.callBegan(attemptId: id)
                     hasBegun(id)
                 }) {
+                    // Not while it waits for its turn, as nothing in the feed is about it until then.
+                    lock.withLock { paymentsOnScreen[screen] = isShown ? begun : nil }
                     let answer = try await body()
                     if attemptId == nil, case let .outcome(outcome) = answer.decision {
                         plans.refuse(attemptId: PaykitOutcomeRank.attemptId(outcome))
@@ -1635,6 +1646,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async throws -> PaykitPayResult {
         let decision: PaymentDecision
         let pauseVersion = PaykitWalletPause.shared.version
+        let removals = ToastWindowManager.paymentToastRemovals
         do {
             decision = try await reads.changing(pay).decision
         } catch let error as WalletError where Self.isRecovery(error) || Self.leavesPaymentOpen(error) {
@@ -1647,7 +1659,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The payment is decided; an outcome not handled now comes back from the feed and is handled there.
             let handling = nextOutcomeTask {
                 do {
-                    try await self.handleOutcomesInOrder([outcome], wallet: wallet) { _ in isShown }
+                    try await self.handleOutcomesInOrder([outcome], wallet: wallet, removals: removals) { _ in isShown }
                 } catch {
                     Logger.warn("Paykit payment outcome not handled yet: \(PaykitWalletService.describe(error))", context: Self.context)
                 }
@@ -2393,8 +2405,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 notifyChanged()
             }
         }
+        let removals = ToastWindowManager.paymentToastRemovals
         do {
-            try await handleOutcomes(fromFeed: wallet.paymentOutcomes(), wallet: wallet)
+            try await handleOutcomes(fromFeed: wallet.paymentOutcomes(), wallet: wallet, removals: removals)
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -2447,6 +2460,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let resumes = resumes ?? self.resumes
         let changes = reads.changes
         let before = try await reads.payments(of: wallet)
+        let removals = ToastWindowManager.paymentToastRemovals
         let outcomes: [PaymentOutcome]
         do {
             outcomes = try await wallet.resumePayments()
@@ -2466,7 +2480,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         reads.expire()
         defer { notifyChanged() }
         do {
-            try await handleOutcomes(fromFeed: outcomes, wallet: wallet)
+            try await handleOutcomes(fromFeed: outcomes, wallet: wallet, removals: removals)
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -2490,12 +2504,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             reads.expire()
             notifyChanged()
         }
+        let removals = ToastWindowManager.paymentToastRemovals
         let report = try await wallet.reconcile()
         walletReconciled()
         Logger.info("Reconciled a Paykit wallet, resolved=\(report.resolved.count) doubtful=\(report.doubtful.count)", context: Self.context)
         reads.expire()
         do {
-            try await handleOutcomes(fromFeed: report.resolved, wallet: wallet)
+            try await handleOutcomes(fromFeed: report.resolved, wallet: wallet, removals: removals)
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -2612,16 +2627,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Acts on what the feed hands over. That can hold a payment's outcome before the screen that pays has it, so that one waits for
     /// the next read, and so do all until it is known which attempt pays.
-    func handleOutcomes(fromFeed outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
+    func handleOutcomes(
+        fromFeed outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, removals: Int = ToastWindowManager.paymentToastRemovals
+    ) async throws {
         let onScreen = lock.withLock { paymentsOnScreen.values.map { $0.withLock { $0 } } }
         guard !onScreen.contains(nil) else { return }
-        try await handleOutcomes(outcomes.filter { !onScreen.contains(PaykitOutcomeRank.attemptId($0)) }, wallet: wallet)
+        try await handleOutcomes(outcomes.filter { !onScreen.contains(PaykitOutcomeRank.attemptId($0)) }, wallet: wallet, removals: removals)
     }
 
-    func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
+    func handleOutcomes(
+        _ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, removals: Int = ToastWindowManager.paymentToastRemovals
+    ) async throws {
         guard !outcomes.isEmpty else { return }
         // An uncertain one is no error to tell of: the request says that it may be paid, and Paykit is asked again.
-        try await inOutcomeOrder { try await self.handleOutcomesInOrder(outcomes, wallet: wallet) { $0.isUncertain } }
+        try await inOutcomeOrder {
+            try await self.handleOutcomesInOrder(outcomes, wallet: wallet, removals: removals) { $0.isUncertain }
+        }
     }
 
     /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
@@ -2720,7 +2741,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// `isShown` tells whether a screen already says how that payment ended.
     private func handleOutcomesInOrder(
-        _ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: @escaping (PaymentOutcome) -> Bool
+        _ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, removals: Int, isShown: @escaping (PaymentOutcome) -> Bool
     ) async throws {
         let payments = try await wallet.payments()
         let handler = PaykitPaymentOutcomes(
@@ -2738,7 +2759,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
                 let isTold = self.lock.withLock { self.attemptsToldPaid.contains(attemptId) }
                 try await effects()?.apply(
-                    outcome, payment: payment, attempt: try? journal.attempt(attemptId), isShown: isTold || isShown(outcome)
+                    outcome, payment: payment, attempt: try? journal.attempt(attemptId), isShown: isTold || isShown(outcome),
+                    removals: removals
                 )
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }

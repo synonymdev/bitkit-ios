@@ -367,6 +367,50 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
     }
 
+    /// The next one isn't to read whom it paid, or how much.
+    func testNothingIsToldOfAPaymentWhoseIdentityLeftMeanwhile() async throws {
+        let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
+        let payee = try BitkitCore.normalizePubkyPublicKey(value: raw)
+        let payment = try PaymentEntry(
+            attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
+            payee: BitkitCore.pubkyPublicKeyToBytes(value: payee), requestHash: Data([1]), period: nil,
+            allowance: Data([1]), amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .finished,
+            commitPending: false, restored: false, paidByMethod: true, proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
+        )
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015", rail: .lightning, createdAtMs: 1
+        )
+        attempt.allowance = "01"
+        attempt.paymentHash = "abcd"
+
+        for leaves in [false, true] {
+            let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+            let notices = NoticeRecorder()
+            let leave = { @Sendable in
+                guard leaves else { return }
+                await ToastWindowManager.shared.removePaymentToasts()
+            }
+            var effects = PaykitAppOutcomeEffects(
+                checks: checks, linkContact: { _, _ in await leave() }, notify: { notices.record($0) }, isToldByApp: { _, _ in false }
+            )
+
+            try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            effects.isToldByApp = { _, _ in
+                await leave()
+                return false
+            }
+            effects.isPaidInApp = { _ in
+                await leave()
+                return false
+            }
+            try await effects.apply(failed, payment: nil, attempt: nil, isShown: false)
+            try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
+
+            let told: [PaykitAppOutcomeEffects.Notice] = [.paidAutomatically(counterparty: payee, sats: 1500), .failed, .needsCheck]
+            XCTAssertEqual(notices.notices, leaves ? [] : told)
+        }
+    }
+
     /// The restore itself tells nothing, and a payment to a contact has no request that could.
     func testAPaymentARestoreBroughtBackIsLeftToItsRequestToTell() async throws {
         let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
