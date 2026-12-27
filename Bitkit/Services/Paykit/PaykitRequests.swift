@@ -480,6 +480,8 @@ enum PaykitListRead {
 protocol PaykitRequestsHost: Sendable {
     /// Whether the wallet is closed only while the app is in the background, so the lists stay as last read.
     var isWalletAway: Bool { get }
+    /// Whose wallet is open, nil without one.
+    var identity: Data? { get }
     /// Whether what was done before this app was set up stays hidden, as its wallet doesn't know yet whom the user blocked.
     func hidesWhatWasDone() async -> Bool
     /// The requests received, without those of a blocked payee.
@@ -556,6 +558,10 @@ protocol PaykitRequestsHost: Sendable {
 extension PaykitRequestsHost {
     var isWalletAway: Bool {
         false
+    }
+
+    var identity: Data? {
+        nil
     }
 
     func hidesWhatWasDone() async -> Bool {

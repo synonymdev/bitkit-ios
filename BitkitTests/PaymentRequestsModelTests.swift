@@ -24,6 +24,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         var beforePeriods: (@MainActor () async -> Void)?
 
         var isWalletAway = false
+        var identity: Data?
         var hidesOld = false
 
         func hidesWhatWasDone() async -> Bool {
@@ -392,6 +393,25 @@ final class PaymentRequestsModelTests: XCTestCase {
                 XCTAssertEqual(model.legacyImport, .over)
             }
         }
+    }
+
+    func testALoadForAnotherIdentityBeginsWithoutTheRowsBefore() async {
+        (host.identity, host.incoming) = (Data([1]), [received(1, status: .paid)])
+        host.legacy = [LegacyPaykitPayment(id: "old", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+        await model.load()
+        XCTAssertEqual(model.history.count, 2)
+
+        // Another load has read the first one's requests as the next one's begins, and ends after that.
+        host.beforePeriods = { [unowned self] in
+            host.beforePeriods = nil
+            (host.identity, host.incoming) = (Data([2]), [received(2, status: .paid)])
+            host.legacyFailure = CocoaError(.fileReadUnknown)
+            await model.load()
+        }
+        await model.load()
+
+        XCTAssertEqual(model.history.map(\.id), [.incoming(received(2).id)])
+        XCTAssertEqual(model.legacyImport, .due, "Its own were never read")
     }
 
     /// Until the first read of the feed nobody knows whom the user blocked.

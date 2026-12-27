@@ -3092,7 +3092,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     // MARK: Helpers
 
     /// The public key of the identity whose wallet is open.
-    private var identity: Data? {
+    var identity: Data? {
         openIdentity().flatMap { try? PaykitWalletContacts.peer($0) }
     }
 

@@ -102,6 +102,8 @@ final class PaymentRequestsModel {
     }
 
     private var listRead = PaykitListRead.unread
+    /// Whose requests and payments these are.
+    @ObservationIgnored private var listedIdentity: Data?
     private let importProgress: () -> LegacyPaykitImport.Progress
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [PaykitIncomingRequest.ID] = []
@@ -350,6 +352,13 @@ final class PaymentRequestsModel {
         loads += 1
         let load = loads
         listRead.loadStarts()
+        if let identity = host.identity {
+            if let listedIdentity, listedIdentity != identity {
+                // None of what was read for one shows for the next, nor what a load for it still brings.
+                clear(.unread, of: load)
+            }
+            listedIdentity = identity
+        }
         hasFailed = false
         var latest = Task { await read(load) }
         latestLoad = latest
@@ -453,10 +462,14 @@ final class PaymentRequestsModel {
     /// loads anew. Answers whether the lists were emptied.
     private func clearWithoutWallet(_ load: Int) -> Bool {
         guard !host.isWalletAway, load == loads else { return false }
-        lists.clear(of: load)
-        listRead = .noWallet
-        legacyImport = .over
+        clear(.noWallet, of: load)
         return true
+    }
+
+    private func clear(_ read: PaykitListRead, of load: Int) {
+        lists.clear(of: load)
+        listRead = read
+        legacyImport = .over
     }
 
     /// Shows the payments of Bitkit 3.2, or leaves those shown and answers false if they can't be read. Throws only without an open
