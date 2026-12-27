@@ -178,7 +178,7 @@ struct PaykitSubscription: Identifiable, Hashable {
     /// the terms aren't known here.
     var onlyWay: PaykitPaymentOption? {
         guard isCreatedByUser else { return nil }
-        let ways = Set(acceptedPaymentEndpointIdentifiers.map { $0 == PaykitUsdt.identifier ? .usdt : PaykitPaymentOption(endpoint: $0) })
+        let ways = Set(acceptedPaymentEndpointIdentifiers.map { PaykitPaymentOption(endpoint: $0) })
         return ways.count == 1 ? ways.first ?? nil : nil
     }
 

@@ -2046,6 +2046,23 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(legacy.paymentColors.background, .purple16)
     }
 
+    func testARequestInDollarsThatUsdtPaidHasTheUsdtColors() {
+        var request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data([7]), requestHash: Data([1])), record: Data([1]), amount: Amount(asset: "usd", value: "5"),
+                paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .paid, held: nil, manualOnly: true, divergent: false,
+                receipt: nil
+            ),
+            payee: "pubkypayee"
+        )
+        request.paidEndpoint = PaykitUsdt.identifier
+        let entry = PaymentRequestEntry.incoming(request, needsCheck: false)
+
+        XCTAssertEqual(entry.paymentOption, .usdt)
+        XCTAssertEqual(entry.paymentColors.icon, .usdtAccent)
+        XCTAssertEqual(entry.paymentColors.background, .usdtAccent.opacity(0.16))
+    }
+
     func testARequestReadsAsBeingSentUntilPaykitHasIt() {
         var request = sent(0, status: .sending)
 

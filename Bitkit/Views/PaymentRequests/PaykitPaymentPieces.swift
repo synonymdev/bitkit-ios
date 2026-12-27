@@ -23,10 +23,12 @@ struct PaykitPaymentCheckNote: View {
 }
 
 extension PaykitPaymentOption {
-    /// The balance an endpoint is paid from: Lightning from spending, on-chain from savings; nil for one the wallet
-    /// can't pay.
+    /// The balance an endpoint is paid from: Lightning from spending, on-chain from savings, USDT from USDT; nil for one the
+    /// wallet can't pay.
     init?(endpoint identifier: String) {
-        if PaykitBitcoin.isLightning(identifier) {
+        if identifier == PaykitUsdt.identifier {
+            self = .usdt
+        } else if PaykitBitcoin.isLightning(identifier) {
             self = .spending
         } else if PaykitBitcoin.isOnchain(identifier) {
             self = .savings
