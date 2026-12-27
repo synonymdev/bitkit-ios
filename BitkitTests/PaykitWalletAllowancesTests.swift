@@ -748,9 +748,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     ) async throws {
         var last = try rendered(window)
         await eventually("\(name) shows \(shown): \(last.text)", pollEvery: .milliseconds(50), line: line) {
-            guard !shown.allSatisfy(last.text.contains) || hidden.contains(where: last.text.contains) else { return true }
             last = (try? rendered(window)) ?? last
-            return false
+            return shown.allSatisfy(last.text.contains) && !hidden.contains(where: last.text.contains)
         }
         let attachment = XCTAttachment(image: last.image)
         attachment.name = "\(name): \(shown[0])"

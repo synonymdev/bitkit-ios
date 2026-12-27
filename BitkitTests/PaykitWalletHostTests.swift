@@ -5060,17 +5060,21 @@ final class PaykitWalletServiceTests: XCTestCase {
 
         try await whileTheFeedRuns(wallet) {
             try await waitUntil("The first read asks") { wallet.count(of: "allow list") == 1 }
-            // It asks beside the feed, which can take longer to handle that read.
-            try await waitUntil("The first read is handled") { wallet.feedWaits == 1 }
+            // It asks beside the feed, which can take longer to handle that read. So can the lookup of the payments, for which only
+            // the last of several reads counts.
+            func isHandled(_ read: Int) -> Bool {
+                wallet.feedWaits == read && wallet.count(of: "payment outcomes") == read
+            }
+            try await waitUntil("The first read is handled") { isHandled(1) }
             wallet.endWait()
             try await waitUntil("The next read tries again") { wallet.count(of: "allow list") == 2 }
-            try await waitUntil("The next read is handled") { wallet.feedWaits == 2 }
+            try await waitUntil("The next read is handled") { isHandled(2) }
             XCTAssertTrue(awaitsFirstRead())
 
             wallet.allowListError = nil
             wallet.endWait()
             try await waitUntil("The read after it is noted") { !awaitsFirstRead() }
-            try await waitUntil("The noted read is handled") { wallet.feedWaits == 3 }
+            try await waitUntil("The noted read is handled") { isHandled(3) }
             wallet.endWait()
             try await waitUntil("What the last read brings is followed") { wallet.count(of: "payment outcomes") == 4 }
         }
@@ -7886,11 +7890,14 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     private let waitEnds = AsyncStream<Void>.makeStream()
+    private let waits = OSAllocatedUnfairLock(initialState: 0)
     /// How many waits for news began, each once a read of the feed is handled.
-    private(set) var feedWaits = 0
+    var feedWaits: Int {
+        waits.withLock { $0 }
+    }
 
     override func feedWait(seconds _: UInt32) async throws -> FeedWake {
-        feedWaits += 1
+        waits.withLock { $0 += 1 }
         for await _ in waitEnds.stream {
             break
         }
