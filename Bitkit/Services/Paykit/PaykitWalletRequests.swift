@@ -249,10 +249,14 @@ private struct Unloadable {
     let count: UInt64
 }
 
-/// The subscriptions that were over when `wallet` last read their records.
-private struct ExpiredSubscriptions {
+/// What was over when `wallet` last read the records of it.
+private struct Expired<ID: Hashable> {
     weak var wallet: AnyObject?
-    let ids: Set<PaykitSubscription.ID>
+    let ids: Set<ID>
+
+    func ids(in wallet: AnyObject) -> Set<ID> {
+        self.wallet === wallet ? ids : []
+    }
 }
 
 /// `PaykitRequestsHost` on the open Paykit wallet.
@@ -397,7 +401,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private var lastRequests = PaykitLastListed<RequestId, OneTimeRequest>(id: \.id)
     private var lastSubscriptions = PaykitLastListed<RequestId, RecurringRequest>(id: \.id)
-    private var expiredSubscriptions = ExpiredSubscriptions(wallet: nil, ids: [])
+    private var expiredSubscriptions = Expired<PaykitSubscription.ID>(wallet: nil, ids: [])
+    private var expiredOrders = Expired<UUID>(wallet: nil, ids: [])
     private var lastPayments: [PaymentEntry] = []
     /// The requests and periods that Paykit said may be paid only since the server lost the account, until something changes: news can
     /// show that another app of the user's paid one, or that the server lost the account once more.
@@ -768,25 +773,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // One whose deadline passes meanwhile is left to the next read.
         let asked = now()
         let wallet = try await openWallet()
-        let paid = try await paidSubscriptions(wallet)
-        var (entries, refusal) = (paid.list.entries, paid.list.refusal)
-        var behind = paid.behind
+        let (list, behind) = try await paidSubscriptions(wallet)
+        let expired = lock.withLock {
+            // One whose record can say more than was read stays as it was.
+            let before = expiredSubscriptions.ids(in: wallet as AnyObject)
+            let ids = Set(list.entries.filter { behind.contains($0.id) ? before.contains($0.id) : $0.isExpired(at: asked) }.map(\.id))
+            expiredSubscriptions = Expired(wallet: wallet as AnyObject, ids: ids)
+            return ids
+        }
+        var (entries, refusal) = (list.entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, list.refusal)
         do {
-            let sent = try await sentRequests()
-            entries += sent.compactMap(PaykitSubscription.init)
-            behind.formUnion(sent.filter { $0.isRecordUnloaded == true }.map { .sent($0.id) })
+            entries += try await sentRequests().compactMap { order in
+                PaykitSubscription(order).map { order.isRecordUnloaded != true && $0.isExpired(at: asked) ? $0 : $0.notExpiring() }
+            }
         } catch let error as Swift.DecodingError {
             // The file of the sent ones is damaged, so waiting for them would hide the others for good.
             refusal = refusal ?? error
         }
-        let expired = lock.withLock {
-            // One whose record can say more than was read stays as it was.
-            let before = expiredSubscriptions.wallet === wallet as AnyObject ? expiredSubscriptions.ids : []
-            let ids = Set(entries.filter { behind.contains($0.id) ? before.contains($0.id) : $0.isExpired(at: asked) }.map(\.id))
-            expiredSubscriptions = ExpiredSubscriptions(wallet: wallet as AnyObject, ids: ids)
-            return ids
-        }
-        return PaykitShownList(entries: entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, refusal: refusal)
+        return PaykitShownList(entries: entries, refusal: refusal)
     }
 
     func incomingSubscriptions() async throws -> [PaykitSubscription] {
@@ -2138,21 +2142,31 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let shown = try await sentRequests(hiding: hiddenPeers(wallet))
         let date = now()
         func isOverdue(_ order: PaykitSentRequest) -> Bool {
-            order.requestHash != nil && order.shownStatus(at: date) == .expired
+            guard order.requestHash != nil, let expiresAt = order.expiresAt, expiresAt <= date else { return false }
+            // The payer may have a subscription whose delivery failed, so that is still a proposal.
+            return order.shownStatus(at: date) == .expired || order.status == .failed && order.frequency != nil
         }
-        guard let deadline = shown.filter(isOverdue).compactMap(\.expiresAt).max() else { return shown }
+        let overdue = shown.filter(isOverdue)
+        guard let deadline = overdue.compactMap(\.expiresAt).max() else { return shown }
         let list = try await reads.shownActivity(of: wallet, since: deadline, now: date)
         let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
         let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }
+        let expired = lock.withLock {
+            let before = expiredOrders.ids(in: wallet as AnyObject)
+            let ids = Set(overdue.filter { order in
+                // Its record can be still to load, behind or not readable now, and an order from an older backup is as it was then. One that
+                // had expired before stays so.
+                guard let record = records[order.requestHash] else { return activity.lacks(order, at: date) || before.contains(order.id) }
+                // The order follows an answer or a payment only later.
+                return Self.status(record, current: .requested) == .requested
+            }.map(\.id))
+            expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids)
+            return ids
+        }
         return shown.map { order in
-            guard isOverdue(order) else { return order }
-            // Its record may say that it was paid or accepted: the order follows that only later, and one from an older backup is as it was
-            // then. The record can be still to load, behind or not readable now.
-            let isAnswered = records[order.requestHash].map { ![.sending, .requested].contains(Self.status($0, current: order.status)) }
+            guard isOverdue(order), !expired.contains(order.id) else { return order }
             var order = order
-            if isAnswered ?? !activity.lacks(order, at: date) {
-                order.isRecordUnloaded = true
-            }
+            order.isRecordUnloaded = true
             return order
         }
     }

@@ -1348,36 +1348,43 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// Whether the payer accepted it only its own record says, whatever the received ones do.
     func testASentProposalWhoseRecordCantBeReadAsItExpiresStaysUntilItIs() async throws {
         let wallet = try XCTUnwrap(wallet)
-        let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
-        var sent = sentOrder(expiresAt: Date(paykitMs: startMs + 1000))
-        sent.frequency = .monthly
-        try orders.save([sent])
-        let record = payee(1, hash: sent.requestHash, status: .requested, recurring: true)
-        let host = host(now: { clock.withLock { $0 } })
-        func shown(_ records: [PayeeRequest], leftOut: UInt64) async throws -> (isOpen: Bool, canDelete: Bool) {
-            await wallet.set(leftOut: leftOut)
-            await wallet.set(activity: [records])
-            PaykitWalletReads.shared.expire()
-            let date = clock.withLock { $0 }
-            let proposals = try await host.subscriptions()
-            let proposal = try XCTUnwrap(proposals.first)
-            return (proposal.isProposalVisible(at: date) && !proposal.isExpired(at: date), proposal.canCancel(at: date))
-        }
-        let first = try await shown([], leftOut: 1)
-        XCTAssertTrue(first == (true, true))
+        // One whose delivery failed may have reached the payer.
+        for status in [.requested, .failed] as [PaykitSentRequest.Status] {
+            let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
+            var sent = sentOrder(status: status, expiresAt: Date(paykitMs: startMs + 1000))
+            sent.frequency = .monthly
+            try orders.save([sent])
+            let record = payee(1, hash: sent.requestHash, status: .requested, recurring: true)
+            let accepted = payee(1, hash: sent.requestHash, status: .accepted, recurring: true)
+            let host = host(now: { clock.withLock { $0 } })
+            func shown(_ records: [PayeeRequest], leftOut: UInt64) async throws -> (isOpen: Bool, canDelete: Bool) {
+                await wallet.set(leftOut: leftOut)
+                await wallet.set(activity: [records])
+                PaykitWalletReads.shared.expire()
+                let date = clock.withLock { $0 }
+                let proposals = try await host.subscriptions()
+                let proposal = try XCTUnwrap(proposals.first)
+                return (proposal.isProposalVisible(at: date) && !proposal.isExpired(at: date), proposal.canCancel(at: date))
+            }
+            let first = try await shown([], leftOut: 1)
+            XCTAssertTrue(first == (true, true), "\(status)")
 
-        clock.withLock { $0 = Date(paykitMs: startMs + 2000) }
-        let lacked = try await shown([], leftOut: 1)
-        XCTAssertTrue(lacked == (true, false), "Its record may say that it was accepted: \(lacked)")
-        let accepted = try await shown([payee(1, hash: sent.requestHash, status: .accepted, recurring: true)], leftOut: 0)
-        XCTAssertTrue(accepted == (true, false), "The order follows its record only later: \(accepted)")
+            clock.withLock { $0 = Date(paykitMs: startMs + 2000) }
+            let lacked = try await shown([], leftOut: 1)
+            XCTAssertTrue(lacked == (true, false), "Its record may say that it was accepted: \(status), \(lacked)")
 
-        for leftOut in [1, 1, 0] as [UInt64] {
-            let read = try await shown(leftOut == 1 ? [record] : [], leftOut: leftOut)
-            XCTAssertTrue(read == (false, false), "Left out: \(leftOut), \(read)")
+            for leftOut in [1, 1, 0] as [UInt64] {
+                let read = try await shown(leftOut == 1 ? [record] : [], leftOut: leftOut)
+                XCTAssertTrue(read == (false, false), "\(status), left out: \(leftOut), \(read)")
+            }
+            let lackedAgain = try await shown([], leftOut: 1)
+            XCTAssertTrue(lackedAgain == (false, false), "It doesn't come back: \(status), \(lackedAgain)")
+
+            let answered = try await shown([accepted], leftOut: 0)
+            XCTAssertTrue(answered == (true, false), "The order follows its record only later: \(status), \(answered)")
+            let answerLacked = try await shown([], leftOut: 1)
+            XCTAssertTrue(answerLacked == (true, false), "It was accepted: \(status), \(answerLacked)")
         }
-        let lackedAgain = try await shown([], leftOut: 1)
-        XCTAssertTrue(lackedAgain == (false, false), "It doesn't come back: \(lackedAgain)")
     }
 
     /// Nothing tells that a deadline passed, so the wallet's answers from before it are still kept.
@@ -1417,14 +1424,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var received = try recurring(status: .open, payee: key(1).bytes)
         received.proposalExpiresAtMs = startMs + 1000
         await wallet.set(recurring: [received])
+        var sent = sentOrder(expiresAt: Date(paykitMs: startMs + 1000))
+        sent.frequency = .monthly
+        try orders.save([sent])
+        await wallet.set(activity: [[payee(1, hash: sent.requestHash, status: .requested, recurring: true)]])
         let host = host(now: { clock.withLock { $0 } })
-        _ = try await host.subscriptions()
+        let ahead = try await host.subscriptions()
+        XCTAssertEqual(ahead.map { $0.isExpired(at: Date(paykitMs: startMs + dayMs)) }, [true, true])
 
         try await wallet.changesUntold(recurring: [recurring(status: .subscribed, payee: key(1).bytes, acceptedAt: startMs)])
+        await wallet.set(activity: [[payee(1, hash: sent.requestHash, status: .accepted, recurring: true)]])
         for (time, state) in [(startMs, .proposed), (startMs + 2000, .activeRecurring)] as [(UInt64, PaykitSubscriptionState)] {
             clock.withLock { $0 = Date(paykitMs: time) }
             let shown = try await host.subscriptions()
-            XCTAssertEqual(shown.map(\.lifecycleState), [state])
+            XCTAssertEqual(shown.map(\.lifecycleState), [state, .proposed])
+            XCTAssertEqual(shown.map { $0.isExpired(at: Date(paykitMs: time)) }, [false, false])
         }
     }
 
@@ -7971,6 +7985,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         ] as [(UInt64, PayeeStatus?, PaykitSentRequest.Status)] {
             let order = sentOrder(expiresAt: Date(timeIntervalSince1970: 1000))
             try orders.save([order])
+            await wallet.set(activity: [recorded.map { [payee(1, hash: order.requestHash, status: $0)] } ?? []])
+            await wallet.set(leftOut: leftOut)
+            PaykitWalletReads.shared.expire()
+
+            let sent = try await host.sentRequests()
+
+            XCTAssertEqual(sent.map { $0.shownStatus() }, [status], "Left out: \(leftOut), recorded: \(String(describing: recorded))")
+        }
+    }
+
+    func testASentRequestThatExpiredByItsRecordStaysSoUntilThatSaysItWasPaid() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        let order = sentOrder(expiresAt: Date(timeIntervalSince1970: 1000))
+        try orders.save([order])
+        for (leftOut, recorded, status) in [
+            (1, .requested, .expired), (1, nil, .expired), (0, .receipted, .requested), (1, nil, .requested),
+        ] as [(UInt64, PayeeStatus?, PaykitSentRequest.Status)] {
             await wallet.set(activity: [recorded.map { [payee(1, hash: order.requestHash, status: $0)] } ?? []])
             await wallet.set(leftOut: leftOut)
             PaykitWalletReads.shared.expire()
