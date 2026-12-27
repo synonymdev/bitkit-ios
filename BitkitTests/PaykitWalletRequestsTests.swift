@@ -4348,6 +4348,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(paidAfterReview.count, 3)
     }
 
+    /// Neither the one that ended before the store was removed, nor the one that ends after that.
+    @MainActor
+    func testTheNextStoreKnowsNothingOfTheContactsPaidBefore() async throws {
+        let contact = try key(1)
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        let (unanswered, answer) = AsyncStream<Void>.makeStream()
+        await destinations.set(beforeFirstAnswer: { for await _ in unanswered {} })
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let plan = try await reviewedPlan(contact, host)
+        let paying = Task { try await host.payContact(contact.publicKey, plan: plan) }
+        await eventually("Paykit is asked for the payment") { await destinations.paid.count == 1 }
+
+        host.storeRemoved()
+
+        XCTAssertFalse(host.isPaying(contact: contact.publicKey))
+        answer.finish()
+        _ = try await paying.value
+        // The next store's review knows of no payment before either.
+        let payment = try await host.payContact(contact.publicKey, plan: plan)
+        XCTAssertEqual(payment.result, .outcome(.pending(attemptId: "a1")), "The earlier payment is another store's")
+
+        host.storeRemoved()
+
+        let last = try await reviewedPlan(contact, host)
+        XCTAssertEqual(last.destination?.earlierPayments, 0)
+    }
+
     private func reviewedPlan(_ contact: Key, _ host: PaykitWalletRequests) async throws -> PaykitPaymentPlan {
         let shown = try await host.destinations(
             ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: false
