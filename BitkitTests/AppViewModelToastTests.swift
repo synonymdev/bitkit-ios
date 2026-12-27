@@ -54,6 +54,7 @@ final class AppViewModelToastTests: XCTestCase {
         }
         let shown: [(error: Error, description: String?)] = withoutConnection.map { ($0, "Check your connection and try again.") } + [
             (WalletError.RetryLater(failure: failure("dispatch_rate_limited")), "Please try again."),
+            (WalletError.RetryLater(failure: failure("wait_ended")), "Please try again."),
             (WalletError.OutcomeUnknown(failure: failure("invalid_data")), "Please try again."),
             (WalletError.NotSent(failure: failure("transport_refused")), "Please try again."),
             (PaykitAllowanceError.unavailable, "This allowance is not available right now."),
