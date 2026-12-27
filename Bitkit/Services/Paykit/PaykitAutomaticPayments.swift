@@ -302,8 +302,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnswerDeferred = end == .deferred
             self.keepsBatches = keepsBatches
             goneBeforeRead = end == .complete ? gone : [:]
-            // After any other end a request from before can still be missing, also while Paykit only has something left to write.
-            heldBeforeRead = end == .complete ? awaitingRead : [:]
+            // Whether a request from before can still be missing is asked for each contact, as what others wait for says nothing of it.
+            heldBeforeRead = end.isAtEnd ? awaitingRead : [:]
             return startPass(wallet)
         }
     }
@@ -898,8 +898,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// One that starts anew does only if it is `startable`: a read of the feed that began once it was there got to the end, so what the
     /// contact asked for before is there and stays the user's, whatever their clock says. Any other waits for such a read, also one that
     /// stopped again since: that read, which can be followed twice, says nothing of its new start. Those the contact accepted start anew
-    /// too once a look before a read didn't count. With `leavesOpen` nothing starts and nothing is decided yet, as an Allowance whose
-    /// answer still waits may cover the requests.
+    /// too once a look before a read didn't count. With `leavesOpen` nothing is decided yet for the other contacts, as an Allowance whose
+    /// answer still waits may cover their requests.
     ///
     /// What is there as one starts anew is never paid under it, also where another Allowance covers that already.
     private func noteStarts(
@@ -916,16 +916,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 isAnyStopped = true
             }
             let startingAnew = Set(paying.allowances.filter { Self.start(of: $0, in: state) == nil }.map(\.record.hex))
-            let held = leavesOpen ? startingAnew : startingAnew.filter { startable[$0] == nil || startable[$0] != heldForRead[$0] }
+            let held = startingAnew.filter { startable[$0] == nil || startable[$0] != heldForRead[$0] }
             paying.hold(held)
             isAnyToRead = !held.isSubset(of: heldForRead.keys)
             lastWait += 1
             heldForRead = held.reduce(into: [:]) { $0[$1] = heldForRead[$1] ?? lastWait }
-            guard !leavesOpen else {
-                state.manualRequests.formUnion(early)
-                state.stoppedAllowances.formUnion(paying.stopped)
-                return
-            }
             let running = Set(paying.allowances.map(\.record.hex))
             let isHeld = { [paying] in !paying.isWhole || paying.listed.contains($0) }
             let contacts = Set(paying.contacts.map(\.hex))
@@ -934,6 +929,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             // Those of a blocked contact are open again once it is unblocked, and one that isn't recorded yet once it is.
             for request in requests.entries where [.open, .blocked, .unrecorded].contains(request.status) {
                 let (key, contact) = (request.id.key, request.id.payee)
+                guard !leavesOpen || starting.contains(contact) else { continue }
                 // One whose acceptance Paykit checks again pays nothing until that is over, and then goes on.
                 let covering = Self.payers(paying, in: last).filter { Self.covers($0, request, in: last) }
                 if !covering.isEmpty, starting.contains(contact) {
@@ -941,6 +937,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 } else if covering.isEmpty, paying.hasAllThatOpen || paying.contacts.contains(contact) {
                     state.manualRequests.insert(key)
                 }
+            }
+            guard !leavesOpen else {
+                state.manualRequests.formUnion(early)
+                state.stoppedAllowances = state.stoppedAllowances.subtracting(startingAnew).union(paying.stopped)
+                state.startedAtMs.merge(startingAnew.subtracting(held).map { ($0, nowMs) }) { $1 }
+                return
             }
             if requests.leftOut == 0 {
                 // Only those noted before the list was read: a look before a read notes more meanwhile.
