@@ -981,6 +981,40 @@ final class PaykitRouteTests: XCTestCase {
     }
 
     @MainActor
+    func testAQuoteAnsweredAfterASignOutTellsNothing() async {
+        for leaves in [false, true] {
+            for fails in [false, true] {
+                let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+                let continuing = SendAmountContinue()
+                var answer: Result<Int, Error>?
+
+                await continuing.run {
+                    do {
+                        answer = try await .success(continuing.quote(for: context) {
+                            if leaves {
+                                ToastWindowManager.shared.removePaymentToasts()
+                            }
+                            if fails {
+                                throw URLError(.timedOut)
+                            }
+                            return 1
+                        })
+                    } catch {
+                        answer = .failure(error)
+                    }
+                }
+
+                let name = "signed out: \(leaves), fails: \(fails)"
+                switch answer {
+                case .success: XCTAssertFalse(leaves || fails, name)
+                case let .failure(error): XCTAssertEqual(error is CancellationError, leaves, name)
+                case nil: XCTFail(name)
+                }
+            }
+        }
+    }
+
+    @MainActor
     private struct AmountScreen {
         let continuing = SendAmountContinue()
         let amount = AmountInputViewModel()
