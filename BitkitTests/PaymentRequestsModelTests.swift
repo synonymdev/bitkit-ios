@@ -624,6 +624,26 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.sent.map(\.id), host.sent.map(\.id), "What was read before stays")
     }
 
+    func testARenewalIsListedByItselfAfterARequestExpiredWhileTheirFileIsDamaged() async throws {
+        try listRenewing()
+        host.sent = [PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: start.addingTimeInterval(0.1), invoice: nil,
+            address: "bcrt1qrequest", status: .requested
+        )]
+        await model.load()
+        host.sentFailure = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        date = start.addingTimeInterval(0.15)
+        try await waits { host.reads >= 2 }
+
+        date = start.addingTimeInterval(1)
+        try listRenewing()
+        try await waits { model.pending.contains { $0.actionable?.period?.startsAt == renewal } }
+
+        let reads = host.reads
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(host.reads, reads, "The next renewal is a day away")
+    }
+
     /// It lists nothing more here, so nothing is awaited.
     func testTheLoadingEndsInAWalletAnotherPhoneGoesOnWith() async {
         host.refusal = .walletPaused

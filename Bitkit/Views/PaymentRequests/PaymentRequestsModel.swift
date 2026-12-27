@@ -446,7 +446,7 @@ final class PaymentRequestsModel {
         if load == loads {
             hasFailed = isRepeated
         }
-        scheduleNextLoad(afterFailure: !isRead)
+        scheduleNextLoad(after: started)
         return isRead
     }
 
@@ -585,18 +585,19 @@ final class PaymentRequestsModel {
     }
 
     /// A Billing Period falls due as it starts, and a request the user sent expires at its deadline, which changes nothing Paykit would
-    /// tell of, so the requests load again then. A load whose failure can pass is repeated after `retryDelay` until one works.
-    private func scheduleNextLoad(afterFailure: Bool) {
+    /// tell of, so the requests load again then. What was due as the last load `started` isn't tried again, also if that failed. A load
+    /// whose failure can pass is repeated after `retryDelay` until one works.
+    private func scheduleNextLoad(after started: Date) {
         nextLoad?.cancel()
         nextLoad = nil
         let readAt = lists.readAt.value
+        let lastTry = max(readAt, started)
         let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
-            .compactMap { $0.recurrence.nextPeriod(after: readAt) }
+            .compactMap { $0.recurrence.nextPeriod(after: lastTry) }
         let deadlines = lists.sent.value.filter {
             readAt != .distantPast && $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: readAt))
-        }.compactMap(\.expiresAt).filter { $0 > readAt }
-        let wait = (periods.map(\.startDate) + deadlines).min()?.timeIntervalSince(now())
-        let renewal = wait.flatMap { $0 > 0 ? $0 : afterFailure ? nil : 0 }
+        }.compactMap(\.expiresAt).filter { $0 > lastTry }
+        let renewal = (periods.map(\.startDate) + deadlines).min().map { max(0, $0.timeIntervalSince(now())) }
         guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
