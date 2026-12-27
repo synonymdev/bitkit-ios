@@ -43,6 +43,7 @@ final class PaymentRequestsModel {
         var checked = Part<[PaykitPaymentCheck]?>([])
         /// As they were last read, which say when the next payment falls due.
         var subscriptions = Part<[PaykitSubscription]>([])
+        var isHistoryLoading = Part(false)
         /// When the last load that worked began, `distantPast` without one since the wallet opened. A payment that fell due
         /// since isn't listed yet.
         var readAt = Part(Date.distantPast)
@@ -54,6 +55,7 @@ final class PaymentRequestsModel {
             legacy.take([], of: load)
             checked.take([], of: load)
             subscriptions.take([], of: load)
+            isHistoryLoading.take(false, of: load)
             readAt.take(.distantPast, of: load)
         }
     }
@@ -78,6 +80,11 @@ final class PaymentRequestsModel {
     /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
     var hasLoaded: Bool {
         listRead != .unread && !walletStarts.isOpening
+    }
+
+    /// Whether older payments are still to load, so that a list without any may only be unfinished.
+    var isHistoryLoading: Bool {
+        lists.isHistoryLoading.value
     }
 
     /// Whether something may be missing from the list: no wallet was open to read it from, or the open one can't list it yet or hides it.
@@ -373,12 +380,21 @@ final class PaymentRequestsModel {
             let isInPart = await host.hidesWhatWasDone()
             // Asked for with the requests, so that one read of the wallet answers both.
             async let subscriptions = try? host.subscriptions()
-            let incoming = try await host.incomingRequests { await self.take($0, isWhole: false, of: load) }
+            let list = try await host.shownRequests { oneTime in
+                guard let requests = try? self.requestsToShow(oneTime, of: load) else { return }
+                await self.take(requests, isWhole: false, of: load)
+            }
+            let incoming = try requestsToShow(list, of: load)
             await take(incoming, isWhole: true, of: load)
             let sent = try await host.sentRequests()
-            lists.sent.take(sent, of: load)
+            lists.sent.take(list.refusal == nil ? sent : sent.map { $0.notExpiring(from: now()) }, of: load)
+            if let refusal = list.refusal {
+                throw refusal
+            }
             let legacy = await host.legacyPayments()
             lists.legacy.take(legacy ?? [], of: load)
+            let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
+            try await lists.isHistoryLoading.take(isEmpty ? host.isHistoryLoading() : false, of: load)
             if let subscriptions = await subscriptions {
                 lists.subscriptions.take(subscriptions, of: load)
             }
@@ -420,6 +436,18 @@ final class PaymentRequestsModel {
         legacy == nil && progress == .over ? .due : progress
     }
 
+    /// One that isn't complete shows until the first that is. After that the last complete one stays, as no Billing Period falls due in
+    /// any other, and one would go and come back. What it has open doesn't expire any more, until the next complete one says how it ended.
+    private func requestsToShow(_ list: PaykitShownList<PaykitIncomingRequest>, of load: Int) throws -> [PaykitIncomingRequest] {
+        guard lists.readAt.value != .distantPast else { return list.entries }
+        if list.refusal != nil {
+            lists.oneTime.take(lists.oneTime.value.map { $0.notExpiring() }, of: load)
+            lists.periods.take(lists.periods.value.map { $0.notExpiring() }, of: load)
+            lists.sent.take(lists.sent.value.map { $0.notExpiring(from: now()) }, of: load)
+        }
+        return try list.listed()
+    }
+
     /// Shows the received requests, of which only the one-time ones are there unless the list `isWhole`.
     private func take(_ requests: [PaykitIncomingRequest], isWhole: Bool, of load: Int) async {
         // Read after them, so none is offered that one of these may have paid. A file read, so off the main actor, as
@@ -429,11 +457,16 @@ final class PaymentRequestsModel {
         // Before the new list replaces the one that still had them payable.
         update()
         lists.checked.take(checked, of: load)
+        let payable = payableIds
         // One can have expired, or started being paid, since the host read it.
         let shown = shown(requests)
         lists.oneTime.take(shown.filter { $0.period == nil }, of: load)
         if isWhole {
             lists.periods.take(shown.filter { $0.period != nil }, of: load)
+        }
+        // Before the first complete list nothing says that it expired since the user saw it open.
+        if lists.readAt.value != .distantPast {
+            reportExpirations(of: payable)
         }
         scheduleNextExpiration()
     }
@@ -453,9 +486,18 @@ final class PaymentRequestsModel {
 
     /// Shows a request being paid, or one that expired since the last load, as such.
     private func update() {
-        let payable = Set(pending.compactMap(\.actionable?.id))
+        let payable = payableIds
         lists.oneTime.value = shown(lists.oneTime.value)
         lists.periods.value = shown(lists.periods.value)
+        reportExpirations(of: payable)
+    }
+
+    private var payableIds: Set<PaykitIncomingRequest.ID> {
+        Set(pending.compactMap(\.actionable?.id))
+    }
+
+    /// Tells of those that expired of the `payable` ones, each once.
+    private func reportExpirations(of payable: Set<PaykitIncomingRequest.ID>) {
         let newlyExpired = incoming
             .filter { $0.status == .expired && payable.contains($0.id) && !reportedExpirations.contains($0.id) }
             .map(\.id)
@@ -468,7 +510,7 @@ final class PaymentRequestsModel {
     private func scheduleNextExpiration() {
         nextExpiration?.cancel()
         nextExpiration = nil
-        guard let next = pending.compactMap(\.expiresAt).min() else { return }
+        guard let next = pending.compactMap(\.actionable).filter({ !$0.mayBeBehind }).compactMap(\.expiresAt).min() else { return }
         let delay = max(0, next.timeIntervalSince(now()))
         nextExpiration = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))

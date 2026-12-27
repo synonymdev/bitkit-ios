@@ -161,18 +161,19 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     let signerIds: PaykitSignerIdStore
     let clientId: String
     let identity: String
+    let dispatchOrigin: String
     var scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
+    /// Throws once this wallet or its sign-in has ended, so that no start of the account is made for it any more.
+    var checkStillWanted: () throws -> Void = {}
 
     /// Opens the app this device enrolled before, or enrolls it. Only an enrollment can take over signing, so of two
     /// devices with the same identity the one set up last signs, and the other never takes that back when it opens.
-    func open(
-        identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
-    ) async throws -> Steps.Wallet {
+    func open(identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data) async throws -> Steps.Wallet {
         if let appId = try savedState()?.appId {
             return try await PaykitUnreadableStore.opening { try await steps.load(appId: appId) }
         }
-        return try await enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+        return try await enroll(identitySecret: identitySecret, restoringSigner: restoringSigner)
     }
 
     private func savedState() throws -> PaykitEnrollmentState? {
@@ -183,7 +184,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     /// signer ID the wallet's backup kept. Without one nothing tells that this wallet signed before, so it takes nothing over
     /// by itself. `restoringSigner` runs the restore, or throws when none may run.
     private func enroll(
-        identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
+        identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
         let state = try stateStore.changing {
             let state = try savedState() ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
@@ -203,11 +204,21 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             // The app joined, but its opening ended before the marker said so. Completing it once more opens the same app.
             return try await complete(state, appId: info.appId)
         }
-        let approve = {
+        let approveOnce = {
             try await steps.approveOwn(
                 identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, signedRequest: request.signedRequest,
                 clientId: clientId, clientKey: clientKey, capabilities: capabilities, authSecret: authSecret
             )
+        }
+        let approve = {
+            do {
+                return try await approveOnce()
+            } catch where PaykitWalletService.isStartUnfinished(error) {
+                // Without the ID it signed by, Paykit would take signing over from another installation, which only the user may ask for.
+                guard let signerId = try signerIds.load() else { throw error }
+                try await signerIds.save(finishAccountStart(identitySecret: identitySecret, signerId: signerId).signerId)
+                return try await approveOnce()
+            }
         }
         let approval: SelfEnrollmentApproval
         do {
@@ -251,12 +262,30 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         _ signerId: Data, identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Data {
         let restoredId = try await restoringSigner {
-            let signer = try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
-            Self.logLosses(of: signer)
-            return signer.signerId
+            do {
+                let signer = try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
+                Self.logLosses(of: signer)
+                return signer.signerId
+            } catch where PaykitWalletService.isStartUnfinished(error) {
+                // The signer is back once that start ended, as after the restore.
+                return try await finishAccountStart(identitySecret: identitySecret, signerId: signerId).signerId
+            }
         }
         try signerIds.save(restoredId)
         return restoredId
+    }
+
+    /// Finishes the start of the account that was cut short, see `PaykitWalletService.isStartUnfinished`. The user confirmed that one
+    /// already, so nobody is asked, and no other one begins where it can't go on. With the ID it signs by, it takes signing over from
+    /// nobody.
+    private func finishAccountStart(identitySecret: Data, signerId: Data) async throws -> LocalSigner {
+        try checkStillWanted()
+        let signer = try await steps.startAccountAgain(
+            identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: nil
+        )
+        Logger.info("Finished a start of the Paykit account that was cut short", context: "PaykitWalletService")
+        Self.logLosses(of: signer)
+        return signer
     }
 
     private static func logLosses(of signer: LocalSigner) {
@@ -286,13 +315,17 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     ///
     /// Where the signer on this phone can't go on, that call starts nothing, and the account starts by the loss Paykit finds then. That
     /// one isn't kept, as Paykit finishes a start that had begun without it, too.
-    func startAccountAgain(identitySecret: Data, dispatchOrigin: String, loss: AccountLoss?) async throws {
+    ///
+    /// - Parameter isFinishing: For a start that was cut short, see `PaykitWalletService.isStartUnfinished`. No other one begins then
+    ///   where it can't go on, as only the user's tap does that.
+    func startAccountAgain(identitySecret: Data, loss: AccountLoss?, isFinishing: Bool = false) async throws {
         let state = try savedState()
         guard let signerId = try state?.restoredSignerId ?? signerIds.load() else { throw WalletError.SignerRestoreRequired }
         func start(_ loss: AccountLoss?) async throws -> LocalSigner {
             // Where another phone took over, that one signs. Asked right before each start, as it can take over during the survey or
             // the wait for a busy signer.
             guard !PaykitWalletPause.shared.stands else { throw WalletError.NotSigner }
+            try checkStillWanted()
             return try await steps.startAccountAgain(
                 identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss
             )
@@ -300,7 +333,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         let signer: LocalSigner
         do {
             signer = try await start(loss)
-        } catch where PaykitWalletService.isSignerStopped(error) {
+        } catch where !isFinishing && PaykitWalletService.isSignerStopped(error) {
             let found = try await steps.surveyAccountStart(
                 identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin
             )
@@ -469,9 +502,7 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     /// Clears the way for the next app of the pubky, in the place of `endedApp`, which was removed or left.
     let removeStore: (_ endedApp: Data?) throws -> Void
 
-    func open(
-        identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
-    ) async throws -> Opened {
+    func open(identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data) async throws -> Opened {
         let flow = try flow()
         var restored: Steps.Wallet?
         if let backup = try await backup() {
@@ -480,7 +511,7 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         let enroll = { (restoringSigner: (() async throws -> Data) async throws -> Data) in
             let next = try self.flow()
             let wallet = try await keepingSigner(next.stateStore) {
-                try await next.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+                try await next.open(identitySecret: identitySecret, restoringSigner: restoringSigner)
             }
             return Opened(wallet: wallet, unfinished: nil)
         }
@@ -490,7 +521,7 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
                 restored
             } else {
                 try await keepingSigner(flow.stateStore) {
-                    try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+                    try await flow.open(identitySecret: identitySecret, restoringSigner: restoringSigner)
                 }
             }
         } catch where PaykitSdkEnrollmentSteps.hasLeft(error) {

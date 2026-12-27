@@ -412,8 +412,8 @@ struct PaymentRequestsView: View {
         Group {
             if active.isEmpty, history.isEmpty {
                 PaykitEmptyList(
-                    hasLoaded: paymentRequests.hasLoaded, isIncomplete: paymentRequests.isIncomplete, lacksWallet: paymentRequests.lacksWallet,
-                    legacyImport: paymentRequests.legacyImport
+                    hasLoaded: paymentRequests.hasLoaded && !paymentRequests.isHistoryLoading, isIncomplete: paymentRequests.isIncomplete,
+                    lacksWallet: paymentRequests.lacksWallet, legacyImport: paymentRequests.legacyImport
                 ) {
                     emptyState
                 }
