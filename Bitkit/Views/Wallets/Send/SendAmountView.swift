@@ -422,6 +422,7 @@ struct SendAmountView: View {
             // What was calculated before savings were ready did not count every coin
             if savingsMaximum.refusalChanged(isRefused: refusal != nil) {
                 Task {
+                    await loadMissingFeeRate()
                     await calculateMaxSendableAmount()
                 }
             }
@@ -935,6 +936,22 @@ struct SendAmountView: View {
         hasSynced && !isHardwarePayment && walletType == .onchain
     }
 
+    /// The maximum needs a rate, and only Continue asks for one that could not be loaded, which is off at a maximum of 0.
+    private func loadMissingFeeRate() async {
+        guard !hwSend.isActive, app.selectedWalletToPayFrom == .onchain, wallet.selectedFeeRateSatsPerVByte == nil else { return }
+        let generation = app.sendStateGeneration
+        let speed = wallet.selectedSpeed
+        let isCurrentSend = { app.sendStateGeneration == generation && wallet.selectedSpeed == speed }
+        do {
+            try await wallet.loadFeeRateWithRetry(speed: speed, isCurrentSend: isCurrentSend)
+        } catch {
+            Logger.warn("No fee rate for the maximum: \(error)", context: "SendAmountView")
+        }
+        if isCurrentSend(), wallet.selectedFeeRateSatsPerVByte == nil {
+            savingsMaximum.rateIsMissing()
+        }
+    }
+
     private func calculateMaxSendableAmount() async {
         // Make sure we have everything we need to calculate the max sendable amount
         guard hwSend.isActive || app.selectedWalletToPayFrom == .onchain else { return }
@@ -1020,6 +1037,13 @@ struct SavingsMaximum: Equatable {
         if sats != nil {
             isOutdated = false
         }
+    }
+
+    /// Without a rate nothing can be calculated. The balance stands in then, and Continue loads the rate, as on a screen
+    /// that was never refused.
+    mutating func rateIsMissing() {
+        guard !isRefused else { return }
+        isOutdated = false
     }
 
     /// The whole balance stands in for a maximum that is not known yet, but not after a refusal: the user has been

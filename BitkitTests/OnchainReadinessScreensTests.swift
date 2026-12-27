@@ -100,6 +100,19 @@ final class OnchainReadinessScreensTests: XCTestCase {
         XCTAssertFalse(maximum.refusalChanged(isRefused: false))
     }
 
+    func testWithoutAFeeRateTheBalanceStandsInSoThatContinueCanLoadIt() {
+        var maximum = SavingsMaximum()
+        _ = maximum.refusalChanged(isRefused: true)
+        maximum.rateIsMissing()
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 0, "savings are still refused")
+        XCTAssertTrue(maximum.refusalChanged(isRefused: false))
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 0)
+        maximum.rateIsMissing()
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 5000)
+        maximum.calculated(4900)
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 4900)
+    }
+
     func testTheScreenStaysOnUntilTheLastViewLetsItGo() {
         var isOn: [Bool] = []
         let awake = ScreenAwake { isOn.append($0) }
