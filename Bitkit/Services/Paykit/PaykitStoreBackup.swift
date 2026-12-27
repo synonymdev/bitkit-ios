@@ -243,6 +243,10 @@ final class PaykitStoreBackups: @unchecked Sendable {
     }
 
     private static let context = "PaykitStoreBackups"
+    /// How many copies are noted while no upload gets an answer, as without a connection.
+    private static let maxCopies = 50
+    /// How many of the deleted profiles are.
+    private static let maxDeletedCopies = 500
 
     private let savedUrl: URL
     private let lastUrl: URL
@@ -402,9 +406,8 @@ final class PaykitStoreBackups: @unchecked Sendable {
             guard last.appId == appId.hex, !last.copies.isEmpty else { return }
             do {
                 let noted = try Self.deletedCopies()
-                try Keychain.upsert(
-                    key: .paykitDeletedProfileBackups, data: JSONEncoder().encode(noted + last.copies.filter { !noted.contains($0) })
-                )
+                let copies = (noted + last.copies.filter { !noted.contains($0) }).suffix(Self.maxDeletedCopies)
+                try Keychain.upsert(key: .paykitDeletedProfileBackups, data: JSONEncoder().encode(Array(copies)))
             } catch {
                 // The deletion goes on without the note: the app then comes back from its backup.
                 Logger.warn("The backups of a deleted profile's Paykit app not noted: \(error)", context: Self.context)
@@ -431,6 +434,10 @@ final class PaykitStoreBackups: @unchecked Sendable {
             let copy = Self.digest(of: taken.store.data)
             var own = last.of(taken.store.appId)
             own.copies = own.copies.filter { $0 != copy } + [copy]
+            if own.copies.count > Self.maxCopies {
+                // The first one is what the server is known to have.
+                own.copies = own.copies.prefix(1) + own.copies.suffix(Self.maxCopies - 1)
+            }
             last = own
         }
     }
