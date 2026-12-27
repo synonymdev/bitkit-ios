@@ -271,7 +271,9 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
 
         func waitUntilHeld() async {
+            let end = ContinuousClock.now + .seconds(30)
             while lock.withLock({ held == nil }) {
+                guard ContinuousClock.now < end else { return XCTFail("No payment began") }
                 await Task.yield()
             }
         }
@@ -3293,6 +3295,87 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         XCTAssertEqual(payer.payments.map(\.allowance), [1, 3])
         XCTAssertEqual(told.withLock { $0 }, [])
+    }
+
+    /// The other one pays it once Paykit can read it again or has checked its acceptance, whenever in a pass that is.
+    func testARequestAboveTheLimitOfOneAllowanceWaitsForAnotherThatGoesOnToPay() async throws {
+        // Nil for one that Paykit can't read.
+        for lists in [1, 2, 3, 4, 5, 6, nil] {
+            var (larger, smaller, checked) = try (
+                allowance(1), allowance(2, perPayment: 500), allowance(1, status: .awaitingConflictCheck)
+            )
+            larger.acceptanceCreatedAtMs = nowMs
+            smaller.acceptanceCreatedAtMs = nowMs
+            checked.acceptanceCreatedAtMs = nowMs
+            let service = await service(paying: [larger, smaller])
+            pass(minutes: 1)
+            let request = try request()
+            await wallet.set(requests: [request])
+            if let lists {
+                await wallet.set(allowances: [checked, smaller])
+                await wallet.bring(after: lists, allowances: [larger, smaller], requests: [request])
+            } else {
+                await wallet.leaveOut(allowances: [1])
+            }
+            for _ in 1 ... 3 {
+                service.noteRead()
+                await service.afterReceive(wallet, isReconciled: true).value
+            }
+            await wallet.leaveOut()
+            await wallet.set(allowances: [larger, smaller])
+            await read([request], by: service)
+
+            let name = lists.map { "checked until list \($0)" } ?? "left out"
+            XCTAssertEqual(payer.payments, [Payment(request: request.id, allowance: 1, sats: 1500)], name)
+            XCTAssertEqual(told.withLock { $0 }, [], name)
+            startAfresh()
+        }
+    }
+
+    func testARequestTheMonthHasNoRoomForWaitsForAnAllowanceThatCameMeanwhile() async throws {
+        var (first, other) = try (allowance(1), allowance(2))
+        (first.acceptanceCreatedAtMs, other.acceptanceCreatedAtMs) = (nowMs, nowMs)
+        let service = await service(paying: [first])
+        pass(minutes: 1)
+        let request = try request()
+
+        await useUpMonth(request, by: service) { [first, other] in await wallet.set(allowances: [first, other]) }
+        XCTAssertEqual(told.withLock { $0 }, [])
+        payer.answer(.success(.refused(code: "allowance_limit")))
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.allowance), [1, 1, 2])
+        XCTAssertEqual(told.withLock { $0 }, [])
+    }
+
+    func testALimitIsReachedOnlyOnceTheAllowancesCouldBeLookedAtAgain() async throws {
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+
+        await useUpMonth(request, by: service) { await wallet.failNextRead() }
+        XCTAssertEqual(told.withLock { $0 }, [])
+        await useUpMonth(request, by: service) {}
+
+        XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: 1500)])
+    }
+
+    func testARequestAboveTheLimitDoesntWaitForAnAllowanceThatWontPayIt() async throws {
+        let changes: [(name: String, change: (inout AllowanceView) -> Void)] = [
+            ("another app's", { $0.executorAppId = Data(repeating: 8, count: 16) }),
+            ("paused", { $0.confirmationNeeded = true }),
+            ("too small", { $0.terms = PaykitWalletAllowances.terms(perPaymentSats: 1000, monthlySats: 50000) }),
+        ]
+        for (name, change) in changes {
+            var checked = try allowance(1, status: .awaitingConflictCheck)
+            checked.acceptanceCreatedAtMs = nowMs
+            change(&checked)
+            let service = try await service(paying: [checked, allowance(2, perPayment: 500)])
+            pass(minutes: 1)
+            try await read([request()], by: service)
+
+            XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: 1500)], name)
+            startAfresh()
+        }
     }
 
     // MARK: Waiting

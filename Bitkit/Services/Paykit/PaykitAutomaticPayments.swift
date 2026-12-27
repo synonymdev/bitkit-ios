@@ -683,13 +683,33 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func reachLimit(_ candidate: Candidate) async {
         // It can be over by now, or the user's own.
         let isOpen = await isOpen(candidate.request.id)
+        // It waits for that one then.
+        let isPaidByAnother = await isPaidByAnother(candidate)
         // Last, as the user can delete the contact, another phone take over and the wallet close while the request is looked at
         // again. Also for one that is over: the contact can be back before the next pass.
-        guard await !noteRemoval(of: candidate.request.id.payee), isOpen, !PaykitWalletPause.shared.stands, !Task.isCancelled
+        guard await !noteRemoval(of: candidate.request.id.payee), isOpen, !isPaidByAnother, !PaykitWalletPause.shared.stands,
+              !Task.isCancelled
         else { return }
         handBack(candidate, forGood: true)
         guard isEnabled(), let counterparty = try? PaykitWalletContacts.publicKey(candidate.request.id.payee) else { return }
         tell(.limitReached(counterparty: counterparty, sats: candidate.sats))
+    }
+
+    /// Whether an Allowance the request wasn't tried under pays it, as they are listed by now: at once, or when Paykit can read it again
+    /// or has checked its acceptance. Also when that can't be told now.
+    private func isPaidByAnother(_ candidate: Candidate) async -> Bool {
+        guard let wallet = await wallet() else { return true }
+        do {
+            let paying = try await payingAllowances(wallet)
+            let state = try lock.withLock { try file.load() }
+            let tried = Set(candidate.usable.map(\.record))
+            return Self.payers(paying, in: state).contains {
+                !tried.contains($0.record) && Self.covers($0, candidate.request, in: state) && Self.fits(candidate.sats, $0)
+            }
+        } catch {
+            Logger.warn("The Allowances not looked at again: \(PaykitWalletService.describe(error))", context: Self.context)
+            return true
+        }
     }
 
     /// Whether the contact is deleted or blocked, or that can't be told now. One Paykit doesn't admit is noted, since they can be
@@ -1166,10 +1186,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 tellLeft(request)
                 return nil
             }
-            return Candidate(request: request, sats: sats, allowances: covering.filter { allowance in
-                allowance.terms.flatMap(PaykitAllowance.bitkitLimits).map { sats <= min($0.perPayment, $0.monthly) } == true
-            }, paying: records)
+            return Candidate(request: request, sats: sats, allowances: covering.filter { Self.fits(sats, $0) }, paying: records)
         }
+    }
+
+    /// Whether one payment under `allowance` can be of `sats`.
+    private static func fits(_ sats: UInt64, _ allowance: AllowanceView) -> Bool {
+        allowance.terms.flatMap(PaykitAllowance.bitkitLimits).map { sats <= min($0.perPayment, $0.monthly) } == true
     }
 
     private func tellLeft(_ request: OneTimeRequest) {
@@ -1245,7 +1268,18 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// Active, on Bitkit's own terms, and not paused.
     private static func pays(_ allowance: AllowanceView) -> Bool {
-        allowance.isPayable && allowance.blocked != true && !allowance.confirmationNeeded && !allowance.resumeNeeded
+        allowance.isPayable && !isPaused(allowance)
+    }
+
+    private static func isPaused(_ allowance: AllowanceView) -> Bool {
+        allowance.blocked == true || allowance.confirmationNeeded || allowance.resumeNeeded
+    }
+
+    /// Those that pay now, and those that go on once Paykit can read them again or has checked their acceptance.
+    private static func payers(_ paying: Paying, in state: PaykitAutomaticPaymentState) -> [AllowanceView] {
+        paying.allowances + paying.leftOut + paying.mayYetPay.filter {
+            $0.status == .awaitingConflictCheck && !isPaused($0) && state.endingAllowances?.contains($0.record.hex) != true
+        }
     }
 
     /// Whether a payment sent now can go out: a channel that reconnected, or Spark once it is connected, covers it. A stopped
