@@ -39,6 +39,12 @@ struct ContactPaymentContext: Equatable {
     /// The wallet's first choice first. Each carries what it is paid: a request's price, or for a contact the amount asked for
     /// last, the smallest one until the user entered it.
     var destinations: [PaykitDestination]
+    private let toastRemovals = ToastWindowManager.paymentToastRemovals
+
+    /// Whether the identity that pays hasn't left since it chose to, after which nothing says how its payment ended any more.
+    var isPayerSignedIn: Bool {
+        toastRemovals == ToastWindowManager.paymentToastRemovals
+    }
 
     var requiresAssetSelection: Bool {
         destinations.contains { $0.kind == .usdt } || isPricedByRate

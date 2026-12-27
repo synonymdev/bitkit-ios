@@ -27,10 +27,10 @@ enum PaykitAllowanceNotifier {
     ) -> Task<Void, Never>? {
         guard shouldPost(skipsWhileActive: skipsWhileActive, isAppActive: UIApplication.shared.applicationState == .active)
         else { return nil }
-        let removals = ToastWindowManager.shared.paymentToastRemovals
+        let removals = ToastWindowManager.paymentToastRemovals
         return Task {
             let status = await authorization()
-            guard ToastWindowManager.shared.paymentToastRemovals == removals else { return }
+            guard ToastWindowManager.paymentToastRemovals == removals else { return }
             guard status == .authorized || status == .provisional else {
                 fallback()
                 return
@@ -45,7 +45,7 @@ enum PaykitAllowanceNotifier {
                 try await UNUserNotificationCenter.current()
                     .add(UNNotificationRequest(identifier: "allowance-\(UUID().uuidString)", content: content, trigger: nil))
             } catch {
-                guard ToastWindowManager.shared.paymentToastRemovals == removals else { return }
+                guard ToastWindowManager.paymentToastRemovals == removals else { return }
                 fallback()
             }
         }

@@ -125,7 +125,7 @@ struct PaykitSend {
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt),
            !isShown() || notice == .needsCheck, await !isOnlyUnwritten(outcome, isShown: isShown())
         {
-            await effects.notify(notice)
+            await tell(notice)
         }
         return payment
     }
@@ -133,7 +133,12 @@ struct PaykitSend {
     /// Says that a contact's payment, whose screen is gone, sent nothing. A request shows in its list that it is still open.
     func tellUnsent() async {
         guard context.incomingPaymentRequest == nil else { return }
-        await effects.notify(.contactPaymentFailed)
+        await tell(.contactPaymentFailed)
+    }
+
+    private func tell(_ notice: PaykitAppOutcomeEffects.Notice) async {
+        guard context.isPayerSignedIn else { return }
+        await effects.notify(notice)
     }
 
     /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next

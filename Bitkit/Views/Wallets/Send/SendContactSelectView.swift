@@ -86,7 +86,7 @@ struct SendContactSelectView: View {
                     publicKey: contact.publicKey, destinations: destinations, presentationID: presentationID, isCurrent: isCurrent
                 )
             case let .failure(messageKey):
-                app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t(messageKey))
+                PaymentNavigationHelper.tellContactNotOpened(.warning, t(messageKey), in: app)
             }
         } catch is CancellationError {
             // The user left the picker.
@@ -94,7 +94,7 @@ struct SendContactSelectView: View {
         } catch {
             Logger.error("Failed to pay contact \(PubkyPublicKeyFormat.redacted(contact.publicKey)): \(error)", context: "SendContactSelectView")
             if isCurrent(), !app.showWalletPaused(error), let description = PaymentNavigationHelper.contactPaymentErrorDescription(error) {
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
+                PaymentNavigationHelper.tellContactNotOpened(.error, description, in: app)
             }
         }
     }
@@ -131,11 +131,7 @@ struct SendContactSelectView: View {
             app.resetSendState(ownerID: presentationID)
             Logger.warn("Failed to decode contact payment request: \(error)", context: "SendContactSelectView")
             guard isCurrent() else { return false }
-            app.toast(
-                type: .warning,
-                title: t("slashtags__error_pay_title"),
-                description: t("slashtags__error_pay_not_opened_msg")
-            )
+            PaymentNavigationHelper.tellContactNotOpened(.warning, t("slashtags__error_pay_not_opened_msg"), in: app)
             return false
         }
 

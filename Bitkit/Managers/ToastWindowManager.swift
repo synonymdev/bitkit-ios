@@ -1,4 +1,5 @@
 import Combine
+import os
 import SwiftUI
 import UIKit
 
@@ -54,8 +55,12 @@ class ToastWindowManager: ObservableObject {
     @Published var currentToast: Toast?
     /// Those that wait, in the order they came: each one that isn't interruptible, and at the end the latest of the others.
     private var queuedToasts: [Toast] = []
+    private nonisolated static let removals = OSAllocatedUnfairLock(initialState: 0)
     /// How often `removePaymentToasts` ran, so that one still on its way then doesn't show after it.
-    private(set) var paymentToastRemovals = 0
+    nonisolated static var paymentToastRemovals: Int {
+        removals.withLock { $0 }
+    }
+
     private var autoHideTask: Task<Void, Never>?
     private var autoHideStartTime: Date?
     private var autoHideDuration: Double = 0
@@ -139,7 +144,7 @@ class ToastWindowManager: ObservableObject {
     /// Drops the messages about payment requests, payments to contacts and Allowances, on screen and waiting, as the identity they
     /// are for is gone. The others stay, such as the one that says why it is.
     func removePaymentToasts() {
-        paymentToastRemovals += 1
+        Self.removals.withLock { $0 += 1 }
         let isForPayment = { (toast: Toast) in
             ["PaymentRequest", "Allowance"].contains { toast.accessibilityIdentifier?.hasPrefix($0) == true }
         }

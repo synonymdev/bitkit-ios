@@ -319,6 +319,33 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testAPaymentSaysNothingOnceItsIdentityLeft() async throws {
+        host.whilePaying = { @MainActor in ToastWindowManager.shared.removePaymentToasts() }
+        let answers: [Result<PaykitPayment, Error>] = [
+            .success(PaykitPayment(result: .refused(code: "identity_unconfirmed"), attempt: nil)),
+            .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)),
+            .success(PaykitPayment(result: .outcome(.paid(attemptId: "a1", proofMessageId: nil)), attempt: nil)),
+            .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: nil)),
+            .failure(PaykitSendRefused(reason: "amount differs", message: t("wallet__contact_pay_refused"))),
+        ]
+        for answer in answers {
+            for context in [request, contact] {
+                host.answer = answer
+                let send = send(context)
+                let plan = try send.plan(rail: .onchain, sats: 1500, destination: context.destination(.onchain))
+
+                do {
+                    let gone = try await send.pay(plan, isShown: { false })
+                    XCTAssertNil(gone, "\(answer)")
+                } catch {
+                    XCTAssertTrue(error is CancellationError, "\(answer): \(error)")
+                }
+
+                XCTAssertEqual(notices.withLock { $0 }, [], "\(answer)")
+            }
+        }
+    }
+
     func testAPaymentThatTheWalletLeftSaysNothingOnceItsScreenIsGone() async throws {
         for error in [CancellationError(), WalletError.Closed] as [Error] {
             host.answer = .failure(error)
