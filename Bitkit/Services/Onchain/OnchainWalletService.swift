@@ -976,8 +976,9 @@ actor OnchainWalletService: OnchainBackend {
     // MARK: - Address types and accounts
 
     /// The primary address type first.
+    /// Waits for a wallet that is being opened.
     func monitoredAddressTypes() async throws -> [AddressType] {
-        try await wallet().listMonitoredAddressTypes().map(AddressType.init(core:))
+        try await storeTurn.withTurn { try await wallet().listMonitoredAddressTypes() }.map(AddressType.init(core:))
     }
 
     func setPrimaryAddressType(_ type: AddressType) async throws {

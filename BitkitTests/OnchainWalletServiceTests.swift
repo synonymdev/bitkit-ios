@@ -202,6 +202,21 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertFalse(second.isStopped)
     }
 
+    /// A change of the address types asks first, and would be refused by a wallet that is about to be there.
+    func testTheMonitoredTypesWaitForAWalletThatIsBeingOpened() async throws {
+        let hold = Hold()
+        core.willOpen(hold: hold)
+        let service = try XCTUnwrap(service)
+        let open = Task { _ = try await service.open(walletIndex: 0) }
+        await hold.waitUntilReached()
+        let types = Task { try await service.monitoredAddressTypes() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        hold.release()
+        try await open.value
+        let monitored = try await types.value
+        XCTAssertEqual(monitored, [.nativeSegwit])
+    }
+
     func testAPendingRestoreKeepsTheWalletClosed() async {
         settings.isRestorePending = true
         await assertThrows(.restorePending) { _ = try await service.open(walletIndex: 0) }

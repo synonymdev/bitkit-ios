@@ -1629,7 +1629,7 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
     private(set) var removedTypes: [Bitkit.AddressType] = []
 
     /// What happens while a balance is read.
-    var onBalance: (@MainActor () -> Void)?
+    var onBalance: (@MainActor () async -> Void)?
 
     func balance(account: OnchainAccount) async throws -> OnchainBalance {
         await onBalance?()
@@ -1664,8 +1664,11 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
     var onTypeChange: (@MainActor (String) throws -> Void)?
 
     var monitoredError: Error?
+    /// What happens while the wallet is asked what it monitors.
+    var onMonitored: (@MainActor () -> Void)?
 
     func monitoredAddressTypes() async throws -> [Bitkit.AddressType] {
+        await onMonitored?()
         if let monitoredError {
             throw monitoredError
         }
@@ -1736,7 +1739,7 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return try await boost()
     }
 
-    var onSync: (@MainActor () -> Void)?
+    var onSync: (@MainActor () async -> Void)?
 
     func sync() async throws {
         await onSync?()
