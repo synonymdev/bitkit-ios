@@ -27,7 +27,9 @@ extension AppViewModel {
         let paid = paykitDestination
         let generation = sendStateGeneration
         func checkCurrent() throws {
-            guard !Task.isCancelled, sendStateGeneration == generation, ownsContactPaymentContext(context) else { throw CancellationError() }
+            guard !Task.isCancelled, sendStateGeneration == generation, ownsContactPaymentContext(context), context.isPayerSignedIn else {
+                throw CancellationError()
+            }
         }
 
         func destinations(isPublic: Bool) async throws -> [PaykitDestination] {
@@ -55,7 +57,13 @@ extension AppViewModel {
         var refreshed = context
         refreshed.destinations = fresh + context.destinations.filter { $0.price?.asset != amount.asset }
         if amount.asset == .btc {
-            let details = try await decodedDetails(of: fresh, amountSats: amount.atomic, decodeInvoice: decodeInvoice)
+            let details: ContactDetails
+            do {
+                details = try await decodedDetails(of: fresh, amountSats: amount.atomic, decodeInvoice: decodeInvoice)
+            } catch {
+                guard context.isPayerSignedIn else { throw CancellationError() }
+                throw error
+            }
             try checkCurrent()
             refreshed.destinations = refreshed.destinations.namingLnurl(details.lnurlPayload)
             show(details, of: refreshed, hwSend: hwSend)
