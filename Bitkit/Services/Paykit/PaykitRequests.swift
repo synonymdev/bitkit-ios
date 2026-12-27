@@ -425,6 +425,12 @@ struct PaykitFirstPayment {
     let destinations: [PaykitDestination]?
 }
 
+/// The two parts of the received requests, which the wallet reads one by one: a subscription asks for its payments by Billing Period.
+enum PaykitReceivedPart {
+    case oneTime
+    case periods
+}
+
 /// What the last load of a list told a screen of the Paykit wallet.
 enum PaykitListRead {
     /// Nothing yet: no load ended, or the wallet itself hasn't read what it holds, as after a restore. The first feed read ends
@@ -454,10 +460,11 @@ enum PaykitListRead {
     }
 
     /// Whether a load that failed with `failure` is to be repeated after a while, as nothing tells when it would work. The lists are
-    /// told once one that isn't complete is.
+    /// told once one that isn't complete is, and once a wallet opens.
     static func isRepeated(after failure: Error) -> Bool {
-        switch failure as? PaykitRequestsError {
-        case .recordsNotListed, .walletPaused: false
+        switch failure {
+        case PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable,
+             WalletError.Closed, is CancellationError: false
         default: true
         }
     }
@@ -478,9 +485,9 @@ protocol PaykitRequestsHost: Sendable {
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
     /// The same for the screens, also while the wallet hasn't listed all. Hands over the one-time ones as soon as they are read, which
-    /// the rest can keep waiting for a while.
+    /// the rest can keep waiting for a while, and when they can't be read the Billing Periods.
     func shownRequests(
-        oneTimeRead: @MainActor (PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
     ) async throws -> PaykitShownList<PaykitIncomingRequest>
     /// The requests received as the wallet has them now, never an answer kept for the screens. What a payment goes by asks this.
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest]
@@ -556,10 +563,10 @@ extension PaykitRequestsHost {
     }
 
     func shownRequests(
-        oneTimeRead: @MainActor (PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
     ) async throws -> PaykitShownList<PaykitIncomingRequest> {
         let requests = try await incomingRequests()
-        await oneTimeRead(PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: nil))
+        await partRead(.oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: nil))
         return PaykitShownList(entries: requests, refusal: nil)
     }
 

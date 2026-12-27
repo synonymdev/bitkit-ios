@@ -382,16 +382,11 @@ final class PaymentRequestsModel {
             let isInPart = await host.hidesWhatWasDone()
             // Asked for with the requests, so that one read of the wallet answers both.
             async let subscriptions = try? host.subscriptions()
-            let list = try await host.shownRequests { oneTime in
-                guard let requests = try? self.requestsToShow(oneTime, of: load) else { return }
-                await self.take(requests, isWhole: false, of: load)
-            }
-            let incoming = try requestsToShow(list, of: load)
-            await take(incoming, isWhole: true, of: load)
+            let failure = try await takeReceived(of: load)
             let sent = try await host.sentRequests()
-            lists.sent.take(list.refusal == nil ? sent : sent.map { $0.notExpiring(from: now()) }, of: load)
-            if let refusal = list.refusal {
-                throw refusal
+            lists.sent.take(failure == nil ? sent : sent.map { $0.notExpiring(from: now()) }, of: load)
+            if let failure {
+                throw failure
             }
             let isLegacyRead = try await takeLegacyPayments(of: load)
             let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
@@ -424,6 +419,21 @@ final class PaymentRequestsModel {
         scheduleNextExpiration()
         scheduleNextLoad(afterFailure: !isRead, isRepeated: isRepeated)
         return isRead
+    }
+
+    /// Shows the received requests that can be read, and answers why the others can't. Throws without an open wallet, and once one that
+    /// listed all has to do so again, as then what was sent stays too.
+    private func takeReceived(of load: Int) async throws -> Error? {
+        do {
+            let list = try await host.shownRequests { part, list in
+                guard let requests = try? self.requestsToShow(list, of: load) else { return }
+                await self.take(requests, [part], of: load)
+            }
+            try await take(requestsToShow(list, of: load), [.oneTime, .periods], of: load)
+            return list.refusal
+        } catch where PaykitListRead.isRepeated(after: error) {
+            return error
+        }
     }
 
     /// No wallet, as after a sign-out or one that closed while this `load` read, shows no requests; the next change notification
@@ -468,8 +478,8 @@ final class PaymentRequestsModel {
         return try list.listed()
     }
 
-    /// Shows the received requests, of which only the one-time ones are there unless the list `isWhole`.
-    private func take(_ requests: [PaykitIncomingRequest], isWhole: Bool, of load: Int) async {
+    /// Shows the received requests, which are all there are of these `parts`.
+    private func take(_ requests: [PaykitIncomingRequest], _ parts: Set<PaykitReceivedPart>, of load: Int) async {
         // Read after them, so none is offered that one of these may have paid. A file read, so off the main actor, as
         // `PaykitPaymentCheckRefresh` reads it.
         let checks = checks
@@ -480,8 +490,10 @@ final class PaymentRequestsModel {
         let payable = payableIds
         // One can have expired, or started being paid, since the host read it.
         let shown = shown(requests)
-        lists.oneTime.take(shown.filter { $0.period == nil }, of: load)
-        if isWhole {
+        if parts.contains(.oneTime) {
+            lists.oneTime.take(shown.filter { $0.period == nil }, of: load)
+        }
+        if parts.contains(.periods) {
             lists.periods.take(shown.filter { $0.period != nil }, of: load)
         }
         // Before the first complete list nothing says that it expired since the user saw it open.

@@ -47,11 +47,18 @@ final class PaymentRequestsModelTests: XCTestCase {
         /// Why the wallet's lists aren't complete, nil when they are.
         var refusal: PaykitRequestsError?
 
+        /// What reading the one-time requests ends with instead.
+        var oneTimeFailure: Error?
+
         func shownRequests(
-            oneTimeRead: @MainActor (PaykitShownList<PaykitIncomingRequest>) async -> Void
+            partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
         ) async throws -> PaykitShownList<PaykitIncomingRequest> {
             let requests = try await incomingRequests()
-            await oneTimeRead(PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: refusal))
+            if let oneTimeFailure {
+                await partRead(.periods, PaykitShownList(entries: requests.filter { $0.period != nil }, refusal: refusal))
+                throw oneTimeFailure
+            }
+            await partRead(.oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: refusal))
             await beforePeriods?()
             return PaykitShownList(entries: requests, refusal: refusal)
         }
@@ -284,6 +291,30 @@ final class PaymentRequestsModelTests: XCTestCase {
             await model.load()
             XCTAssertTrue(model.hasLoaded)
         }
+    }
+
+    func testWhatCanBeReadShowsWhileTheRequestsCant() async throws {
+        try listRenewing()
+        let period = try XCTUnwrap(host.incoming.first)
+        host.incoming.append(received(1))
+        host.sent = [sent(200)]
+        host.legacy = [LegacyPaykitPayment(id: "paid", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+        let others = [PaymentRequestEntry.ID.sent(host.sent[0].id), .incoming(period.id), .legacy("paid")]
+        host.oneTimeFailure = CocoaError(.fileReadUnknown)
+
+        await model.load()
+        XCTAssertEqual((model.active + model.history).map(\.id), others)
+        XCTAssertFalse(model.hasLoaded)
+
+        host.oneTimeFailure = nil
+        await model.load()
+        let all = [.incoming(received(1).id)] + others
+        XCTAssertEqual((model.active + model.history).map(\.id), all)
+        XCTAssertTrue(model.hasLoaded)
+
+        host.oneTimeFailure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertEqual((model.active + model.history).map(\.id), all, "What was read before stays")
     }
 
     func testAFailedReadStillShowsWhatTheImportFrom32BroughtAndThatItIsOver() async {

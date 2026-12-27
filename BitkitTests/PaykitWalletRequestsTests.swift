@@ -145,8 +145,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.duringRequests = duringRequests
         }
 
+        private var requestsError: Error?
+
+        func set(requestsError: Error) {
+            self.requestsError = requestsError
+        }
+
         func requests() async throws -> OneTimeRequestList {
             requestReads += 1
+            if let requestsError {
+                throw requestsError
+            }
             if isPaying {
                 await waitForPay()
             }
@@ -1108,7 +1117,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(isComplete: false)
         let host = try host(openIdentity: key(9).publicKey)
 
-        let shown = try await host.shownRequests { XCTAssertEqual($0.entries.map(\.status), [.payable, .payable]) }
+        let shown = try await host.shownRequests { XCTAssertEqual($1.entries.map(\.status), [.payable, .payable]) }
         XCTAssertEqual(shown.entries.map(\.status), [.paid, .payable, .payable], "Nothing says that one expired")
         XCTAssertEqual(shown.entries.map(\.period), [paid, nil, nil], "The one due may be paid by now")
         let subscriptions = try await host.shownSubscriptions()
@@ -1123,7 +1132,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         await wallet.set(isComplete: true)
-        let all = try await host.shownRequests { _ in }
+        let all = try await host.shownRequests { _, _ in }
         XCTAssertEqual(all.entries.map(\.status), [.paid, .payable, .payable, .expired])
         XCTAssertEqual(all.entries.map(\.period), [paid, due, nil, nil])
         XCTAssertNil(all.refusal)
@@ -1159,17 +1168,44 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(recurring: [])
         await wallet.set(isComplete: false)
         for _ in 0 ..< 2 {
-            let shown = try await host.shownRequests { _ in }
+            let shown = try await host.shownRequests { _, _ in }
             XCTAssertEqual(shown.entries.map(\.status), [.payable])
             let subscriptions = try await host.shownSubscriptions()
             XCTAssertEqual(subscriptions.entries.map(\.lifecycleState), [.activeRecurring])
         }
 
         await wallet.set(isComplete: true)
-        let shown = try await host.shownRequests { _ in }
+        let shown = try await host.shownRequests { _, _ in }
         XCTAssertTrue(shown.entries.isEmpty, "The wallet has none of them any more")
         let subscriptions = try await host.shownSubscriptions()
         XCTAssertTrue(subscriptions.entries.isEmpty)
+    }
+
+    func testThePaymentsOfTheSubscriptionsShowWhileTheOneTimeRequestsCantBeRead() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (contact, blocked) = try (key(1), key(2))
+        let start = Date().paykitMs - dayMs / 2
+        await wallet.set(requests: [oneTime(payee: contact.bytes)])
+        let paid = BillingPeriod(startsAt: start, endsAt: start + dayMs)
+        await wallet.set(recurring: [
+            recurring(status: .subscribed, payee: contact.bytes, startsAt: start, acceptedAt: start),
+            recurring(status: .subscribed, payee: blocked.bytes, startsAt: start, acceptedAt: start, paidPeriods: [paid]),
+        ])
+        await wallet.set(blocked: [blocked.bytes])
+        await wallet.set(requestsError: SendFailed())
+        var shown: [PaykitIncomingRequest] = []
+
+        do {
+            _ = try await host().shownRequests { part, list in
+                XCTAssertEqual(part, .periods)
+                shown = list.entries
+            }
+            XCTFail("The one-time requests are missing")
+        } catch {
+            XCTAssertTrue(error is SendFailed)
+        }
+        XCTAssertEqual(shown.map(\.requestId.payee), [contact.bytes])
+        XCTAssertEqual(shown.map(\.status), [.payable])
     }
 
     func testNothingARestoreHoldsForABlockedContactIsListed() async throws {
@@ -1419,7 +1455,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let handedOver = expectation(description: "handed over")
 
         let load = Task {
-            try await host.shownRequests { oneTime in
+            try await host.shownRequests { part, oneTime in
+                XCTAssertEqual(part, .oneTime)
                 XCTAssertEqual(oneTime.entries.map(\.status), [.paid])
                 XCTAssertEqual(oneTime.entries.map(\.paidEndpoint), [endpoint], "By the payments last read, so its icon stays")
                 handedOver.fulfill()

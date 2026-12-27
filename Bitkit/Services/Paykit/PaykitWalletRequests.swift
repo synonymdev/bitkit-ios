@@ -512,11 +512,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
-        try await shownRequests { _ in }.listed()
+        try await shownRequests { _, _ in }.listed()
     }
 
     func shownRequests(
-        oneTimeRead: @MainActor (PaykitShownList<PaykitIncomingRequest>) async -> Void
+        partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
     ) async throws -> PaykitShownList<PaykitIncomingRequest> {
         let wallet = try await openWallet()
         // Asked for together: the wallet takes one call after the other, and a read of the feed between two takes seconds.
@@ -524,7 +524,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         async let coverage = automaticPayments().coverage()
         async let recurring = recurringRequests(wallet)
         let askedAt = reads.changes
-        let list = try await reads.shownRequests(of: wallet)
+        let list: OneTimeRequestList
+        do {
+            list = try await reads.shownRequests(of: wallet)
+        } catch {
+            // The payments of the subscriptions don't need what failed.
+            let subscriptions = try await recurring
+            let periods = try await listed(shownPeriods(of: subscriptions, wallet), hiding: hiddenPeers)
+            await partRead(.periods, PaykitShownList(entries: addingPaidEndpoints(periods), refusal: subscriptions.refusal))
+            throw error
+        }
         let requests = lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
             return lastRequests.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject)
@@ -542,20 +551,28 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         })
-        // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore
-        // holds as blocked.
-        func listed(_ requests: [PaykitIncomingRequest]) -> [PaykitIncomingRequest] {
-            requests.compactMap { isHidden($0.requestId.payee) ? $0.shownWhileBlocked() : $0 }
-        }
-        await oneTimeRead(PaykitShownList(entries: addingPaidEndpoints(listed(oneTime)), refusal: list.refusal))
+        await partRead(.oneTime, PaykitShownList(entries: addingPaidEndpoints(listed(oneTime, hiding: isHidden)), refusal: list.refusal))
         let subscriptions = try await recurring
-        let periods = try await offeringBeforeLoss(periods(of: subscriptions, wallet).map { $0.shown(beingPaid: beingPaid) })
-        let all = listed(periods + oneTime)
+        let all = try await listed(shownPeriods(of: subscriptions, wallet) + oneTime, hiding: isHidden)
         // With a subscription the periods have just read them.
         if subscriptions.entries.isEmpty, all.contains(where: { $0.status == .paid }) {
             await readPayments(wallet)
         }
         return PaykitShownList(entries: addingPaidEndpoints(all), refusal: list.refusal ?? subscriptions.refusal)
+    }
+
+    /// As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore holds as
+    /// blocked.
+    private func listed(_ requests: [PaykitIncomingRequest], hiding isHidden: (Data) -> Bool) -> [PaykitIncomingRequest] {
+        requests.compactMap { isHidden($0.requestId.payee) ? $0.shownWhileBlocked() : $0 }
+    }
+
+    private func shownPeriods(
+        of recurring: PaykitShownList<RecurringRequest>, _ wallet: PaykitRequestsWallet
+    ) async throws -> [PaykitIncomingRequest] {
+        let periods = try await periods(of: recurring, wallet)
+        let beingPaid = requestsBeingPaid
+        return await offeringBeforeLoss(periods.map { $0.shown(beingPaid: beingPaid) })
     }
 
     /// The `requests` with those as payable that may be paid only since the server lost the account, which Paykit tells without
