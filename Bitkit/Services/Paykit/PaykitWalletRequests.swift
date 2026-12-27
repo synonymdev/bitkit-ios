@@ -423,11 +423,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var readsUnderWay: [ObjectIdentifier: Int] = [:]
     /// How many reads of the feed ever began, also those that failed.
     private var readsBegun = 0
+    /// How many of them Paykit answered.
+    private var readsAnswered = 0
 
     private struct FeedRead {
         weak var wallet: AnyObject?
         let end: PaykitFeedReadEnd
         let at: Date
+        /// Its place among all that Paykit answered.
+        let number: Int
         /// How often the app had come back as it began.
         let returns: Int
     }
@@ -2523,10 +2527,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     // MARK: Feed
 
     /// Notes, right after each `receive`, how far it read: a payment can start before what follows the read is done. `returns` is how often
-    /// the app had come back as the read began, unless it didn't since.
-    func noteRead(_ wallet: PaykitRequestsWallet, end: PaykitFeedReadEnd, at answeredAt: Date? = nil, returns: Int? = nil) {
+    /// the app had come back as the read began, unless it didn't since. One that Paykit answered before the last one noted changes nothing.
+    func noteRead(
+        _ wallet: PaykitRequestsWallet, end: PaykitFeedReadEnd, answer: (at: Date, number: Int)? = nil, returns: Int? = nil
+    ) {
+        let (answeredAt, number) = answer ?? noteAnswer()
         lock.withLock {
-            lastRead = FeedRead(wallet: wallet as AnyObject, end: end, at: answeredAt ?? now(), returns: returns ?? self.returns)
+            guard number > lastRead?.number ?? 0 else { return }
+            lastRead = FeedRead(wallet: wallet as AnyObject, end: end, at: answeredAt, number: number, returns: returns ?? self.returns)
+        }
+    }
+
+    private func noteAnswer() -> (at: Date, number: Int) {
+        lock.withLock {
+            readsAnswered += 1
+            return (now(), readsAnswered)
         }
     }
 
@@ -2553,9 +2568,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 readsUnderWay[id] = others > 0 ? others : nil
             }
         }
-        var answeredAt: Date?
-        let report = try await read { answeredAt = now() }
-        noteRead(wallet, end: PaykitFeedReadEnd(report), at: answeredAt, returns: returns)
+        var answer: (at: Date, number: Int)?
+        let report = try await read { answer = noteAnswer() }
+        noteRead(wallet, end: PaykitFeedReadEnd(report), answer: answer, returns: returns)
         if report.showsWhatWasDone {
             lock.withLock {
                 // Not what a read meanwhile found sent already, as its record may have been read since.

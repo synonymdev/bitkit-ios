@@ -12673,6 +12673,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls, ["receive", "pay"])
     }
 
+    func testAReadThatEndsAfterALaterAnswerDoesntReplaceIt() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        let (complete, more) = (report(), report(more: true))
+
+        _ = await host.reading(wallet) { onAnswer in
+            onAnswer()
+            _ = await host.reading(wallet) { onAnswer in
+                onAnswer()
+                return more
+            }
+            return complete
+        }
+
+        XCTAssertTrue(host.isBehind(wallet))
+        XCTAssertFalse(host.wasReadToEnd(wallet))
+    }
+
     func testNothingIsPaidUnderAnAllowanceOnAReadThatBeganBeforeTheUserCameBack() async throws {
         let wallet = try XCTUnwrap(wallet)
         let request = try oneTime(payee: key(5).bytes)
