@@ -106,6 +106,42 @@ final class SharedPubkyKeychainTests: XCTestCase {
         }
     }
 
+    /// As after a sign-out that couldn't remove its record.
+    func testPublishingAKeyLeavesNoOwnRecordOfAnotherPubky() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        let former = String(repeating: "y", count: 52)
+        defer {
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+            SharedPubkyKeychain.removeOwn(pubky: former)
+        }
+        SharedPubkyKeychain.publishOwn(pubky: former, secretKeyHex: String(repeating: "01", count: 32))
+        XCTAssertFalse(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: former))
+
+        try SharedPubkyKeychain.publishOwn { secretKeyHex }
+
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+        XCTAssertTrue(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: former))
+    }
+
+    func testAKeyIsPublishedAlsoWhileAnotherRecordCantBeRemoved() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        let former = String(repeating: "y", count: 52)
+        defer {
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+            SharedPubkyKeychain.removeOwn(pubky: former)
+        }
+        SharedPubkyKeychain.publishOwn(pubky: former, secretKeyHex: String(repeating: "01", count: 32))
+        var refused: [String] = []
+
+        try SharedPubkyKeychain.publishOwn(delete: { query in
+            refused.append((query as NSDictionary)[kSecAttrAccount] as? String ?? "")
+            return errSecInteractionNotAllowed
+        }) { secretKeyHex }
+
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+        XCTAssertEqual(refused, ["\(SharedPubkyKeychain.ownSourceApp):\(former)"], "Never the one just published")
+    }
+
     func testReadSecretDistinguishesMissingAndUnreadableRecords() throws {
         let (secretKeyHex, pubky) = try makeSecretAndPubky()
         let cases: [(status: OSStatus, data: Data?, expected: String?, fails: Bool)] = [
