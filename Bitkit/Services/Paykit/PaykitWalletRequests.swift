@@ -406,7 +406,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The last read of the feed, by the feed itself or right before a payment.
     private var lastRead: FeedRead?
     /// The read of the feed that the user waits for, as before a payment by hand.
-    private var readToPay: (wallet: AnyObject, end: Task<Void, Error>)?
+    private var readToPay: (wallet: AnyObject, end: Task<PaykitFeedReadEnd, Error>)?
     /// The wallet whose feed was read to its end since it opened, and when the last such read began.
     private weak var readWallet: AnyObject?
     private var readStart = ContinuousClock.now
@@ -1297,7 +1297,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var plan = try await invoiced(plan, to: destination)
         if !needsRead {
             try await readFeedByHand(wallet)
-        } else if await readFeedUnlessFresh(wallet) != nil {
+        } else if await (try? readFeedUnlessFresh(wallet)) == nil {
             throw NotStarted.behind
         }
         // As for a Billing Period.
@@ -1429,7 +1429,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func isContact(_ publicKey: String) async throws -> Bool {
-        try await isSavedContact(publicKey)
+        // The wallet can be busy for long, and no answer doesn't say that it isn't one.
+        guard let answer = try await endUnlessSilent(Task { [isSavedContact] in try await isSavedContact(publicKey) }) else {
+            throw PaykitSendRefused.noAnswer
+        }
+        return try answer.get()
     }
 
     func hasSentList(_ publicKey: String) -> Bool {
@@ -1542,13 +1546,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func isFeedReadable() async throws -> Bool {
-        if case .success = try await readForUser(openWallet()) {
-            return true
-        }
-        return false
+        guard case let .success(end) = try await readForUser(openWallet()) else { return false }
+        return end != .stopped && end != .accountGone
     }
 
-    private func readForUser(_ wallet: PaykitRequestsWallet) async throws -> Result<Void, Error>? {
+    private func readForUser(_ wallet: PaykitRequestsWallet) async throws -> Result<PaykitFeedReadEnd, Error>? {
         try await endUnlessSilent(joinReadToPay(wallet))
     }
 
@@ -1578,21 +1580,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The read goes on when nobody waits for it any more, and the next payment joins it: the wallet makes only one at a time.
-    private func joinReadToPay(_ wallet: PaykitRequestsWallet) -> Task<Void, Error> {
+    private func joinReadToPay(_ wallet: PaykitRequestsWallet) -> Task<PaykitFeedReadEnd, Error> {
         lock.withLock {
             if let readToPay, readToPay.wallet === wallet as AnyObject {
                 return readToPay.end
             }
             let end = Task {
-                let error = await readFeedUnlessFresh(wallet)
-                lock.withLock {
-                    if readToPay?.wallet === wallet as AnyObject {
-                        readToPay = nil
+                defer {
+                    lock.withLock {
+                        if readToPay?.wallet === wallet as AnyObject {
+                            readToPay = nil
+                        }
                     }
                 }
-                if let error {
-                    throw error
-                }
+                return try await readFeedUnlessFresh(wallet)
             }
             readToPay = (wallet as AnyObject, end)
             return end
@@ -1600,24 +1601,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Reads the feed to its end right before a payment, unless it was just read, so a request cancelled meanwhile isn't
-    /// paid. Answers why it couldn't be read.
-    private func readFeedUnlessFresh(_ wallet: PaykitRequestsWallet) async -> Error? {
+    /// paid. Throws why it couldn't be read.
+    private func readFeedUnlessFresh(_ wallet: PaykitRequestsWallet) async throws -> PaykitFeedReadEnd {
         let isFresh = lock.withLock {
             guard let lastRead, lastRead.wallet === wallet as AnyObject, lastRead.end == .complete else { return false }
             return (0 ..< Self.freshRead).contains(now().timeIntervalSince(lastRead.at))
         }
-        guard !isFresh else { return nil }
+        guard !isFresh else { return .complete }
         do {
-            for _ in 0 ..< Self.maxFeedReads {
-                let end = try await wallet.catchUp()
+            var end = PaykitFeedReadEnd.more
+            for _ in 0 ..< Self.maxFeedReads where end == .more {
+                end = try await wallet.catchUp()
                 noteRead(wallet, end: end)
                 await stopEndedPayments(wallet)
-                guard end == .more else { break }
             }
-            return nil
+            return end
         } catch {
             Logger.warn("Paykit feed not read before a payment: \(PaykitWalletService.describe(error))", context: Self.context)
-            return error
+            throw error
         }
     }
 

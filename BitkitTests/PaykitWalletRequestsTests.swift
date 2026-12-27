@@ -842,6 +842,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
         contacts: Set<String> = [],
+        beforeContacts: @escaping @Sendable () async -> Void = {},
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
         openIdentity: String? = PaykitWalletRequestsTests.owner,
@@ -873,7 +874,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             },
             destinationWallet: { destinations },
             canPayWithoutRequest: { canPayWithoutRequest },
-            isSavedContact: { contacts.contains($0) },
+            isSavedContact: {
+                await beforeContacts()
+                return contacts.contains($0)
+            },
             lnurl: lnurl,
             received: received,
             walletBackup: walletBackup,
@@ -2448,6 +2452,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertFalse(isReadable, "\(error)")
         }
         await wallet.set(catchUpError: nil)
+        for end in [PaykitFeedReadEnd.stopped, .accountGone] {
+            await wallet.set(readEnds: [end])
+            let isReadable = try await host.isFeedReadable()
+            XCTAssertFalse(isReadable, "\(end)")
+        }
+        await wallet.set(readEnds: [.complete])
         let isAnswered = await holdReads()
         var isReadable = try await host.isFeedReadable()
         XCTAssertFalse(isReadable, "No sign of an answer")
@@ -4922,6 +4932,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         guard case .open = try await next else { return XCTFail("The contact can be paid") }
         asks = await destinations.contactAsks
         XCTAssertEqual(asks, 2, "Nobody waited for the second one any more")
+    }
+
+    /// The wallet can be busy while its contacts are read too.
+    func testNobodyIsTakenForAStrangerWithoutAnAnswer() async throws {
+        let contact = try key(1)
+        let destinations = try FakeDestinations([destination("btc-regtest-p2wpkh")], plans: XCTUnwrap(plans))
+        await destinations.refusePrivate(WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")))
+        let isAnswered = OSAllocatedUnfairLock(initialState: false)
+        defer { isAnswered.withLock { $0 = true } }
+        let host = host(
+            answerWait: .milliseconds(50), destinations: destinations, canPayWithoutRequest: true,
+            beforeContacts: {
+                for _ in 0 ..< 1000 where !isAnswered.withLock({ $0 }) {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+            }
+        )
+
+        let payment = try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: false, host: host)
+
+        XCTAssertEqual(payment, .failure(messageKey: "wallet__payment_request_identity_unconfirmed"))
+        let asks = await destinations.contactAsks
+        XCTAssertEqual(asks, 1, "Not for the public details")
     }
 
     func testAContactSavedSinceTheReviewIsNotPaidWithoutAnAnswer() async throws {

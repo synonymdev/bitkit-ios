@@ -518,6 +518,23 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         }
     }
 
+    /// The lists are read after that, which can wait for the wallet.
+    func testAnAcceptanceThatPaykitConfirmedIsntCalledUnconfirmed() async throws {
+        let proposal = try subscription(1, status: .open)
+        let host = try FakeHost(subscriptions: [[subscription(1)]], holdsFirst: true)
+        let model = SubscriptionsModel(host: host, underWay: underWay)
+
+        let accepting = Task { try await model.accept(proposal) }
+        for _ in 0 ..< 1000 where await host.reads == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertFalse(underWay.tellsUnconfirmed(.subscription(proposal.id)))
+        XCTAssertEqual(underWay.action(on: .subscription(proposal.id)), .accept, "It can't be accepted again yet")
+        await host.release()
+        guard case .sent = try await accepting.value else { return XCTFail("It runs") }
+    }
+
     func testARefusedAcceptanceCanBeMadeAgain() async throws {
         let host = try FakeHost(
             subscriptions: [[subscription(1)]], acceptError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))
