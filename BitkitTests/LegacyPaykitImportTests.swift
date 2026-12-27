@@ -157,7 +157,8 @@ final class LegacyPaykitImportTests: XCTestCase {
     ) -> LegacyPaykitPaymentAttempt {
         LegacyPaykitPaymentAttempt(
             counterparty: Self.alex, paymentRequestId: request, periodStartsAt: period?.startsAt, periodEndsAt: period?.endsAt,
-            attemptId: id, amount: "12.34", asset: "usd", admittedAt: "2026-06-22T13:00:00Z", outcome: outcome
+            attemptId: id, amount: "12.34", asset: "usd", admittedAt: "2026-06-22T13:00:00Z", outcome: outcome,
+            isAutomatic: false, note: nil
         )
     }
 
@@ -167,7 +168,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         LegacyPaykitReceipt(
             counterparty: Self.alex, appId: "bitkit", receiptId: id, paymentReference: "reference", paymentRequestId: request,
             periodStartsAt: period?.startsAt, periodEndsAt: period?.endsAt, paymentEndpointIdentifier: nil, amount: amount,
-            asset: amount.map { _ in "btc" }, preparedLocally: madeHere, recordedAt: "2026-06-23T08:30:00.250987Z"
+            asset: amount.map { _ in "btc" }, preparedLocally: madeHere, recordedAt: "2026-06-23T08:30:00.250987Z", note: nil
         )
     }
 
