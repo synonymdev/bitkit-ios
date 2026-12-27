@@ -185,6 +185,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
+    /// Nothing else tells such an end, so a message about another payment waits until this one was there to read.
     @MainActor
     static func show(_ notice: Notice) {
         guard !ToastWindowManager.areToastsDisabled() else { return }
@@ -195,7 +196,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 type: .success,
                 title: t("wallet__payment_request"),
                 description: t("wallet__payment_request_paid"),
-                accessibilityIdentifier: "PaymentRequestPaidToast"
+                accessibilityIdentifier: "PaymentRequestPaidToast",
+                interruptible: false
             ))
         case let .paidAutomatically(counterparty, sats):
             PaykitWalletAllowances.tell(.paidAutomatically(counterparty: counterparty, sats: sats))
@@ -211,7 +213,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 type: .warning,
                 title: t("wallet__payment_request"),
                 description: t("wallet__payment_request_needs_check"),
-                accessibilityIdentifier: "PaymentRequestNeedsCheckToast"
+                accessibilityIdentifier: "PaymentRequestNeedsCheckToast",
+                interruptible: false
             ))
         }
     }
@@ -223,7 +226,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             type: .error,
             title: title,
             description: description,
-            accessibilityIdentifier: "PaymentRequestFailedToast"
+            accessibilityIdentifier: "PaymentRequestFailedToast",
+            interruptible: false
         ))
     }
 }

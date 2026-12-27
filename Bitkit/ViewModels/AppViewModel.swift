@@ -1063,20 +1063,23 @@ extension AppViewModel {
         return false
     }
 
+    /// As for the ends Paykit tells, a message about another payment waits behind it.
     private func toastPaymentEnd(isPaid: Bool) {
         if isPaid {
             toast(
                 type: .lightning,
                 title: t("wallet__toast_payment_success_title"),
                 description: t("wallet__toast_payment_success_description"),
-                accessibilityIdentifier: "PaymentSuccessToast"
+                accessibilityIdentifier: "PaymentSuccessToast",
+                interruptible: false
             )
         } else {
             toast(
                 type: .error,
                 title: t("wallet__toast_payment_failed_title"),
                 description: t("wallet__payment_failed_description"),
-                accessibilityIdentifier: "PaymentFailedToast"
+                accessibilityIdentifier: "PaymentFailedToast",
+                interruptible: false
             )
         }
     }

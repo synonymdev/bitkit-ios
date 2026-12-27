@@ -48,11 +48,12 @@ class ToastWindowManager: ObservableObject {
     /// Whether a toast would be on screen at once. One that has to wait is lost when the app closes or a newer one comes.
     var canShowNow: Bool {
         ensureWindowExists()
-        return toastWindow != nil && queuedToast == nil && currentToast?.interruptible != false
+        return toastWindow != nil && queuedToasts.isEmpty && currentToast?.interruptible != false
     }
 
     @Published var currentToast: Toast?
-    private var queuedToast: Toast?
+    /// Those that wait, in the order they came: each one that isn't interruptible, and at the end the latest of the others.
+    private var queuedToasts: [Toast] = []
     private var autoHideTask: Task<Void, Never>?
     private var autoHideStartTime: Date?
     private var autoHideDuration: Double = 0
@@ -69,16 +70,22 @@ class ToastWindowManager: ObservableObject {
         ensureWindowExists()
 
         // If window still doesn't exist after trying to set it up, log and return
-        guard let window = toastWindow else {
+        guard toastWindow != nil else {
             Logger.error("ToastWindowManager: Cannot show toast - window not available")
             return
         }
 
-        if let currentToast, !currentToast.interruptible {
-            queuedToast = toast
-            return
+        queuedToasts.removeAll(where: \.interruptible)
+        queuedToasts.append(toast)
+        if currentToast?.interruptible != false {
+            showNextToast()
         }
-        queuedToast = nil
+    }
+
+    private func showNextToast() {
+        ensureWindowExists()
+        guard let window = toastWindow else { return }
+        let toast = queuedToasts.removeFirst()
 
         // Dismiss any existing toast first
         cancelAutoHide()
@@ -121,10 +128,10 @@ class ToastWindowManager: ObservableObject {
         hideToast()
     }
 
-    /// Hides the toast with `accessibilityIdentifier`, and drops the one that waits behind it.
+    /// Hides the toast with `accessibilityIdentifier`, and drops those that wait behind it.
     func removeToast(_ accessibilityIdentifier: String) {
         guard currentToast?.accessibilityIdentifier == accessibilityIdentifier else { return }
-        queuedToast = nil
+        queuedToasts = []
         hideToast()
     }
 
@@ -150,9 +157,8 @@ class ToastWindowManager: ObservableObject {
 
     private func showQueuedToast() {
         guard currentToast == nil else { return }
-        guard let toast = queuedToast else { return becameFree.send() }
-        queuedToast = nil
-        showToast(toast)
+        guard !queuedToasts.isEmpty else { return becameFree.send() }
+        showNextToast()
     }
 
     private func scheduleAutoHide(after delay: Double) {

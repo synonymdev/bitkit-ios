@@ -1946,6 +1946,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     @MainActor
     func testThePendingScreenLearnsAnEndThatCameBeforeItOpened() async {
+        addTeardownBlock { await self.hideToasts() }
         let success = SendSheetPendingResolution(paymentHash: "aa", success: true)
         let failure = SendSheetPendingResolution(paymentHash: "aa", success: false, failureReason: .routeNotFound)
         rails.lightningFailureReason = .routeNotFound

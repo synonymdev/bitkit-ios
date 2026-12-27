@@ -15,7 +15,7 @@ struct Toast: Equatable {
     let autoHide: Bool
     let visibilityTime: Double
     let accessibilityIdentifier: String?
-    /// False for a one-time warning that a later toast waits behind instead of replacing.
+    /// False for one that nothing else tells, so a later toast waits behind it instead of replacing it.
     let interruptible: Bool
 
     init(
