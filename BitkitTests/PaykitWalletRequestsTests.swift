@@ -899,8 +899,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
-    /// When a sample request expires. The lists judge it by the real clock.
-    private let expiresAtMs = Date().paykitMs + 86_400_000
+    /// When a sample request expires. The lists judge it by the real clock, and by the one of a test that has its own.
+    private lazy var expiresAtMs = max(Date().paykitMs, startMs) + dayMs
 
     private func oneTime(
         payee: Data,
@@ -1453,6 +1453,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testARequestWhoseRecordCantBeReadAsItExpiresStaysUntilItIs() async throws {
         let wallet = try XCTUnwrap(wallet)
         var request = try oneTime(payee: key(1).bytes)
+        request.proposalExpiresAtMs = startMs + 60000
         var subscription = try recurring(status: .subscribed, payee: key(2).bytes)
         subscription.periodDeadlineS = 60
         await wallet.set(requests: [request])
@@ -1475,9 +1476,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(recurring: [subscription])
         let read = try await shownLater()
         XCTAssertEqual(read, [.expired, .expired])
+    }
+
+    /// Nothing that is over comes back while the wallet can't read its record.
+    func testWhatHadExpiredWhenItsRecordWasLastReadStaysSo() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        var request = try oneTime(payee: key(1).bytes)
+        request.proposalExpiresAtMs = startMs + dayMs
+        var subscription = try recurring(status: .subscribed, payee: key(2).bytes)
+        subscription.periodDeadlineS = 60
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [subscription])
+        let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs + dayMs + 60000))
+        let host = host(now: { clock.withLock { $0 } })
+        _ = try await host.incomingRequests()
+
+        await wallet.set(requestsLeftOut: 1)
         await wallet.set(requests: [])
-        let lackedAgain = try await shownLater()
-        XCTAssertEqual(lackedAgain, [.expired, .expired], "It was over before")
+        await wallet.set(recurring: [])
+        for day in 1 ... 3 as ClosedRange<UInt64> {
+            let date = Date(paykitMs: startMs + day * dayMs + 60000)
+            clock.withLock { $0 = date }
+            let shown = try await host.incomingRequests().map { $0.shown(beingPaid: [], at: date).status }
+            XCTAssertEqual(shown, [.expired, .expired] + Array(repeating: .payable, count: Int(day) - 1) + [.expired], "Day \(day)")
+        }
     }
 
     func testNothingARestoreHoldsForABlockedContactIsListed() async throws {

@@ -165,6 +165,11 @@ struct PaykitIncomingRequest: Identifiable {
         return request
     }
 
+    /// The request as shown while its record can't be read: what had expired when that was last read, at `readAt`, stays so.
+    func unread(since readAt: Date?) -> PaykitIncomingRequest {
+        (readAt.map { shown(beingPaid: [], at: $0) } ?? self).notExpiring()
+    }
+
     /// The request as shown while an Allowance is paying it.
     func shownBeingPaidAutomatically() -> PaykitIncomingRequest {
         var request = self

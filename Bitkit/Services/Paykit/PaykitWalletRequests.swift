@@ -547,11 +547,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await partRead(.periods, PaykitShownList(entries: addingPaidEndpoints(periods), refusal: subscriptions.list.refusal))
             throw error
         }
-        let (requests, lacked) = lock.withLock {
+        let (requests, lacked, readAt) = lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
-            let requests = lastRequests.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject)
+            let requests = lastRequests
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: now())
                 .map { ended.contains($0.id) ? $0.ended : $0 }
-            return (requests, lastRequests.lacked)
+            return (requests, lastRequests.lacked, lastRequests.readAt)
         }
         let isHidden = try await hiddenPeers
         let covered = await coverage(requests)
@@ -564,7 +565,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if !list.complete {
                 received = received.shownBehind()
             } else if lacked.contains(request.id) {
-                received = received.notExpiring()
+                received = received.unread(since: readAt[request.id])
             }
             var shown = received.shown(beingPaid: beingPaid)
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
@@ -587,7 +588,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func shownPeriods(of recurring: RecurringRead, _ wallet: PaykitRequestsWallet) async throws -> [PaykitIncomingRequest] {
-        let periods = try await periods(of: recurring.list, wallet).map { recurring.behind.contains($0.requestId) ? $0.notExpiring() : $0 }
+        let periods = try await periods(of: recurring.list, wallet).map {
+            recurring.behind.contains($0.requestId) ? $0.unread(since: recurring.readAt[$0.requestId]) : $0
+        }
         let beingPaid = requestsBeingPaid
         return await offeringBeforeLoss(periods.map { $0.shown(beingPaid: beingPaid) })
     }
@@ -697,8 +700,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Subscriptions as last listed, and those of them whose records can say more than was read.
-    private typealias RecurringRead = (list: PaykitShownList<RecurringRequest>, behind: Set<RequestId>)
+    /// Subscriptions as last listed, those of them whose records can say more than was read, and when each was last in a complete list.
+    private typealias RecurringRead = (list: PaykitShownList<RecurringRequest>, behind: Set<RequestId>, readAt: [RequestId: Date])
 
     /// The subscriptions the user pays or is offered, as the screens show them. A proposal whose deadline passed is as listed since.
     private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> RecurringRead {
@@ -711,10 +714,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         return lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
-            let requests = lastSubscriptions.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject)
+            let requests = lastSubscriptions
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: date)
                 .map { ended.contains($0.id) ? $0.ended : $0 }
             let behind = list.complete ? lastSubscriptions.lacked : Set(requests.map(\.id))
-            return (PaykitShownList(entries: requests, refusal: list.refusal), behind)
+            return (PaykitShownList(entries: requests, refusal: list.refusal), behind, lastSubscriptions.readAt)
         }
     }
 
