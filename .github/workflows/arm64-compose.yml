@@ -288,6 +288,16 @@ jobs:
             --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
             --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          (
+            cd node_modules/appium-xcuitest-driver
+            node --input-type=module - "$udid" <<'JS'
+          import { getSimulator } from 'appium-ios-simulator';
+          const simulator = await getSimulator(process.argv[2]);
+          if (!await simulator.isUIClientRunning()) await simulator.startUIClient();
+          if (!await simulator.isUIClientRunning()) throw new Error('Simulator GUI did not start');
+          console.log('Simulator GUI ready before boot');
+          JS
+          )
           xcrun simctl bootstatus "$udid" -b
 
       - name: Install prebuilt WebDriverAgent
@@ -336,6 +346,12 @@ jobs:
           logs=()
           for attempt in 1 2 3; do
             filter=$(node "$gate" grep "$SHARD" "${logs[@]}")
+            for id in boost_1 boost_2; do
+              if [[ -f "artifacts/$id-submitted" && "$filter" == *"$id"* ]]; then
+                echo "::error::$id already submitted a transaction; refusing to repeat it"
+                exit 1
+              fi
+            done
             log="$RUNNER_TEMP/ios-gate-$attempt.log"
             logs+=("$log")
             echo "$SHARD attempt $attempt: $filter"
@@ -352,10 +368,6 @@ jobs:
             if [[ "$SHARD" == channels ]]; then
               python3 .ci/.github/ios-pr-gate/receipt-timeline.py "artifacts/attempt-$attempt" ||
                 echo "::warning::Could not summarize LNURL receipt history"
-            fi
-            if [[ -f artifacts/boost_2-send-pending ]]; then
-              echo "::error::Boost funding send started without confirmed UI success; refusing to repeat it"
-              exit 1
             fi
             if ! grep -q '🧪 Start:' "$log"; then
               echo "::error::No tests started; stopping after infrastructure failure"
