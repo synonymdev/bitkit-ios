@@ -1,7 +1,6 @@
 @testable import Bitkit
 import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
-import CryptoKit
 import os
 import Paykit
 import XCTest
@@ -2381,7 +2380,7 @@ final class PubkySessionServiceTests: XCTestCase {
             state.appId = Data([4])
             try KeychainPaykitEnrollmentStateStore().save(state)
             try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
-            try JSONEncoder().encode([Data(SHA256.hash(data: copy.data)).hex]).write(to: PaykitWalletStore.lastBackupUrl(in: Env.paykitStorage))
+            PaykitStoreBackups(directory: Env.paykitStorage).restored(copy)
             before()
             if let wallet {
                 await PaykitWalletService.operations.leave(wallet)

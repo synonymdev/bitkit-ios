@@ -849,8 +849,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        try JSONEncoder().encode([Data(SHA256.hash(data: stored.data)).hex]).write(to: PaykitWalletStore.lastBackupUrl(in: directory))
         let backups = PaykitStoreBackups(directory: directory)
+        backups.restored(stored)
         backups.profileDeleted(appId: Data([0xC1]))
         let another = PaykitStoreBackup.Store(appId: Data([0xC1]), cursor: stored.cursor, data: Data([6]))
 

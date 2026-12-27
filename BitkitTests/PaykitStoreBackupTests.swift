@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Combine
+import CryptoKit
 import Paykit
 import VssRustClientFfi
 import XCTest
@@ -1011,8 +1012,8 @@ final class PaykitStoreUploadTests: XCTestCase {
         XCTAssertTrue(stores.isLast(.init(appId: Data([0xC1]), cursor: first.cursor, data: Data([2]))))
     }
 
-    private func copy(_ byte: UInt8) -> PaykitStoreBackup.Store {
-        .init(appId: Data([0xC1]), cursor: .init(generation: 1, sequence: 5), data: Data([byte]))
+    private func copy(_ byte: UInt8, of app: Data = Data([0xC1])) -> PaykitStoreBackup.Store {
+        .init(appId: app, cursor: .init(generation: 1, sequence: 5), data: Data([byte]))
     }
 
     func testWhatADeletedProfileStoredHereIsToldApartFromAnotherPhonesCopyUntilAWipe() async throws {
@@ -1126,6 +1127,88 @@ final class PaykitStoreUploadTests: XCTestCase {
         stores.restored(copy(8))
         stores.profileDeleted(appId: Data([0xC1]))
         XCTAssertTrue(try stores.isOfDeletedProfile(copy(8)))
+    }
+
+    /// The app before signed out while its last upload was still under way.
+    func testTheDeletionOfAProfileLeavesTheCopyOfTheAppBeforeIt() async throws {
+        try isolateKeychain(.paykitDeletedProfileBackups)
+        let stores = try await open()
+        let service = service(stores)
+        let (building, isBuilding) = AsyncStream<Void>.makeStream()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        server.beforeBuild = {
+            isBuilding.yield()
+            for await _ in held {}
+        }
+        let underWay = Task { await service.triggerBackup(category: .paykitStore) }
+        for await _ in building {
+            break
+        }
+        // The next app has a new store by the time that upload ends, and is read then.
+        stores.closed()
+        release.finish()
+        let outcome = await underWay.value
+        XCTAssertEqual(outcome, .completed)
+        let stored = try XCTUnwrap(PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+        XCTAssertEqual(stored, copy(1))
+        try await stores.received(FakeBackupWallet(app: Data([0xC2]), owner: other), cursor: .init(generation: 1, sequence: 1))
+
+        stores.closed()
+        stores.profileDeleted(appId: Data([0xC2]))
+
+        XCTAssertFalse(try stores.isOfDeletedProfile(copy(1)))
+        XCTAssertTrue(stores.isLast(copy(1)), "Its own once its identity signs in again")
+    }
+
+    func testADeletionCountsOnlyTheCopiesOfItsAppAlsoWithAnotherOnesInTheNote() async throws {
+        try isolateKeychain(.paykitDeletedProfileBackups)
+        for isAnswered in [true, false] {
+            try Keychain.delete(key: .paykitDeletedProfileBackups)
+            server = Server()
+            let stores = try await open()
+            let service = service(stores)
+            _ = await service.triggerBackup(category: .paykitStore)
+            stores.closed()
+
+            stores.profileDeleted(appId: Data([0xC2]))
+            XCTAssertFalse(try stores.isOfDeletedProfile(copy(1)), "Nothing of its own app was stored")
+
+            let next = FakeBackupWallet(app: Data([0xC2]), owner: other, data: Data([7]))
+            try await stores.received(next, cursor: .init(generation: 1, sequence: 1))
+            server.writeError = isAnswered ? nil : URLError(.networkConnectionLost)
+            _ = await service.triggerBackup(category: .paykitStore)
+            stores.closed()
+            stores.profileDeleted(appId: Data([0xC2]))
+
+            XCTAssertTrue(try stores.isOfDeletedProfile(copy(7, of: Data([0xC2]))), "answered: \(isAnswered)")
+            XCTAssertFalse(try stores.isOfDeletedProfile(copy(1)), "answered: \(isAnswered)")
+            defaults.removePersistentDomain(forName: suite)
+        }
+    }
+
+    func testANoteThatNamesNoAppTellsThisPhonesOwnCopyAndCountsForADeletionOnceItNamesOne() async throws {
+        try isolateKeychain(.paykitDeletedProfileBackups)
+        let digest = Data(SHA256.hash(data: copy(8).data)).hex
+        try Data("[\"\(digest)\"]".utf8).write(to: PaykitWalletStore.lastBackupUrl(in: directory))
+        let stores = PaykitStoreBackups(directory: directory)
+        XCTAssertTrue(stores.isLast(copy(8)))
+        stores.profileDeleted(appId: Data([0xC1]))
+        XCTAssertFalse(try stores.isOfDeletedProfile(copy(8)))
+
+        let service = service(stores)
+        try await stores.received(FakeBackupWallet(owner: identity), cursor: .init(generation: 1, sequence: 5))
+        server.writeError = URLError(.networkConnectionLost)
+        _ = await service.triggerBackup(category: .paykitStore)
+        XCTAssertTrue(stores.isLast(copy(8)) && stores.isLast(copy(1)), "Either may be stored")
+        stores.profileDeleted(appId: Data([0xC1]))
+        XCTAssertFalse(try stores.isOfDeletedProfile(copy(8)))
+
+        server.writeError = nil
+        stores.changed()
+        _ = await service.triggerBackup(category: .paykitStore)
+        stores.profileDeleted(appId: Data([0xC1]))
+        XCTAssertTrue(try stores.isOfDeletedProfile(copy(2)))
+        XCTAssertFalse(try stores.isOfDeletedProfile(copy(8)))
     }
 
     /// As after a sign-out, once the wallet of the next identity is restored.

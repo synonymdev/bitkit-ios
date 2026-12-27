@@ -230,6 +230,18 @@ final class PaykitStoreBackups: @unchecked Sendable {
         let cursor: PaykitStoreBackup.Cursor
     }
 
+    /// The SHA-256 of each copy this phone may have stored last, or of the one it restored since.
+    private struct Last: Codable {
+        /// The App ID in hex of the app they belong to. Nil in the file of an earlier version of Bitkit, until the next copy is stored.
+        var appId: String?
+        var copies: [String] = []
+
+        /// Those that can be of `appId`: none once the file names another app.
+        func of(_ appId: String) -> Last {
+            self.appId == appId || self.appId == nil && !copies.isEmpty ? self : Last(appId: appId)
+        }
+    }
+
     private static let context = "PaykitStoreBackups"
 
     private let savedUrl: URL
@@ -241,7 +253,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
     /// Whether the open wallet's last copy was too large for the wallet backup, and no other one was asked for since.
     private var isTooLarge = false
     private var payScreenClosed: (@Sendable () -> Void)?
-    /// The App ID in hex of the wallet read or restored here last, whose copies `last` names. An upload of the one before can still end.
+    /// The App ID in hex of the wallet read or restored here last. An upload of the one before can still end.
     private var lastApp: String?
     /// By App ID in hex, the change before which a copy was taken that the deletion of its profile stops.
     private var deletions: [String: UInt64] = [:]
@@ -386,12 +398,12 @@ final class PaykitStoreBackups: @unchecked Sendable {
         lock.withLock {
             changes &+= 1
             deletions[appId.hex] = changes
-            let copies = last
-            guard !copies.isEmpty else { return }
+            let last = last
+            guard last.appId == appId.hex, !last.copies.isEmpty else { return }
             do {
                 let noted = try Self.deletedCopies()
                 try Keychain.upsert(
-                    key: .paykitDeletedProfileBackups, data: JSONEncoder().encode(noted + copies.filter { !noted.contains($0) })
+                    key: .paykitDeletedProfileBackups, data: JSONEncoder().encode(noted + last.copies.filter { !noted.contains($0) })
                 )
             } catch {
                 // The deletion goes on without the note: the app then comes back from its backup.
@@ -417,7 +429,9 @@ final class PaykitStoreBackups: @unchecked Sendable {
             guard taken.changes >= deletions[taken.store.appId, default: 0] else { throw CancellationError() }
             guard lastApp == taken.store.appId else { return }
             let copy = Self.digest(of: taken.store.data)
-            last = last.filter { $0 != copy } + [copy]
+            var own = last.of(taken.store.appId)
+            own.copies = own.copies.filter { $0 != copy } + [copy]
+            last = own
         }
     }
 
@@ -425,8 +439,8 @@ final class PaykitStoreBackups: @unchecked Sendable {
         lock.withLock {
             let copy = Self.digest(of: taken.store.data)
             // Else another phone took over meanwhile, or another copy was restored here.
-            guard last.contains(copy) else { return }
-            last = [copy]
+            guard last.copies.contains(copy) else { return }
+            last = Last(appId: taken.store.appId, copies: [copy])
         }
     }
 
@@ -434,20 +448,20 @@ final class PaykitStoreBackups: @unchecked Sendable {
     /// doesn't tell: that of another phone which does is the same until its feed brings something.
     func isLast(_ store: PaykitStoreBackup.Store) -> Bool {
         let digests = Self.digests(of: store)
-        return lock.withLock { digests.contains(where: last.contains) }
+        return lock.withLock { digests.contains(where: last.of(store.appId).copies.contains) }
     }
 
     /// This phone goes on with the app of `store`, which it restored from the wallet backup.
     func restored(_ store: PaykitStoreBackup.Store) {
         lock.withLock {
-            last = [Self.digest(of: store.data)]
+            last = Last(appId: store.appId, copies: [Self.digest(of: store.data)])
             lastApp = store.appId
         }
     }
 
     /// Another phone goes on with the wallet, so the stored copy is its from now on.
     func forgetLast() {
-        lock.withLock { last = [] }
+        lock.withLock { last = Last() }
     }
 
     /// The second is for a copy of version 1.
@@ -480,12 +494,17 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
-    /// The SHA-256 of each copy this phone may have stored last, or of the one it restored since. Read and written under the lock.
-    private var last: [String] {
-        get { (try? Data(contentsOf: lastUrl)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [] }
+    /// Read and written under the lock.
+    private var last: Last {
+        get {
+            guard let data = try? Data(contentsOf: lastUrl) else { return Last() }
+            let decoder = JSONDecoder()
+            // Earlier versions of Bitkit wrote only the digests.
+            return (try? decoder.decode(Last.self, from: data)) ?? Last(copies: (try? decoder.decode([String].self, from: data)) ?? [])
+        }
         set {
             // Without the file no copy counts as this phone's, and the user is asked.
-            if !newValue.isEmpty, let data = try? JSONEncoder().encode(newValue) {
+            if !newValue.copies.isEmpty, let data = try? JSONEncoder().encode(newValue) {
                 try? data.write(to: lastUrl, options: .atomic)
             } else {
                 try? FileManager.default.removeItem(at: lastUrl)
