@@ -7595,6 +7595,70 @@ final class PaykitWalletServiceTests: XCTestCase {
         )
     }
 
+    func testAFolderIsListedThroughTheSession() async throws {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        for names in [["a.json", "b.json"], []] {
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { secret, folder in
+                XCTAssertEqual(secret, "secret")
+                XCTAssertEqual(folder, "/priv/paykit/")
+                return names
+            })
+
+            let listed = try await homeserver.list(identity: identity, folder: "/priv/paykit/")
+
+            XCTAssertEqual(listed, names)
+        }
+    }
+
+    /// From a shorter list Paykit would take it that a payment was never moved there. bitkit-core gives up a page that is too large, too
+    /// many names and too many pages.
+    func testAFolderThatCantBeListedToItsEndIsNoList() async {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let failures: [(Error, HomeserverError)] = Self.refusals.map { ($0, $1) } + [
+            (PubkyError.InvalidInput(reason: "list Pubky directory: response exceeds 4096000 bytes"), .Unavailable),
+            (PubkyError.InvalidInput(reason: "list Pubky directory: names exceeded 67108864 bytes"), .Unavailable),
+            (PubkyError.InvalidInput(reason: "list Pubky directory: listing exceeded 1000 pages"), .Unavailable),
+            (PubkyError.Transport(reason: "Pubky read exceeded its time limit of 8000 ms"), .Unavailable),
+            (PubkyError.FetchFailed(reason: "list Pubky directory (HTTP 500)"), .Unavailable),
+            (CancellationError(), .Unavailable),
+        ]
+        for (failure, expected) in failures {
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { _, _ in throw failure })
+            do {
+                let listed = try await homeserver.list(identity: identity, folder: "/priv/paykit/")
+                XCTFail("\(failure) listed \(listed)")
+            } catch {
+                XCTAssertEqual(error as? HomeserverError, expected, "\(failure)")
+            }
+        }
+    }
+
+    func testWhetherTheSessionIsAtTheIdentitysHomeserverIsNeverGuessed() async throws {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        for answer in [true, false] {
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { secret in
+                XCTAssertEqual(secret, "secret")
+                return answer
+            })
+
+            let isCurrent = try await homeserver.sessionIsCurrent(identity: identity)
+
+            XCTAssertEqual(isCurrent, answer)
+        }
+        let failures: [Error] = Self.refusals.map(\.0) + [
+            PubkyError.Identity(reason: "a cookie session names no homeserver"), PubkyError.Transport(reason: ""), CancellationError(),
+        ]
+        for failure in failures {
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { _ in throw failure })
+            do {
+                let isCurrent = try await homeserver.sessionIsCurrent(identity: identity)
+                XCTFail("\(failure) answered \(isCurrent)")
+            } catch {
+                XCTAssertEqual(error as? HomeserverError, .Unavailable, "\(failure)")
+            }
+        }
+    }
+
     /// A session still being restored holds up what only it can do, never what anyone can read.
     func testOnlyWhatNeedsTheSessionWaitsForARestoredOne() async throws {
         let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
