@@ -2084,33 +2084,37 @@ final class ContactsManagerTests: XCTestCase {
         await host.failRemovals(of: [aliceKey])
 
         let deletion = Task { await manager.deleteAllContactsBestEffort(limit: .milliseconds(500)) }
-        while await host.heldRemovals < 1 {
-            await Task.yield()
+        await eventually("a removal is held") { await host.heldRemovals >= 1 }
+        // Only so late that the test fails rather than hangs.
+        let lateAnswer = Task {
+            try await Task.sleep(for: .seconds(10))
+            await host.releaseRemovals()
         }
         await deletion.value
+        lateAnswer.cancel()
+        let held = await host.heldRemovals
+        XCTAssertEqual(held, 1, "It ended without an answer")
 
         XCTAssertTrue(manager.contacts.isEmpty)
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "Also the one whose removal never began")
 
         await host.releaseRemovals()
-        while ended.withLock({ $0.isEmpty }) {
-            await Task.yield()
-        }
+        await eventually("the removal ended") { ended.withLock { !$0.isEmpty } }
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "A late failure takes no note back")
         let saved = await host.savedKeys
         XCTAssertEqual(saved.sorted(), [aliceKey, bobKey].sorted(), "Nothing is removed once it was given up")
     }
 
     func testBestEffortDeleteGoesOnWhileContactsAreRemovedAndEndsOnceOneStalls() async throws {
-        let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey])
+        let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey, dianaKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         try await manager.loadContacts(for: ownerKey)
         await host.holdRemovals()
 
-        // Answers two removals after 900 ms each and the last one not at all, or only so late that the test fails rather than
+        // Answers three removals after 900 ms each and the last one not at all, or only so late that the test fails rather than
         // hangs.
         let answers = Task {
-            for _ in 1 ... 2 {
+            for _ in 1 ... 3 {
                 while await host.heldRemovals < 1 {
                     try Task.checkCancellation()
                     await Task.yield()
@@ -2125,8 +2129,9 @@ final class ContactsManagerTests: XCTestCase {
         answers.cancel()
 
         let saved = await host.savedKeys
-        XCTAssertEqual(saved, [carolKey], "The first two took longer than the limit together")
-        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey, carolKey].sorted()])
+        // The third answer is after the end of the limit that the first one renewed.
+        XCTAssertEqual(saved, [dianaKey], "Each removal renews the limit")
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey, carolKey, dianaKey].sorted()])
         await host.releaseRemovals()
     }
 

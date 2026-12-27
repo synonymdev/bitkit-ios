@@ -465,9 +465,17 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         window.rootViewController = root
         window.makeKeyAndVisible()
         sheet.modalPresentationStyle = .pageSheet
-        await withCheckedContinuation { shown in
-            root.present(sheet, animated: false) { shown.resume() }
+        var isShown = false
+        root.present(sheet, animated: false) { isShown = true }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !isShown, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
+        if !isShown {
+            hide(window)
+            previousKeyWindow?.makeKey()
+        }
+        _ = try XCTUnwrap(isShown ? true : nil, "The sheet didn't show")
         sheet.view.layoutIfNeeded()
         return {
             hide(window)
