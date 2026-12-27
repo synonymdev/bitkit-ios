@@ -1974,6 +1974,16 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(failed.description, "wallet__payment_request_status_unavailable")
     }
 
+    func testAPaymentOverAnUnknownWayIsPurple() {
+        let legacy = PaymentRequestEntry.legacy(
+            LegacyPaykitPayment(id: "old", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)
+        )
+
+        XCTAssertNil(legacy.paymentOption)
+        XCTAssertEqual(legacy.paymentColors.icon, .purpleAccent)
+        XCTAssertEqual(legacy.paymentColors.background, .purple16)
+    }
+
     func testARequestReadsAsBeingSentUntilPaykitHasIt() {
         var request = sent(0, status: .sending)
 

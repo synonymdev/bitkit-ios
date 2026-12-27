@@ -197,11 +197,13 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
+    /// The color of a paid one's arrow, calendar and clock, by the way its money went. Where this wallet can't tell that way,
+    /// it is purple, so that it doesn't read as on-chain.
     var paymentColors: (icon: Color, background: Color) {
         switch paymentOption {
         case .usdt: (.usdtAccent, .usdtAccent.opacity(0.16))
-        case .spending: (.purpleAccent, .purple16)
-        case .savings, nil: (.brandAccent, .brand16)
+        case .spending, nil: (.purpleAccent, .purple16)
+        case .savings: (.brandAccent, .brand16)
         }
     }
 }

@@ -699,7 +699,8 @@ struct PaymentRequestDetailView: View {
     }
 
     private func details(_ request: PaymentRequestEntry, createdAt: Date) -> some View {
-        let iconColor: Color = request.paymentDirection != nil && request.paymentOption == .usdt ? .usdtAccent : .purpleAccent
+        // As the arrow of a paid one. One nothing was paid for yet is purple.
+        let iconColor = request.paymentDirection == nil ? Color.purpleAccent : request.paymentColors.icon
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
             LabeledDetailCell(
