@@ -138,6 +138,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var isWhole = true
         /// As in `AllowanceList`.
         var hasAllThatOpen = true
+        /// Whether Allowances were on as these were looked at, else none of them pays.
+        var isEnabled = true
 
         /// Whether every Allowance that can pay is there, and it is known whether it may.
         var isComplete: Bool {
@@ -935,7 +937,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 _ = try await awaitingMessages(
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
-                isComplete = isStoredNoted && paying.isComplete
+                isComplete = isStoredNoted && paying.isEnabled && paying.isComplete
             }
         } catch WalletError.Closed {
             // Nothing is written for a wallet that closed, as for a wipe.
@@ -1070,6 +1072,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func payingAllowances(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> Paying {
         var paying = Paying()
         let isEnabled = isEnabled()
+        paying.isEnabled = isEnabled
         let appId = try await wallet.appId()
         let list = try await Self.list(wallet)
         (paying.isWhole, paying.hasAllThatOpen) = (list.leftOut == 0, list.hasAllThatOpen)

@@ -3660,6 +3660,20 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
+    func testALookDoesntCountWhenAllowancesAreSwitchedOffWhileItLooks() async throws {
+        let service = service()
+        await wallet.set(isComplete: false)
+        await look(by: service)
+        await wallet.set(isComplete: true)
+        try await wallet.set(allowances: [allowance()])
+        try await wallet.set(requests: [request(1, from: 5, madeAt: nowMs)])
+        await wallet.setWhileAdmitting { [isEnabled] in isEnabled.withLock { $0 = false } }
+
+        await look(by: service)
+
+        XCTAssertEqual(try file.load().hasMissedLook, true)
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])
