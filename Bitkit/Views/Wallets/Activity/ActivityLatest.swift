@@ -14,7 +14,7 @@ struct ActivityLatest: View {
     @Environment(SparkTransferFlow.self) private var sparkTransfer
 
     private var shouldShowBanner: Bool {
-        wallet.balanceInTransferToSavings > 0 || wallet.balanceInTransferToSpending > 0
+        wallet.balanceInTransferToSavings > 0 || wallet.balanceInTransferToSpending > 0 || wallet.showsPendingChannelReturn
     }
 
     private var bannerType: ActivityBannerType {
@@ -27,7 +27,7 @@ struct ActivityLatest: View {
 
     /// Calculate remaining duration for force close transfers
     private var remainingDuration: String? {
-        guard let claimableAtHeight = wallet.forceCloseClaimableAtHeight,
+        guard !wallet.showsPendingChannelReturn, let claimableAtHeight = wallet.forceCloseClaimableAtHeight,
               wallet.currentBlockHeight > 0
         else {
             return nil
@@ -67,7 +67,7 @@ struct ActivityLatest: View {
             sparkTransfer.showDeposit(txid: txid)
             navigation.navigate(.settingUp)
         case .savings:
-            guard SparkExitManager.shared.isExiting else { return }
+            guard !wallet.showsPendingChannelReturn, SparkExitManager.shared.isExiting else { return }
             navigation.navigate(.sparkExitProgress)
         }
     }

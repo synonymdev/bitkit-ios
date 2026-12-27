@@ -176,6 +176,22 @@ class WalletViewModel: ObservableObject {
     @Published var currentBlockHeight: UInt32 = 0
     @Published var isRetryingLightningPayment = false
 
+    /// The node can close a channel without a transfer record. The final sweep fee is still unknown.
+    var showsPendingChannelReturn: Bool {
+        Self.showsPendingChannelReturn(
+            balances: balanceDetails?.lightningBalances ?? [], height: currentBlockHeight,
+            synced: hasSyncedOnchainSinceStart, inTransferToSavings: balanceInTransferToSavings
+        )
+    }
+
+    nonisolated static func showsPendingChannelReturn(balances: [LightningBalance], height: UInt32, synced: Bool, inTransferToSavings: Int) -> Bool {
+        guard synced, height > 0, inTransferToSavings == 0 else { return false }
+        return balances.contains { balance in
+            guard case let .claimableAwaitingConfirmations(_, _, amount, until, .holderForceClosed) = balance else { return false }
+            return amount > 0 && until > height
+        }
+    }
+
     private var isNodeLifecycleOperationActive = false
     private var nodeLifecycleWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     /// How long a wipe waits for a start or stop in flight, which a hung node start could otherwise hold forever.

@@ -47,6 +47,9 @@ struct SavingsWalletScreen: View {
                         )
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 16)
+                    } else if wallet.showsPendingChannelReturn {
+                        ActivityBanner(type: .savings)
+                            .padding(.top, 16)
                     }
 
                     if !shouldShowOnboarding {
