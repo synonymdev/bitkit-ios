@@ -1041,7 +1041,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard isFree else { return nil }
         do {
             return try await following(id) {
-                try await payNow(id, hasRates: request.conversion != nil, allowance: record, sats: sats, isDue: isDue)
+                try await payNow(request, allowance: record, sats: sats, isDue: isDue)
             }.result
         } catch NotStarted.notDue {
             return nil
@@ -1115,9 +1115,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if request == nil {
             request = try await wallet.recurringRequestNow(id.request)
         }
-        plan.reviewedReference = request?.paymentReference
         plan.note = request?.note
         plan.paysFor = id.journalKey
+        plan.payee = id.request.payee
         plan.request = review(id, expiresAtMs: request?.periodDeadlineS.map { period.startsAt + $0 * 1000 })
         return try await paying(plan, for: id, wallet: wallet, hasBegun: hasBegun) {
             try await wallet.payPeriod(id: id.request, period: period, options: Self.options(paying: destination))
@@ -1127,12 +1127,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Nobody looks at this payment first, so it goes to the first Lightning destination its preview names, or nowhere: a
     /// mining fee is no part of an Allowance's limits.
     private func payNow(
-        _ id: PaykitIncomingRequest.ID, hasRates: Bool, allowance record: Data, sats: UInt64, isDue: () async -> Bool
+        _ request: OneTimeRequest, allowance record: Data, sats: UInt64, isDue: () async -> Bool
     ) async throws -> PaykitPayment {
+        let id = PaykitIncomingRequest.ID(request: request.id)
         let wallet = try await openWallet()
         let ways: [PaykitDestination]
         do {
-            ways = try await destinations(of: id.request, held: nil, hasRates: hasRates, isReviewed: false)
+            ways = try await destinations(of: request.id, held: nil, hasRates: request.conversion != nil, isReviewed: false)
         } catch let error as WalletError {
             guard let failure = Self.failure(of: error) else { throw error }
             return PaykitPayment(result: .refused(code: failure.code()), attempt: nil)
@@ -1141,7 +1142,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return PaykitPayment(result: .refused(code: "no_lightning_destination"), attempt: nil)
         }
         let plan = PaykitPaymentPlan(
-            rail: .lightning, amountSats: sats, destination: destination, lightningFeeCapMsats: sats * 10, allowance: record.hex
+            rail: .lightning, amountSats: sats, destination: destination, lightningFeeCapMsats: sats * 10,
+            reviewedReference: request.paymentReference, allowance: record.hex
         )
         do {
             let prepared = try await prepared(plan, for: id, to: destination, wallet: wallet, needsRead: true)
@@ -1152,7 +1154,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 // Again, as a read can end while that asks the wallet.
                 guard !isBehind(wallet) else { throw NotStarted.behind }
                 return try await wallet.payUnderAllowance(
-                    id: id.request, allowance: record, endpoint: destination.endpoint
+                    id: request.id, allowance: record, endpoint: destination.endpoint
                 )
             }
         } catch NotStarted.behind {
@@ -1177,9 +1179,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if request == nil {
             request = try await wallet.requestNow(id.request)
         }
-        plan.reviewedReference = request?.paymentReference
         plan.note = request?.note
         plan.paysFor = id.journalKey
+        plan.payee = id.request.payee
         plan.request = review(id, expiresAtMs: request?.payableUntilMs, allowance: plan.allowance)
         return plan
     }
@@ -1262,15 +1264,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if destination.isPublic, try await isPaidPrivately(publicKey, amount: destination.amount) {
             return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
         }
-        let invoiced: PaykitPaymentPlan
+        var plan = plan
+        plan.payee = payee
         do {
-            invoiced = try await self.invoiced(plan, to: destination)
+            plan = try await invoiced(plan, to: destination)
         } catch where !(error is PaykitSendRefused || error is CancellationError) {
             // Its server can be gone because the contact replaced the LNURL, and then the review shows what it lists now.
             guard await isUnlisted(destination, ofContact: publicKey) else { throw error }
             return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
         }
-        return try await paying(invoiced, for: nil, wallet: wallet, hasBegun: hasBegun) {
+        return try await paying(plan, for: nil, wallet: wallet, hasBegun: hasBegun) {
             try await payer.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
         }
     }
@@ -1534,7 +1537,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             result = try await decide(wallet: wallet, isShown: isShown, hasBegun: { attemptId != nil }) {
                 try await plans.during(plan, hasBegun: hasBegun) {
                     defer { attemptId = plans.attemptId }
-                    return try await body()
+                    let answer = try await body()
+                    if plans.attemptId == nil, case let .outcome(outcome) = answer.decision {
+                        plans.refuse(attemptId: PaykitOutcomeRank.attemptId(outcome))
+                    }
+                    return answer
                 }
             }
             // What the payment method sent isn't unsent because Paykit failed after that.

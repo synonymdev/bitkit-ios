@@ -136,6 +136,13 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(journal.snapshot(), [earlier])
     }
 
+    private func payment(_ attemptId: String) -> MethodPayment {
+        MethodPayment(
+            endpoint: "btc-regtest-p2wpkh", payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: attemptId,
+            paymentReference: nil
+        )
+    }
+
     /// Spark synced and lists nothing, as also when that sync couldn't read what the wallet paid before the restore.
     func testARestoredWalletPaysARequestOnlyAtAnAddressNobodyPaid() async throws {
         let plans = PaykitPaymentPlans()
@@ -154,12 +161,8 @@ final class PaykitOnchainRailTests: XCTestCase {
                 payments: { [] }, outputs: { _ in nil }, mayLackWithdrawals: { true }, isUsed: { _ in try isUsed() }
             )
             let method = PaykitWalletPaymentMethod(rails: rails(reads: reads, plans: plans), journal: journal)
-            let outcome = try await plans.during(plan) {
-                try await method.pay(payment: MethodPayment(
-                    endpoint: "btc-regtest-p2wpkh", payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: attemptId,
-                    paymentReference: nil
-                ))
-            }
+            let payment = payment(attemptId)
+            let outcome = try await plans.during(plan.reviewed(for: payment)) { try await method.pay(payment: payment) }
             XCTAssertEqual(outcome == .failed, reason != nil, attemptId)
             XCTAssertEqual(try journal.attempt(attemptId)?.failureReason, reason)
             XCTAssertEqual(node.broadcasts, reason == nil ? 1 : 0, attemptId)
@@ -214,12 +217,8 @@ final class PaykitOnchainRailTests: XCTestCase {
             ("attempt-1", false, "payment history unavailable"), ("attempt-2", true, PaykitPaymentRefusal.addressAlreadyPaid.rawValue),
         ] {
             isSynced.withLock { $0 = isSyncedNow }
-            let outcome = try await plans.during(plan) {
-                try await method.pay(payment: MethodPayment(
-                    endpoint: "btc-regtest-p2wpkh", payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: attemptId,
-                    paymentReference: nil
-                ))
-            }
+            let payment = self.payment(attemptId)
+            let outcome = try await plans.during(plan.reviewed(for: payment)) { try await method.pay(payment: payment) }
             XCTAssertEqual(outcome, .failed)
             XCTAssertEqual(try journal.attempt(attemptId)?.failureReason, reason)
         }
@@ -256,12 +255,8 @@ final class PaykitOnchainRailTests: XCTestCase {
                 neverReachedNetwork: { try await wallet.onchainCandidatesNeverReachedNetwork($0) }
             )
 
-            let interrupted = try await plans.during(plan) {
-                try await method.pay(payment: MethodPayment(
-                    endpoint: "btc-regtest-p2wpkh", payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "attempt-1",
-                    paymentReference: nil
-                ))
-            }
+            let first = self.payment("attempt-1")
+            let interrupted = try await plans.during(plan.reviewed(for: first)) { try await method.pay(payment: first) }
             XCTAssertEqual(interrupted, .pending, "It may be out")
             let attempt = try XCTUnwrap(journal.snapshot().first)
             let context = OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid)

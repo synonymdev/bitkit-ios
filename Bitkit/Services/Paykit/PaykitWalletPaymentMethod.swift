@@ -12,8 +12,11 @@ protocol PaykitPaymentRails: Sendable {
     func spendableSats() -> (lightning: UInt64, onchain: UInt64)
     /// The choice the user made for the payment Paykit is about to make, if one is staged.
     func stagedPlan() -> PaykitPaymentPlan?
-    /// Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name.
-    func began(attemptId: String)
+    /// That choice, if it was made for `payment`.
+    func stagedPlan(for payment: MethodPayment) -> PaykitPaymentPlan?
+    /// Keeps the attempt that pays the staged `plan`, which Paykit's answer doesn't always name. False when nothing may be sent for
+    /// it, as another attempt pays the plan or it is no longer staged.
+    func began(_ plan: PaykitPaymentPlan, attemptId: String) -> Bool
     /// Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then.
     func preview() -> PaykitPreview?
     /// About what `amount` in another currency is in sats at this wallet's own cached rate; nil when unknown. Never paid.
@@ -328,19 +331,18 @@ struct PaykitPaymentPlan: Equatable {
     /// The payment as the user's hardware wallet signed it: paying only broadcasts it.
     var signedTransaction: PaykitSignedTransaction?
     /// The payment reference of the request the user reviewed, which Paykit copies into that request's payment: another
-    /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request,
-    /// or for a request that carries none.
+    /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request.
     var reviewedReference: String?
     /// That request's note, which the payment keeps.
     var note: String?
-    /// The request, or the Billing Period of one, the plan pays; nil when paying a contact without one. With a request
-    /// that carries no payment reference, any other amount on the plan's rail with none may be its changed terms, so it
-    /// is not paid either.
+    /// The request, or the Billing Period of one, the plan pays; nil when paying a contact without one.
     var paysFor: String?
     /// That request, so its payment stops once it can't be paid any more.
     var request: PaykitReviewedRequest?
     /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
     var allowance: String?
+    /// The identity it pays.
+    var payee: Data?
 
     /// The spending balance as the source: any Lightning endpoint, or an on-chain one for at most `onchainFeeCapSats`.
     static func spending(sats: UInt64, onchainFeeCapSats: UInt64?) -> PaykitPaymentPlan {
@@ -355,6 +357,14 @@ struct PaykitPaymentPlan: Equatable {
     /// Whether the plan pays an endpoint on `rail`.
     func covers(_ rail: PaykitMethodAttempt.Rail) -> Bool {
         self.rail == rail || (self.rail == .lightning && viaSpending && rail == .onchain && spendingFeeCapSats != nil)
+    }
+
+    /// Whether `payment` is the one the user reviewed, or one that Paykit makes under the plan's Allowance.
+    func isFor(_ payment: MethodPayment) -> Bool {
+        guard payee == payment.payee, reviewedReference == payment.paymentReference, payment.userStarted == (allowance == nil),
+              payment.allowanceRecordKey?.hex == allowance
+        else { return false }
+        return allowance != nil || (destination?.endpoint == payment.endpoint && destination?.payload == payment.payload)
     }
 
     static func usdt(units: UInt64, feeCap: UInt64) -> PaykitPaymentPlan {
@@ -649,9 +659,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let rail = Self.rail(of: payment.endpoint), let msats = PaykitBitcoin.msats(payment.amount) else {
             throw MethodError.NotSubmitted(reason: "unsupported endpoint")
         }
-        // The plan holds only for the payment it was made for: its rail and amount. Another payment, or the reviewed
+        // The plan holds only for the payment it was made for, on its rail and at its amount. Another payment, or the reviewed
         // request's at another amount, such as changed terms, sends nothing.
-        let staged = rails.stagedPlan().flatMap { $0.covers(rail) ? $0 : nil }
+        let staged = rails.stagedPlan(for: payment).flatMap { $0.covers(rail) ? $0 : nil }
         let isReviewedAmount = staged?.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats)
         if let staged, !isReviewedAmount, staged.paysFor != nil, staged.reviewedReference == payment.paymentReference {
             throw MethodError.NotSubmitted(reason: "amount differs from the review")
@@ -684,10 +694,12 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.tags = plan?.tags
         fresh.signedTransaction = plan?.signedTransaction
         fresh.isOnchainSendAsked = rail == .onchain ? false : nil
-        let begun = try begin(fresh, paysPlan: plan != nil)
+        let begun = try begin(fresh)
         guard begun.isNew else { return nil }
         // Only the user, or an allowance the user set, chooses a payment, so one nobody chose is not made.
-        guard let plan else { return try markFailed(begun.attempt, reason: Self.needsTheUser) }
+        guard let plan, rails.began(plan, attemptId: fresh.attemptId) else {
+            return try markFailed(begun.attempt, reason: Self.needsTheUser)
+        }
         let bolt11 = payment.endpoint == PaykitBitcoin.lightningLnurl ? plan.lnurlInvoice : payment.payload
         return try await whilePayable(plan.request) {
             switch rail {
@@ -699,21 +711,16 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
     }
 
-    /// Saves the attempt while the wallet is open. The staged plan counts as begun only from then on: a payment whose attempt
+    /// Saves the attempt while the wallet is open. The staged plan counts as begun only after that: a payment whose attempt
     /// isn't saved sends nothing, so it mustn't read as one that may have gone out.
-    private func begin(_ fresh: PaykitMethodAttempt, paysPlan: Bool) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
-        let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
+    private func begin(_ fresh: PaykitMethodAttempt) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
         do {
-            begun = try journal.begin(fresh, isWalletOpen: isWalletOpen)
+            return try journal.begin(fresh, isWalletOpen: isWalletOpen)
         } catch {
             throw MethodError.NotSubmitted(
                 reason: PaykitRailCancellation.stoppedBeforeDispatch(error) ? "cancelled" : "journal unavailable"
             )
         }
-        if paysPlan {
-            rails.began(attemptId: fresh.attemptId)
-        }
-        return begun
     }
 
     /// Runs a payment that is handed over only while `request` can be paid and the wallet is open.
@@ -867,28 +874,26 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             guard try isJournaled(payment.attemptId) else { throw MethodError.NotSubmitted(reason: "usdt is off") }
             return nil
         }
-        let plan = rails.stagedPlan()
+        let plan = rails.stagedPlan(for: payment).flatMap { $0.usdtUnits == units ? $0 : nil }
         var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
-            rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil,
-            reviewedUsdtQuoteId: plan?.usdtQuoteId, usdtPayer: payer, usdtPayee: payee
+            rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.usdtFeeCap, reviewedUsdtQuoteId: plan?.usdtQuoteId, usdtPayer: payer,
+            usdtPayee: payee
         )
-        if plan?.usdtUnits == units {
-            fresh.paysFor = plan?.paysFor
-        }
-        let begun = try begin(fresh, paysPlan: plan?.usdtUnits == units)
+        fresh.paysFor = plan?.paysFor
+        let begun = try begin(fresh)
         guard begun.isNew else { return nil }
-        return try await whilePayable(plan?.usdtUnits == units ? plan?.request : nil) {
-            try await sendUsdt(begun.attempt, units: units, plan: plan)
+        // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
+        guard let plan, let feeCap = plan.usdtFeeCap, rails.began(plan, attemptId: fresh.attemptId) else {
+            return try markFailed(begun.attempt, reason: Self.needsTheUser)
+        }
+        return try await whilePayable(plan.request) {
+            try await sendUsdt(begun.attempt, units: units, feeCap: feeCap)
         }
     }
 
-    private func sendUsdt(_ attempt: PaykitMethodAttempt, units: UInt64, plan: PaykitPaymentPlan?) async throws -> MethodOutcome {
+    private func sendUsdt(_ attempt: PaykitMethodAttempt, units: UInt64, feeCap: UInt64) async throws -> MethodOutcome {
         try failIfCancelled(attempt)
-        guard let feeCap = attempt.usdtFeeCap, plan?.usdtUnits == units else {
-            // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
-            return try markFailed(attempt, reason: Self.needsTheUser)
-        }
         guard let address = PaykitUsdt.address(payload: attempt.payload) else { return try markFailed(attempt, reason: "invalid address") }
         let quote: UsdtQuote
         do {

@@ -591,7 +591,9 @@ extension PaykitRequestsHost {
 
     /// Pays a one-time request or a Billing Period exactly as the user approved it.
     func pay(_ request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
-        if request.period != nil {
+        var plan = plan
+        plan.reviewedReference = request.paymentReference
+        return if request.period != nil {
             try await payPeriod(of: request, plan: plan)
         } else {
             try await pay(request.requestId, plan: plan)
@@ -680,9 +682,19 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     private var begunAttemptId: String?
     private var isPaying = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var refused: Set<String> = []
 
+    /// The plan staged now, nil once an attempt began to pay it.
     var current: PaykitPaymentPlan? {
         lock.withLock { plan }
+    }
+
+    /// The plan staged now, if it was made for `payment`.
+    func plan(for payment: MethodPayment) -> PaykitPaymentPlan? {
+        lock.withLock {
+            guard let plan, plan.isFor(payment), !refused.contains(payment.attemptId) else { return nil }
+            return plan
+        }
     }
 
     /// The attempt that pays the current plan, nil before the method began one.
@@ -690,12 +702,23 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         lock.withLock { begunAttemptId }
     }
 
-    func began(attemptId: String) {
-        let hasBegun = lock.withLock {
+    /// Gives the staged `plan` to the attempt that pays it, and to no other one. False when nothing may be sent for the attempt, as the
+    /// plan is no longer there or its call ended.
+    func began(_ plan: PaykitPaymentPlan, attemptId: String) -> Bool {
+        let hasBegun = lock.withLock { () -> ((String) -> Void)? in
+            guard self.plan == plan, !refused.contains(attemptId) else { return nil }
+            self.plan = nil
             begunAttemptId = attemptId
             return self.hasBegun
         }
-        hasBegun(attemptId)
+        hasBegun?(attemptId)
+        return hasBegun != nil
+    }
+
+    /// Paykit's call for the attempt ended before the method began it. The method can still be told to pay it, as after the app stood
+    /// still, and gets no plan then: the one staged by that time is for another payment.
+    func refuse(attemptId: String) {
+        lock.withLock { _ = refused.insert(attemptId) }
     }
 
     /// Set while Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
