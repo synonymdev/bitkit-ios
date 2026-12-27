@@ -64,6 +64,14 @@ final class PaymentRequestsModelTests: XCTestCase {
             return PaykitShownList(entries: requests, refusal: refusal)
         }
 
+        /// Those the user pays don't need the file of the sent ones, which `subscriptionsFailure` can stand for.
+        func incomingSubscriptions() async throws -> [PaykitSubscription] {
+            if let refusal {
+                throw refusal
+            }
+            return subscribed
+        }
+
         func subscriptions() async throws -> [PaykitSubscription] {
             if let refusal {
                 throw refusal
@@ -656,6 +664,36 @@ final class PaymentRequestsModelTests: XCTestCase {
         let reads = host.reads
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(host.reads, reads, "The next renewal is a day away")
+    }
+
+    private func damageTheFileOfTheSentRequests() {
+        let damaged = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        host.sentFailure = damaged
+        host.subscriptionsFailure = damaged
+    }
+
+    func testARenewalIsListedByItselfAlsoWhenTheFileOfTheSentRequestsWasDamagedAllAlong() async throws {
+        date = start
+        damageTheFileOfTheSentRequests()
+        try listRenewing()
+        await model.load()
+        XCTAssertEqual(model.subscriptions, host.subscribed)
+
+        date = start.addingTimeInterval(1)
+        try listRenewing()
+        try await waits { model.pending.contains { $0.actionable?.period?.startsAt == renewal } }
+    }
+
+    func testNoneOfTheSubscriptionsReadBeforeShowsOnceAnotherIdentitySignedIn() async throws {
+        host.identity = Data([1])
+        try listRenewing()
+        await model.load()
+        XCTAssertEqual(model.subscriptionsOfIdentity, host.subscribed)
+
+        for identity in [Data([2]), nil] {
+            host.identity = identity
+            XCTAssertEqual(model.subscriptionsOfIdentity, [], "\(String(describing: identity))")
+        }
     }
 
     func testTheLoadingOfOlderPaymentsEndsAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {
@@ -1346,6 +1384,30 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(opening.period?.startsAt, renewal)
         XCTAssertNil(model.obstacle(toPaying: opening.id), "It would open as unavailable")
         XCTAssertNil(tap.due)
+    }
+
+    func testATappedReminderOpensItsPaymentAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {
+        try tapRenewal()
+        damageTheFileOfTheSentRequests()
+
+        await model.openDue(of: tap, canOpen: { true }, onEnded: { XCTFail("It can be paid") })
+
+        let opening = try XCTUnwrap(model.opening?.request)
+        XCTAssertEqual(opening.period?.startsAt, renewal)
+        XCTAssertNil(model.obstacle(toPaying: opening.id), "It would open as unavailable")
+        XCTAssertNil(tap.due)
+    }
+
+    func testTheFirstPaymentOpensAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {
+        try tapRenewal()
+        damageTheFileOfTheSentRequests()
+        let request = try XCTUnwrap(host.incoming.first { $0.isPayable })
+        let first = try PaykitFirstPayment(subscription: XCTUnwrap(host.subscribed.first), request: request, destinations: nil)
+
+        let isOpened = await model.openFirstPayment(first, in: SheetViewModel(), isOpen: { true })
+
+        XCTAssertTrue(isOpened)
+        XCTAssertEqual(model.opening?.request.id, request.id)
     }
 
     func testATappedReminderWaitsWhileItsPaymentCantOpen() async throws {

@@ -1272,6 +1272,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         guard case .sent(nil) = try await model.accept(proposal) else { return XCTFail("It runs, and nothing is due yet") }
         let accepted = await wallet.accepted.map(\.id)
         XCTAssertEqual(accepted, [proposal.incomingRequest])
+        XCTAssertEqual(scheduled.withLock { $0.last }, [proposal.id], "It is reminded of all the same")
     }
 
     func testAProposalExpiresOnlyByACompleteListReadSinceItsDeadline() async throws {

@@ -954,7 +954,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         await reminders {
             // The phone that took over reminds of them.
             guard !PaykitWalletPause.shared.stands else { return nil }
-            return try? await self.subscriptions()
+            // Only those the user pays have reminders, and they don't need the file of the sent ones, which may be damaged.
+            return try? await self.incomingSubscriptions()
         }
     }
 
