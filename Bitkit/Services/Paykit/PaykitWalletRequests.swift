@@ -281,6 +281,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let freshRead: TimeInterval = 5
     /// Paykit's code for a server that gave no answer.
     private static let noAnswer = "transport_no_answer"
+    private static let waitEnded = "wait_ended"
     /// How many reads in a row go for the end of the feed, so one that keeps growing doesn't hold a screen.
     static let maxFeedReads = 20
 
@@ -1627,6 +1628,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch let error as NothingSent {
             // Paykit may still hold the payment as one being made, so it is asked soon, which ends that.
             result = .refused(code: error.code)
+            // Nothing changed, so paying it again waits for no read of the requests.
+            if error.code == Self.waitEnded, let id {
+                lock.withLock { _ = neverMade.insert(id) }
+            }
         } catch where attemptId != nil {
             // The method had begun to pay, so an error that decides nothing, as when the wallet closes, may hide a payment.
             Logger.warn("A Paykit payment ended without an answer: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -1694,6 +1699,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 case .Storage: throw error
                 case let .OutcomeUnknown(failure) where failure.keptBatch() == nil:
                     Logger.warn("Paykit gave no answer before a payment began: code=\(failure.code())", context: Self.context)
+                    throw NothingSent(code: failure.code())
+                // Paykit ended the wait for the user's Dispatch, so the same can be paid again at once.
+                case let .RetryLater(failure) where failure.code() == Self.waitEnded:
                     throw NothingSent(code: failure.code())
                 default: break
                 }

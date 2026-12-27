@@ -2007,6 +2007,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let result = try await payment.value.result
         XCTAssertEqual(result, .refused(code: "wait_ended"))
+        XCTAssertEqual(host.paymentsNeverMade, [PaykitIncomingRequest.ID(request: requestId)], "Paid again without a read")
         try await Task.sleep(for: .milliseconds(20))
         let stops = wallet.dispatchStops.count
         try await Task.sleep(for: .milliseconds(50))
