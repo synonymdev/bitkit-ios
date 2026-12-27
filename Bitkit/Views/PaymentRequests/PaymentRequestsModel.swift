@@ -619,13 +619,14 @@ final class PaymentRequestsModel {
     private func scheduleNextLoad(after started: Date) {
         nextLoad?.cancel()
         nextLoad = nil
-        let readAt = lists.readAt.value
-        let lastTry = max(readAt, started)
-        let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
+        let date = now()
+        let readAt = lists.readAt.value.readTime(endedAt: date)
+        let lastTry = max(readAt, started.readTime(endedAt: date))
+        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: readAt) }
             .compactMap { $0.recurrence.nextPeriod(after: lastTry) }
         let deadlines = lists.sent.value.filter { $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: lastTry)) }
             .compactMap(\.expiresAt).filter { $0 > lastTry }
-        let renewal = (periods.map(\.startDate) + deadlines).min().map { max(0, $0.timeIntervalSince(now())) }
+        let renewal = (periods.map(\.startDate) + deadlines).min().map { max(0, $0.timeIntervalSince(date)) }
         guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))

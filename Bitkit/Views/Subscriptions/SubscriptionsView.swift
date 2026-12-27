@@ -51,6 +51,7 @@ final class SubscriptionsModel {
     private let host: PaykitRequestsHost
     private let retryDelay: TimeInterval
     private let walletStarts: PaykitWalletStarts
+    private let now: () -> Date
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
     @ObservationIgnored private var nextLoad: Task<Void, Never>?
@@ -59,10 +60,11 @@ final class SubscriptionsModel {
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared, retryDelay: TimeInterval = 30, underWay: PaykitActionsUnderWay? = nil,
-        walletStarts: PaykitWalletStarts? = nil
+        walletStarts: PaykitWalletStarts? = nil, now: @escaping () -> Date = { Date() }
     ) {
         self.host = host
         self.retryDelay = retryDelay
+        self.now = now
         self.underWay = underWay ?? .shared
         self.walletStarts = walletStarts ?? .shared
     }
@@ -76,7 +78,7 @@ final class SubscriptionsModel {
     func load() async {
         loads += 1
         let load = loads
-        let started = Date()
+        let started = now()
         listRead.loadStarts()
         if let identity = host.identity {
             if let listedIdentity, listedIdentity != identity {
@@ -112,8 +114,10 @@ final class SubscriptionsModel {
         self.listRead = listRead
         nextLoad?.cancel()
         // A proposal expires only by a read since its deadline.
-        let deadline = subscriptions.filter(\.isProposal).compactMap(\.proposalExpiresAt).filter { $0 > started }.min()
-        let delays = [isRepeated ? retryDelay : nil, deadline.map { max(0, $0.timeIntervalSinceNow) }]
+        let date = now()
+        let readAt = started.readTime(endedAt: date)
+        let deadline = subscriptions.filter(\.isProposal).compactMap(\.proposalExpiresAt).filter { $0 > readAt }.min()
+        let delays = [isRepeated ? retryDelay : nil, deadline.map { max(0, $0.timeIntervalSince(date)) }]
         nextLoad = delays.compactMap(\.self).min().map { delay in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(delay))

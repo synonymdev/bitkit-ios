@@ -588,32 +588,19 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(shown(), [.expired, .expired])
     }
 
-    func testASentRequestDoesntExpireByALoadTheClockWasPutRightDuring() async {
-        date = start.addingTimeInterval(3600)
-        let deadline = start.addingTimeInterval(60)
-        host.sent = [PaykitSentRequest(
-            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: deadline, invoice: nil,
-            address: "bcrt1qrequest", status: .requested
-        )]
-        host.whileReading = { [unowned self] in date = start }
-
-        await model.load()
-
-        XCTAssertEqual(model.sent.map { $0.shownStatus(at: deadline) }, [.requested])
-    }
-
     /// Its record may say that it was paid, which only the host looks for.
     func testASentRequestExpiresByTheReadThatFollowsItsDeadline() async throws {
-        for isWhileReading in [false, true] {
-            date = start
-            let deadline = start.addingTimeInterval(0.2)
+        let (deadline, ahead) = (start.addingTimeInterval(0.2), start.addingTimeInterval(3600))
+        // The clock can also be put right during the load.
+        for (began, ended) in [(start, start), (start, deadline), (ahead, start), (ahead, deadline)] {
+            date = began
             host.sent = [PaykitSentRequest(
                 id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: deadline, invoice: nil,
                 address: "bcrt1qrequest", status: .requested
             )]
             host.whileReading = { [unowned self] in
                 host.whileReading = nil
-                date = isWhileReading ? deadline : start
+                date = ended
             }
             func shown() -> [PaykitSentRequest.Status] {
                 model.sent.map { $0.shownStatus(at: deadline) }
@@ -621,7 +608,7 @@ final class PaymentRequestsModelTests: XCTestCase {
 
             await model.load()
             date = deadline
-            XCTAssertEqual(shown(), [.requested])
+            XCTAssertEqual(shown(), [.requested], "\(began) to \(ended)")
             try await waits { shown() == [.expired] }
 
             let reads = host.reads
