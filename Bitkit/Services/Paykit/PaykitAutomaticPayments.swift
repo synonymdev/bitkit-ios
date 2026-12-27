@@ -962,9 +962,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// A read can bring an Allowance, and a running payment can hold up the pass over what the last one brought, or the app can have
     /// closed before it. So what is stored is looked at before each read: a request that no Allowance covers is the user's, see
-    /// `decided`, and any other is paid only under those that cover it by now. False when that failed, so the look doesn't count, see
-    /// `beginRead`. A request the list leaves out doesn't keep it from counting: one that never opens would stop every Allowance for
-    /// good.
+    /// `decided`, and any other is paid only under those that cover it by now. False when that failed, or when an Allowance that can
+    /// still open is left out, so the look doesn't count, see `beginRead`. A request the list leaves out doesn't keep it from counting:
+    /// one that never opens would stop every Allowance for good.
     private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
         do {
             let requests = try await reads.requests(of: wallet)
@@ -974,7 +974,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 [.open, .blocked, .unrecorded].contains($0.status) && !state.manualRequests.contains($0.id.key)
                     && state.coveredBefore?[$0.id.key] == nil
             }) else { return true }
-            let covering = try await Self.covering(requests, paying: payingAllowances(wallet), in: state)
+            let paying = try await payingAllowances(wallet)
+            guard paying.hasAllThatOpen else { return false }
+            let covering = Self.covering(requests, paying: paying, in: state)
             try mutateState { state in
                 for (key, records) in covering {
                     if records.isEmpty {
