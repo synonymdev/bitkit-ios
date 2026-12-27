@@ -4231,6 +4231,39 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testALookDoesntCountWhenAllowancesAreSwitchedOffAndOnAlsoWhenThatCantBeNoted() async throws {
+        try useFileInOwnFolder()
+        let service = service()
+        try await wallet.set(allowances: [allowance()])
+        await look(by: service)
+        XCTAssertNil(try file.load().hasMissedLook)
+        await wallet.set(requests: [])
+        let folder = file.url.deletingLastPathComponent().path
+        await wallet.setWhileAdmitting { [isEnabled] in
+            try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+            isEnabled.withLock { $0 = false }
+            service.noteSwitch()
+            isEnabled.withLock { $0 = true }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        }
+
+        await look(by: service)
+
+        XCTAssertEqual(try file.load().hasMissedLook, true)
+    }
+
+    func testALookNotesWhatIsStoredByWhoIsAContactThen() async throws {
+        let contact = try peer().bytes
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.set(requests: [request])
+        await wallet.setWhileAdmitting { try? service.noteGone(contact) }
+
+        await look(by: service)
+
+        XCTAssertEqual(try file.load().manualRequests, [request.id.key], "Their Allowances start anew")
+    }
+
     func testAFileThatCanNeverBeReadHoldsNoReadUpWithoutAnAllowance() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
         file = PaykitStateFile(url: folder)

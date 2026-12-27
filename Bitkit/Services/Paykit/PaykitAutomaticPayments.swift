@@ -231,6 +231,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var leaving: [Data: Int] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     private var looks = Looks()
+    /// How often Allowances may have been turned on since the app started.
+    private var switches = 0
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
 
@@ -884,6 +886,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// while they were off.
     func noteSwitch() {
         guard !isEnabled() else { return }
+        lock.withLock { switches += 1 }
         do {
             try mutateState { $0.enabledAtMs = now().paykitMs }
         } catch {
@@ -1003,9 +1006,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }) else { return true }
             let paying = try await payingAllowances(wallet)
             guard paying.hasAllThatOpen else { return false }
-            let covering = Self.covering(requests, paying: paying, in: state)
             try mutateState { state in
-                for (key, records) in covering {
+                for (key, records) in Self.covering(requests, paying: paying, in: state) {
                     if records.isEmpty {
                         state.manualRequests.insert(key)
                     } else if !state.manualRequests.contains(key), state.coveredBefore?[key] == nil {
@@ -1041,14 +1043,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var isClosed = false
         do {
             if isEnabled(), !PaykitWalletPause.shared.stands {
-                let enabledAtMs = try lock.withLock { try file.load() }.enabledAtMs
+                let switchesBefore = lock.withLock { switches }
                 let isStoredNoted = await noteStored(wallet)
                 let isMissedBefore = try lock.withLock { try file.load() }.hasMissedLook == true
                 let paying = try await payingAllowances(wallet)
                 _ = try await awaitingMessages(
                     unstarted(paying.allowances + paying.leftOut + paying.checked), of: wallet, startsAllAnew: missed > 0 || isMissedBefore
                 )
-                let wasEnabledSince = try isEnabled() && lock.withLock { try file.load() }.enabledAtMs == enabledAtMs
+                let wasEnabledSince = isEnabled() && lock.withLock { switches } == switchesBefore
                 isComplete = isOneRead && isStoredNoted && wasEnabledSince && paying.isComplete
             }
         } catch WalletError.Closed {
