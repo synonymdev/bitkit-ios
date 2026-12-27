@@ -102,7 +102,7 @@ extension OnchainError {
         case let error as OnchainError: error
         case let error as OnchainWalletError: OnchainError(core: error)
         case let error as NodeError: OnchainError(ldk: error)
-        case is OnchainWalletNotOpen, is OnchainWalletScanOwed, is OnchainWalletImportPending: OnchainError(.notReady, underlying: error)
+        case is OnchainWalletNotOpen, is OnchainWalletScanOwed: OnchainError(.notReady, underlying: error)
         default: nil
         }
     }

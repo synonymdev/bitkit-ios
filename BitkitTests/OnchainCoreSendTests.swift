@@ -807,7 +807,6 @@ final class OnchainCoreSendTests: XCTestCase {
             XCTAssertEqual(Bitkit.OnchainError.of(error)?.kind, kind, "\(error)")
         }
         XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletScanOwed())?.kind, .notReady)
-        XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletImportPending())?.kind, .notReady)
         XCTAssertEqual(Bitkit.OnchainError.of(OnchainWalletNotOpen())?.kind, .notReady)
         XCTAssertNil(Bitkit.OnchainError.of(CancellationError()))
     }

@@ -266,11 +266,11 @@ final class OnchainWalletNativeTests: XCTestCase {
         try createdMark.delete(walletIndex: 0)
         let opened = try await service.open(walletIndex: 0)
         XCTAssertTrue(opened.importPending)
-        await assertNoNewAddress { $0 is OnchainWalletImportPending }
+        await assertNoNewAddress { $0 is OnchainWalletScanOwed }
 
         try await service.importLdkIndexes()
 
-        let pending = try await service.isImportPending()
+        let pending = try await service.facts().importOwed
         XCTAssertFalse(pending)
         // The scan it owes needs a server; the import does not
         await assertNoNewAddress { $0 is OnchainWalletScanOwed }

@@ -29,8 +29,7 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// left by a wipe that did not finish, is dropped and not applied.
     var walletTag: String?
     /// Set for good once ldk-node may have run this seed: it was not created here, or the record was lost.
-    /// ldk-node handed out addresses the new store knows nothing of, so an account hands out none until the indexes
-    /// ldk-node revealed are in `floors`. Only a wipe removes it.
+    /// ldk-node handed out addresses the new store knows nothing of. Only a wipe removes it.
     var importOwed = false
     /// The accounts whose ldk-node indexes are in `floors`, or were found to be none, or could not become a floor and
     /// are left to the recovery scan. Without `importOwed` this is not read.
@@ -41,6 +40,16 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Set when this record began beside ldk-node's files, without a store and without a created mark: the app was
     /// updated in place, and only ldk-node handed out addresses of the seed until then.
     var nodeIndexCurrent = false
+    /// The accounts whose floor covers the index ldk-node stored, while `nodeIndexCurrent` was set. The address after
+    /// that floor is the one ldk-node would have given next, so they hand out addresses before their scan.
+    var indexed: Set<String> = []
+    /// Set once a sync ended without an error, or nothing was owed at the open. Until then the store may know less
+    /// than the balance the app saved.
+    var syncedOnce = false
+    /// Set once the wallet has asked for every address it can have handed out, see `OnchainWalletService.sync` and its
+    /// owed scan. Until then nothing is sent. An account added later or an import that raises a floor later does not
+    /// clear it: a wallet that misses a coin leaves it where it is.
+    var completeOnce = false
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -78,9 +87,24 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// True while `account` must not hand out an address.
+    /// True while no scan has covered `account`.
     func isScanOwed(_ account: OnchainAccount) -> Bool {
         requiredGap != nil && !scanned.contains(account.floorKey)
+    }
+
+    /// The one test for a new address of `account`. An owed import comes with an owed scan, so it needs no test of its
+    /// own: when the scan is done first, the next address is the one after the last that was paid.
+    func mayHandOut(_ account: OnchainAccount) -> Bool {
+        !isScanOwed(account) || indexed.contains(account.floorKey)
+    }
+
+    /// Nothing is owed, so a new wallet has everything there is.
+    func completeWhenNothingIsOwed() -> OnchainWalletFloors {
+        guard requiredGap == nil, !importOwed else { return self }
+        var copy = self
+        copy.syncedOnce = true
+        copy.completeOnce = true
+        return copy
     }
 
     /// No scan so far says anything about `account`.
@@ -98,6 +122,9 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.scanned = []
         copy.unlistedHidden = false
         copy.nodeIndexCurrent = false
+        copy.indexed = []
+        copy.syncedOnce = false
+        copy.completeOnce = false
         return copy
     }
 
@@ -110,7 +137,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// True while `account` must not hand out an address because what ldk-node handed out of it is not known.
+    /// True while what ldk-node handed out of `account` is not known.
     func isImportOwed(_ account: OnchainAccount) -> Bool {
         importOwed && !imported.contains(account.floorKey)
     }
@@ -122,10 +149,21 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
-    /// What ldk-node revealed of `account` is in the floors, or is left to the scan the record owes.
-    func imported(_ account: OnchainAccount) -> OnchainWalletFloors {
+    /// What ldk-node revealed of `account` is in the floors, or is left to the scan the record owes. `isIndexed` when
+    /// it is in the floors and all of it is known.
+    func imported(_ account: OnchainAccount, isIndexed: Bool = false) -> OnchainWalletFloors {
         var copy = self
         copy.imported.insert(account.floorKey)
+        if isIndexed, nodeIndexCurrent {
+            copy.indexed.insert(account.floorKey)
+        }
+        return copy
+    }
+
+    /// What ldk-node handed out of `account` is not all known, so its addresses wait for the scan.
+    func unindexed(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.indexed.remove(account.floorKey)
         return copy
     }
 
@@ -243,5 +281,8 @@ extension OnchainWalletFloors {
         )
         unlistedHidden = try container.decodeIfPresent(Bool.self, forKey: .unlistedHidden) ?? false
         nodeIndexCurrent = try container.decodeIfPresent(Bool.self, forKey: .nodeIndexCurrent) ?? false
+        indexed = try container.decodeIfPresent(Set<String>.self, forKey: .indexed) ?? []
+        syncedOnce = try container.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
+        completeOnce = try container.decodeIfPresent(Bool.self, forKey: .completeOnce) ?? false
     }
 }

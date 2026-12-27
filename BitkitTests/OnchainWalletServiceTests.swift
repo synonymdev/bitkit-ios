@@ -62,9 +62,10 @@ final class OnchainWalletServiceTests: XCTestCase {
         await assertNoNewAddress(account, file: file, line: line) { $0 is OnchainWalletScanOwed }
     }
 
-    /// New addresses of the account are refused until the indexes ldk-node revealed are imported.
+    /// What ldk-node handed out of the account is not known, and it hands out no address before its scan.
     private func assertImportPending(_ account: OnchainAccount? = nil, file: StaticString = #filePath, line: UInt = #line) async {
-        await assertNoNewAddress(account, file: file, line: line) { $0 is OnchainWalletImportPending }
+        await assertScanOwed(account, file: file, line: line)
+        XCTAssertEqual(try? record().isImportOwed(account ?? nativeSegwit), true, file: file, line: line)
     }
 
     private func assertNoNewAddress(_ account: OnchainAccount?, file: StaticString, line: UInt, _ isExpected: (Error) -> Bool) async {
@@ -2020,13 +2021,14 @@ final class OnchainWalletServiceTests: XCTestCase {
         await stopHold.waitUntilReached()
         // The sync returns while the stop has the wallet, and the scan would be created now
         syncHold.release()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        stopHold.release()
         do {
             try await sync.value
             XCTFail("no error")
         } catch {
             XCTAssertTrue(error is OnchainWalletNotOpen, "\(error)")
         }
-        stopHold.release()
         try await stop.value
 
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("fullScan") })
@@ -2599,6 +2601,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var syncError: Error?
     var syncHold: Hold?
     var fullScanError: Error?
+    /// The highest paid index a full scan finds for native segwit, and reveals up to.
+    var scanReveals: UInt32?
     var fullScanHold: Hold?
     /// Holds the listing of the accounts for the callers that run under this `TestCaller.name`.
     var listHolds: [String: Hold] = [:]
@@ -2738,6 +2742,11 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         lock.withLock { state.electrumUrl }
     }
 
+    /// The store as an earlier run left it.
+    func restore(_ revealed: [OnchainWalletAccount: UInt32]) {
+        lock.withLock { state.revealed = revealed }
+    }
+
     func open(config: OnchainWalletConfig, electrumUrl: String) {
         lock.withLock {
             state.primary = config.addressType
@@ -2791,9 +2800,13 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         await fullScanHold?.wait()
         addEvents(fullScanEvents)
         fullScanEvents = []
-        return try call("fullScan(\(stopGap.map(String.init) ?? "nil"))", logsAcrossWallets: true) { _ in
+        return try call("fullScan(\(stopGap.map(String.init) ?? "nil"))", logsAcrossWallets: true) { state in
             if let fullScanError {
                 throw fullScanError
+            }
+            if let scanReveals {
+                let account = OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0)
+                state.revealed[account] = max(state.revealed[account] ?? 0, scanReveals)
             }
             let synced = planned.filter { !scanSkips.contains($0) }.map {
                 OnchainAccountSyncResult(account: $0, kind: scanSyncsOnly.contains($0) ? .incremental : .fullScan)
@@ -2876,6 +2889,12 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     /// One call goes 10,000 addresses past the last revealed one, as in bitkit-core.
     func revealReceiveAddressesToAccount(addressType: OnchainAddressType, accountIndex: UInt32, index: UInt32) async throws {
+        // bitkit-core does nothing for an index it has
+        if revealError == nil,
+           lock.withLock({ state.revealed[OnchainWalletAccount(addressType: addressType, accountIndex: accountIndex)].map { $0 >= index } }) == true
+        {
+            return
+        }
         await revealHold?.wait()
         try call("reveal \(Self.label(addressType, accountIndex)) to \(index)", logsAcrossWallets: true) { state in
             if let revealError = revealError ?? revealErrors[Self.label(addressType, accountIndex)] {
