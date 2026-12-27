@@ -1208,6 +1208,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(shown.map(\.status), [.payable])
     }
 
+    func testTheListsEndTheirLoadingWithoutTheSentRequestsOnceTheirFileIsDamaged() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(1)
+        let start = Date().paykitMs - dayMs / 2
+        await wallet.set(requests: [oneTime(payee: contact.bytes)])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: contact.bytes, startsAt: start, acceptedAt: start)])
+        orders.set(loadError: Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged")))
+        let host = host()
+
+        let payments = await PaymentRequestsModel(host: host, checks: noChecks)
+        await payments.load()
+        let listed = await payments.active + payments.history
+        XCTAssertEqual(listed.count, 2, "The request and the payment of the subscription don't need the file")
+        let hasLoaded = await payments.hasLoaded
+        XCTAssertTrue(hasLoaded)
+
+        let subscriptions = await SubscriptionsModel(host: host, underWay: PaykitActionsUnderWay())
+        await subscriptions.load()
+        let paid = await subscriptions.subscriptions
+        XCTAssertEqual(paid.map(\.counterparty), [contact.publicKey])
+        let haveLoaded = await subscriptions.hasLoaded
+        XCTAssertTrue(haveLoaded)
+        XCTAssertTrue(orders.saves.isEmpty, "The file stays as it is")
+
+        await wallet.set(requestsError: SendFailed())
+        let failing = await PaymentRequestsModel(host: host, checks: noChecks)
+        PaykitWalletReads.shared.expire()
+        await failing.load()
+        let isLoaded = await failing.hasLoaded
+        XCTAssertFalse(isLoaded, "The received requests can still be read later")
+    }
+
     func testNothingARestoreHoldsForABlockedContactIsListed() async throws {
         let wallet = try XCTUnwrap(wallet)
         let contact = try key(1)

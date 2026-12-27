@@ -736,7 +736,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
         let paid = try await paidSubscriptions()
-        return try await PaykitShownList(entries: paid.entries + sentRequests().compactMap(PaykitSubscription.init), refusal: paid.refusal)
+        do {
+            return try await PaykitShownList(entries: paid.entries + sentRequests().compactMap(PaykitSubscription.init), refusal: paid.refusal)
+        } catch let error as Swift.DecodingError {
+            // The file of the sent ones is damaged, so waiting for them would hide the others for good.
+            return PaykitShownList(entries: paid.entries, refusal: paid.refusal ?? error)
+        }
     }
 
     private func paidSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {

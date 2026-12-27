@@ -403,7 +403,13 @@ final class PaymentRequestsModel {
             let failure = try await takeReceived(of: load)
             // One whose deadline passes meanwhile is left to the next read.
             let asked = now()
-            let sent = try await host.sentRequests().map { $0.notExpiring(from: asked) }
+            let sent: [PaykitSentRequest]
+            do {
+                sent = try await host.sentRequests().map { $0.notExpiring(from: asked) }
+            } catch let error as Swift.DecodingError {
+                // Their file is damaged for good, while the received ones may still be read later.
+                throw failure ?? error
+            }
             lists.sent.take(sent, of: load)
             if let failure {
                 throw failure
@@ -579,7 +585,7 @@ final class PaymentRequestsModel {
     }
 
     /// A Billing Period falls due as it starts, and a request the user sent expires at its deadline, which changes nothing Paykit would
-    /// tell of, so the requests load again then. When that load fails, or the newest has, they load again after `retryDelay` until one works.
+    /// tell of, so the requests load again then. A load whose failure can pass is repeated after `retryDelay` until one works.
     private func scheduleNextLoad(afterFailure: Bool) {
         nextLoad?.cancel()
         nextLoad = nil
@@ -590,7 +596,7 @@ final class PaymentRequestsModel {
             readAt != .distantPast && $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: readAt))
         }.compactMap(\.expiresAt).filter { $0 > readAt }
         let wait = (periods.map(\.startDate) + deadlines).min()?.timeIntervalSince(now())
-        let renewal = wait.map { $0 > 0 ? $0 : afterFailure ? retryDelay : 0 }
+        let renewal = wait.flatMap { $0 > 0 ? $0 : afterFailure ? nil : 0 }
         guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))

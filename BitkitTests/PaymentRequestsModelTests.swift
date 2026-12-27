@@ -74,8 +74,13 @@ final class PaymentRequestsModelTests: XCTestCase {
             return subscribed
         }
 
+        var sentFailure: Error?
+
         func sentRequests() async throws -> [PaykitSentRequest] {
             await whileReading?()
+            if let sentFailure {
+                throw sentFailure
+            }
             return sent
         }
 
@@ -603,6 +608,22 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
     }
 
+    func testTheListIsReadOnceAsARequestExpiresWhileTheirFileIsDamaged() async throws {
+        model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
+        host.sent = [PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: start.addingTimeInterval(0.2), invoice: nil,
+            address: "bcrt1qrequest", status: .requested
+        )]
+        await model.load()
+        host.sentFailure = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        date = start.addingTimeInterval(1)
+        try await waits { host.reads == 2 }
+
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(host.reads, 2, "No later read gets over that")
+        XCTAssertEqual(model.sent.map(\.id), host.sent.map(\.id), "What was read before stays")
+    }
+
     /// It lists nothing more here, so nothing is awaited.
     func testTheLoadingEndsInAWalletAnotherPhoneGoesOnWith() async {
         host.refusal = .walletPaused
@@ -1007,12 +1028,13 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         for failure in [
             nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, WalletError.Closed,
+            Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged")),
         ] as [Error?] {
             host.failure = failure
             await model.load()
             let reads = host.reads
             try await Task.sleep(for: .milliseconds(200))
-            XCTAssertEqual(host.reads, reads, "The app hears when that ends: \(String(describing: failure))")
+            XCTAssertEqual(host.reads, reads, "The app hears when that ends, or it never does: \(String(describing: failure))")
         }
     }
 

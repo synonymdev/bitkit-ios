@@ -241,13 +241,14 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
 
         for failure in [
             nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, WalletError.Closed,
+            Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged")),
         ] as [Error?] {
             await host.fail(with: failure, isAway: false)
             await model.load()
             let reads = await host.reads
             try await Task.sleep(for: .milliseconds(200))
             let later = await host.reads
-            XCTAssertEqual(later, reads, "The app hears when that ends: \(String(describing: failure))")
+            XCTAssertEqual(later, reads, "The app hears when that ends, or it never does: \(String(describing: failure))")
         }
     }
 

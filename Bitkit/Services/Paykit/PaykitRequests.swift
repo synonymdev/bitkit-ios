@@ -453,19 +453,19 @@ enum PaykitListRead {
 
     /// What is known once a load failed with `failure`: what an earlier one told, as this one says nothing about the list.
     func after(_ failure: Error) -> PaykitListRead {
-        switch failure as? PaykitRequestsError {
-        case .recordsNotListed: .unread
-        case .walletPaused: .read
+        switch failure {
+        case PaykitRequestsError.recordsNotListed: .unread
+        case PaykitRequestsError.walletPaused, is Swift.DecodingError: .read
         default: self
         }
     }
 
     /// Whether a load that failed with `failure` is to be repeated after a while, as nothing tells when it would work. The lists are
-    /// told once one that isn't complete is, and once a wallet opens.
+    /// told once one that isn't complete is, and once a wallet opens. A saved file that is damaged stays so.
     static func isRepeated(after failure: Error) -> Bool {
         switch failure {
         case PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable,
-             WalletError.Closed, is CancellationError: false
+             WalletError.Closed, is CancellationError, is Swift.DecodingError: false
         default: true
         }
     }
