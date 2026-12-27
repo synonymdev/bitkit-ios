@@ -2812,6 +2812,50 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(try file.load().goneAtMs, [contact.bytes.hex: nowMs])
     }
 
+    /// Paykit refuses it so for as long as it can't read what was paid under the Allowance.
+    func testARequestWaitsForAsLongAsPaykitCantReadItsAllowanceAndIsPaidOnceAfterThat() async throws {
+        let unread = Result<PaykitPayResult?, Error>.success(.refused(code: "dispatch_unavailable"))
+        payer.answer(unread, unread, unread, unread)
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+
+        for tries in 1 ... 4 {
+            await read([request], by: service)
+            XCTAssertEqual(payer.payments.count, tries, "The same call goes out again")
+            pass(minutes: 1)
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(waiting: [request.id]), "It doesn't open by itself")
+        }
+        XCTAssertEqual(try file.load().manualRequests, [])
+        XCTAssertEqual(told.withLock { $0 }, [])
+
+        for _ in 1 ... 2 {
+            await read([request], by: service)
+        }
+        XCTAssertEqual(payer.payments.count, 5)
+        XCTAssertEqual(try store.load().map(\.state), [.paid])
+    }
+
+    func testAPaymentThatIsStillOpenIsMadeOnce() async throws {
+        payer.answer(.success(.outcome(.pending(attemptId: "a1"))))
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+
+        for _ in 1 ... 3 {
+            await read([request], by: service)
+        }
+        await read([request], by: self.service())
+        XCTAssertEqual(payer.payments.count, 1)
+
+        // Paykit goes on with it by itself.
+        try store.save([Self.attempt("a1", for: request.id, state: .paid)])
+        for service in [service, self.service()] {
+            await read([request], by: service)
+        }
+        XCTAssertEqual(payer.payments.count, 1)
+        XCTAssertEqual(told.withLock { $0 }, [])
+    }
+
     func testWhatWasKeptBeforeGoneContactsWereNotedIsStillRead() throws {
         let kept = #"{"startedAtMs":{"aa":1},"stoppedAllowances":["bb"],"enabledAtMs":2,"manualRequests":["cc"]}"#
         try Data(kept.utf8).write(to: file.url)
