@@ -603,8 +603,27 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     // MARK: Paying
 
-    /// Marks the attempt from the start, before it is saved, so no lookup answers meanwhile that Paykit never asked to pay it.
     func pay(payment: MethodPayment) async throws -> MethodOutcome {
+        var answer = "unknown"
+        defer { Logger.info("The payment method answered a payment: \(answer)", context: "PaykitPaymentMethod") }
+        do {
+            let outcome = try await payToTheEnd(payment)
+            answer = switch outcome {
+            case .paid: "paid"
+            case .failed: "failed"
+            case .pending: "pending"
+            }
+            return outcome
+        } catch let error as MethodError {
+            if case .NotSubmitted = error {
+                answer = "not submitted"
+            }
+            throw error
+        }
+    }
+
+    /// Marks the attempt from the start, before it is saved, so no lookup answers meanwhile that Paykit never asked to pay it.
+    private func payToTheEnd(_ payment: MethodPayment) async throws -> MethodOutcome {
         if let outcome = try await whilePaying(payment.attemptId, { try await payNew(payment) }) {
             return outcome
         }

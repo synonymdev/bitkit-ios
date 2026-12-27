@@ -99,15 +99,23 @@ struct PaykitSend {
         } catch {
             if let refused = usdtRefusal(error, of: plan) {
                 payment = refused
-            } else if PaykitRequestsError.isQuietEnd(error, isShown: isShown()) {
+            } else if PaykitRequestsError.isQuietEnd(error, isShown: true) {
                 throw CancellationError()
-            } else {
+            } else if isShown() {
                 throw error
+            } else {
+                await tellUnsent()
+                throw CancellationError()
             }
         }
-        if case let .refused(code) = payment.result, isDestinationChanged(code) {
-            guard isShown() else { throw CancellationError() }
-            throw PaykitDestinationChanged()
+        if case let .refused(code) = payment.result {
+            if !isShown() {
+                await tellUnsent()
+            }
+            if isDestinationChanged(code) {
+                guard isShown() else { throw CancellationError() }
+                throw PaykitDestinationChanged()
+            }
         }
         if case let .outcome(outcome) = payment.result, case .paid = PaykitOutcomeRank(outcome) {
             // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
@@ -120,6 +128,12 @@ struct PaykitSend {
             await effects.notify(notice)
         }
         return payment
+    }
+
+    /// Says that a contact's payment, whose screen is gone, sent nothing. A request shows in its list that it is still open.
+    func tellUnsent() async {
+        guard context.incomingPaymentRequest == nil else { return }
+        await effects.notify(.contactPaymentFailed)
     }
 
     /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next
@@ -220,6 +234,22 @@ struct PaykitSend {
     func isSpendingOutdated(_ payment: PaykitPayment) -> Bool {
         guard let attempt = payment.attempt, attempt.state == .failed, attempt.viaSpending else { return false }
         return attempt.failureReason == PaykitLivePaymentRails.feeAboveReviewed || attempt.refusal == .routeChanged
+    }
+
+    /// The screen Send opens after `payment`, whose end `app` then tells. Nil when Send left the payment while that was found out: the
+    /// screen would open on what Send shows by now.
+    func nextScreen(
+        after payment: PaykitPayment, retryRoute: SendRetryRoute, routingCacheResetAttempted: Bool, in app: AppViewModel
+    ) async -> SendRoute? {
+        let route = await route(after: payment, retryRoute: retryRoute, routingCacheResetAttempted: routingCacheResetAttempted)
+        await follow(payment, to: route, in: app)
+        guard app.ownsContactPaymentContext(context) else {
+            if failure(payment) != nil {
+                await tellUnsent()
+            }
+            return nil
+        }
+        return route
     }
 
     /// Where Send goes after `payment`. Only a payment that sent nothing leads to a screen that offers to pay again.

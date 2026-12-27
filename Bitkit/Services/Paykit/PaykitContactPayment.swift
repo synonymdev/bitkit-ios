@@ -11,6 +11,7 @@ enum PaykitContactPayment: Equatable {
     static func resolve(
         _ publicKey: String, includesUsdt: Bool, host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
+        guard !host.isPaying(contact: publicKey) else { return .failure(messageKey: "usdt__error_pending") }
         do {
             let found = try await afterList(of: publicKey, host: host) {
                 try await privateFirst(publicKey, host: host) {

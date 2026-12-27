@@ -2296,7 +2296,7 @@ struct SendSheet: View {
             }
             return
         }
-        guard isCurrentPresentation else { return }
+        guard isCurrentPresentation else { return PaykitAppOutcomeEffects.show(.contactPaymentFailed) }
         guard app.ownsContactPaymentContext(context) else {
             // A link that couldn't be read emptied Send while the hardware wallet signed, so no review is left to show again.
             app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
@@ -2309,7 +2309,7 @@ struct SendSheet: View {
         let isQuoted = app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
         do {
             let isUnchanged = try await app.previewContactPayment(amount, again: true, hwSend: hwSend)
-            guard isCurrentPresentation, app.ownsContactPaymentContext(context) else { return }
+            guard isCurrentPresentation, app.ownsContactPaymentContext(context) else { throw CancellationError() }
             // Another way to pay has its own fee or limits, and a service's quote was for the old address, so those start
             // from the amount again.
             let review: SendRoute? = if isUnchanged || !isQuoted && app.paykitPaymentMethod == method {
@@ -2318,8 +2318,12 @@ struct SendSheet: View {
                 PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
             }
             showContactReview(review ?? .amount)
-        } catch is CancellationError {
         } catch {
+            guard isCurrentPresentation, app.ownsContactPaymentContext(context) else {
+                // Send left the payment before it could show the new review, so nothing else says that it sent nothing.
+                return PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+            }
+            guard !(error is CancellationError) else { return }
             Logger.warn("No new review for a contact's payment: \(error)", context: "SendSheet")
             app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
         }

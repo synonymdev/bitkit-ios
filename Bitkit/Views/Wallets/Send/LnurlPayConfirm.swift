@@ -353,10 +353,11 @@ struct LnurlPayConfirm: View {
                 }
                 return
             }
-            let route = await send.route(
-                after: payment, retryRoute: .lnurlPayConfirm, routingCacheResetAttempted: routingCacheResetAttempted
-            )
-            await send.follow(payment, to: route, in: app)
+            guard let route = await send.nextScreen(
+                after: payment, retryRoute: .lnurlPayConfirm, routingCacheResetAttempted: routingCacheResetAttempted, in: app
+            ) else {
+                throw CancellationError()
+            }
             navigationPath.append(route)
         } catch let error as CancellationError {
             throw error

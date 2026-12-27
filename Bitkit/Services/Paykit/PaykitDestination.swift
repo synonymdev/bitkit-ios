@@ -35,6 +35,8 @@ struct PaykitDestination {
     var isPublic = false
     /// What Paykit wants the user to have seen before it pays this, such as the price a rate made.
     var confirmations: [PaymentRefusal] = []
+    /// How many payments without a request the contact had got from this wallet by the time this was asked for.
+    var earlierPayments = 0
 
     /// Whether the review shows what `refusal` is about, by the exact amount. A blocked payee it doesn't show, nor anything else
     /// Paykit may come to ask for.
