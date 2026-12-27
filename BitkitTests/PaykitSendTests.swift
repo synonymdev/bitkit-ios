@@ -680,6 +680,29 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    /// The end was left to the screen of Send, which closed only after the identity that paid had left.
+    func testAnEndItsPendingScreenDidNotShowIsNotToldAfterASignOut() async throws {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
+        let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+
+        for outcome in [paid, .failed(attemptId: "a1", reason: "refused")] {
+            ToastWindowManager.shared.hideToast()
+            let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+            let app = AppViewModel()
+            app.contactPaymentContext = context
+            let send = send(context)
+            await send.follow(PaykitPayment(result: .outcome(.pending(attemptId: "a1")), attempt: nil), to: onchain, in: app)
+            try await send.effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+            ToastWindowManager.shared.removePaymentToasts()
+
+            app.resetSendState()
+
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(outcome)")
+            XCTAssertEqual(app.isPaid(attempt: "a1"), outcome == paid, "\(outcome)")
+        }
+    }
+
     /// Paykit can tell the end before the pending screen finds out, and the user close Send in between.
     func testAnEndItsPendingScreenDidNotShowIsToldOnceSendCloses() async throws {
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }

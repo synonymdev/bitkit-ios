@@ -1040,6 +1040,7 @@ extension AppViewModel {
             } else if followed.isPaid == nil || (isPaid && followed.isPaid == false) {
                 // One shown as failed can still turn out paid, but not the other way round.
                 followedPayments[attemptId]?.isPaid = isPaid
+                guard followed.context.isPayerSignedIn else { continue }
                 let isContact = followed.context.incomingPaymentRequest == nil
                 PaykitAppOutcomeEffects.show(isPaid ? .paid : isContact ? .contactPaymentFailed : .failed)
             }
