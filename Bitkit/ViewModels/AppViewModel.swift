@@ -603,10 +603,12 @@ class AppViewModel: ObservableObject {
             guard onchainBalance >= invoiceAmount else {
                 didRejectScannedPayment = true
                 let amountNeeded = invoiceAmount - onchainBalance
+                // More may be there than the wallet found until now
+                let savingsNotReady = OnchainReadinessSource.shared.current.sendRefusal
                 toast(
                     type: .error,
                     title: t("other__pay_insufficient_savings"),
-                    description: t(
+                    description: savingsNotReady ?? t(
                         "other__pay_insufficient_savings_amount_description",
                         variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
                     ),
@@ -621,7 +623,7 @@ class AppViewModel: ObservableObject {
                 toast(
                     type: .error,
                     title: t("other__pay_insufficient_savings"),
-                    description: t("other__pay_insufficient_savings_description"),
+                    description: OnchainReadinessSource.shared.current.sendRefusal ?? t("other__pay_insufficient_savings_description"),
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false
@@ -645,7 +647,7 @@ class AppViewModel: ObservableObject {
             toast(
                 type: .error,
                 title: t("other__pay_insufficient_savings"),
-                description: t("other__pay_insufficient_savings_description"),
+                description: OnchainReadinessSource.shared.current.sendRefusal ?? t("other__pay_insufficient_savings_description"),
                 accessibilityIdentifier: "InsufficientSavingsToast"
             )
         case .insufficientSpending:
@@ -2112,7 +2114,8 @@ extension AppViewModel {
 
     /// The one place that shows the received sheet for the bitkit-core wallet, also while the app is not in front: the
     /// sheet is there when it returns.
-    func presentOnchainReceived(txid: String, sats: UInt64) {
+    /// Without a txid for money at the shown address that the wallet does not list yet.
+    func presentOnchainReceived(txid: String?, sats: UInt64) {
         guard sats > 0 else { return }
         sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
     }

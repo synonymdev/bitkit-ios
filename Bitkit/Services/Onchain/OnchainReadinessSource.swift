@@ -1,0 +1,129 @@
+import Foundation
+
+/// What the screens read of the on-chain wallet's state, and what they ask of it.
+///
+/// As long as the app's on-chain wallet is ldk-node's the state is `OnchainReadiness.ready` and the requests do
+/// nothing. The switch to the bitkit-core wallet follows `OnchainWalletStarter` here.
+@MainActor
+final class OnchainReadinessSource: ObservableObject {
+    static let shared = OnchainReadinessSource()
+
+    @Published var current = OnchainReadiness.ready
+    var requests = Requests()
+
+    /// The user was told in this launch that the wallet cannot be opened.
+    private var didTellUnavailable = false
+
+    struct Requests {
+        /// Tries again what failed, and returns when it was tried.
+        var retry: @MainActor () async -> Void = {}
+        /// A screen waits for an address.
+        var somebodyWaits: @MainActor () -> Void = {}
+        var holdScan: @MainActor (OnchainWalletStarter.Hold) -> Void = { _ in }
+        var releaseScan: @MainActor (OnchainWalletStarter.Hold) -> Void = { _ in }
+        /// See `OnchainShownAddresses.setLastShown`.
+        var addressShown: @MainActor (String) -> Void = { _ in }
+        /// See `OnchainWalletStarter.watchAddress`.
+        var watchAddress: @MainActor (_ address: String, _ onBalance: (UInt64) async -> Void) async -> Void = { _, _ in }
+        /// See `OnchainEventPump.tellShown`.
+        var tellShown: (_ address: String, _ sats: UInt64) async -> UInt64 = { _, _ in 0 }
+    }
+
+    /// The text to show when the wallet cannot be opened, once per launch.
+    func takeUnavailableNotice() -> String? {
+        guard !didTellUnavailable, let text = current.unavailableText else { return nil }
+        didTellUnavailable = true
+        return text
+    }
+
+    /// Watches the address on the receive screen until the caller's task ends. While a scan or the first sync runs the
+    /// wallet lists no payment, which can take minutes: `onReceived` then gets what arrived, once. At any other time the
+    /// sync that follows announces it.
+    func watchShownAddress(_ address: String, onReceived: (UInt64) -> Void) async {
+        requests.addressShown(address)
+        await requests.watchAddress(address) { sats in
+            guard current.scanRunning || !current.syncedOnce else { return }
+            let untold = await requests.tellShown(address, sats)
+            if untold > 0 {
+                onReceived(untold)
+            }
+        }
+    }
+}
+
+// MARK: - Texts
+
+extension OnchainReadiness {
+    /// Nil while the wallet can be opened.
+    var unavailableText: String? {
+        guard case let .unavailable(cause) = state else { return nil }
+        return t(cause == .storage ? "wallet__onchain_unavailable_storage" : "wallet__onchain_unavailable")
+    }
+
+    /// Why nothing can be sent from savings now, nil when something can.
+    var sendRefusal: String? {
+        switch state {
+        case .ready: nil
+        case .catchingUp: Self.catchingUpText
+        case .unavailable: unavailableText
+        }
+    }
+
+    /// Why a send cannot be cancelled now. A cancel needs a sync, and none runs beside a scan.
+    var cancelRefusal: String? {
+        scanRunning ? t("wallet__onchain_cancel_wait") : sendRefusal
+    }
+
+    /// Shown with the review of a send of everything that is not everything there may be.
+    var maxSendNote: String? {
+        state == .ready && scanOwed ? t("wallet__send_max_still_scanning") : nil
+    }
+
+    /// Adds to a refusal that a scan runs: the wallet's view is as old as the scan, and the same try fails until it ended.
+    func refusal(_ text: String) -> String {
+        scanRunning ? text + "\n\n" + t("wallet__onchain_keep_open") : text
+    }
+
+    /// While the user should leave the app open. A scan or a first sync that is cut off starts from the beginning.
+    var keepsScreenAwake: Bool {
+        state == .catchingUp
+    }
+
+    static var catchingUpText: String {
+        t("wallet__onchain_catching_up") + "\n\n" + t("wallet__onchain_keep_open")
+    }
+
+    /// What the receive screen shows in place of an address the wallet cannot give yet.
+    enum AddressWait: Equatable {
+        case loading
+        /// What the address waits for failed, and nothing runs that may bring it.
+        case failed(String)
+    }
+
+    var addressWait: AddressWait {
+        if let unavailableText {
+            return .failed(unavailableText)
+        }
+        return !scanRunning && (lastSyncFailed || lastScanFailed) ? .failed(t("wallet__refresh_error_msg")) : .loading
+    }
+}
+
+// MARK: - Errors with these texts
+
+extension OnchainWalletScanOwed: LocalizedError {
+    var errorDescription: String? {
+        OnchainReadiness.catchingUpText
+    }
+}
+
+extension OnchainScanRunning: LocalizedError {
+    var errorDescription: String? {
+        t("wallet__onchain_cancel_wait")
+    }
+}
+
+extension OnchainWalletNotOpen: LocalizedError {
+    var errorDescription: String? {
+        t("wallet__onchain_unavailable")
+    }
+}

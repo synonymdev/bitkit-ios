@@ -6,6 +6,7 @@ struct SavingsWalletScreen: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var wallet: WalletViewModel
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     private var shouldShowOnboarding: Bool {
         let hasOnchainActivities = activity.onchainActivities?.isEmpty == false
@@ -39,6 +40,12 @@ struct SavingsWalletScreen: View {
                         enableHide: true,
                         testIdPrefix: "TotalBalance"
                     )
+                    .overlay(alignment: .topTrailing) {
+                        if onchain.current.isSyncing {
+                            ActivityIndicator(size: 20)
+                                .accessibilityIdentifier("SavingsSyncing")
+                        }
+                    }
 
                     if wallet.balanceInTransferToSavings > 0 {
                         IncomingTransfer(

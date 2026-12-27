@@ -9,6 +9,7 @@ enum SendFundingSource: Equatable {
 }
 
 struct SendAmountView: View {
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
@@ -123,9 +124,19 @@ struct SendAmountView: View {
             let maxSendLightning = UInt64(max(0, wallet.maxSendLightningSats))
             return maxSendLightning >= routingFee ? maxSendLightning - routingFee : 0
         } else {
+            guard savingsRefusal == nil else { return 0 }
             // For onchain, show max sendable amount if calculated, otherwise fall back to total balance
             return maxSendableAmount ?? UInt64(wallet.spendableOnchainBalanceSats)
         }
+    }
+
+    /// Why savings, when they are what pays, can send nothing now.
+    private var savingsRefusal: String? {
+        guard SendConfirmationView.spendsSavings(
+            walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
+            isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
+        ) else { return nil }
+        return onchain.current.sendRefusal
     }
 
     private var isValidAmount: Bool {
@@ -428,6 +439,11 @@ struct SendAmountView: View {
             await loadRetainedRetrySats()
         }
         .onChange(of: inputCapSats, initial: true) { updateInputCap() }
+        .onChange(of: savingsRefusal, initial: true) { _, refusal in
+            guard let refusal else { return }
+            app.toast(type: .warning, title: t("wallet__savings__title"), description: refusal, accessibilityIdentifier: "SavingsNotReadyToast")
+        }
+        .keepsScreenAwake(savingsRefusal != nil)
         .onChange(of: retainedRetrySats) { updateInputCap() }
         .onChange(of: amountViewModel.maxExceededCount) { showMaxExceededToast() }
     }

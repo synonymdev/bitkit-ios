@@ -2,6 +2,7 @@ import BitkitCore
 import SwiftUI
 
 struct HomeWalletView: View {
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @EnvironmentObject var activity: ActivityListViewModel
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
@@ -71,7 +72,8 @@ struct HomeWalletView: View {
                     WalletBalanceView(
                         type: .onchain,
                         sats: UInt64(wallet.totalOnchainSats),
-                        amountTestIdentifier: "ActivitySavings"
+                        amountTestIdentifier: "ActivitySavings",
+                        isSyncing: onchain.current.isSyncing
                     )
                 }
 

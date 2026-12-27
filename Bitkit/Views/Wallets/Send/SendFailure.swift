@@ -93,6 +93,7 @@ struct SendFailure: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var wallet: WalletViewModel
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     let context: SendFailureContext
     let onRetryReady: (Bool) async -> Void
@@ -120,6 +121,14 @@ struct SendFailure: View {
                     BodyMText(context.message ?? t("wallet__payment_failed_description"))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("SendFailureMessage")
+
+                    if let note = context.note {
+                        BodyMText(note)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 16)
+                            .keepsScreenAwake(onchain.current.scanRunning)
+                            .accessibilityIdentifier("SendFailureNote")
+                    }
 
                     Spacer()
 

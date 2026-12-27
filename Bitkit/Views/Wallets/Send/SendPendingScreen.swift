@@ -56,6 +56,7 @@ struct SendPendingScreen: View {
     @Environment(PaykitPaymentRequestManager.self) private var paymentRequests
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var wallet: WalletViewModel
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     @State private var foundActivity: Activity?
     @State private var onchainAttempt: OnchainSendAttempt?
@@ -246,7 +247,17 @@ struct SendPendingScreen: View {
         .onChange(of: isReviewingRecovery, initial: true) { _, reviewing in
             updatePaymentReview(reviewing)
         }
+        .onChange(of: abandonableAttempt != nil, initial: true) { _, isOffered in
+            // The scan that makes the wallet ready is not held back: it is what makes the cancel possible
+            if isOffered {
+                onchain.requests.holdScan(.cancel)
+            } else {
+                onchain.requests.releaseScan(.cancel)
+            }
+        }
+        .keepsScreenAwake(abandonableAttempt != nil && onchain.current.cancelRefusal != nil)
         .onDisappear {
+            onchain.requests.releaseScan(.cancel)
             finishRetryApproval(false)
             updatePaymentReview(false)
         }
@@ -490,8 +501,23 @@ struct SendPendingScreen: View {
             try? await refreshOriginalOutcome(context: context)
         } catch {
             try? await refreshOriginalOutcome(context: context)
-            app.toast(OnchainError.of(error) != nil ? OnchainSendAttemptError.retryUnavailable : error)
+            app.toast(type: .error, title: t("common__error"), description: Self.retryRefusalText(error, readiness: onchain.current))
         }
+    }
+
+    /// Why a retry was not sent. It never says that nothing was sent: the first payment may still go through.
+    static func retryRefusalText(_ error: Error, readiness: OnchainReadiness) -> String {
+        if let refusal = readiness.sendRefusal {
+            return refusal
+        }
+        if case OnchainSendAttemptError.preDispatch = error {
+            return readiness.refusal(t("wallet__send_retry_not_sent"))
+        }
+        if case OnchainSendAttemptError.retryConstruction = error {
+            return readiness.refusal(error.localizedDescription)
+        }
+        return OnchainError.of(error) != nil ? OnchainSendAttemptError.retryUnavailable.localizedDescription : AppViewModel
+            .toastDescription(for: error)
     }
 
     /// Returns whether to check again later. Transfers do not come back once unavailable, so one check decides a
@@ -508,6 +534,11 @@ struct SendPendingScreen: View {
 
     private func abandonExpiredPayment() async {
         guard !abandoningOnchain, let attempt = abandonableAttempt else { return }
+        if let refusal = onchain.current.cancelRefusal {
+            // Nothing is asked of the wallet: what it knows now cannot show that the payment never went out
+            app.toast(type: .info, title: t("wallet__onchain_abandon"), description: refusal, accessibilityIdentifier: "CancelWaitsToast")
+            return
+        }
         abandoningOnchain = true
         defer { abandoningOnchain = false }
         do {
@@ -540,6 +571,10 @@ struct SendPendingScreen: View {
             app.toast(type: .info, title: t("wallet__onchain_abandon_pending"))
         } catch {
             Logger.warn("Could not release on-chain payment \(attempt.txid ?? ""): \(error)", context: "SendPendingScreen")
+            // A scan that began since: the payment stays as it is, and the server is not the reason
+            if error is OnchainScanRunning {
+                return app.toast(type: .info, title: t("wallet__onchain_abandon"), description: error.localizedDescription)
+            }
             app.toast(error)
         }
     }

@@ -21,7 +21,10 @@ class WalletViewModel: ObservableObject {
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
 
     // Receive flow
+
     @AppStorage("onchainAddress") var onchainAddress = ""
+    /// The on-chain wallet hands out no address before its scan ended.
+    @Published private(set) var isWaitingForReceiveAddress = false
     @AppStorage("bolt11") var bolt11 = ""
     @AppStorage("bip21") var bip21 = ""
     @Published private(set) var isReceiveInvoiceUpdating = false
@@ -2338,7 +2341,14 @@ class WalletViewModel: ObservableObject {
 
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
-            let address = try await refreshReusableOnchainAddress()
+            let address: String
+            do {
+                address = try await refreshReusableOnchainAddress()
+            } catch is OnchainWalletScanOwed {
+                // Lightning and Spark can receive meanwhile. An address of before that was paid, or is of another type,
+                // is not shown again
+                address = ""
+            }
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             isOpeningReceiveReadyForEdit = preparesOpeningRequestForEdit
@@ -2380,19 +2390,22 @@ class WalletViewModel: ObservableObject {
             let hash = await receiveInvoicePaymentHash(invoice: invoice)
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
-            do {
-                try await withTaskCancellationHandler {
-                    try await persistPreActivityMetadata(
-                        paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
-                    )
-                } onCancel: {
-                    metadataCancelled.withLock { $0 = true }
-                }
-                tagsSaved = true
-            } catch {
-                // Keep an explicit tag draft available for Retry until those tags are stored.
-                if draftTags != nil {
-                    throw error
+            // Without an address and an invoice there is nothing the tags could belong to yet
+            if hash != nil || !address.isEmpty {
+                do {
+                    try await withTaskCancellationHandler {
+                        try await persistPreActivityMetadata(
+                            paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
+                        )
+                    } onCancel: {
+                        metadataCancelled.withLock { $0 = true }
+                    }
+                    tagsSaved = true
+                } catch {
+                    // Keep an explicit tag draft available for Retry until those tags are stored.
+                    if draftTags != nil {
+                        throw error
+                    }
                 }
             }
             try Task.checkCancellation()
@@ -2404,7 +2417,8 @@ class WalletViewModel: ObservableObject {
             onchainAddress = address
             pendingReceiveAddress = nil
             bolt11 = invoice
-            bip21 = components.string ?? ""
+            bip21 = address.isEmpty && invoice.isEmpty ? "" : components.string ?? ""
+            isWaitingForReceiveAddress = address.isEmpty
             if case let .awaitingRequest(id) = receiveAddressTypeChange {
                 // This completes the QR task without changing its identity.
                 receiveAddressTypeChange = .ready(id)
@@ -2746,6 +2760,7 @@ class WalletViewModel: ObservableObject {
 
         // Reset AppStorage display values
         totalBalanceSats = 0
+        isWaitingForReceiveAddress = false
         totalOnchainSats = 0
         totalLightningSats = 0
         maxSendLightningSats = 0

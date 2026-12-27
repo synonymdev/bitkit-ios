@@ -440,6 +440,7 @@ struct AppScene: View {
     @StateObject private var transferTracking: TransferTrackingManager
     @StateObject private var migrations = MigrationsService.shared
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     @StateObject private var languageManager = LanguageManager.shared
     @StateObject private var pubkyProfile: PubkyProfileManager
     @StateObject private var contactsManager = ContactsManager()
@@ -689,6 +690,8 @@ struct AppScene: View {
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
+            .onChange(of: onchain.current.state, initial: true) { tellUnavailableSavings() }
+            .keepsScreenAwake(scenePhase == .active && onchain.current.keepsScreenAwake)
             .onChange(of: wipeCoordinator.gate) { previous, gate in handleWipeGateChange(from: previous, to: gate) }
             .onOpenURL { url in app.retainDeepLink(url, whileLocked: isLockedForDeepLinks) }
             // Bridge the vendor managers' device state into the watch-only manager without coupling them:
@@ -1051,12 +1054,7 @@ struct AppScene: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
-        .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-        }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
+        .keepsScreenAwake()
     }
 
     @ViewBuilder
@@ -1422,6 +1420,11 @@ struct AppScene: View {
                 description: Self.migrationFailureText(error)
             )
         }
+    }
+
+    private func tellUnavailableSavings() {
+        guard let text = onchain.takeUnavailableNotice() else { return }
+        app.toast(type: .warning, title: t("wallet__savings__title"), description: text)
     }
 
     static func migrationFailureText(_ error: Error) -> String {

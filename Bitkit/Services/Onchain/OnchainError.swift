@@ -46,6 +46,9 @@ struct OnchainError: LocalizedError {
     }
 
     var errorDescription: String? {
+        if underlying is OnchainWalletScanOwed || underlying is OnchainWalletNotOpen {
+            return underlying?.localizedDescription
+        }
         if let underlying {
             return AppError(error: underlying).errorDescription
         }

@@ -20,6 +20,8 @@ enum SendRetryRoute: Hashable {
 
 struct SendFailureContext: Hashable {
     let message: String?
+    /// Stands under the message.
+    let note: String?
     let retryRoute: SendRetryRoute
     let resetRoutingCachesOnRetry: Bool
     let failureType: String
@@ -33,8 +35,10 @@ struct SendFailureContext: Hashable {
         retryRoute: SendRetryRoute,
         routingCacheResetAttempted: Bool = false,
         paymentRequest: String? = nil,
-        contactPaymentContext: ContactPaymentContext? = nil
+        contactPaymentContext: ContactPaymentContext? = nil,
+        note: String? = nil
     ) {
+        self.note = note
         let shouldResetRoutingCaches = shouldResetRoutingCachesOnRetry(for: error)
 
         isInitialSubscriptionPayment = contactPaymentContext?.isInitialSubscriptionPayment == true
@@ -1529,7 +1533,7 @@ struct SendSheet: View {
                 let amountNeeded = invoiceAmount - onchainBalance
                 showPaymentSetupFailure(
                     title: t("other__pay_insufficient_savings"),
-                    description: t(
+                    description: OnchainReadinessSource.shared.current.sendRefusal ?? t(
                         "other__pay_insufficient_savings_amount_description",
                         variables: ["amount": CurrencyFormatter.formatSats(amountNeeded)]
                     ),
@@ -1542,7 +1546,7 @@ struct SendSheet: View {
             guard onchainBalance > 0 else {
                 showPaymentSetupFailure(
                     title: t("other__pay_insufficient_savings"),
-                    description: t("other__pay_insufficient_savings_description"),
+                    description: OnchainReadinessSource.shared.current.sendRefusal ?? t("other__pay_insufficient_savings_description"),
                     accessibilityIdentifier: "InsufficientSavingsToast"
                 )
                 return false

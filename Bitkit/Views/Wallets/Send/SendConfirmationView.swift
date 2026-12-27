@@ -2,6 +2,7 @@ import BitkitCore
 import SwiftUI
 
 struct SendConfirmationView: View {
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
     private static let providerKeyLength = 12
 
     @Environment(PaykitPaymentRequestManager.self) private var paykitPaymentRequestManager
@@ -851,6 +852,12 @@ struct SendConfirmationView: View {
             if let note = oneOffPaymentRequestNote {
                 PaymentRequestInvoiceNote(note: note)
             }
+
+            if wallet.isMaxAmountSend, !hwSend.isActive, let note = onchain.current.maxSendNote {
+                BodyMText(note)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("SendMaxStillScanning")
+            }
         }
     }
 
@@ -1132,6 +1139,18 @@ struct SendConfirmationView: View {
     private func submitPayment(isAutomatic: Bool = false) async throws {
         guard !isSubmittingPayment else { return }
         guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
+        if Self.spendsSavings(
+            walletType: app.selectedWalletToPayFrom, isHardwarePayment: hwSend.isActive, usesUsdt: app.paykitUsesUsdt,
+            isRouted: app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
+        ), let refusal = onchain.current.sendRefusal {
+            app.toast(type: .warning, title: t("wallet__savings__title"), description: refusal, accessibilityIdentifier: "SavingsNotReadyToast")
+            if isAutomatic {
+                showManualConfirmation(reason: "savings not ready")
+                return
+            }
+            // Resets the swipe: the same review can be sent once the wallet is ready
+            throw CancellationError()
+        }
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
@@ -1280,6 +1299,11 @@ struct SendConfirmationView: View {
         } else {
             try await performPayment(isAutomatic: isAutomatic, reviewedFeeSats: reviewedFeeSats)
         }
+    }
+
+    /// Whether the app's on-chain wallet pays. A swap or a Spark leg pays an on-chain invoice from spending.
+    static func spendsSavings(walletType: WalletType, isHardwarePayment: Bool, usesUsdt: Bool, isRouted: Bool) -> Bool {
+        walletType == .onchain && !isHardwarePayment && !usesUsdt && !isRouted
     }
 
     /// A review locked to a retained fee approved only those signed bytes. Signing anything else there would use a fee the user
@@ -2555,7 +2579,7 @@ struct SendConfirmationView: View {
                     contactPaymentContext, app: app, manager: paykitPaymentRequestManager,
                     isCurrentSend: { isCurrentRefusedSend(address: onchainSend?.address) }
                 ) else { return }
-                app.toast(type: .error, title: t("common__error"), description: unavailable.localizedDescription)
+                app.toast(type: .error, title: t("common__error"), description: onchain.current.refusal(unavailable.localizedDescription))
                 Task { await calculateTransactionFee() }
                 if isAutomatic {
                     showManualConfirmation(reason: "reviewed transaction unavailable")
@@ -2569,7 +2593,8 @@ struct SendConfirmationView: View {
                 retryRoute: .confirm,
                 routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: lightningInvoice?.bolt11,
-                contactPaymentContext: contactPaymentContext
+                contactPaymentContext: contactPaymentContext,
+                note: onchainInvoice != nil && !hwSend.isActive && onchain.current.scanRunning ? t("wallet__onchain_keep_open") : nil
             )))
         }
     }

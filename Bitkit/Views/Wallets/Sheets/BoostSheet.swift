@@ -24,6 +24,7 @@ struct BoostSheet: View {
     @EnvironmentObject private var feeEstimatesManager: FeeEstimatesManager
     @EnvironmentObject private var navigation: NavigationViewModel
     let config: BoostSheetItem
+    @ObservedObject private var onchain = OnchainReadinessSource.shared
 
     @State private var feeRate: UInt32?
     @State private var fetchingFees = false
@@ -416,7 +417,7 @@ struct BoostSheet: View {
             app.toast(
                 type: .error,
                 title: t("wallet__boost_error_title"),
-                description: t("wallet__boost_error_msg"),
+                description: onchain.current.sendRefusal ?? onchain.current.refusal(t("wallet__boost_error_msg")),
                 accessibilityIdentifier: "BoostFailureToast"
             )
 

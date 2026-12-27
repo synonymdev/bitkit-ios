@@ -1882,9 +1882,16 @@
 "wallet__onchain_retry_note" = "Sende {amount} sats erneut an {address} mit denselben ursprünglichen Coins. Der Empfängerbetrag bleibt unverändert. Gib den Netzwerkgebührensatz in sat/vB ein. Dadurch kann keine separate Zahlung entstehen.";
 "wallet__onchain_retry_construction" = "Diese Gebühr kann nicht aus den ursprünglichen Coins bezahlt werden, ohne den Empfängerbetrag zu ändern, oder diese Coins sind nicht mehr verfügbar. Wähle einen niedrigeren Gebührensatz oder warte, bis die ursprüngliche Zahlung erkannt wird. Es wurde keine separate Zahlung gesendet.";
 "wallet__onchain_retry_unavailable" = "Die Wiederholung konnte gerade nicht vorbereitet werden. Die ursprüngliche Zahlung hat das Netzwerk möglicherweise bereits erreicht. Überprüfe deine Verbindung und wiederhole nur diese ursprüngliche Zahlung.";
+"wallet__send_retry_not_sent" = "Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf anderem Weg zahlst.";
 "wallet__send_fee_increased_title" = "Netzwerkgebühr geändert";
 "wallet__send_fee_increased" = "Die Netzwerkgebühr beträgt jetzt {amount} und ist höher als zuerst angezeigt. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.";
 "wallet__send_fee_candidate_unavailable" = "Die geprüfte Transaktion kann nicht mehr gesendet werden. Es wurde nichts gesendet. Überprüfe die Zahlung und versuche es erneut.";
+"wallet__send_max_still_scanning" = "Bitkit prüft noch deine früheren Zahlungen. Wenn weitere Ersparnisse gefunden werden, kannst du sie später senden.";
+"wallet__onchain_cancel_wait" = "Deine Bitcoin sind sicher. Bitkit prüft deine früheren Zahlungen. Lass die App geöffnet und storniere diese Zahlung, wenn das abgeschlossen ist.";
+"wallet__onchain_keep_open" = "Bitkit prüft deine früheren Zahlungen. Lass die App geöffnet, bis das abgeschlossen ist.";
+"wallet__onchain_unavailable" = "Dein Sparkonto kann gerade nicht geöffnet werden. Deine Bitcoin sind sicher. Starte Bitkit neu, um es erneut zu versuchen.";
+"wallet__onchain_unavailable_storage" = "Dein Sparkonto kann gerade nicht geöffnet werden. Deine Bitcoin sind sicher. Gib etwas Speicherplatz frei und starte Bitkit neu.";
+"wallet__onchain_catching_up" = "Deine Bitcoin sind sicher. Dein Sparkonto wird noch synchronisiert. Danach kannst du vom Sparkonto senden.";
 "wallet__onchain_retry_invalid_fee" = "Gib einen ganzzahligen Gebührensatz von 1 bis 4.294.967.295 sat/vB ein.";
 "wallet__onchain_retry_max_note" = "Sende {amount} sats erneut an {address} mit denselben ursprünglichen Coins und dem ursprünglichen Gebührensatz von {fee} sat/vB. „Alles senden“ lässt keine Coins für eine höhere Gebühr übrig, ohne den Empfängerbetrag zu verringern. Der Betrag bleibt unverändert. Dadurch kann keine separate Zahlung entstehen.";
 "usdt__address" = "Empfängeradresse";

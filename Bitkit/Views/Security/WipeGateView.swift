@@ -103,12 +103,7 @@ struct WipeGateView: View {
         } message: {
             Text(t("security__reset_dialog_desc"))
         }
-        .onChange(of: isRunning, initial: true) { _, isRunning in
-            UIApplication.shared.isIdleTimerDisabled = isRunning
-        }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
+        .keepsScreenAwake(isRunning)
     }
 
     private func resetWallet() {

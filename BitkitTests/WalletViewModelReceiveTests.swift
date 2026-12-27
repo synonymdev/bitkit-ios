@@ -123,6 +123,46 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qreceive0?message=latest")
     }
 
+    func testAWalletThatOwesAScanWaitsForItsAddressAndReplacesThePaidOne() async throws {
+        snapshotAppDefaultsDomain()
+        let isOwed = OSAllocatedUnfairLock(initialState: true)
+        let reservations = try PrivatePaykitAddressReservationStore(
+            defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
+            operations: .init(
+                next: { _, _ in
+                    guard !isOwed.withLock({ $0 }) else { throw OnchainWalletScanOwed() }
+                    return .init(address: "bcrt1qreceive0", index: 0, keychain: .receive)
+                },
+                resolve: { _, index in "bcrt1qreceive\(index)" },
+                reveal: { _, _, _ in },
+                isUsed: { _ in false }
+            )
+        )
+        let wallet = ReceiveWalletSpy(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            receiveAddressReservations: reservations
+        )
+        // Gone, as after a switch of the type
+        wallet.onchainAddress = ""
+        wallet.bolt11 = ""
+        wallet.bip21 = "bitcoin:bcrt1qearlier"
+        wallet.nodeLifecycleState = .running
+
+        let published = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false)
+        XCTAssertTrue(published)
+        XCTAssertTrue(wallet.isWaitingForReceiveAddress)
+        XCTAssertEqual(wallet.onchainAddress, "")
+        XCTAssertEqual(wallet.bip21, "", "a link without an address is none")
+        XCTAssertNil(wallet.receiveInvoiceError)
+
+        isOwed.withLock { $0 = false }
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        XCTAssertFalse(wallet.isWaitingForReceiveAddress)
+        XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qreceive0")
+    }
+
     func testAnotherPhonesMergedReservationsReplaceTheShownReceiveAddressWithItsTags() async throws {
         let wallet = try await replacedReceiveRequest { wallet in
             wallet.storedTags = ["bcrt1qshown": ["rent"]]

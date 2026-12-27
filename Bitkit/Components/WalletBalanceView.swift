@@ -4,6 +4,8 @@ struct WalletBalanceView: View {
     let type: WalletType
     let sats: UInt64
     var amountTestIdentifier: String?
+    /// The number is not final: earlier payments may still be found.
+    var isSyncing = false
 
     @EnvironmentObject var currency: CurrencyViewModel
 
@@ -17,6 +19,10 @@ struct WalletBalanceView: View {
                 sats: Int(sats), size: .subtitle, enableHide: true,
                 symbolColor: .textPrimary, testIdentifier: amountTestIdentifier
             )
+            if isSyncing {
+                ActivityIndicator(size: 12)
+                    .accessibilityIdentifier("SavingsSyncing")
+            }
         }
     }
 }
