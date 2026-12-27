@@ -15,9 +15,9 @@ struct PaykitLastListed<ID: Hashable, Record> {
         self.id = id
     }
 
-    /// The `entries` a list of `wallet` holds, with those listed before in place of what it lacks.
+    /// The `entries` a list of `wallet` holds, whose read began at `date`, with those listed before in place of what it lacks.
     mutating func records(
-        _ entries: [Record], isWhole: Bool, isComplete: Bool = true, of wallet: AnyObject, at date: Date = Date()
+        _ entries: [Record], isWhole: Bool, isComplete: Bool = true, of wallet: AnyObject, at date: Date = Date(), now: Date = Date()
     ) -> [Record] {
         let listed = Set(entries.map(id))
         if !isWhole, self.wallet === wallet {
@@ -29,8 +29,8 @@ struct PaykitLastListed<ID: Hashable, Record> {
             lacked = []
             readAt = [:]
         }
-        // A clock set back since leaves no read in the future.
-        readAt = readAt.mapValues { min($0, date) }
+        // A read later than now was by a clock that was ahead, so nothing tells whether a deadline had passed by then.
+        readAt = readAt.filter { $0.value <= now }
         if isComplete {
             readAt.merge(listed.map { ($0, date) }) { _, new in new }
         }

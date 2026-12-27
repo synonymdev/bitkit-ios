@@ -19,12 +19,13 @@ final class PaymentRequestsModel {
 
     /// The subscriptions as last read.
     var subscriptions: [PaykitSubscription] {
-        lists.subscriptions.value
+        lists.subscriptions.value.list
     }
 
-    /// The subscriptions, none once another identity is signed in than they were read for, for which the next load empties them.
+    /// The subscriptions, none once another identity is signed in than they were read for, for which the next load empties them, nor
+    /// when they were read later than now: the clock was ahead then, so they say nothing of what expired.
     var subscriptionsOfIdentity: [PaykitSubscription] {
-        host.identity == listedIdentity ? subscriptions : []
+        host.identity == listedIdentity && lists.subscriptions.value.readAt <= now() ? subscriptions : []
     }
 
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
@@ -47,8 +48,8 @@ final class PaymentRequestsModel {
         /// Nil until they were read, and while some stay hidden.
         var legacy = Part<[LegacyPaykitPayment]?>(nil)
         var checked = Part<[PaykitPaymentCheck]?>([])
-        /// As they were last read, which say when the next payment falls due.
-        var subscriptions = Part<[PaykitSubscription]>([])
+        /// As they were last read, which say when the next payment falls due, and when the load that read them began.
+        var subscriptions = Part<(list: [PaykitSubscription], readAt: Date)>(([], .distantPast))
         var isHistoryLoading = Part(false)
         /// When the last load that worked began, `distantPast` without one since the wallet opened. A payment that fell due
         /// since isn't listed yet.
@@ -60,7 +61,7 @@ final class PaymentRequestsModel {
             sent.take([], of: load)
             legacy.take(nil, of: load)
             checked.take([], of: load)
-            subscriptions.take([], of: load)
+            subscriptions.take(([], .distantPast), of: load)
             isHistoryLoading.take(false, of: load)
             readAt.take(.distantPast, of: load)
         }
@@ -418,7 +419,7 @@ final class PaymentRequestsModel {
             let asked = now()
             let sent: [PaykitSentRequest]
             do {
-                sent = try await host.sentRequests().map { $0.notExpiring(from: asked) }
+                sent = try await host.sentRequests().map { $0.notExpiring(from: asked.readTime(endedAt: now())) }
             } catch let error as Swift.DecodingError {
                 // Their file is damaged for good, while the received ones may still be read later.
                 if load == loads {
@@ -434,7 +435,7 @@ final class PaymentRequestsModel {
             let isEmpty = incoming.isEmpty && !sent.contains { $0.frequency == nil }
             try await lists.isHistoryLoading.take(isEmpty ? host.isHistoryLoading() : false, of: load)
             if let subscriptions = await subscriptions {
-                lists.subscriptions.take(subscriptions, of: load)
+                lists.subscriptions.take((subscriptions, started), of: load)
             }
             update()
             if lists.readAt.take(started, of: load) {
@@ -452,7 +453,7 @@ final class PaymentRequestsModel {
             if error is Swift.DecodingError {
                 // No later load gets past the damaged file. The renewals are those the user pays, which don't need it.
                 if let paid = try? await host.incomingSubscriptions() {
-                    lists.subscriptions.take(paid, of: load)
+                    lists.subscriptions.take((paid, started), of: load)
                 }
                 do {
                     try await lists.isHistoryLoading.take(incoming.isEmpty ? host.isHistoryLoading() : false, of: load)
@@ -618,13 +619,14 @@ final class PaymentRequestsModel {
     private func scheduleNextLoad(after started: Date) {
         nextLoad?.cancel()
         nextLoad = nil
-        let readAt = lists.readAt.value
-        let lastTry = max(readAt, started)
-        let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
+        let date = now()
+        let readAt = lists.readAt.value.readTime(endedAt: date)
+        let lastTry = max(readAt, started.readTime(endedAt: date))
+        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: readAt) }
             .compactMap { $0.recurrence.nextPeriod(after: lastTry) }
         let deadlines = lists.sent.value.filter { $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: lastTry)) }
             .compactMap(\.expiresAt).filter { $0 > lastTry }
-        let renewal = (periods.map(\.startDate) + deadlines).min().map { max(0, $0.timeIntervalSince(now())) }
+        let renewal = (periods.map(\.startDate) + deadlines).min().map { max(0, $0.timeIntervalSince(date)) }
         guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
