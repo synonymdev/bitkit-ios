@@ -62,6 +62,25 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         XCTAssertEqual(steps, ["node remove taproot, nativeSegwit", "wallet remove taproot, nativeSegwit"])
     }
 
+    /// Lightning needs it.
+    func testNativeSegwitCannotBeSwitchedOff() async {
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+        settings.selectedAddressType = .taproot
+        let isDone = await settings.setMonitoring(.nativeSegwit, enabled: false)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(steps, [])
+        XCTAssertEqual(saved, "nativeSegwit+taproot")
+    }
+
+    func testTheSelectedTypeCannotBeSwitchedOff() async {
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+        settings.selectedAddressType = .taproot
+        let isDone = await settings.setMonitoring(.taproot, enabled: false)
+        XCTAssertFalse(isDone)
+        XCTAssertEqual(steps, [])
+        XCTAssertEqual(saved, "nativeSegwit+taproot")
+    }
+
     func testAnAddThatFailsLeavesEverythingAsItWas() async {
         for (failing, expected) in [
             ("wallet add taproot", ["wallet add taproot, nativeSegwit"]),

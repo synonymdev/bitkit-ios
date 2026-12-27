@@ -1030,7 +1030,7 @@ class ActivityService {
         }
     }
 
-    /// Create sent onchain activity from send result so it appears immediately; LDK events update it later (e.g. confirmation).
+    /// Create sent onchain activity from send result so it appears immediately; the wallet's events update it later (e.g. confirmation).
     ///
     /// `walletId` scopes the row: a transfer funded from a watch-only hardware wallet is written
     /// under that wallet's id, so the merged activity list shows one hardware-owned transfer row
@@ -1742,8 +1742,6 @@ class ActivityService {
 
                 // Use RBF for outgoing transactions. The wallet's events link the replacement.
                 _ = try await broadcast(onchainActivity.txId, false)
-
-                Logger.info("RBF transaction created", context: "CoreService.boostOnchainTransaction")
             }
         }
     }

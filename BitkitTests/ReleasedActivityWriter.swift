@@ -8,6 +8,10 @@ import LDKNode
 /// This is a frozen copy of what those versions left in the databases of users, so that tests can check what an update
 /// finds. It must not follow changes of the app. Left out: the search for a channel, a contact and an address of an
 /// earlier index, for which the fixtures have none.
+///
+/// It differs from the released code in two cases no test reaches: that looked for the address in the metadata saved for
+/// a receive request before it took the shown address, and it hid a replaced payment also when the replacement had no
+/// activity yet.
 struct ReleasedActivityWriter {
     func store(_ payment: LDKNode.PaymentDetails) async throws {
         guard case let .onchain(txid, status) = payment.kind else { return }
