@@ -36,6 +36,21 @@ enum OnchainEventRules {
         var activity: ActivityFacts?
         /// The payment replaces one of the same value that was announced.
         var replacesAnnounced = false
+        /// It pays an address the app has saved or showed last. The app leaves an address once it was paid, so of the
+        /// payments a scan finds only one that is news to the user does.
+        var paysShownAddress = false
+        /// What the receive screen told the user of this payment before its first event, in sats.
+        var alreadyTold: UInt64 = 0
+
+        /// What the user was not told yet.
+        var untoldSats: UInt64 {
+            let sats = UInt64(max(0, amountSats))
+            return sats - min(sats, alreadyTold)
+        }
+
+        var wasTold: Bool {
+            alreadyTold > 0 && untoldSats == 0
+        }
     }
 
     struct ActivityFacts: Equatable {
@@ -48,7 +63,7 @@ enum OnchainEventRules {
     /// announced, so the answer for an announced payment is no, whoever announced it. Every input is the same when an
     /// event is read a second time.
     static func announces(_ receive: Receive, now: Date) -> Bool {
-        guard receive.amountSats > 0, !receive.own, !receive.history, let activity = receive.activity, activity.doesExist,
+        guard receive.untoldSats > 0, !receive.own, !receive.history || receive.paysShownAddress, let activity = receive.activity, activity.doesExist,
               !activity.isTransfer, !activity.hasChannel, !receive.replacesAnnounced else { return false }
         if let blockTime = receive.blockTime {
             return abs(now.timeIntervalSince1970 - TimeInterval(blockTime)) <= maxConfirmedAge
@@ -133,6 +148,10 @@ struct OnchainEventPumpEnvironment: Sendable {
     var unconfirmedActivities: @Sendable (_ walletId: String) async throws -> [OnchainActivity]
     /// Sets `doesExist` to false and leaves the rest of the activity as it is.
     var markRemoved: @Sendable (_ activity: OnchainActivity) async throws -> Void
+    /// The addresses the user may have given to a payer.
+    var shownAddresses: @Sendable () -> Set<String>
+    /// See `OnchainShownAddresses.takeTold`.
+    var takeTold: @Sendable (_ address: String, _ txid: String, _ paidSats: UInt64) -> UInt64
     var loadFailures: @Sendable (_ walletIndex: Int) -> OnchainEventFailures
     /// False when the record could not be written.
     var saveFailures: @Sendable (_ walletIndex: Int, OnchainEventFailures) -> Bool
@@ -162,6 +181,8 @@ struct OnchainEventPumpEnvironment: Sendable {
         },
         unconfirmedActivities: { try await CoreService.shared.activity.unconfirmedOnchainActivities(walletId: $0) },
         markRemoved: { try await CoreService.shared.activity.markOnchainActivityRemoved($0) },
+        shownAddresses: { OnchainShownAddresses.shared.shown().addresses },
+        takeTold: { OnchainShownAddresses.shared.takeTold(address: $0, txid: $1, paidSats: $2) },
         loadFailures: { OnchainEventFailureFile.load(OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) },
         saveFailures: { OnchainEventFailureFile.save($1, to: OnchainWalletStorage.eventFailuresUrl(walletIndex: $0)) }
     )
@@ -230,11 +251,15 @@ actor OnchainEventPump {
         _ wallet: any OnchainWalletHandle, walletIndex: Int, isOpen: @Sendable () async -> Bool = { true }
     ) async throws -> OnchainEventDrainResult {
         var result = OnchainEventDrainResult()
+        // Kept for the whole drain: `listed` lets the app leave an address at its first payment, and a second one can
+        // come in a later read
+        var shown: Set<String> = []
         for _ in 0 ..< Self.maxBatches {
             let more = try await turn.withTurn {
                 guard await isOpen() else { return false }
                 let events = try await wallet.listPendingEvents(limit: Self.batchSize)
                 guard let last = events.last else { return false }
+                shown.formUnion(environment.shownAddresses())
                 do {
                     try await environment.apply(environment.walletId(), events)
                 } catch {
@@ -242,10 +267,10 @@ actor OnchainEventPump {
                         "Failed to apply \(events.count) events, applying them one by one: \(OnchainWalletService.redacted(error))",
                         context: Self.context
                     )
-                    try await applyOneByOne(events, wallet, walletIndex: walletIndex, result: &result)
+                    try await applyOneByOne(events, wallet, walletIndex: walletIndex, shown: shown, result: &result)
                     return true
                 }
-                await afterApply(events, read: events)
+                await afterApply(events, read: events, shown: shown)
                 try await wallet.acknowledgeEvents(upToId: last.id)
                 result.applied += events.count
                 forgetFailure(upTo: last.id, walletIndex: walletIndex)
@@ -263,13 +288,14 @@ actor OnchainEventPump {
     /// first event that cannot be applied stops the drain, because a later event of the same transaction must not be
     /// applied before it. After `maxAttempts` drains it is written down, logged and acknowledged unapplied.
     private func applyOneByOne(
-        _ events: [OnchainWalletEvent], _ wallet: any OnchainWalletHandle, walletIndex: Int, result: inout OnchainEventDrainResult
+        _ events: [OnchainWalletEvent], _ wallet: any OnchainWalletHandle, walletIndex: Int, shown: Set<String>,
+        result: inout OnchainEventDrainResult
     ) async throws {
         let walletId = environment.walletId()
         for event in events {
             do {
                 try await environment.apply(walletId, [event])
-                await afterApply([event], read: events)
+                await afterApply([event], read: events, shown: shown)
             } catch {
                 guard await giveUp(event, error, walletIndex: walletIndex) else { throw error }
                 try await wallet.acknowledgeEvents(upToId: event.id)
@@ -349,8 +375,8 @@ actor OnchainEventPump {
     ///
     /// `read` is everything read with `events`. It differs when the events are applied one by one: a replacement is
     /// told before the event that links it to what it replaced, and the link is taken from there.
-    private func afterApply(_ events: [OnchainWalletEvent], read: [OnchainWalletEvent]) async {
-        var batch = Batch()
+    private func afterApply(_ events: [OnchainWalletEvent], read: [OnchainWalletEvent], shown: Set<String>) async {
+        var batch = Batch(shown: shown)
         for event in read {
             if case let .replaced(conflicts) = event.kind {
                 for conflict in conflicts {
@@ -381,6 +407,7 @@ actor OnchainEventPump {
 
     /// What one read of events shares between its events.
     private struct Batch {
+        let shown: Set<String>
         /// The transactions each transaction replaced, by the `Replaced` events of the read.
         var replaces: [String: [String]] = [:]
         /// Read once per read, when the first incoming payment needs them.
@@ -431,6 +458,14 @@ actor OnchainEventPump {
             if activity.contact == nil {
                 await environment.attributeContact(walletId, txid, transaction.address ?? activity.address, outputAddresses)
             }
+            // Also for a payment that is not announced: the rest would hide a later one to the same address
+            var alreadyTold: UInt64 = 0
+            var paysShown = false
+            for address in Set(outputAddresses).intersection(batch.shown) {
+                paysShown = true
+                let paid = transaction.outputs.lazy.filter { $0.scriptpubkeyAddress == address }.reduce(UInt64(0)) { $0 + UInt64(max(0, $1.value)) }
+                alreadyTold += environment.takeTold(address, txid, paid)
+            }
             guard activity.seenAt == nil else { return }
             var replacesAnnounced = false
             for replacedTxid in activity.boostTxIds + (batch.replaces[txid] ?? []) where !replacesAnnounced {
@@ -441,11 +476,11 @@ actor OnchainEventPump {
             let receive = OnchainEventRules.Receive(
                 amountSats: transaction.amountSats, own: event.own, history: event.history, blockTime: blockTime,
                 activity: .init(isTransfer: activity.isTransfer, hasChannel: activity.channelId != nil, doesExist: activity.doesExist),
-                replacesAnnounced: replacesAnnounced
+                replacesAnnounced: replacesAnnounced, paysShownAddress: paysShown, alreadyTold: alreadyTold
             )
             guard OnchainEventRules.announces(receive, now: environment.now()) else {
-                if replacesAnnounced {
-                    // The user was told about this payment under its first txid
+                if replacesAnnounced || receive.wasTold {
+                    // The user was told about this payment, under its first txid or by the receive screen
                     try await environment.markSeen([activity])
                 } else if blockTime != nil {
                     batch.neverNews[activity.id] = activity
@@ -455,7 +490,7 @@ actor OnchainEventPump {
             // First the record, then the notice: dying between the two loses the notice and never gives it twice
             try await environment.markSeen([activity])
             batch.neverNews[activity.id] = nil
-            effects.notice(.received(txid: txid, sats: UInt64(transaction.amountSats)))
+            effects.notice(.received(txid: txid, sats: receive.untoldSats))
         } catch {
             Logger.error("Failed to follow up event \(event.id) of \(txid): \(OnchainWalletService.redacted(error))", context: Self.context)
         }

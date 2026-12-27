@@ -1163,6 +1163,88 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertTrue(activities.notices.isEmpty)
     }
 
+    // MARK: - The shown address
+
+    private func show(_ number: Int) {
+        activities.defaults.set(Self.address(number), forKey: "onchainAddress")
+    }
+
+    func testAPaymentAScanFindsIsAnnouncedOnlyToAShownAddress() async throws {
+        show(1)
+        activities.shown.setLastShown(Self.address(2))
+        wallet.addEvents([1, 2, 3].map { Self.received($0, history: true) } + [Self.confirmed(4, history: true)])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(1), received(2)])
+        XCTAssertNotNil(activities.activity(1)?.seenAt)
+        XCTAssertNil(activities.activity(3)?.seenAt)
+        // A block of it is no news
+        wallet.addEvents([Self.confirmed(1)])
+        try await drain()
+        XCTAssertEqual(activities.notices.count, 2)
+    }
+
+    func testAnOldPaymentToTheShownAddressStaysSilent() async throws {
+        show(1)
+        wallet.addEvents([Self.confirmed(1, blockTime: Self.oldBlock, history: true)])
+        try await drain()
+        XCTAssertTrue(activities.notices.isEmpty)
+    }
+
+    func testAPaymentThatWasToldIsOnlyMarkedAndWhatGoesBeyondItIsAnnounced() async throws {
+        show(1)
+        activities.shown.setTold(address: Self.address(1), sats: 50000)
+        wallet.addEvents([Self.received(1, history: true)])
+        try await drain()
+        XCTAssertTrue(activities.notices.isEmpty)
+        XCTAssertNotNil(activities.activity(1)?.seenAt)
+        // The next payment to it was not told
+        wallet.addEvents([Self.received(2, 700, extraOutputs: [Self.address(1)])])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(2, sats: 700)])
+    }
+
+    func testOnlyWhatGoesBeyondTheToldAmountIsAnnounced() async throws {
+        activities.shown.setTold(address: Self.address(1), sats: 30000)
+        wallet.addEvents([Self.received(1, history: true)])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(1, sats: 20000)])
+    }
+
+    func testAnEventThatIsReadAgainAfterADeathIsNotAnnouncedAfterItWasTold() async throws {
+        activities.shown.setTold(address: Self.address(1), sats: 50000)
+        wallet.addEvents([Self.received(1, history: true)])
+        // The part was taken off, then the app died before the payment was marked
+        activities.markSeenError = FakeFailure()
+        wallet.acknowledgeError = FakeFailure()
+        await drainFails()
+        XCTAssertNil(activities.activity(1)?.seenAt)
+        activities.markSeenError = nil
+        wallet.acknowledgeError = nil
+        restart()
+        try await drain()
+        XCTAssertTrue(activities.notices.isEmpty)
+        XCTAssertNotNil(activities.activity(1)?.seenAt)
+    }
+
+    func testAPaymentThatStaysSilentTakesItsPartOfTheToldAmountToo() async throws {
+        activities.shown.setTold(address: Self.address(1), sats: 50000)
+        wallet.addEvents([Self.confirmed(1, blockTime: Self.oldBlock, history: true)])
+        try await drain()
+        wallet.addEvents([Self.received(2, extraOutputs: [Self.address(1)])])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(2)])
+    }
+
+    func testAnAddressTheAppLeavesDuringTheDrainStillCountsInItsNextRead() async throws {
+        show(1)
+        let defaults = activities.defaults
+        activities.onListed = { _ in defaults.set("", forKey: "onchainAddress") }
+        wallet.addEvents([Self.received(1, history: true), Self.received(2, history: true, extraOutputs: [Self.address(1)])])
+        wallet.eventsPerRead = 1
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(1), received(2)])
+    }
+
     // MARK: - The rule
 
     func testTheAnnouncementRuleRowByRow() {
@@ -1171,9 +1253,12 @@ final class OnchainEventPumpTests: XCTestCase {
         let unseen = Facts()
         func row(
             _ amount: Int64 = 1000, own: Bool = false, history: Bool = false, block: UInt64? = nil, activity: Facts? = unseen,
-            replaces: Bool = false
+            replaces: Bool = false, shown: Bool = false, told: UInt64 = 0
         ) -> Receive {
-            Receive(amountSats: amount, own: own, history: history, blockTime: block, activity: activity, replacesAnnounced: replaces)
+            Receive(
+                amountSats: amount, own: own, history: history, blockTime: block, activity: activity, replacesAnnounced: replaces,
+                paysShownAddress: shown, alreadyTold: told
+            )
         }
         let rows: [(String, Receive, Bool)] = [
             ("unconfirmed, from somebody else", row(), true),
@@ -1193,6 +1278,11 @@ final class OnchainEventPumpTests: XCTestCase {
             ("left the list", row(activity: Facts(doesExist: false)), false),
             ("no activity", row(activity: nil), false),
             ("replaces an announced payment of the same value", row(replaces: true), false),
+            ("found by a full scan, to the shown address", row(history: true, shown: true), true),
+            ("found by a full scan in a new block, to the shown address", row(history: true, block: Self.recentBlock, shown: true), true),
+            ("found by a full scan in an old block, to the shown address", row(history: true, block: Self.oldBlock, shown: true), false),
+            ("told already", row(shown: true, told: 1000), false),
+            ("more than was told", row(history: true, shown: true, told: 999), true),
         ]
         for (name, receive, expected) in rows {
             XCTAssertEqual(OnchainEventRules.announces(receive, now: Self.now), expected, name)
@@ -1204,16 +1294,19 @@ final class OnchainEventPumpTests: XCTestCase {
             nil, .init(), .init(isTransfer: true), .init(hasChannel: true), .init(doesExist: false),
         ]
         var announced = 0
+        let inputs = [false, true].flatMap { replaces in
+            [false, true].flatMap { shown in [UInt64(0), 546, .max].map { (replaces, shown, $0) } }
+        }
         let amounts: [Int64] = [.min, -546, -1, 0, 1, 546, 21_000_000 * 100_000_000]
         for amount in amounts {
             for own in [false, true] {
                 for history in [false, true] {
                     for block in [nil, Self.recentBlock, Self.oldBlock] {
                         for activity in activities {
-                            for replaces in [false, true] {
+                            for (replaces, shown, told) in inputs {
                                 let receive = OnchainEventRules.Receive(
                                     amountSats: amount, own: own, history: history, blockTime: block, activity: activity,
-                                    replacesAnnounced: replaces
+                                    replacesAnnounced: replaces, paysShownAddress: shown, alreadyTold: told
                                 )
                                 // Every reason for silence, each on its own line
                                 var expected = true
@@ -1223,7 +1316,10 @@ final class OnchainEventPumpTests: XCTestCase {
                                 if own {
                                     expected = false
                                 }
-                                if history {
+                                if history, !shown {
+                                    expected = false
+                                }
+                                if amount > 0, UInt64(amount) <= told {
                                     expected = false
                                 }
                                 if activity != OnchainEventRules.ActivityFacts() {
@@ -1243,8 +1339,9 @@ final class OnchainEventPumpTests: XCTestCase {
                 }
             }
         }
-        // 3 amounts, unconfirmed or in a new block
-        XCTAssertEqual(announced, 3 * 2)
+        // Unconfirmed or in a new block; without history or to the shown address; 3 amounts of which nothing was told
+        // and 1 above what was
+        XCTAssertEqual(announced, 2 * 3 * (3 + 1))
     }
 
     func testTheFailureRecordIsAFileThatAMissingOrBrokenOneReadsAsEmpty() throws {
@@ -1757,9 +1854,15 @@ final class FakeActivityStore: @unchecked Sendable {
     var closedChannels: [OnchainOutpoint: String] = [:]
     var sparkWithdrawals: Set<String> = []
     var sparkDeposits: Set<String> = []
+    /// Where the receive screen and the app keep the shown addresses.
+    let defaults = MemoryDefaults()
+    let shown: OnchainShownAddresses
+    /// Runs when a transaction is listed, as the app's own receiver.
+    var onListed: ((String) -> Void)?
 
     init(now: Date) {
         self.now = now
+        shown = OnchainShownAddresses(defaults: defaults)
     }
 
     var applyCalls: [[UInt64]] {
@@ -1993,6 +2096,8 @@ final class FakeActivityStore: @unchecked Sendable {
                     self.storedRemoved.append(activity.txId)
                 }
             },
+            shownAddresses: { self.shown.shown().addresses },
+            takeTold: { self.shown.takeTold(address: $0, txid: $1, paidSats: $2) },
             loadFailures: { walletIndex in self.lock.withLock { self.storedFailures[walletIndex] ?? OnchainEventFailures() } },
             saveFailures: { walletIndex, failures in
                 self.lock.withLock {
@@ -2010,6 +2115,7 @@ final class FakeActivityStore: @unchecked Sendable {
         OnchainEventEffects(
             listed: { txid, isConfirmed, isHistory, addresses in
                 self.lock.withLock { self.storedListed.append((txid, isConfirmed, isHistory, addresses)) }
+                self.onListed?(txid)
             },
             unlisted: { txid in self.lock.withLock { self.storedUnlisted.append(txid) } },
             notice: { notice in self.lock.withLock { self.storedNotices.append(notice) } }

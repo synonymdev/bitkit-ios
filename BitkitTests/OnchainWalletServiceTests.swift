@@ -2783,6 +2783,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         }
     }
 
+    /// The most events one read returns, when that is less than was asked for.
+    var eventsPerRead = Int.max
+
     func listPendingEvents(limit: UInt32) async throws -> [OnchainWalletEvent] {
         await listEventsHold?.wait()
         return try lock.withLock {
@@ -2790,7 +2793,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
             if let listEventsError {
                 throw listEventsError
             }
-            let events = Array(storedEvents.prefix(Int(limit)))
+            let events = Array(storedEvents.prefix(min(Int(limit), eventsPerRead)))
             storedEventCalls.append("list \(events.count)")
             return events
         }
