@@ -1,3 +1,4 @@
+import enum BitkitCore.OnchainWalletError
 import Combine
 import Foundation
 import LDKNode
@@ -449,7 +450,12 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// ldk-node can commit an address-type change and still surface a timeout. Re-running the
     /// change then reports the node is already in the desired state, which is not a failure —
     /// treating it as one strands the persisted list permanently out of sync with the node.
-    private static func nodeAlreadyInDesiredState(_ error: Error, enabled: Bool) -> Bool {
+    static func isAlreadyInDesiredState(_ error: Error, enabled: Bool) -> Bool {
+        switch error as? OnchainWalletError ?? (error as? AppError)?.underlyingError as? OnchainWalletError {
+        case .AddressTypeAlreadyMonitored: return enabled
+        case .AddressTypeNotMonitored: return !enabled
+        default: break
+        }
         guard let nodeError = error as? NodeError ?? (error as? AppError)?.underlyingError as? NodeError else {
             return false
         }
@@ -479,7 +485,7 @@ class SettingsViewModel: NSObject, ObservableObject {
                 do {
                     try await onchainBackend.addMonitoredAddressType(addressType)
                 } catch {
-                    guard Self.nodeAlreadyInDesiredState(error, enabled: true) else {
+                    guard Self.isAlreadyInDesiredState(error, enabled: true) else {
                         Logger.error("Failed to add address type to monitor: \(error)")
                         lastAddressTypeError = error
                         addressTypesToMonitor = previousAddressTypesToMonitor
@@ -517,7 +523,7 @@ class SettingsViewModel: NSObject, ObservableObject {
             do {
                 try await onchainBackend.removeMonitoredAddressType(addressType)
             } catch {
-                guard Self.nodeAlreadyInDesiredState(error, enabled: false) else {
+                guard Self.isAlreadyInDesiredState(error, enabled: false) else {
                     Logger.error("Failed to remove address type from monitor: \(error)")
                     lastAddressTypeError = error
                     addressTypesToMonitor = previousAddressTypesToMonitor

@@ -1,4 +1,5 @@
 @testable import Bitkit
+import enum BitkitCore.OnchainWalletError
 import Combine
 import LDKNode
 import XCTest
@@ -106,6 +107,28 @@ final class AddressTypeSettingsTests: XCTestCase {
         settings.ensureMonitoring(.taproot)
         XCTAssertEqual(settings.addressTypesToMonitor.count, 2)
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
+    }
+
+    // MARK: - A change that was made already
+
+    func testATypeThatIsAlreadyAsAskedForIsNoFailureInEitherWallet() {
+        let added: [Error] = [
+            NodeError.AddressTypeAlreadyMonitored(message: ""), OnchainWalletError.AddressTypeAlreadyMonitored,
+            Bitkit.AppError(error: OnchainWalletError.AddressTypeAlreadyMonitored),
+        ]
+        let removed: [Error] = [
+            NodeError.AddressTypeNotMonitored(message: ""), OnchainWalletError.AddressTypeNotMonitored,
+            Bitkit.AppError(error: OnchainWalletError.AddressTypeNotMonitored),
+        ]
+        for error in added {
+            XCTAssertTrue(SettingsViewModel.isAlreadyInDesiredState(error, enabled: true), "\(error)")
+            XCTAssertFalse(SettingsViewModel.isAlreadyInDesiredState(error, enabled: false), "\(error)")
+        }
+        for error in removed {
+            XCTAssertFalse(SettingsViewModel.isAlreadyInDesiredState(error, enabled: true), "\(error)")
+            XCTAssertTrue(SettingsViewModel.isAlreadyInDesiredState(error, enabled: false), "\(error)")
+        }
+        XCTAssertFalse(SettingsViewModel.isAlreadyInDesiredState(OnchainWalletError.AddressTypeIsPrimary, enabled: false))
     }
 
     // MARK: - Prune after a restore
