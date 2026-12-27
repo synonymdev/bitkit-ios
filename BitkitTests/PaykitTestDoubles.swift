@@ -416,11 +416,32 @@ enum PaykitTestIdentity {
 
 extension MethodPayment {
     /// A payment the user started.
-    init(endpoint: String, payload: String, amount: Amount, attemptId: String, paymentReference: String?) {
+    init(
+        payee: Data = PaykitTestIdentity.payee, endpoint: String, payload: String, amount: Amount, attemptId: String, paymentReference: String?
+    ) {
         self.init(
-            payer: PaykitTestIdentity.payer, payee: PaykitTestIdentity.payee, endpoint: endpoint, payload: payload, amount: amount,
-            attemptId: attemptId, paymentReference: paymentReference, userStarted: true, allowanceRecordKey: nil
+            payer: PaykitTestIdentity.payer, payee: payee, endpoint: endpoint, payload: payload, amount: amount, attemptId: attemptId,
+            paymentReference: paymentReference, userStarted: true, allowanceRecordKey: nil
         )
+    }
+}
+
+extension PaykitPaymentPlan {
+    /// This choice as the user reviewed it for `payment`.
+    func reviewed(for payment: MethodPayment) -> PaykitPaymentPlan {
+        var plan = self
+        plan.payee = payment.payee
+        plan.destination = PaykitDestination(
+            appId: Data([4]), endpoint: payment.endpoint, payload: payment.payload, payloadHash: Data([5]), amount: payment.amount
+        )
+        return plan
+    }
+}
+
+extension PaykitPaymentPlans {
+    /// The payment method begins `attemptId` to pay what is staged.
+    func began(attemptId: String) {
+        _ = current.map { began($0, attemptId: attemptId) }
     }
 }
 
