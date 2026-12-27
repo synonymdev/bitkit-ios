@@ -69,16 +69,18 @@ enum PaykitRingWallet {
         try await pubkyRevokeGrantSession(sessionSecret: session, clientId: PubkySessionService.clientID)
     }
 
-    /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none.
+    /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none. A pubky made in
+    /// Bitkit takes one only while Ring manages it.
     static func mayTakeWallet(
         for pubky: String,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
-        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() }
+        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
+        isManagedByRing: (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
     ) throws -> Bool {
         if let adopted {
             return PubkyPublicKeyFormat.matches(adopted.pubky, pubky)
         }
-        return try !hasStoredIdentity()
+        return try !hasStoredIdentity() || isManagedByRing(pubky)
     }
 
     /// Whether the wallet's store is the one `state` enrolled: its marker is saved and its own store has moved in.
@@ -206,6 +208,9 @@ extension PaykitRingSignInCalls {
                         // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
                         try Keychain.delete(key: .paykitSession)
                     }
+                    // Ring signs for the app it approved, until Paykit answers that this phone does.
+                    var next = next
+                    next.isSignedElsewhere = true
                     try marker.save(next)
                 }
             }

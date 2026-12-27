@@ -947,7 +947,9 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             change(&marker)
             stateStore.state = marker
             try await openRefused(with: WalletError.NotSigner, FakeSteps(), stateStore)
-            XCTAssertEqual(stateStore.state, marker)
+            var noted = marker
+            noted.isSignedElsewhere = true
+            XCTAssertEqual(stateStore.state, noted)
         }
 
         let stateStore = MemoryStateStore()
@@ -2411,7 +2413,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         func openAfterReinstall(_ steps: FakeSteps) async throws -> String {
             let attempt = PaykitOpenAttempt()
             return try await PaykitWalletService.sharingSignerId(
-                backup.signerIds, attempt: attempt, adopted: (SharedPubkyKeychain.ringSourceApp, pubky)
+                backup.signerIds, attempt: attempt, adopted: (SharedPubkyKeychain.ringSourceApp, pubky), identity: pubky
             ) {
                 try await open(flow(steps, MemoryStateStore(), backup), attempt: attempt)
             }
@@ -2436,7 +2438,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(SharedRingEntry.signerId.shared(for: pubky))
     }
 
-    func testOnlyAPubkyLinkedFromRingSharesItsSignerIdWhileBitkitSigns() async {
+    func testAPubkyLinkedFromRingSharesItsSignerIdWhileBitkitSigns() async {
         let pubky = String(repeating: "y", count: 52)
         let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubky)
         let other = (sourceApp: "other.app", pubky: pubky)
@@ -2446,7 +2448,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         func open(
             _ adopted: (sourceApp: String, pubky: String)?, failure: Error? = nil, attempt: PaykitOpenAttempt = PaykitOpenAttempt()
         ) async -> String? {
-            _ = try? await PaykitWalletService.sharingSignerId(backup.signerIds, attempt: attempt, adopted: adopted) {
+            _ = try? await PaykitWalletService.sharingSignerId(backup.signerIds, attempt: attempt, adopted: adopted, identity: pubky) {
                 if let failure {
                     throw failure
                 }
@@ -2458,10 +2460,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let withoutId = await open(ring)
         XCTAssertNil(withoutId, "Nothing to share")
         backup.signerId = Data(repeating: 0xAB, count: 16)
-        for adopted in [nil, other] {
-            let shared = await open(adopted)
-            XCTAssertNil(shared)
-        }
+        let notRings = await open(other)
+        XCTAssertNil(notRings)
         let ended = PaykitOpenAttempt()
         ended.end()
         let afterSignOut = await open(ring, attempt: ended)
@@ -2482,7 +2482,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     }
 
     /// Also of a wallet Ring approved, and after Ring took over: the App ID stays the same.
-    func testOnlyAPubkyLinkedFromRingSharesItsApp() {
+    func testAPubkyLinkedFromRingSharesItsApp() {
         let pubky = String(repeating: "y", count: 52)
         let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubky)
         SharedRingEntry.removeAll()
@@ -2490,14 +2490,13 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         func share(
             _ appId: Data, _ adopted: (sourceApp: String, pubky: String)?, attempt: PaykitOpenAttempt = PaykitOpenAttempt()
         ) -> String? {
-            PaykitWalletService.shareApp(appId, attempt: attempt, adopted: adopted)
+            PaykitWalletService.shareApp(appId, attempt: attempt, adopted: adopted, identity: pubky)
             return SharedRingEntry.app.shared(for: pubky)
         }
         let (first, next) = (Data(repeating: 0xAB, count: 16), Data(repeating: 0xCD, count: 16))
         let ended = PaykitOpenAttempt()
         ended.end()
 
-        XCTAssertNil(share(first, nil), "Made in Bitkit")
         XCTAssertNil(share(first, ("other.app", pubky)))
         XCTAssertNil(share(first, ring, attempt: ended), "A sign-out came first")
         XCTAssertEqual(share(first, ring), "\(first.hex):\(PubkySessionService.clientID)")

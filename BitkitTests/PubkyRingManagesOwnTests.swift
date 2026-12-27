@@ -1,0 +1,219 @@
+@testable import Bitkit
+import Paykit
+import Security
+import XCTest
+
+/// A pubky made in Bitkit that the Pubky Ring on this phone manages: Bitkit goes to Ring for what needs the signer, and the pubky
+/// stays one made in Bitkit.
+final class PubkyRingManagesOwnTests: XCTestCase {
+    private static let secretKeyHex = String(repeating: "01", count: 32)
+
+    private var pubky = ""
+    private var bare: String {
+        String(pubky.dropFirst("pubky".count))
+    }
+
+    private var savedReference: (sourceApp: String, pubky: String)?
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        pubky = try PubkyProfileManager.publicKeyFromSecretKey(Self.secretKeyHex)
+        savedReference = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        try isolateKeychain(.pubkySecretKey, .paykitEnrollment)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(Self.secretKeyHex.utf8))
+        SharedRingEntry.removeAll()
+        removeRingRecord()
+    }
+
+    override func tearDownWithError() throws {
+        removeRingRecord()
+        SharedRingEntry.removeAll()
+        AdoptedPubkyReference.current = savedReference
+        try super.tearDownWithError()
+    }
+
+    // MARK: The one question
+
+    func testRingManagesAPubkyMadeInBitkitOnlyWithBothTheNoteAndRingsOwnRecord() throws {
+        XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky))
+        try saveMarker(isSignedElsewhere: true)
+        // Another phone's Bitkit signs, and Ring here only refers to Bitkit's pubky, so it shares no record of its own.
+        XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky), "The note alone")
+        try addRingRecord()
+        XCTAssertTrue(PubkyProfileManager.isManagedByRing(publicKey: pubky))
+        XCTAssertTrue(PubkyProfileManager.isManagedByRing(publicKey: bare))
+
+        // Paykit answers that this phone signs again.
+        try KeychainPaykitEnrollmentStateStore().noteSigner(isElsewhere: false)
+        XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky), "Ring's record alone")
+    }
+
+    func testRingManagesNoOtherIdentitysNorOneWithoutItsKey() throws {
+        try addRingRecord()
+        try saveMarker(identity: "pubky" + String(repeating: "y", count: 52), isSignedElsewhere: true)
+        XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky))
+        try saveMarker(isSignedElsewhere: true)
+        try Keychain.delete(key: .pubkySecretKey)
+        XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky))
+    }
+
+    @MainActor
+    func testAShopAsksRingForAPubkyMadeInBitkitThatRingManages() throws {
+        let shops = PaykitRingShopApproval()
+        try saveMarker(isSignedElsewhere: true)
+        XCTAssertFalse(shops.isLinked(pubky))
+        try addRingRecord()
+        XCTAssertTrue(shops.isLinked(pubky))
+        XCTAssertNil(AdoptedPubkyReference.current)
+    }
+
+    func testALostAccountIsStartedInRingOnlyWhileRingManagesThePubky() throws {
+        try saveMarker(isSignedElsewhere: true)
+        XCTAssertEqual(PaykitWalletService.state(of: nil), .lost(nil))
+        try addRingRecord()
+        XCTAssertEqual(PaykitWalletService.state(of: nil), .inRing(nil))
+    }
+
+    func testRingsApprovalMayTakeTheWalletOfAPubkyMadeInBitkitOnlyWhileRingManagesIt() throws {
+        try saveMarker(isSignedElsewhere: true)
+        XCTAssertFalse(try PaykitRingWallet.mayTakeWallet(for: pubky))
+        try addRingRecord()
+        XCTAssertTrue(try PaykitRingWallet.mayTakeWallet(for: pubky))
+    }
+
+    // MARK: Sharing
+
+    func testAPubkyMadeInBitkitSharesItsSignerIdOnlyWhileBitkitSigns() async throws {
+        let signerIds = PaykitSignerIdStore(load: { Data([0xAB]) }, save: { _ in })
+        let attempt = PaykitOpenAttempt()
+        func open(failure: Error? = nil) async -> String? {
+            _ = try? await PaykitWalletService.sharingSignerId(signerIds, attempt: attempt, adopted: nil, identity: pubky) {
+                if let failure {
+                    throw failure
+                }
+                return "wallet"
+            }
+            return SharedRingEntry.signerId.shared(for: pubky)
+        }
+        try saveMarker(isSignedElsewhere: false)
+
+        let signing = await open()
+        XCTAssertEqual(signing, "ab")
+        let refused = await open(failure: WalletError.NotSigner)
+        XCTAssertNil(refused)
+
+        _ = await open()
+        try PaykitWalletService.noteSigner(isElsewhere: true, of: pubky, attempt: attempt)
+        XCTAssertNil(SharedRingEntry.signerId.shared(for: pubky), "Taken back once noted")
+        let openedWithoutSigning = await open()
+        XCTAssertNil(openedWithoutSigning)
+
+        try PaykitWalletService.noteSigner(isElsewhere: false, of: pubky, attempt: attempt)
+        let signingAgain = await open()
+        XCTAssertEqual(signingAgain, "ab")
+    }
+
+    func testAPubkyMadeInBitkitSharesItsApp() {
+        let appId = Data([0xCD])
+        PaykitWalletService.shareApp(appId, attempt: PaykitOpenAttempt(), adopted: nil, identity: pubky)
+        XCTAssertEqual(SharedRingEntry.app.shared(for: pubky), "cd:\(PubkySessionService.clientID)")
+    }
+
+    // MARK: Signing in through Ring
+
+    @MainActor
+    func testARetryAsksRingForAPubkyMadeInBitkitThatRingManagesAndItStaysBitkits() async throws {
+        let savedRenew = PubkyProfileManager.renewSession
+        defer { PubkyProfileManager.renewSession = savedRenew }
+        var renewed: [String] = []
+        PubkyProfileManager.renewSession = { renewed.append($0) }
+        let manager = PubkyProfileManager()
+        manager.publicKey = pubky
+        try addRingRecord()
+        func retry(_ failure: Error?, isNoted: Bool = true) async throws -> [String] {
+            try saveMarker(isSignedElsewhere: isNoted)
+            var steps: [String] = []
+            try await manager.retryPaykitWallet(
+                start: {
+                    steps.append("start")
+                    return steps.contains("ask") ? nil : failure
+                },
+                askRing: {
+                    XCTAssertEqual($0, self.pubky)
+                    steps.append("ask")
+                    return .signedIn
+                }
+            )
+            return steps
+        }
+
+        let managed = try await retry(WalletError.NotSigner)
+        XCTAssertEqual(managed, ["start", "ask", "start"])
+        let opened = try await retry(nil)
+        XCTAssertEqual(opened, ["start"])
+        let another = try await retry(WalletError.NotSigner, isNoted: false)
+        XCTAssertEqual(another, ["start"])
+        XCTAssertEqual(renewed, [pubky])
+        XCTAssertNil(AdoptedPubkyReference.current)
+        XCTAssertFalse(manager.isRingAdoptedIdentity)
+    }
+
+    /// Adopting it would turn it into a linked pubky: no key of its own, and nothing left once Ring is gone.
+    @MainActor
+    func testAFinishedSignInOfBitkitsOwnPubkyKeepsItBitkits() async throws {
+        let (savedStart, savedRenew) = (PubkyProfileManager.startPaykitWallet, PubkyProfileManager.renewSession)
+        defer { (PubkyProfileManager.startPaykitWallet, PubkyProfileManager.renewSession) = (savedStart, savedRenew) }
+        var starts = 0
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        PubkyProfileManager.renewSession = { _ in }
+
+        // Signed in, and at a launch whose session isn't restored.
+        for signedIn in [pubky, nil] {
+            let manager = PubkyProfileManager()
+            manager.isInitialized = true
+            manager.publicKey = signedIn
+
+            let result = try await manager.resumeRingSignIn(
+                resume: { (self.pubky, .signedIn) }, adopt: { _ in XCTFail("Never adopted") }
+            )
+
+            XCTAssertEqual(result, .walletOpened)
+            XCTAssertEqual(manager.publicKey, signedIn)
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertFalse(manager.isRingAdoptedIdentity, "Delete Profile stays Delete Profile")
+            XCTAssertEqual(try Keychain.loadString(key: .pubkySecretKey), Self.secretKeyHex)
+        }
+        XCTAssertEqual(starts, 2)
+    }
+
+    // MARK: Helpers
+
+    private func saveMarker(identity: String? = nil, isSignedElsewhere: Bool) throws {
+        var marker = try PaykitEnrollmentState.fresh(identity: identity ?? pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([4])
+        marker.isSignedElsewhere = isSignedElsewhere ? true : nil
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+    }
+
+    /// The record Pubky Ring keeps of a pubky whose key it has.
+    private var ringRecord: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: SharedPubkyKeychain.service,
+            kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
+            kSecAttrAccount as String: "\(SharedPubkyKeychain.ringSourceApp):\(bare)",
+        ]
+    }
+
+    private func addRingRecord() throws {
+        var item = ringRecord
+        item[kSecValueData as String] = Data(Self.secretKeyHex.utf8)
+        let status = SecItemAdd(item as CFDictionary, nil)
+        XCTAssertTrue(status == errSecSuccess || status == errSecDuplicateItem, "\(status)")
+    }
+
+    private func removeRingRecord() {
+        SecItemDelete(ringRecord as CFDictionary)
+    }
+}

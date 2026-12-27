@@ -51,7 +51,7 @@ final class PaykitRingShopApproval {
 
     struct Calls {
         var openRing: (URL) async -> Bool = { await UIApplication.shared.open($0) }
-        var isLinked: (_ pubky: String) -> Bool = { PubkyProfileManager.isRingAdopted(publicKey: $0) }
+        var isLinked: (_ pubky: String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
         /// Whether Ring may still approve Bitkit itself for `pubky`.
         var isSigningIn: (_ pubky: String) async -> Bool = { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
         var load: () throws -> Data? = { try Keychain.load(key: .paykitRingShop) }
@@ -82,7 +82,7 @@ final class PaykitRingShopApproval {
         self.calls = calls
     }
 
-    /// Whether Ring may be asked for `pubky`: only for one linked from it.
+    /// Whether Ring may be asked for `pubky`: only for one it manages, as `PubkyProfileManager.isManagedByRing` says.
     func isLinked(_ pubky: String) -> Bool {
         calls.isLinked(pubky)
     }

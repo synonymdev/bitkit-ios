@@ -260,7 +260,9 @@ final class PaykitRingWalletTests: XCTestCase {
                 let requests = try PaykitSentRequestFile(url: file(PaykitSentRequestFile.live.url)).load()
                 XCTAssertEqual(requests.map(\.status), [.requested])
                 XCTAssertEqual(requests.first?.appId, nil, "The next app would end those of another one")
-                XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load(), next)
+                var saved = next
+                saved.isSignedElsewhere = true
+                XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load(), saved, "Ring signs for the app it approved")
                 if start == 1 {
                     XCTAssertNil(try Keychain.loadString(key: .paykitSession), "It belongs to the app before")
                     try Keychain.upsert(key: .paykitSession, data: Data("next".utf8))

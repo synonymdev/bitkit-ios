@@ -1296,34 +1296,55 @@ final class PaykitWalletService: Sendable {
         return heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
     }
 
-    /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
-    /// another installation signs for it. A pubky made in Bitkit shares none.
+    /// Where Pubky Ring finds the ID Bitkit signs a pubky's account with, after a call that opens the wallet or signs: shared once
+    /// it succeeds, taken back when Paykit answers that another installation signs. Any other answer doesn't say, so the entry stays.
+    /// A pubky made in Bitkit keeps none while that answer is noted, as its wallet opens without signing.
     static func sharingSignerId<Wallet>(
-        _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt,
-        adopted: (sourceApp: String, pubky: String)?, open: () async throws -> Wallet
+        _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?, identity: String,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(), open: () async throws -> Wallet
     ) async throws -> Wallet {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return try await open() }
+        guard let pubky = sharingPubky(adopted: adopted, identity: identity) else { return try await open() }
         do {
             let wallet = try await open()
             // Not once a sign-out or wipe ended the attempt: the entry goes with the identity.
             try? attempt.write {
-                if let signerId = try signerIds.load() {
-                    SharedRingEntry.signerId.share(signerId.hex, for: adopted.pubky)
+                let marker = adopted == nil ? try store.load() : nil
+                if let marker, marker.isSignedElsewhere == true, PubkyPublicKeyFormat.matches(marker.identity, pubky) {
+                    SharedRingEntry.signerId.remove(for: pubky)
+                } else if let signerId = try signerIds.load() {
+                    SharedRingEntry.signerId.share(signerId.hex, for: pubky)
                 }
             }
             return wallet
         } catch WalletError.NotSigner {
             // As above: the entry of a sign-in made since stays.
-            try? attempt.write { SharedRingEntry.signerId.remove(for: adopted.pubky) }
+            try? attempt.write { SharedRingEntry.signerId.remove(for: pubky) }
             throw WalletError.NotSigner
         }
     }
 
-    /// Shares the app of a pubky linked from Pubky Ring with Ring, whoever manages the pubky. A pubky made in Bitkit shares none.
-    static func shareApp(_ appId: Data, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?) {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return }
+    /// Keeps who signs for `identity`, as Paykit answered last. The signer ID goes back where another installation does.
+    static func noteSigner(
+        isElsewhere: Bool, of identity: String, attempt: PaykitOpenAttempt,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) throws {
+        if isElsewhere {
+            try? attempt.write { SharedRingEntry.signerId.remove(for: identity) }
+        }
+        try store.noteSigner(isElsewhere: isElsewhere)
+    }
+
+    /// The pubky Bitkit tells Ring about: the one linked from it, or its own.
+    private static func sharingPubky(adopted: (sourceApp: String, pubky: String)?, identity: String) -> String? {
+        guard let adopted else { return identity }
+        return adopted.sourceApp == SharedPubkyKeychain.ringSourceApp ? adopted.pubky : nil
+    }
+
+    /// Shares the app of a pubky with Ring, whoever manages the pubky.
+    static func shareApp(_ appId: Data, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?, identity: String) {
+        guard let pubky = sharingPubky(adopted: adopted, identity: identity) else { return }
         // Not once a sign-out or wipe ended the attempt: the entry goes with the identity.
-        try? attempt.write { SharedRingEntry.app.share("\(appId.hex):\(PubkySessionService.clientID)", for: adopted.pubky) }
+        try? attempt.write { SharedRingEntry.app.share("\(appId.hex):\(PubkySessionService.clientID)", for: pubky) }
     }
 
     /// The host of the app's wallet, which pays with `method`.
@@ -1385,7 +1406,10 @@ final class PaykitWalletService: Sendable {
         if try PaykitRingRemoval.stands(for: adopted?.pubky) {
             throw PaykitRingRemoval.RemovedByRing()
         }
-        if let marker = try KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(marker.identity, adopted?.pubky),
+        if let marker = try KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(
+               marker.identity,
+               adopted?.pubky ?? heldIdentity()
+           ),
            try await !shared.ringSignIn.bringStore(of: marker, attempt: attempt)
         {
             return nil
@@ -1456,7 +1480,7 @@ final class PaykitWalletService: Sendable {
                 )
             }
         )
-        let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
+        let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted, identity: identity) {
             do {
                 return try await opening.open(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
             } catch let unreadable as PaykitUnreadableStore.Unreadable {
@@ -1473,20 +1497,22 @@ final class PaykitWalletService: Sendable {
                 restore: { identitySecret in
                     // Where another phone took over, it signs too.
                     guard !PaykitWalletPause.shared.stands else { throw WalletError.SignerRestoreRequired }
-                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) {
+                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted, identity: identity) {
                         try await flow.repairSigner(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                     }
                 },
                 keepId: { signerId in
                     guard try flow.signerIds.load() != signerId else { return }
-                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) { try flow.signerIds.save(signerId) }
+                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted, identity: identity) {
+                        try flow.signerIds.save(signerId)
+                    }
                 },
                 startAccountAgain: { identitySecret, loss, isFinishing in
                     // Pubky Ring does it for a pubky it manages.
                     guard adopted == nil else { throw WalletError.NotSigner }
                     try await flow.startAccountAgain(identitySecret: identitySecret, loss: loss, isFinishing: isFinishing)
                 },
-                noteSigner: { try flow.stateStore.noteSigner(isElsewhere: $0) }
+                noteSigner: { try noteSigner(isElsewhere: $0, of: identity, attempt: attempt, store: flow.stateStore) }
             )
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store
@@ -1557,7 +1583,7 @@ final class PaykitWalletService: Sendable {
     ) async {
         feedReads.opened(identity: identity)
         do {
-            try await shareApp(wallet.appId(), attempt: attempt, adopted: adopted)
+            try await shareApp(wallet.appId(), attempt: attempt, adopted: adopted, identity: identity)
         } catch {
             Logger.warn("Bitkit's app not shared with Pubky Ring: \(describe(error))", context: context)
         }
@@ -2189,8 +2215,8 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    private static func state(of loss: AccountLoss?) -> PaykitAccountLoss.State {
-        AdoptedPubkyReference.current == nil ? .lost(loss) : .inRing(loss)
+    static func state(of loss: AccountLoss?) -> PaykitAccountLoss.State {
+        AdoptedPubkyReference.current != nil || PubkyProfileManager.isManagedByRing(publicKey: heldIdentity()) ? .inRing(loss) : .lost(loss)
     }
 
     /// Whether the server answered that it doesn't know the account.
@@ -2325,7 +2351,9 @@ final class PaykitWalletService: Sendable {
     /// Keeps that Pubky Ring took back Bitkit's access to `pubky`, as the homeserver said of an approval that waited here. The app before
     /// it ended with that too, also where nobody is signed in now.
     static func keepEndedApproval(for pubky: String, close: (PaykitEnrollmentState) -> Void = PaykitWalletService.closeRemoved) async throws {
-        guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
+        // Bitkit keeps its own pubky whatever Ring takes back.
+        guard !PubkyProfileManager.isOwnPubky(pubky),
+              let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
               PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return }
         // The sign-in that asks goes on to end by itself.
