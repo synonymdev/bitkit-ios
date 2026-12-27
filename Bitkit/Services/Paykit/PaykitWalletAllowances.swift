@@ -599,23 +599,25 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private func endNow(_ allowance: PaykitAllowance) async throws {
         let wasEnding = automaticPayments.isEnding(allowance.record.hex)
         automaticPayments.noteEnd(of: allowance.record)
+        defer { notifyChanged() }
+        var asked: PaykitAllowancesWallet?
         do {
             let wallet = try await openWallet()
+            asked = wallet
             _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
             await automaticPayments.payWaiting()
         } catch {
+            Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
+            // Paykit keeps an end before it sends it, so a call that failed in between ended it all the same. The list says so.
+            let listed = try? await asked?.allowances().entries.first { $0.record == allowance.record }
+            guard listed?.status != .ended else { return }
             // The one before may have gone out.
             if !wasEnding, !Self.mayGoOut(error) {
                 automaticPayments.noteEndFailed(of: allowance.record)
             }
             // `endAgain` goes on with one that stays noted. Another app can still pay under it until then, which the user is told.
-            guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else {
-                notifyChanged()
-                throw error
-            }
-            Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
+            guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else { throw error }
         }
-        notifyChanged()
     }
 
     /// Ends each of `allowances` that the user ended before Paykit had it, as when the app closed first, or that the contact accepted

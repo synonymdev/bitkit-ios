@@ -315,7 +315,8 @@ struct UsdtSendView: View {
                 NavigationStack { content }
             }
         }
-        .task(id: "\(scenePhase == .active)-\(submitted)") {
+        // By what its ID says: one for a payment not sent yet would ask how it ended too, and end as the ID changes, before the answer.
+        .task(id: "\(scenePhase == .active)-\(submitted)") { [submitted] in
             await viewUpdated()
             guard !Task.isCancelled, scenePhase == .active, submitted else { return }
             if spendingPayment != nil {

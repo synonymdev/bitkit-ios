@@ -449,15 +449,15 @@ final class PubkyProfileManagerTests: XCTestCase {
                     }, clearAppState: {})
                 }
                 await self.fulfillment(of: [forgetting], timeout: 2)
+                let asked = self.expectation(description: "The sign-out is asked for")
                 let signOut = Task {
+                    asked.fulfill()
                     try await manager.signOutOrForget(allowDuringProfileDeletion: true) {
                         events.record("sign-out")
                         throw PubkyServiceError.authFailed("revoke failed")
                     }
                 }
-                for _ in 0 ..< 20 {
-                    await Task.yield()
-                }
+                await self.fulfillment(of: [asked], timeout: 2)
                 XCTAssertEqual(events.take(), ["reset"], "The deletion's sign-out waits for the reset")
                 releaseSink.finish()
                 await reset.value
@@ -468,6 +468,44 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
 
         XCTAssertEqual(starts, 0, "The reset cleared the identity first, so the deletion's end starts no wallet for it")
+    }
+
+    /// The identity it was asked for is gone by the time its own turn comes.
+    @MainActor
+    func testASignOutThatWaitedForARestoreWhileAResetRanStartsNoWallet() async {
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer {
+            PubkyProfileManager.startPaykitWallet = savedStart
+        }
+        var starts = 0
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let manager = RecoveryProfileManager()
+        let restoring = expectation(description: "The restore is under way")
+        let (restoreEnd, restoreEnds) = AsyncStream<Void>.makeStream()
+        let restore = Task {
+            await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) {
+                restoring.fulfill()
+                for await _ in restoreEnd {}
+                return .restorationFailed
+            }
+        }
+        await fulfillment(of: [restoring], timeout: 2)
+        let asked = expectation(description: "The sign-out is asked for")
+        let signOut = Task {
+            asked.fulfill()
+            try await manager.signOutOrForget(
+                allowDuringProfileDeletion: false, deadline: .now + .seconds(3600),
+                forgetSessionAccess: { throw PubkyServiceError.authFailed("not forgotten") }, signOutRestored: {}
+            )
+        }
+        await fulfillment(of: [asked], timeout: 2)
+
+        await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
+        restoreEnds.finish()
+        await restore.value
+        await XCTAssertThrowsErrorAsync { try await signOut.value }
+
+        XCTAssertEqual(starts, 0)
     }
 
     @MainActor
