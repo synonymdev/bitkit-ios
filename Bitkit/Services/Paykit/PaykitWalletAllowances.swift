@@ -431,7 +431,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey),
               let attempt = lock.withLock({ try? state.load() })?.openTry(of: identity, for: peer)
         else { return }
-        let isAnother = lock.withLock { lastShown.allowances }.contains { $0.record == record && !attempt.isOf($0) }
+        let isAnother = lastRead.contains { $0.record == record && !attempt.isOf($0) }
         guard attempt.record != nil || isAnother else { return }
         if let limits = attempt.limits, attempt.record == record, !keep(limits, for: record, identity) {
             return

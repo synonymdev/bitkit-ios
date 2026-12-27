@@ -1108,6 +1108,34 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(found?.limits, Self.limits)
     }
 
+    /// The list read last is that of the earlier identity until the next one's is read.
+    func testATryNotesAnotherAllowanceTheUserSawOnceAndOnlyFromItsOwnIdentitysList() async throws {
+        let contact = try counterparty()
+        await wallet.failProposals(with: noAnswer)
+        _ = try? await host().propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
+        try await wallet.set(views: [view(2, proposedHere: false)])
+        let signedIn = OSAllocatedUnfairLock<Data?>(initialState: identity)
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in wallet }, state: stateFile, walletBackup: walletBackup, identity: { signedIn.withLock { $0 } },
+            automaticPayments: idlePayments(), isEnabled: { true }, tell: { _ in }, storeChanged: {}
+        )
+        func seen() throws -> [Data]? {
+            try stateFile.load().openTry(of: identity, for: contact.bytes)?.seen
+        }
+
+        signedIn.withLock { $0 = Data(repeating: 5, count: 32) }
+        _ = try await host.allowances()
+        signedIn.withLock { $0 = identity }
+        host.shows(Data([2]), for: contact.publicKey)
+        XCTAssertEqual(try seen(), [], "Of another identity's list")
+
+        _ = try await host.allowances()
+        for _ in 0 ..< 2 {
+            host.shows(Data([2]), for: contact.publicKey)
+            XCTAssertEqual(try seen(), [Data([2])])
+        }
+    }
+
     func testTheDollarsPickedAreKeptUntilTheWalletBackupHasThem() async throws {
         let contact = try counterparty().publicKey
         let first = try view(1, status: .proposed)
