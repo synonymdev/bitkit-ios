@@ -967,6 +967,43 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
     }
 
+    func testAScreenReadsTheListAgainAsItOpensOnceThatFailed() async throws {
+        for (name, screen) in [
+            ("Payments", AnyView(PaymentRequestsScreen())), ("Subscriptions", AnyView(SubscriptionsView(showPayments: true))),
+        ] {
+            model = PaymentRequestsModel(host: host, checks: checks, walletStarts: walletStarts)
+            (host.incoming, host.legacy) = ([received(1)], [])
+            host.failure = CocoaError(.fileReadUnknown)
+            await model.load()
+            var reads = host.reads
+            let window = show(screen)
+            try await assertSpinner(window, name)
+            try await waits { host.reads > reads }
+            close(window)
+
+            // Rows take the place of the spinner, which doesn't open the screen anew.
+            host.legacy = [LegacyPaykitPayment(id: "old", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)]
+            reads = host.reads
+            let again = show(screen)
+            try await waits { model.history.count == 1 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(host.reads, reads + 1, "\(name): the next try comes after a while")
+            close(again)
+
+            host.failure = nil
+            let opened = show(screen)
+            try await assert(opened, shows: "coffee", hides: "payments to providers")
+            close(opened)
+        }
+        for failure in [nil, PaykitRequestsError.recordsNotListed, PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error?] {
+            host.failure = failure
+            await model.load()
+            let reads = host.reads
+            await model.loadIfFailed()
+            XCTAssertEqual(host.reads, reads, "The app hears when that ends: \(String(describing: failure))")
+        }
+    }
+
     func testAListThatCantBeReadIsReadAgainOnlyAfterAPause() async throws {
         try listRenewing()
         await model.load()

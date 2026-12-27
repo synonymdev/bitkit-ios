@@ -138,6 +138,8 @@ final class PaymentRequestsModel {
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
     @ObservationIgnored private var nextLoad: Task<Void, Never>?
+    /// Whether the newest load ended with something that couldn't be read, and is to be repeated.
+    @ObservationIgnored private var hasFailed = false
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
@@ -348,6 +350,7 @@ final class PaymentRequestsModel {
         loads += 1
         let load = loads
         listRead.loadStarts()
+        hasFailed = false
         var latest = Task { await read(load) }
         latestLoad = latest
         var isRead = await latest.value
@@ -356,6 +359,12 @@ final class PaymentRequestsModel {
             isRead = await newer.value
         }
         return isRead
+    }
+
+    /// Loads the requests again if the last load failed, without the wait for `retryDelay`, as a screen with the list opens.
+    func loadIfFailed() async {
+        guard hasFailed else { return }
+        await load()
     }
 
     /// Loads the requests before `id` is paid again. After a payment that was never made nothing changed, and the wallet can
@@ -417,7 +426,10 @@ final class PaymentRequestsModel {
             }
         }
         scheduleNextExpiration()
-        scheduleNextLoad(afterFailure: !isRead, isRepeated: isRepeated)
+        if load == loads {
+            hasFailed = isRepeated
+        }
+        scheduleNextLoad(afterFailure: !isRead)
         return isRead
     }
 
@@ -553,8 +565,8 @@ final class PaymentRequestsModel {
     }
 
     /// A Billing Period falls due as it starts, which changes nothing Paykit would tell of, so the requests load again then.
-    /// When that load fails, or any that `isRepeated`, they load again after `retryDelay` until one works.
-    private func scheduleNextLoad(afterFailure: Bool, isRepeated: Bool) {
+    /// When that load fails, or the newest has, they load again after `retryDelay` until one works.
+    private func scheduleNextLoad(afterFailure: Bool) {
         nextLoad?.cancel()
         nextLoad = nil
         let readAt = lists.readAt.value
@@ -562,7 +574,7 @@ final class PaymentRequestsModel {
             .compactMap { $0.recurrence.nextPeriod(after: readAt) }
         let wait = periods.map(\.startDate).min()?.timeIntervalSince(now())
         let renewal = wait.map { $0 > 0 ? $0 : afterFailure ? retryDelay : 0 }
-        guard let delay = [renewal, isRepeated ? retryDelay : nil].compactMap(\.self).min() else { return }
+        guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }

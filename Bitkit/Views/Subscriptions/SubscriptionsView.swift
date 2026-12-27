@@ -247,6 +247,7 @@ struct SubscriptionsView: View {
             await model.load()
             await allowances.load()
         }
+        .task(id: selectedTab) { await paymentRequests.loadIfFailed() }
         .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await model.load() }
         }
