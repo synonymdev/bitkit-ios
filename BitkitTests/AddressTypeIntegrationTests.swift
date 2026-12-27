@@ -89,10 +89,10 @@ final class AddressTypeIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    private func addAddressTypeToMonitorWithRetry(_ addressType: LDKNode.AddressType) async throws {
+    private func addAddressTypeToMonitorWithRetry(_ addressType: Bitkit.AddressType) async throws {
         try await withRetry("Add \(addressType.stringValue) to monitor") {
             do {
-                try await settings.lightningService.addAddressTypeToMonitor(addressType)
+                try await settings.lightningService.addAddressTypeToMonitor(addressType.ldk)
             } catch {
                 // A retry after a partially applied add lands here; the node is already where we want it.
                 guard Self.isAlreadyMonitored(error) else { throw error }
@@ -116,7 +116,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
     @discardableResult
     @MainActor
     private func waitForBalance(
-        _ addressType: LDKNode.AddressType,
+        _ addressType: Bitkit.AddressType,
         atLeast minimumSats: UInt64,
         timeout: TimeInterval = AddressTypeIntegrationTests.balanceTimeout,
         file: StaticString = #filePath,
@@ -128,7 +128,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         repeat {
             do {
                 try await syncWithRetry()
-                lastBalance = try await settings.lightningService.getBalanceForAddressType(addressType).totalSats
+                lastBalance = try await settings.lightningService.getBalanceForAddressType(addressType.ldk).totalSats
                 if lastBalance >= minimumSats {
                     return lastBalance
                 }
@@ -155,7 +155,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
     /// indistinguishable from a rejection. Retry, then report the recorded cause.
     @MainActor
     private func enableMonitoring(
-        _ addressType: LDKNode.AddressType,
+        _ addressType: Bitkit.AddressType,
         attempts: Int = 3,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -183,7 +183,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
     /// Same collapse-to-`false` problem as `setMonitoring`, on the primary address type.
     @MainActor
     private func selectAddressType(
-        _ addressType: LDKNode.AddressType,
+        _ addressType: Bitkit.AddressType,
         attempts: Int = 3,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -449,12 +449,12 @@ final class AddressTypeIntegrationTests: XCTestCase {
         // Enable all types so LDK creates wallets for each
         settings.addressTypesToMonitor = [.nativeSegwit]
         UserDefaults.standard.synchronize()
-        for type in [LDKNode.AddressType.taproot, .nestedSegwit, .legacy] {
+        for type in [Bitkit.AddressType.taproot, .nestedSegwit, .legacy] {
             await enableMonitoring(type)
         }
 
         // Regtest P2PKH addresses start with m or n depending on the hash, so legacy accepts both.
-        let expectations: [(LDKNode.AddressType, [String], String)] = [
+        let expectations: [(Bitkit.AddressType, [String], String)] = [
             (.legacy, ["m", "n"], "Legacy address should start with m or n on regtest"),
             (.nestedSegwit, ["2"], "Nested SegWit address should start with 2 on regtest"),
             (.nativeSegwit, ["bcrt1q"], "Native SegWit address should start with bcrt1q on regtest"),
@@ -462,7 +462,7 @@ final class AddressTypeIntegrationTests: XCTestCase {
         ]
 
         for (type, prefixes, message) in expectations {
-            let address = try await settings.lightningService.newAddressForType(type)
+            let address = try await settings.lightningService.newAddressForType(type.ldk)
             Logger.test("\(type.stringValue) address: \(address)", context: "AddressTypeIntegrationTests")
             XCTAssertTrue(prefixes.contains(where: address.hasPrefix), "\(message), got: \(address)")
         }

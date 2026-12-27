@@ -1,13 +1,21 @@
 import BitkitCore
 import LDKNode
 
-extension LDKNode.AddressType {
+/// The script type of an on-chain account. The wallet engine's own type is converted at its boundary.
+enum AddressType: Hashable, Sendable {
+    case legacy
+    case nestedSegwit
+    case nativeSegwit
+    case taproot
+}
+
+extension AddressType {
     // MARK: - All cases (ordered)
 
-    static let allAddressTypes: [LDKNode.AddressType] = [.legacy, .nestedSegwit, .nativeSegwit, .taproot]
+    static let allAddressTypes: [AddressType] = [.legacy, .nestedSegwit, .nativeSegwit, .taproot]
 
     /// All address types with `selected` first, remaining in standard order.
-    static func prioritized(selected: LDKNode.AddressType) -> [LDKNode.AddressType] {
+    static func prioritized(selected: AddressType) -> [AddressType] {
         var types = [selected]
         for type in allAddressTypes where type != selected {
             types.append(type)
@@ -28,7 +36,7 @@ extension LDKNode.AddressType {
     }
 
     /// Parses storage string; returns nil for invalid or unknown values.
-    static func from(string: String) -> LDKNode.AddressType? {
+    static func from(string: String) -> AddressType? {
         switch string {
         case "legacy": return .legacy
         case "nestedSegwit": return .nestedSegwit
@@ -39,13 +47,13 @@ extension LDKNode.AddressType {
     }
 
     /// Parses storage string; returns `.nativeSegwit` for nil or invalid (backward compatibility).
-    static func fromStorage(_ string: String?) -> LDKNode.AddressType {
+    static func fromStorage(_ string: String?) -> AddressType {
         guard let s = string, let type = from(string: s) else { return .nativeSegwit }
         return type
     }
 
     /// Parses a comma-separated string of address types; filters invalid values.
-    static func parseCommaSeparated(_ string: String) -> [LDKNode.AddressType] {
+    static func parseCommaSeparated(_ string: String) -> [AddressType] {
         string.split(separator: ",")
             .map { String($0).trimmingCharacters(in: .whitespaces) }
             .compactMap { from(string: $0) }

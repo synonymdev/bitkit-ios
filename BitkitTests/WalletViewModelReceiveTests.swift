@@ -78,7 +78,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
                         defer { count += 1 }
                         return count
                     }
-                    return .init(address: "bcrt1qreceive\(index)", index: index)
+                    return .init(address: "bcrt1qreceive\(index)", index: index, keychain: .receive)
                 },
                 resolve: { _, index in "bcrt1qreceive\(index)" },
                 reveal: { _, _, _ in },
@@ -211,7 +211,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
                         defer { count += 1 }
                         return count
                     }
-                    return .init(address: "bcrt1qreceive\(index)", index: index)
+                    return .init(address: "bcrt1qreceive\(index)", index: index, keychain: .receive)
                 },
                 resolve: { _, index in "bcrt1qreceive\(index)" },
                 reveal: { _, _, _ in },
@@ -254,7 +254,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
                         defer { count += 1 }
                         return count
                     }
-                    return .init(address: "\(prefix)receive\(index)", index: index)
+                    return .init(address: "\(prefix)receive\(index)", index: index, keychain: .receive)
                 },
                 resolve: { _, index in
                     if pauseFirstResolution.withLock({ first in
@@ -548,7 +548,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
                 next: { _, _ in
                     allocations.withLock { count in
                         defer { count += 1 }
-                        return .init(address: "\(prefix)receive\(count)", index: count)
+                        return .init(address: "\(prefix)receive\(count)", index: count, keychain: .receive)
                     }
                 },
                 resolve: { _, index in
@@ -596,7 +596,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
                     guard isCurrent() else { throw CancellationError() }
                     return allocations.withLock { count in
                         defer { count += 1 }
-                        return .init(address: "bcrt1qreceive\(count)", index: count)
+                        return .init(address: "bcrt1qreceive\(count)", index: count, keychain: .receive)
                     }
                 },
                 resolve: { _, index in "bcrt1qreceive\(index)" },

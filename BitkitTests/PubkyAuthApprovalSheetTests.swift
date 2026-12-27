@@ -1188,13 +1188,13 @@ private final class ApprovalFakeWatchOnlyAccountNode: Bitkit.WatchOnlyAccountNod
     var checkCancellationWhenDisabling = false
     private(set) var trackingChanges: [Bool] = []
 
-    func exportWatchOnlyAccountXpub(accountIndex _: UInt32, addressType _: LDKNode.AddressType) async throws -> String {
+    func exportWatchOnlyAccountXpub(accountIndex _: UInt32, addressType _: Bitkit.AddressType) async throws -> String {
         approvalTestXpub
     }
 
     func setWatchOnlyAccountTracking(
         accountIndex _: UInt32,
-        addressType _: LDKNode.AddressType,
+        addressType _: Bitkit.AddressType,
         xpub _: String,
         enabled: Bool
     ) async throws {

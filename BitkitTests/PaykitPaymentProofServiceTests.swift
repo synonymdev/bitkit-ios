@@ -463,15 +463,15 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
     }
 
     func testReleaseAddsWalletCoinsWhenTheOriginalCoinsFallShort() {
-        func utxo(_ byte: String, _ value: UInt64) -> SpendableUtxo {
-            SpendableUtxo(outpoint: OutPoint(txid: Txid(String(repeating: byte, count: 32)), vout: 0), valueSats: value)
+        func utxo(_ byte: String, _ value: UInt64) -> OnchainUtxo {
+            OnchainUtxo(outpoint: OnchainOutpoint(txid: Txid(String(repeating: byte, count: 32)), vout: 0), valueSats: value)
         }
         let original = utxo("11", 1200)
         let small = utxo("22", 5000)
         let large = utxo("33", 90000)
         let medium = utxo("55", 20000)
         let unconfirmed = utxo("44", 500_000)
-        let originalInput: Set = [OnchainSendInput(txid: String(repeating: "11", count: 32), vout: 0)]
+        let originalInput: Set = [OnchainOutpoint(txid: String(repeating: "11", count: 32), vout: 0)]
         let confirmed = Set(["22", "33", "55"].map { String(repeating: $0, count: 32) })
         let sets = OnchainSendAttemptService.releaseInputSets(
             spendable: [small, original, unconfirmed, large, medium], original: originalInput, confirmedTxids: confirmed
@@ -487,14 +487,14 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         let (_, _, _, attempt) = try await unknownRequestPayment(state: .canceled)
         let inputs = try XCTUnwrap(attempt.recoveryContext?.inputs)
         let candidateFee = try XCTUnwrap(attempt.recoveryContext?.candidateFeeSats?.values.max() ?? attempt.followupContext?.feeSats)
-        func release(_ inputs: [OnchainSendInput], fee: UInt64) -> PreparedOnchainSendDispatch {
+        func release(_ inputs: [OnchainOutpoint], fee: UInt64) -> Bitkit.PreparedOnchainSend {
             .init(txid: String(repeating: "77", count: 32), inputs: inputs, recipientAmountSats: 500, miningFeeSats: fee,
                   broadcast: { .accepted(txid: String(repeating: "77", count: 32)) })
         }
         XCTAssertTrue(OnchainSendAttemptService.releaseOutbids(release(inputs, fee: candidateFee + 1), attempt))
         XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(release(inputs, fee: candidateFee), attempt))
         XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(
-            release([OnchainSendInput(txid: String(repeating: "99", count: 32), vout: 7)], fee: candidateFee + 1), attempt
+            release([OnchainOutpoint(txid: String(repeating: "99", count: 32), vout: 7)], fee: candidateFee + 1), attempt
         ))
     }
 
@@ -2396,7 +2396,7 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         let record = try paymentRequestRecord(endpoints: [endpoint])
         let request = try XCTUnwrap(PaykitPaymentRequest(record: record, now: Date()))
         let txid = String(repeating: "ab", count: 32)
-        for result in [OnchainSendResult.unknown(txid: txid), .rejected(txid: txid, reason: "fixture refusal"),
+        for result in [OnchainSendOutcome.unknown(txid: txid), .rejected(txid: txid, reason: "fixture refusal"),
                        .accepted(txid: String(repeating: "cd", count: 32))]
         {
             let store = PaymentProofMemoryStore()
@@ -4306,7 +4306,7 @@ private final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
     var neverReached = true
     var spentElsewhere = false
     var knownTxids: Set<String> = []
-    lazy var result: OnchainSendResult = .accepted(txid: releaseTxid)
+    lazy var result: OnchainSendOutcome = .accepted(txid: releaseTxid)
     var prepared = 0
     var broadcasts = 0
 
@@ -4322,10 +4322,10 @@ private final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
         spentElsewhere
     }
 
-    func prepareRelease(_ attempt: OnchainSendAttempt) async throws -> PreparedOnchainSendDispatch {
+    func prepareRelease(_ attempt: OnchainSendAttempt) async throws -> Bitkit.PreparedOnchainSend {
         prepared += 1
         let fee = max(attempt.recoveryContext?.candidateFeeSats?.values.max() ?? 0, attempt.followupContext?.feeSats ?? 0) + 1
-        return PreparedOnchainSendDispatch(
+        return Bitkit.PreparedOnchainSend(
             txid: releaseTxid, inputs: attempt.recoveryContext?.inputs ?? [], recipientAmountSats: 500, miningFeeSats: fee,
             broadcast: { [self] in
                 broadcasts += 1

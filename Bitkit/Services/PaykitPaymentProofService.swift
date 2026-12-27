@@ -814,7 +814,7 @@ actor PaykitPaymentProofService {
     func abandonUnbroadcastOnchainPayment(
         context: OnchainSendPendingContext,
         wallet: any OnchainReleasing,
-        approveRelease: (PreparedOnchainSendDispatch) async throws -> Void
+        approveRelease: (PreparedOnchainSend) async throws -> Void
     ) async throws {
         guard var attempt = try await attemptService.pendingAttempt(context: context), attempt.canBeAbandoned
         else { throw OnchainSendAttemptError.unresolved }

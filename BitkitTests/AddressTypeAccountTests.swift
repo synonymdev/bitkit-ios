@@ -3,7 +3,7 @@ import BitkitCore
 import LDKNode
 import XCTest
 
-/// Covers the hardware-wallet additions to `LDKNode.AddressType` (`AddressScriptType`):
+/// Covers the hardware-wallet additions to `AddressType` (`AddressScriptType`):
 /// the bitkit-core `accountType` mapping and the account-level derivation path.
 final class AddressTypeAccountTests: XCTestCase {
     func testAccountTypeMapping() {

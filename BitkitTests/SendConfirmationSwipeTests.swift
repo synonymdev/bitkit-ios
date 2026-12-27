@@ -192,7 +192,7 @@ final class SendConfirmationSwipeTests: XCTestCase {
     }
 
     func testManualSelectionInterruptsSubmissionUntilCoinsAreChosen() async throws {
-        for selectedUtxos: [SpendableUtxo]? in [nil, []] {
+        for selectedUtxos: [OnchainUtxo]? in [nil, []] {
             var openedSelection = false
             do {
                 try await SendConfirmationView.requireManualCoinSelection(
@@ -212,8 +212,8 @@ final class SendConfirmationSwipeTests: XCTestCase {
     }
 
     func testCoinSelectionGuardPreservesPreparedAndAutomaticPayments() async throws {
-        let coins = [SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
-        let cases: [(WalletType, Bool, CoinSelectionMethod, [SpendableUtxo]?)] = [
+        let coins = [OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
+        let cases: [(WalletType, Bool, CoinSelectionMethod, [OnchainUtxo]?)] = [
             (.onchain, false, .manual, coins),
             (.onchain, false, .autopilot, nil),
             (.lightning, false, .manual, nil),

@@ -1315,7 +1315,7 @@ final class SparkExitReviewTests: XCTestCase {
             status: status, txid: "refused"
         )
         attempt.recoveryContext = OnchainSendRecoveryContext(
-            inputs: [OnchainSendInput(txid: String(repeating: "a", count: 64), vout: 0)],
+            inputs: [OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0)],
             satsPerVbyte: 9,
             paymentIdentity: nil,
             candidateTxids: ["refused"]

@@ -440,7 +440,7 @@ struct SendPendingScreen: View {
                 nil
             }
             let result = try await attemptService.retrySamePayment(
-                using: LightningService.shared, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
+                using: LdkOnchainBackend.shared, context: context, satsPerVbyte: feeRate, paymentDeadline: paymentDeadline,
                 approvePrepared: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                     let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
@@ -506,7 +506,7 @@ struct SendPendingScreen: View {
         do {
             try await proofService.abandonUnbroadcastOnchainPayment(
                 context: OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid),
-                wallet: LightningService.shared,
+                wallet: LdkOnchainBackend.shared,
                 approveRelease: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                     retryApprovalTitle = t("wallet__onchain_abandon")

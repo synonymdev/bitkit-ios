@@ -79,8 +79,8 @@ final class WalletViewModelSendTests: XCTestCase {
             wallet.sendAmountSats = isMax ? 99819 : 10000
             wallet.selectedFeeRateSatsPerVByte = 1
             wallet.isMaxAmountSend = isMax
-            let original = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
-            let replacement = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "b", count: 64), vout: 0), valueSats: 40000)
+            let original = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
+            let replacement = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "b", count: 64), vout: 0), valueSats: 40000)
             wallet.selectedUtxos = [original]
             var isCurrent = true
             var crossedSelection = false
@@ -113,7 +113,7 @@ final class WalletViewModelSendTests: XCTestCase {
 
     func testRestoringTheScannedAmountClearsCoinsChosenForAnEditedAmount() {
         let wallet = WalletViewModel()
-        let utxo = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 20000)
+        let utxo = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 20000)
 
         wallet.sendAmountSats = 10000
         wallet.selectedUtxos = [utxo]
@@ -134,7 +134,7 @@ final class WalletViewModelSendTests: XCTestCase {
         wallet.selectedFeeRateSatsPerVByte = 1
         wallet.isMaxAmountSend = true
         let coins = [60000, 40000].enumerated().map { index, value in
-            SpendableUtxo(outpoint: OutPoint(txid: String(repeating: index == 0 ? "a" : "b", count: 64), vout: 0), valueSats: UInt64(value))
+            OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: index == 0 ? "a" : "b", count: 64), vout: 0), valueSats: UInt64(value))
         }
         var fixedSelections = 0
         var listCalls = 0
@@ -175,8 +175,8 @@ final class WalletViewModelSendTests: XCTestCase {
         let wallet = WalletViewModel()
         wallet.sendAmountSats = 10000
         wallet.selectedFeeRateSatsPerVByte = 1
-        let coin = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
-        let select: (UInt64, UInt32, CoinSelectionAlgorithm) async throws -> [SpendableUtxo] = { _, _, _ in [coin] }
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
+        let select: (UInt64, UInt32, OnchainCoinSelection) async throws -> [OnchainUtxo] = { _, _, _ in [coin] }
 
         try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: select)
         XCTAssertTrue(wallet.selectionPredatesSync)
@@ -196,7 +196,7 @@ final class WalletViewModelSendTests: XCTestCase {
         let wallet = WalletViewModel()
         wallet.sendAmountSats = 10000
         wallet.selectedFeeRateSatsPerVByte = 1
-        let coin = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
 
         try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: { _, _, _ in
             // The sync lands while the stored coins are being picked, so it did not see them

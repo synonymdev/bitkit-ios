@@ -71,12 +71,12 @@ struct SendConfirmationView: View {
         let requestedSats: UInt64
         let isMaxAmount: Bool
         let feeRate: UInt32
-        let utxos: [SpendableUtxo]?
+        let utxos: [OnchainUtxo]?
         let recipientAmountSats: UInt64
         let miningFeeSats: UInt64
 
         init(_ increased: OnchainSendFeeIncreased, address: String, requestedSats: UInt64, isMaxAmount: Bool, feeRate: UInt32,
-             utxos: [SpendableUtxo]?)
+             utxos: [OnchainUtxo]?)
         {
             candidateTxid = increased.candidateTxid
             self.address = address
@@ -89,7 +89,7 @@ struct SendConfirmationView: View {
         }
 
         /// Whether the payment on screen is still the one this transaction was prepared for.
-        func covers(address: String, amountSats: UInt64, feeRate: UInt32?, utxos: [SpendableUtxo]?) -> Bool {
+        func covers(address: String, amountSats: UInt64, feeRate: UInt32?, utxos: [OnchainUtxo]?) -> Bool {
             self.address == address && recipientAmountSats == amountSats && self.feeRate == feeRate && self.utxos == utxos
         }
     }
@@ -377,7 +377,7 @@ struct SendConfirmationView: View {
         walletType: WalletType,
         isHardwarePayment: Bool,
         coinSelectionMethod: CoinSelectionMethod,
-        selectedUtxos: [SpendableUtxo]?
+        selectedUtxos: [OnchainUtxo]?
     ) -> Bool {
         walletType == .onchain && !isHardwarePayment && coinSelectionMethod == .manual && selectedUtxos?.isEmpty == false
     }
@@ -1536,7 +1536,7 @@ struct SendConfirmationView: View {
         walletType: WalletType,
         isHardwarePayment: Bool,
         coinSelectionMethod: CoinSelectionMethod,
-        selectedUtxos: [SpendableUtxo]?,
+        selectedUtxos: [OnchainUtxo]?,
         prepareSelection: () async throws -> Void
     ) async throws {
         guard needsManualCoinSelection(
@@ -1553,7 +1553,7 @@ struct SendConfirmationView: View {
         walletType: WalletType,
         isHardwarePayment: Bool,
         coinSelectionMethod: CoinSelectionMethod,
-        selectedUtxos: [SpendableUtxo]?
+        selectedUtxos: [OnchainUtxo]?
     ) -> Bool {
         walletType == .onchain && !isHardwarePayment && coinSelectionMethod == .manual && selectedUtxos?.isEmpty != false
     }

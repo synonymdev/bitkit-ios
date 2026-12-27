@@ -466,8 +466,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         await fulfillment(of: [wallet.finished], timeout: 3)
         try await navigation.waitForAppearance(.utxoSelection)
         // The picker permits coins covering the amount before the fee is calculated.
-        wallet.selectedUtxos = try [SpendableUtxo(
-            outpoint: OutPoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: XCTUnwrap(wallet.sendAmountSats)
+        wallet.selectedUtxos = try [OnchainUtxo(
+            outpoint: OnchainOutpoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: XCTUnwrap(wallet.sendAmountSats)
         )]
         navigation.path.append(.confirm)
         try await navigation.waitForAppearance(.amount)
@@ -487,7 +487,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let request = try onchainRequest(acceptsLightning: true)
         let wallet = ControlledSendWallet(operation: .selection, failsFeeCalculation: true)
-        wallet.coins = [SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
+        wallet.coins = [OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
         wallet.spendableOnchainBalanceSats = 10000
         wallet.maxSendLightningSats = 10000
         let app = AppViewModel()
@@ -607,7 +607,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             XCTFail("Missing coins must not continue to payment authorization")
         } catch is CancellationError {}
         try await navigation.waitForAppearance(.utxoSelection)
-        let coins = [SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
+        let coins = [OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
         wallet.selectedUtxos = coins
         navigation.path.append(.confirm)
         try await navigation.waitForAppearance(.confirm)
@@ -1677,14 +1677,14 @@ private final class ControlledSendWallet: WalletViewModel {
     private let operation: Operation
     private let fails: Bool
     var failsFeeCalculation: Bool
-    var coins: [SpendableUtxo] = []
+    var coins: [OnchainUtxo] = []
     private let suspendsResumedPreparation: Bool
     private var continuation: CheckedContinuation<Void, Never>?
     private(set) var wasCancelled = false
     private(set) var preparationCount = 0
     private(set) var successfulCoinPreparations = 0
-    private(set) var selectedAlgorithm: CoinSelectionAlgorithm?
-    var feeUtxos: [SpendableUtxo]?
+    private(set) var selectedAlgorithm: OnchainCoinSelection?
+    var feeUtxos: [OnchainUtxo]?
     private(set) var routingAmounts: [UInt64?] = []
     /// The invoices and addresses paid, each with the amount it was paid with.
     private(set) var payments: [String] = []
@@ -1726,10 +1726,10 @@ private final class ControlledSendWallet: WalletViewModel {
     }
 
     override func setUtxoSelection(
-        coinSelectionAlgorythm: CoinSelectionAlgorithm,
+        coinSelectionAlgorythm: OnchainCoinSelection,
         isCurrentSend: () -> Bool = { true },
-        listSpendable: (() async throws -> [SpendableUtxo])? = nil,
-        selectForAmount: ((UInt64, UInt32, CoinSelectionAlgorithm) async throws -> [SpendableUtxo])? = nil
+        listSpendable: (() async throws -> [OnchainUtxo])? = nil,
+        selectForAmount: ((UInt64, UInt32, OnchainCoinSelection) async throws -> [OnchainUtxo])? = nil
     ) async throws {
         selectedAlgorithm = coinSelectionAlgorythm
         if operation == .selection {
@@ -1746,7 +1746,7 @@ private final class ControlledSendWallet: WalletViewModel {
     }
 
     override func calculateTotalFee(address: String, amountSats: UInt64, satsPerVByte: UInt32,
-                                    utxosToSpend: [SpendableUtxo]? = nil) async throws -> UInt64
+                                    utxosToSpend: [OnchainUtxo]? = nil) async throws -> UInt64
     {
         feeUtxos = utxosToSpend
         whileCalculatingFee()
@@ -1791,7 +1791,7 @@ private final class ControlledSendWallet: WalletViewModel {
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
         onPreDispatchFailure: (Error) async throws -> Void = { _ in }
-    ) async throws -> OnchainSendResult {
+    ) async throws -> OnchainSendOutcome {
         payments.append("\(address) \(sats)")
         throw CancellationError()
     }

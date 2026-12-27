@@ -54,7 +54,7 @@ final class SendConfirmationViewTests: XCTestCase {
     }
 
     func testFeeReapprovalCoversOnlyThePaymentItsTransactionWasPreparedFor() {
-        let utxo = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 20000)
+        let utxo = OnchainUtxo(outpoint: OnchainOutpoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 20000)
         // A send-all's prepared transaction delivers less once its fee is higher, and that amount is the one reviewed.
         let increased = OnchainSendFeeIncreased(candidateTxid: String(repeating: "ab", count: 32), miningFeeSats: 212, recipientAmountSats: 19788)
         let review = SendConfirmationView.FeeReapproval(
@@ -251,7 +251,7 @@ final class SendConfirmationViewTests: XCTestCase {
     func testManuallyChosenCoinsAreDetectedOnlyForOnchainSavingsWithManualSelection() {
         func hasChosen(
             _ walletType: WalletType = .onchain, hardware: Bool = false, method: CoinSelectionMethod = .manual,
-            utxos: [SpendableUtxo]?
+            utxos: [OnchainUtxo]?
         ) -> Bool {
             SendConfirmationView.hasManuallyChosenCoins(
                 walletType: walletType,
@@ -260,7 +260,7 @@ final class SendConfirmationViewTests: XCTestCase {
                 selectedUtxos: utxos
             )
         }
-        let utxo = SpendableUtxo(outpoint: OutPoint(txid: "00", vout: 0), valueSats: 1000)
+        let utxo = OnchainUtxo(outpoint: OnchainOutpoint(txid: "00", vout: 0), valueSats: 1000)
         XCTAssertTrue(hasChosen(utxos: [utxo]))
         XCTAssertFalse(hasChosen(utxos: nil))
         XCTAssertFalse(hasChosen(utxos: []))

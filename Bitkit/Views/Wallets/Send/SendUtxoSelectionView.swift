@@ -118,7 +118,7 @@ struct SendUtxoSelectionView: View {
 }
 
 struct UtxoRowView: View {
-    let utxo: SpendableUtxo
+    let utxo: OnchainUtxo
     let tags: [String]
     let isSelected: Bool
     let onToggle: (Bool) -> Void

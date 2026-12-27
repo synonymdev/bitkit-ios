@@ -54,8 +54,8 @@ enum WatchOnlyAccountError: LocalizedError, Equatable {
 
 protocol WatchOnlyAccountNodeHandling: AnyObject {
     var currentWalletIndex: Int { get }
-    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType: LDKNode.AddressType) async throws -> String
-    func setWatchOnlyAccountTracking(accountIndex: UInt32, addressType: LDKNode.AddressType, xpub: String, enabled: Bool) async throws
+    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType: AddressType) async throws -> String
+    func setWatchOnlyAccountTracking(accountIndex: UInt32, addressType: AddressType, xpub: String, enabled: Bool) async throws
     #if !BITKIT_NOTIFICATION_EXTENSION
         func reconcileWatchOnlyAccountTracking(
             records: [WatchOnlyAccountRecord],
@@ -400,7 +400,7 @@ enum WatchOnlyAccountStore {
     private static func isUsableAccount(_ account: WatchOnlyAccountRecord) -> Bool {
         account.walletIndex >= 0
             && isValidAccountIndex(account.accountIndex)
-            && account.addressType == LDKNode.AddressType.nativeSegwit.stringValue
+            && account.addressType == AddressType.nativeSegwit.stringValue
             && (try? WatchOnlyAccountClaimCodec.serializedXpub(account.xpub)) != nil
     }
 
@@ -608,7 +608,7 @@ final class WatchOnlyAccountManager {
                 requestFingerprint: fingerprint,
                 defaults: defaults
             )
-            let addressType = LDKNode.AddressType.nativeSegwit
+            let addressType = AddressType.nativeSegwit
             let xpub = try await node.exportWatchOnlyAccountXpub(accountIndex: accountIndex, addressType: addressType)
             let record = WatchOnlyAccountRecord(
                 id: UUID(),
@@ -662,7 +662,7 @@ final class WatchOnlyAccountManager {
                 throw WatchOnlyAccountError.authorizationAccountMissing
             }
             let record = accounts[index]
-            guard let addressType = LDKNode.AddressType.from(string: record.addressType) else {
+            guard let addressType = AddressType.from(string: record.addressType) else {
                 throw WatchOnlyAccountError.invalidExtendedPublicKey
             }
             try await node.setWatchOnlyAccountTracking(
@@ -706,7 +706,7 @@ final class WatchOnlyAccountManager {
                 throw WatchOnlyAccountError.authorizationAccountMissing
             }
             preservesAuthorizingStateOnFailure = preservesAuthorizingStateOnFailure || record.setupState == .authorizing
-            guard let addressType = LDKNode.AddressType.from(string: record.addressType) else {
+            guard let addressType = AddressType.from(string: record.addressType) else {
                 throw WatchOnlyAccountError.invalidExtendedPublicKey
             }
 
@@ -758,7 +758,7 @@ final class WatchOnlyAccountManager {
                 try requireActiveAuthorizationAttempt(attempt)
                 guard let index = accounts.firstIndex(where: { $0.id == attempt.accountId && $0.setupState != .active }) else { return }
                 let record = accounts[index]
-                guard let addressType = LDKNode.AddressType.from(string: record.addressType) else {
+                guard let addressType = AddressType.from(string: record.addressType) else {
                     throw WatchOnlyAccountError.invalidExtendedPublicKey
                 }
 
@@ -830,7 +830,7 @@ final class WatchOnlyAccountManager {
             guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
             let record = accounts[index]
             guard record.setupState == .active, record.isTrackingEnabled != enabled else { return }
-            guard let addressType = LDKNode.AddressType.from(string: record.addressType) else {
+            guard let addressType = AddressType.from(string: record.addressType) else {
                 throw WatchOnlyAccountError.invalidExtendedPublicKey
             }
 
@@ -966,7 +966,7 @@ enum WatchOnlyAccountClaimCodec {
     static let payloadLength = 1 + 4 + 1 + serializedXpubLength
 
     static func encode(record: WatchOnlyAccountRecord) throws -> Data {
-        guard record.addressType == LDKNode.AddressType.nativeSegwit.stringValue else {
+        guard record.addressType == AddressType.nativeSegwit.stringValue else {
             throw WatchOnlyAccountError.invalidExtendedPublicKey
         }
 

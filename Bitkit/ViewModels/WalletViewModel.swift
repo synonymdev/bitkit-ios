@@ -55,7 +55,7 @@ class WalletViewModel: ObservableObject {
 
     private struct ReceiveAddressAllocation {
         let id: UUID
-        let addressType: LDKNode.AddressType
+        let addressType: AddressType
         let task: Task<String, Error>
     }
 
@@ -83,14 +83,14 @@ class WalletViewModel: ObservableObject {
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
     private var feeRateChoice: UUID?
-    @Published var selectedUtxos: [SpendableUtxo]? {
+    @Published var selectedUtxos: [OnchainUtxo]? {
         didSet { selectionPredatesSync = false }
     }
 
     /// Whether the automatic coin selection was made from stored coins before this run's on-chain sync, which can miss
     /// a deposit or a spend made while the app was closed; Confirm selects again once the sync lands.
     private(set) var selectionPredatesSync = false
-    @Published var availableUtxos: [SpendableUtxo] = []
+    @Published var availableUtxos: [OnchainUtxo] = []
     @Published var isMaxAmountSend: Bool = false
     /// Cached Lightning routing fee estimate for the active send (confirmation, fee picker instant row).
     @Published var routingFeeEstimateSats: UInt64 = 0
@@ -158,6 +158,7 @@ class WalletViewModel: ObservableObject {
 
     private let nodeLifecycleWipeTimeout: Duration
     private let lightningService: LightningService
+    private let onchainBackend: any OnchainBackend & OnchainSending
     private let receiveAddressReservations: PrivatePaykitAddressReservationStore
     private let nodeLifecycle: NodeLifecycleService
     private let coreService: CoreService
@@ -219,6 +220,7 @@ class WalletViewModel: ObservableObject {
 
     init(
         lightningService: LightningService = .shared,
+        onchainBackend: any OnchainBackend & OnchainSending = LdkOnchainBackend.shared,
         nodeLifecycle: NodeLifecycleService? = nil,
         coreService: CoreService = .shared,
         electrumConfigService: ElectrumConfigService = ElectrumConfigService(),
@@ -236,6 +238,7 @@ class WalletViewModel: ObservableObject {
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
+        self.onchainBackend = onchainBackend
         self.receiveAddressReservations = receiveAddressReservations
         self.receiveSessionIsCurrent = receiveSessionIsCurrent
         self.nodeLifecycle = nodeLifecycle ?? lightningService
@@ -895,7 +898,7 @@ class WalletViewModel: ObservableObject {
         paymentDeadline: PaykitPreciseInstant? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
-    ) async throws -> OnchainSendResult {
+    ) async throws -> OnchainSendOutcome {
         guard let selectedFeeRateSatsPerVByte else {
             throw AppError(message: "Fee rate not set", debugMessage: "Please set a fee rate before selecting UTXOs.")
         }
@@ -907,11 +910,11 @@ class WalletViewModel: ObservableObject {
         }
 
         let result = try await OnchainSendAttemptService.shared.send(
-            using: lightningService,
+            using: onchainBackend,
             address: address,
             amountSats: sats,
             satsPerVbyte: selectedFeeRateSatsPerVByte,
-            utxosToSpend: selectedUtxos,
+            utxosToSpend: selectedUtxos?.map(\.outpoint),
             isMaxAmount: isMaxAmount,
             requestId: requestId,
             paymentIdentity: paymentIdentity,
@@ -1007,17 +1010,17 @@ class WalletViewModel: ObservableObject {
     }
 
     func loadAvailableUtxos(isCurrentSend: () -> Bool = { true }) async throws {
-        let utxos = try await lightningService.listSpendableOutputs()
+        let utxos = try await onchainBackend.spendableOutputs()
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         availableUtxos = utxos
     }
 
     /// Sets the UTXO selection for the send flow using the specified coin selection algorithm.based on chosen fee and target amount
     func setUtxoSelection(
-        coinSelectionAlgorythm: CoinSelectionAlgorithm,
+        coinSelectionAlgorythm: OnchainCoinSelection,
         isCurrentSend: () -> Bool = { true },
-        listSpendable: (() async throws -> [SpendableUtxo])? = nil,
-        selectForAmount: ((UInt64, UInt32, CoinSelectionAlgorithm) async throws -> [SpendableUtxo])? = nil
+        listSpendable: (() async throws -> [OnchainUtxo])? = nil,
+        selectForAmount: ((UInt64, UInt32, OnchainCoinSelection) async throws -> [OnchainUtxo])? = nil
     ) async throws {
         guard let selectedFeeRateSatsPerVByte else {
             throw AppError(message: "Fee rate not set", debugMessage: "Please set a fee rate before selecting UTXOs.")
@@ -1034,14 +1037,12 @@ class WalletViewModel: ObservableObject {
         // Read before suspending: a sync that lands while the coins are picked did not see them
         let predatesSync = !hasSyncedOnchainSinceStart
         let select = selectForAmount ?? { amount, rate, algorithm in
-            try await self.lightningService.selectUtxosWithAlgorithm(
-                targetAmountSats: amount, satsPerVbyte: rate, coinSelectionAlgorythm: algorithm, utxos: nil
-            )
+            try await self.onchainBackend.selectUtxos(targetSats: amount, satsPerVByte: UInt64(rate), algorithm: algorithm, from: nil)
         }
-        let utxos: [SpendableUtxo] = if isMaxAmountSend {
+        let utxos: [OnchainUtxo] = if isMaxAmountSend {
             // A drain amount already accounts for its exact fee. The fixed-payment selector
             // adds conservative recipient overhead and can reject an otherwise valid drain.
-            try await (listSpendable ?? { try await self.lightningService.listSpendableOutputs() })()
+            try await (listSpendable ?? { try await self.onchainBackend.spendableOutputs() })()
         } else {
             try await select(sendAmountSats, selectedFeeRateSatsPerVByte, coinSelectionAlgorythm)
         }
@@ -1082,13 +1083,13 @@ class WalletViewModel: ObservableObject {
         address: String,
         amountSats: UInt64,
         satsPerVByte: UInt32,
-        utxosToSpend: [SpendableUtxo]? = nil
+        utxosToSpend: [OnchainUtxo]? = nil
     ) async throws -> UInt64 {
-        return try await lightningService.calculateTotalFee(
+        return try await onchainBackend.totalFee(
             address: address,
             amountSats: amountSats,
-            satsPerVByte: satsPerVByte,
-            utxosToSpend: utxosToSpend
+            satsPerVByte: UInt64(satsPerVByte),
+            utxos: utxosToSpend?.map(\.outpoint)
         )
     }
 
@@ -1097,9 +1098,9 @@ class WalletViewModel: ObservableObject {
         address: String,
         satsPerVByte: UInt32
     ) async throws -> UInt64 {
-        return try await lightningService.estimateSendAllFee(
+        return try await onchainBackend.sendAllFee(
             address: address,
-            satsPerVByte: satsPerVByte
+            satsPerVByte: UInt64(satsPerVByte)
         )
     }
 
@@ -1111,7 +1112,7 @@ class WalletViewModel: ObservableObject {
                 return fundableBalance
             }
             let feeRate = TransactionSpeed.normal.getFeeRate(from: feeEstimates)
-            let fee = try await lightningService.estimateSendAllFee(address: onchainAddress, satsPerVByte: feeRate)
+            let fee = try await onchainBackend.sendAllFee(address: onchainAddress, satsPerVByte: UInt64(feeRate))
             return fundableBalance >= fee ? fundableBalance - fee : 0
         } catch {
             Logger.debug("Could not calculate channel funding fee", context: "WalletViewModel")
@@ -1133,9 +1134,9 @@ class WalletViewModel: ObservableObject {
         let spendableBalance = UInt64(spendableOnchainBalanceSats)
         try await loadAvailableUtxos(isCurrentSend: isCurrentSend)
 
-        let fee = try await lightningService.estimateSendAllFee(
+        let fee = try await onchainBackend.sendAllFee(
             address: address,
-            satsPerVByte: satsPerVByte
+            satsPerVByte: UInt64(satsPerVByte)
         )
 
         // Use spendableBalance (not utxoTotal) to respect anchor channel reserves
@@ -1935,8 +1936,8 @@ class WalletViewModel: ObservableObject {
         )
     }
 
-    private var receiveAddressType: LDKNode.AddressType {
-        LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
+    private var receiveAddressType: AddressType {
+        AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
     }
 
     var receiveAddressTypeRefreshID: UUID? {
@@ -2015,7 +2016,7 @@ class WalletViewModel: ObservableObject {
 
     /// Keep an allocation available until the BIP21 refresh commits. A newer refresh can supersede an older refresh
     /// while it waits on its Lightning invoice or metadata, after LDK has already advanced the receive index.
-    private func allocateReusableReceiveAddress(addressType: LDKNode.AddressType, refreshID: UUID) async throws -> String {
+    private func allocateReusableReceiveAddress(addressType: AddressType, refreshID: UUID) async throws -> String {
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         while let pending = pendingReceiveAddress, pending.addressType == addressType {
             let address = try await pending.task.value
@@ -2062,11 +2063,11 @@ class WalletViewModel: ObservableObject {
         return address
     }
 
-    private func isReceiveRefreshCurrent(_ refreshID: UUID, addressType: LDKNode.AddressType) -> Bool {
+    private func isReceiveRefreshCurrent(_ refreshID: UUID, addressType: AddressType) -> Bool {
         receiveRefreshID == refreshID && receiveAddressType == addressType && isReceiveWorkAvailable
     }
 
-    private func checkReceiveAddressAllocation(addressType: LDKNode.AddressType, refreshID: UUID) throws {
+    private func checkReceiveAddressAllocation(addressType: AddressType, refreshID: UUID) throws {
         try Task.checkCancellation()
         guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { throw CancellationError() }
     }

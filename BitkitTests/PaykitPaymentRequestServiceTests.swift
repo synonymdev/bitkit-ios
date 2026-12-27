@@ -2471,7 +2471,7 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                 isListConsumed = true
                 consumptions += 1
             }
-            func swipe(reviewedFee: UInt64, reapproved: String?) async throws -> OnchainSendResult {
+            func swipe(reviewedFee: UInt64, reapproved: String?) async throws -> OnchainSendOutcome {
                 let current = try XCTUnwrap(app.contactPaymentContext?.incomingPaymentRequest)
                 try await manager.prepareForPayment(current, consumePrivatePaymentList: consume)
                 return try await attempts.send(

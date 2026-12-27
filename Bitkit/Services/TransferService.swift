@@ -217,7 +217,7 @@ class TransferService {
     /// the wallet already holds the sweep (which is then real whatever the change type is now), or an address type
     /// change is staged but not yet applied to the node. The flag and the selected type are read together after the
     /// payment lookup, so a change started during it is seen.
-    private func dustJudgingChangeType(sweepTxid: String?) async -> LDKNode.AddressType? {
+    private func dustJudgingChangeType(sweepTxid: String?) async -> AddressType? {
         if let sweepTxid {
             guard let payments = await lightningService.listPayments(),
                   !Self.walletHolds(txid: sweepTxid, payments: payments)
@@ -225,7 +225,7 @@ class TransferService {
         }
         return await MainActor.run {
             guard !SettingsViewModel.shared.isChangingAddressType else { return nil }
-            return LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
+            return AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
         }
     }
 
@@ -244,7 +244,7 @@ class TransferService {
     /// transaction paying a change output of the wallet's primary address type, and adds that output only when the
     /// change left after the fee is at least its dust limit. Each input is priced as the lightest one, at the fee
     /// floor. Keep in step with Android `TransferRepo.isUnsweepable`.
-    static func isUnsweepable(channelId: String, pendingSweeps: [PendingSweepBalance], changeType: LDKNode.AddressType) -> Bool {
+    static func isUnsweepable(channelId: String, pendingSweeps: [PendingSweepBalance], changeType: AddressType) -> Bool {
         let ownSweeps = pendingSweeps.filter { $0.sweepChannelId == channelId }
         guard !ownSweeps.isEmpty, !ownSweeps.contains(where: \.isConfirmedSweep) else { return false }
 
@@ -256,7 +256,7 @@ class TransferService {
     }
 }
 
-private extension LDKNode.AddressType {
+private extension AddressType {
     var outputBytes: UInt64 {
         switch self {
         case .taproot: 43

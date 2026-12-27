@@ -164,7 +164,6 @@
 			membershipExceptions = (
 				Constants/Env.swift,
 				Extensions/HexBytes.swift,
-				"Extensions/LDKNode+AddressType.swift",
 				Extensions/PaymentDetails.swift,
 				"Extensions/PaymentFailureReason+UserMessage.swift",
 				Models/BlocksWidgetOptions.swift,
@@ -179,6 +178,7 @@
 				Services/HwSnapshotMerge.swift,
 				Services/LightningService.swift,
 				Services/MigrationsService.swift,
+				Services/Onchain/AddressType.swift,
 				Services/OnchainSyncTracker.swift,
 				Services/RNBackupClient.swift,
 				Services/ServiceQueue.swift,
@@ -201,7 +201,6 @@
 			membershipExceptions = (
 				Constants/Env.swift,
 				Extensions/HexBytes.swift,
-				"Extensions/LDKNode+AddressType.swift",
 				Extensions/PaymentDetails.swift,
 				"Extensions/PaymentFailureReason+UserMessage.swift",
 				Models/LnPeer.swift,
@@ -211,6 +210,7 @@
 				Services/HwActivityTagBackup.swift,
 				Services/HwSnapshotMerge.swift,
 				Services/LightningService.swift,
+				Services/Onchain/AddressType.swift,
 				Services/OnchainSyncTracker.swift,
 				Services/ServiceQueue.swift,
 				Services/VssStoreIdProvider.swift,

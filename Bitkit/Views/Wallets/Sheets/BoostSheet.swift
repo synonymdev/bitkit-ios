@@ -259,7 +259,7 @@ struct BoostSheet: View {
                     Logger.info("Processing incoming transaction - calculating CPFP fee rate", context: "BoostSheet.fetchFeeRate")
 
                     // For incoming transactions, calculate optimal CPFP fee rate
-                    let cpfpResult = try await LightningService.shared.calculateCpfpFeeRate(
+                    let cpfpResult = try await LdkOnchainBackend.shared.cpfpFeeRate(
                         parentTxid: onchainActivity.txId,
                         urgent: true
                     )

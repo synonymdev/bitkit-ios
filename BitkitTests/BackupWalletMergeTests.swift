@@ -218,7 +218,7 @@ final class BackupWalletMergeTests: XCTestCase {
                     defer { next += 1 }
                     return next
                 }
-                return .init(address: "\(prefix)\(index)", index: index)
+                return .init(address: "\(prefix)\(index)", index: index, keychain: .receive)
             },
             resolve: { _, index in "\(prefix)\(index)" },
             reveal: { _, index, _ in nextIndex.withLock { $0 = max($0, index + 1) } },
