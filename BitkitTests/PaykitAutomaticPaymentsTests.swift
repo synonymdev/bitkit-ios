@@ -3674,6 +3674,15 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(try file.load().hasMissedLook, true)
     }
 
+    func testAFileThatCanNeverBeReadHoldsNoReadUpWithoutAnAllowance() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        file = PaykitStateFile(url: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        try await service().beginRead(of: wallet)
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])

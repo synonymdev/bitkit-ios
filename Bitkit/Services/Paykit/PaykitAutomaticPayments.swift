@@ -968,11 +968,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Whether an Allowance may pay or is proposed, or that can't be told. Also while Allowances are off, as one accepted meanwhile
-    /// pays once they are on again.
+    /// Whether the wallet lists an Allowance that this app executes and that may pay or is proposed, or can't list them all. Also while
+    /// Allowances are off, as one accepted meanwhile pays once they are on again. Nothing is taken from the file, which may be the one
+    /// that can't be read.
     private func mayAnyPay(_ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
-        guard let paying = try? await payingAllowances(wallet) else { return true }
-        return !paying.isComplete || !paying.contacts.isEmpty
+        guard let appId = try? await wallet.appId(), let list = try? await Self.list(wallet) else { return true }
+        return !list.hasAllThatOpen || list.entries.contains { Self.mayStillPay($0) && $0.isExecuted(by: appId) }
     }
 
     func endRead() {
