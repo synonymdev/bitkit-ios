@@ -1233,7 +1233,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 // Its cancellation may be further on in the feed, so it waits for the read that gets there.
                 guard !isBehind(wallet) else { throw NotStarted.behind }
                 guard await isDue() else { throw NotStarted.notDue }
-                // Again, as a read can end while that asks the wallet.
+                // A sign-out can begin while that asks the wallet, which goes on answering until all that is under way has ended.
+                guard let open = await self.wallet(), open as AnyObject === wallet as AnyObject else { throw NotStarted.notDue }
+                // Again, as a read can end meanwhile.
                 guard !isBehind(wallet) else { throw NotStarted.behind }
                 return try await wallet.payUnderAllowance(
                     id: request.id, allowance: record, endpoint: destination.endpoint
