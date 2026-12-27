@@ -444,6 +444,15 @@ enum PaykitListRead {
         }
     }
 
+    /// What is known once a load failed with `failure`: what an earlier one told, as this one says nothing about the list.
+    func after(_ failure: Error) -> PaykitListRead {
+        switch failure as? PaykitRequestsError {
+        case .recordsNotListed: .unread
+        case .walletPaused: .read
+        default: self
+        }
+    }
+
     /// Whether a load that failed with `failure` is to be repeated after a while, as nothing tells when it would work. The lists are
     /// told once one that isn't complete is.
     static func isRepeated(after failure: Error) -> Bool {

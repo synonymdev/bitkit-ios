@@ -415,7 +415,7 @@ final class PaymentRequestsModel {
                 // The payments of Bitkit 3.2 don't need what failed.
                 isRepeated = try await !takeLegacyPayments(of: load) || PaykitListRead.isRepeated(after: error)
                 guard load == loads else { return false }
-                listRead = PaykitListRead(failure: error)
+                listRead = listRead.after(error)
                 legacyImport = importProgress(after: progress)
             } catch {
                 guard clearWithoutWallet(load) else { return false }

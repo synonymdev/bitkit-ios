@@ -229,6 +229,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let model = SubscriptionsModel(host: host, retryDelay: 0.05, underWay: underWay)
         await host.fail(with: CocoaError(.fileReadUnknown), isAway: false)
         await model.load()
+        XCTAssertFalse(model.hasLoaded, "An empty list would say that there is nothing")
         for _ in 0 ..< 300 where await host.reads < 3 {
             try await Task.sleep(for: .milliseconds(10))
         }

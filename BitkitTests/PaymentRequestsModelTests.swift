@@ -265,7 +265,25 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
         await model.load()
-        XCTAssertTrue(model.hasLoaded, "Any other failure ends the load, as before")
+        XCTAssertTrue(model.hasLoaded, "What the load before told stays")
+    }
+
+    func testAListWhoseFirstReadFailsGoesOnLoading() async {
+        for refusal in [nil, PaykitRequestsError.recordsNotListed] {
+            let model = PaymentRequestsModel(host: host, checks: checks, walletStarts: walletStarts)
+            host.refusal = refusal
+            if refusal != nil {
+                await model.load()
+            }
+            host.failure = CocoaError(.fileReadUnknown)
+            await model.load()
+            XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
+            XCTAssertTrue(model.isIncomplete)
+
+            (host.failure, host.refusal) = (nil, nil)
+            await model.load()
+            XCTAssertTrue(model.hasLoaded)
+        }
     }
 
     func testAFailedReadStillShowsWhatTheImportFrom32BroughtAndThatItIsOver() async {

@@ -95,7 +95,7 @@ final class SubscriptionsModel {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.warn("Subscriptions not loaded: \(PaykitWalletService.describe(error))", context: "SubscriptionsModel")
-            listRead = PaykitListRead(failure: error)
+            listRead = self.listRead.after(error)
             isRepeated = PaykitListRead.isRepeated(after: error)
         }
         guard load == loads else { return }
