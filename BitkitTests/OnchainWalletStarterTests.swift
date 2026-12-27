@@ -216,6 +216,18 @@ final class OnchainWalletStarterTests: XCTestCase {
         starter.setInFront(true)
         await clock.settle()
         XCTAssertEqual(wallet.count("sync"), 5)
+
+        // Left while a sync runs: its end starts no timer
+        let lastHold = Hold()
+        wallet.syncHold = lastHold
+        await clock.advance(10)
+        XCTAssertEqual(wallet.count("sync"), 6)
+        starter.setInFront(false)
+        wallet.syncHold = nil
+        lastHold.release()
+        await clock.settle()
+        await clock.advance(600)
+        XCTAssertEqual(wallet.count("sync"), 6)
     }
 
     func testTheTimerSkipsWhileOfflineAndTheNetworkSyncsAtOnce() async {
