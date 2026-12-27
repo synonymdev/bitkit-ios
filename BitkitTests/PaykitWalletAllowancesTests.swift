@@ -1939,7 +1939,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private let quickDispatchWait = PaykitDispatchWait(pause: { try await Task.sleep(for: .milliseconds(5)) })
 
     func testACallThatTheUserWaitsForIsStopped() async throws {
-        let ask = try view(1, role: .payer, status: .proposed, proposedHere: false)
+        let ask = try view(1, role: .allower, status: .proposed, proposedHere: false)
         let contact = try counterparty().publicKey
         let cases: [(name: String, view: AllowanceView, call: (PaykitWalletAllowances, PaykitAllowance) async throws -> Void)] = try [
             ("propose", view(5), { host, listed in
@@ -1948,7 +1948,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             ("accept", ask, { try await $0.accept($1) }),
             ("decline", ask, { try await $0.reject($1) }),
             ("end", view(1), { try await $0.end($1) }),
-            ("resume", view(1, confirmationNeeded: true), { host, _ in
+            ("resume", view(6, confirmationNeeded: true), { host, _ in
                 let paused = try await host.pausedPayments()
                 try await host.resumeAutomaticPayments(XCTUnwrap(paused))
             }),
