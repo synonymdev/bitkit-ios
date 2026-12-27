@@ -749,7 +749,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                     && !automaticPayments.isEnding(record.hex)
                 var isResumed = false
                 if isPaused {
-                    isResumed = try await userWaits(on: wallet) { try await confirm(offer, of: record, wallet: wallet) }
+                    isResumed = try await confirm(offer, of: record, wallet: wallet)
                 }
                 if isResumed {
                     automaticPayments.clearNotResumed(record)
@@ -775,7 +775,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     ) async throws -> Bool {
         switch offer {
         case let .resume(token):
-            switch try await wallet.confirmAllowanceResume(token: token, userConfirmed: true) {
+            // The one of these calls that waits for the user's Dispatch, so a stop for another would end someone else's wait.
+            switch try await userWaits(on: wallet, { try await wallet.confirmAllowanceResume(token: token, userConfirmed: true) }) {
             case .resumed: return true
             case .changed: return false
             }

@@ -329,6 +329,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         func confirmAllowanceResume(token: AllowanceResumeToken, userConfirmed: Bool) async throws -> ResumeOutcome {
             calls.append("resume \(userConfirmed)")
             confirmedTokens.append(token)
+            await changeHeld()
             return resumeOutcome
         }
 
@@ -1971,6 +1972,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         for (name, before, call) in cases {
             startAnew()
             await wallet.set(views: [before])
+            await wallet.set(resumes: [Data([6]): resumeOffer(6)])
             await wallet.holdChanges()
             let host = host(dispatchWait: quickDispatchWait)
             let listed = try await host.allowances()
@@ -1984,6 +1986,23 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await wallet.releaseChange(views: [before])
             _ = try? await change.value
         }
+    }
+
+    /// Paykit ends no wait of this call, so a stop would end that of another call.
+    func testConfirmingWhoPaysUnderAnAllowanceIsNotStopped() async throws {
+        try await wallet.set(views: [view(6, confirmationNeeded: true)])
+        await wallet.holdChanges()
+        let open = try XCTUnwrap(wallet)
+        let host = host(dispatchWait: quickDispatchWait)
+        let paused = try await host.pausedPayments()
+
+        let resuming = Task { try await host.resumeAutomaticPayments(XCTUnwrap(paused)) }
+        try await waitUntil { await !open.heldChanges.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(open.dispatchStops.count, 0)
+        try await open.releaseChange(views: [view(6)])
+        try await resuming.value
     }
 
     func testACallMadeOnItsOwnIsNeverStopped() async throws {
