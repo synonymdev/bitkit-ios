@@ -2295,7 +2295,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await host.outcomesHandled()
 
         wallet = FakeWallet(plans: plans, orders: orders)
-        try await assertAClosedReviewKeepsItsContact(answeredBy: .outcome(outcome: .pending(attemptId: "a1")), as: .outcome(.pending(attemptId: "a1")))
+        try await assertAClosedReviewKeepsItsContact(
+            answeredBy: .outcome(outcome: .pending(attemptId: "a1")),
+            as: .outcome(.pending(attemptId: "a1"))
+        )
     }
 
     func testAnAutomaticPaymentIsNeverStopped() async throws {

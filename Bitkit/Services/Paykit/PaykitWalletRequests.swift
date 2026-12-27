@@ -1671,7 +1671,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             result = .unknown
         }
         answer = result.kind
-        if result == .unknown, let kept = keepUnanswered(attemptId, for: id), !(await isStillWatched(isShown)) {
+        if result == .unknown, let kept = keepUnanswered(attemptId, for: id), await !isStillWatched(isShown) {
             await kept.value
         }
         let attempt = (attemptId ?? result.attemptId).flatMap { try? journal.attempt($0) }
@@ -1734,7 +1734,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // that, as Paykit has it recorded and doesn't pay it again. Nor are they for one still open, as handling it changes
             // nothing that they see.
             let rank = PaykitOutcomeRank(outcome)
-            if !(await isStillWatched(isShown)) || (rank != .paid && rank != .open) {
+            if await !isStillWatched(isShown) || (rank != .paid && rank != .open) {
                 _ = await handling.result
             }
             return .outcome(outcome)
