@@ -257,11 +257,11 @@ struct PaykitBeforeProfileDeletion: Sendable {
     let canEnd: Bool
     var isCancelOnItsWay = false
 
-    /// The subscriptions to end. One with a blocked contact can end too, though no screen shows it; where it can't, it keeps no
-    /// profile, as before. Throws before anything ends where one can't: with a fixed end date, with a payment that may have gone
-    /// out, or beside a record that can't be opened, as that can be of one more.
+    /// The subscriptions to end. One with a blocked contact counts too, as it goes on though no screen shows it. Where none can end
+    /// here it keeps no profile, as before. Throws before anything ends where one can't: with a fixed end date, with a payment that
+    /// may have gone out, or beside a record that can't be opened, as that can be of one more.
     func toEnd() throws -> [PaykitRunningSubscription] {
-        let found = running.subscriptions.filter { $0.isShown || canEnd && $0.endsAt == nil }
+        let found = running.subscriptions.filter { $0.isShown || canEnd }
         if !canEnd || !running.isWhole || found.contains(where: { $0.endsAt != nil || $0.mayBePaid }) {
             try PaykitContactsError.requireNoActiveSubscription(found.map(\.endsAt))
         }

@@ -10597,13 +10597,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
         }
 
-        // Nobody sees one of a blocked contact, so one that can't end keeps no profile, but a payment that may have gone out does.
-        await wallet.set(blocked: [fixed.id.payee, unclear.id.payee, open.id.payee])
-        for (request, isOfRing, isRefused) in [(fixed, false, false), (open, true, false), (unclear, false, true)] {
-            await wallet.set(recurring: [request])
-            let error = await refusal { try await Self.requireDeletable(host, endsSubscriptions: true, isOfRing: isOfRing) }
-            XCTAssertEqual(error != nil, isRefused, "\(request.id.requestHash.hex)")
+        // No screen shows one with a blocked contact, but it goes on all the same.
+        await wallet.set(blocked: [fixed.id.payee, unclear.id.payee])
+        (fixed.status, unclear.status) = (.blocked, .blocked)
+        for (subscriptions, endsAt) in [([fixed], end), ([open, fixed], nil), ([open, unclear], nil)] as [([RecurringRequest], Date?)] {
+            await wallet.set(recurring: subscriptions)
+            let error = await refusal { try await Self.requireDeletable(host, endsSubscriptions: true) }
+            XCTAssertEqual(error as? PaykitContactsError, .activeSubscription(endsAt: endsAt), "\(subscriptions.count)")
         }
+        // Where none can end, it keeps no profile, as the user couldn't see why.
+        await wallet.set(recurring: [fixed, unclear])
+        try await Self.requireDeletable(host, endsSubscriptions: true, isOfRing: true)
+
         let cancelled = await wallet.cancelledRequests
         XCTAssertEqual(cancelled, [])
     }
