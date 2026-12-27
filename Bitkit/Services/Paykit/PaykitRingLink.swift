@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// The link that opens Pubky Ring for a sign-in or a shop, and the links Ring opens when it returns to Bitkit.
 enum PaykitRingLink {
@@ -7,6 +8,8 @@ enum PaykitRingLink {
     private static let authPrefix = "pubkyauth://"
     /// Only opens Ring.
     static let app = URL(string: "pubkyring://")
+    /// Whether this phone has a Pubky Ring to open, as iOS says. What Ring shared stays in the keychain after it is deleted.
+    @MainActor static var isInstalled: () -> Bool = { app.map(UIApplication.shared.canOpenURL) ?? false }
 
     /// Ring's link for `authUrl`, for `pubky` only. A link may name that pubky already, once: Ring refuses one named twice.
     /// All three return links are always there: without the one for errors Ring answers a refusal as if the user had cancelled.

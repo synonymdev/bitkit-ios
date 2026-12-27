@@ -25,6 +25,10 @@
 	<string>$(USDT_BRIDGES_URL)</string>
 	<key>USDT_RPC_URL</key>
 	<string>$(USDT_RPC_URL)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>pubkyring</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

@@ -86,9 +86,9 @@ struct AuthorizedAppsView: View {
         }
 
         /// Whether the way to Pubky Ring is offered below the sentence: the Ring on this phone lists the apps.
-        func offersRing(
+        @MainActor func offersRing(
             publicKey: () -> String? = { PaykitWalletService.heldIdentity() },
-            isManagedByRing: (String?) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
+            isManagedByRing: @MainActor (String?) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
         ) -> Bool {
             self == .otherSigner && isManagedByRing(publicKey())
         }

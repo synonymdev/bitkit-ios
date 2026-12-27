@@ -1601,7 +1601,7 @@ final class PaykitWalletService: Sendable {
         let version = PaykitAccountLoss.shared.version
         do {
             guard let loss = try await wallet.accountLoss() else { return }
-            PaykitAccountLoss.shared.found(state(of: loss), at: version)
+            await PaykitAccountLoss.shared.found(state(of: loss), at: version)
         } catch {
             Logger.warn("Not read whether the Paykit account is lost: \(describe(error))", context: context)
         }
@@ -2198,11 +2198,11 @@ final class PaykitWalletService: Sendable {
     private static func lookForLoss(of wallet: NativeWallet, after error: Error? = nil, at version: Int) async {
         do {
             if let loss = try await wallet.accountLoss() {
-                PaykitAccountLoss.shared.found(state(of: loss), at: version)
+                await PaykitAccountLoss.shared.found(state(of: loss), at: version)
             } else if let error {
                 // Any other failure, as without a connection, tells nothing of the account.
                 if isAccountUnknown(error) {
-                    PaykitAccountLoss.shared.found(state(of: nil), at: version)
+                    await PaykitAccountLoss.shared.found(state(of: nil), at: version)
                 }
             } else {
                 PaykitAccountLoss.shared.found(.none, at: version)
@@ -2215,7 +2215,7 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    static func state(of loss: AccountLoss?) -> PaykitAccountLoss.State {
+    @MainActor static func state(of loss: AccountLoss?) -> PaykitAccountLoss.State {
         AdoptedPubkyReference.current != nil || PubkyProfileManager.isManagedByRing(publicKey: heldIdentity()) ? .inRing(loss) : .lost(loss)
     }
 

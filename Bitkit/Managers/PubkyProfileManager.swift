@@ -817,10 +817,11 @@ class PubkyProfileManager: ObservableObject {
         start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
         isRequestOpen: ((String) async -> Bool)? = nil,
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
-        isManagedByRing: (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
+        isManagedByRing: @MainActor (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
     ) async throws {
         let session = currentSession
-        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
+        let isOwn = !isRingAdoptedIdentity
+        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit, isOfOwnPubky: isOwn) }
         // A sign-out or another sign-in ends the retry, and so does leaving the screen: there is nothing to say then.
         func check() throws {
             guard isCurrent(session) else { throw CancellationError() }
@@ -2482,10 +2483,15 @@ class PubkyProfileManager: ObservableObject {
         return PubkyPublicKeyFormat.matches(own, publicKey)
     }
 
-    /// Whether the Pubky Ring on this phone manages `publicKey`, so Bitkit goes to Ring for what needs its signer: the pubky is linked
-    /// from Ring, or it was made in Bitkit, Paykit answered last that another installation signs for it, and Ring shares the same pubky.
-    /// Ring shares none that it only refers to, so a pubky another phone signs for stays Bitkit's to say.
-    nonisolated static func isManagedByRing(
+    /// Whether the Pubky Ring on this phone manages `publicKey`, so Bitkit goes to Ring for what needs its signer: Ring is installed, and
+    /// `isSharedByRing`.
+    static func isManagedByRing(publicKey: String?) -> Bool {
+        PaykitRingLink.isInstalled() && isSharedByRing(publicKey: publicKey)
+    }
+
+    /// Whether `publicKey` is linked from Ring, or it was made in Bitkit, Paykit answered last that another installation signs for it, and
+    /// Ring shares the same pubky. Ring shares none that it only refers to, so a pubky another phone signs for stays Bitkit's to say.
+    nonisolated static func isSharedByRing(
         publicKey: String?,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),

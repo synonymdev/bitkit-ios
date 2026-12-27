@@ -14,6 +14,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
     }
 
     private var savedReference: (sourceApp: String, pubky: String)?
+    private var savedIsInstalled: (@MainActor () -> Bool)?
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -24,9 +25,18 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         try Keychain.upsert(key: .pubkySecretKey, data: Data(Self.secretKeyHex.utf8))
         SharedRingEntry.removeAll()
         removeRingRecord()
+        MainActor.assumeIsolated {
+            savedIsInstalled = PaykitRingLink.isInstalled
+            PaykitRingLink.isInstalled = { true }
+        }
     }
 
     override func tearDownWithError() throws {
+        MainActor.assumeIsolated {
+            if let savedIsInstalled {
+                PaykitRingLink.isInstalled = savedIsInstalled
+            }
+        }
         removeRingRecord()
         SharedRingEntry.removeAll()
         AdoptedPubkyReference.current = savedReference
@@ -35,6 +45,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
 
     // MARK: The one question
 
+    @MainActor
     func testRingManagesAPubkyMadeInBitkitOnlyWithBothTheNoteAndRingsOwnRecord() throws {
         XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky))
         try saveMarker(isSignedElsewhere: true)
@@ -49,6 +60,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky), "Ring's record alone")
     }
 
+    @MainActor
     func testRingManagesNoOtherIdentitysNorOneWithoutItsKey() throws {
         try addRingRecord()
         try saveMarker(identity: "pubky" + String(repeating: "y", count: 52), isSignedElsewhere: true)
@@ -68,6 +80,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertNil(AdoptedPubkyReference.current)
     }
 
+    @MainActor
     func testALostAccountIsStartedInRingOnlyWhileRingManagesThePubky() throws {
         try saveMarker(isSignedElsewhere: true)
         XCTAssertEqual(PaykitWalletService.state(of: nil), .lost(nil))
@@ -208,6 +221,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(starts, 2)
     }
 
+    @MainActor
     func testRingsApprovalOfBitkitsOwnPubkyKeepsThatRingSigns() throws {
         try isolatePaykitStorage()
         try isolateKeychain(.paykitSession, .paykitWalletBackup)
@@ -220,6 +234,41 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().load()?.isSignedElsewhere, true)
         try addRingRecord()
         XCTAssertTrue(PubkyProfileManager.isManagedByRing(publicKey: pubky))
+    }
+
+    func testAStartSaidToBeInRingBecomesOneToMakeHereOnceRingNoLongerManages() {
+        let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
+        let lost = PaykitAccountLoss(defaults: { UserDefaults(suiteName: #function)! }, appId: { nil })
+
+        lost.found(.inRing(loss), at: lost.version)
+        lost.found(.lost(loss), at: lost.version)
+
+        XCTAssertEqual(lost.state, .lost(loss))
+    }
+
+    func testTheUsersRefusedStartStaysInRing() throws {
+        let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
+        let lost = PaykitAccountLoss(defaults: { UserDefaults(suiteName: #function)! }, appId: { nil })
+        lost.found(.lost(loss), at: lost.version)
+        let begun = try XCTUnwrap(lost.begin())
+
+        lost.ended(.inRing(loss), at: begun.version)
+        lost.found(.lost(loss), at: lost.version)
+
+        XCTAssertEqual(lost.state, .inRing(loss))
+    }
+
+    /// What Ring shared stays in the keychain after Ring is deleted.
+    @MainActor
+    func testWithoutRingOnThePhoneThereIsNoButtonAndALostAccountStartsInBitkit() throws {
+        try saveMarker(isSignedElsewhere: true)
+        try addRingRecord()
+        PaykitRingLink.isInstalled = { false }
+
+        XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky))
+        XCTAssertFalse(AuthorizedAppsView.Content(WalletError.NotSigner).offersRing())
+        XCTAssertEqual(PaykitWalletService.state(of: nil), .lost(nil))
+        XCTAssertFalse(PaykitRingShopApproval().isLinked(pubky))
     }
 
     // MARK: Helpers

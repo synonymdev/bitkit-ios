@@ -70,17 +70,17 @@ enum PaykitRingWallet {
     }
 
     /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none. A pubky made in
-    /// Bitkit takes one only while Ring manages it.
+    /// Bitkit takes one only while Ring shares it.
     static func mayTakeWallet(
         for pubky: String,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
-        isManagedByRing: (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
+        isSharedByRing: (String) -> Bool = { PubkyProfileManager.isSharedByRing(publicKey: $0) }
     ) throws -> Bool {
         if let adopted {
             return PubkyPublicKeyFormat.matches(adopted.pubky, pubky)
         }
-        return try !hasStoredIdentity() || isManagedByRing(pubky)
+        return try !hasStoredIdentity() || isSharedByRing(pubky)
     }
 
     /// Whether the wallet's store is the one `state` enrolled: its marker is saved and its own store has moved in.
