@@ -826,6 +826,7 @@ extension ChannelFreeRailTests {
     }
 
     func testAPendingPaymentEndsAsSparkAnswers() async throws {
+        addTeardownBlock { await self.hideToasts() }
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
         for isPaid in [true, false] {

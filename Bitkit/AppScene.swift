@@ -472,6 +472,7 @@ struct AppScene: View {
                 if authState == .idle {
                     contactsManager.reset()
                     paymentRequestPresenter.reset()
+                    ToastWindowManager.shared.removePaymentToasts()
                 }
             }
             .onReceive(PaykitRingRemoval.removedPublisher) {

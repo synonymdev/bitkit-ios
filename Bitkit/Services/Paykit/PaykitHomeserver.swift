@@ -15,12 +15,17 @@ import Paykit
 /// over: bitkit-core's requests run on when the app stops waiting, and the older write could land last.
 final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     static let maxReadBytes: UInt64 = 5 * 1024 * 1024
+    /// Paykit waits 10 seconds for a call, so one that takes longer ends here first instead of going on behind the next.
+    static let lookupTimeoutMs: UInt64 = 8000
 
     private let sessionSecret: (String) async -> String?
     private let restoredSessionSecret: (String) async -> String?
     private let deleteOwnFile: (_ secret: String, _ path: String) async throws -> Void
-    private let getOwnFile: (_ secret: String, _ path: String) async throws -> Data?
-    private let getPublicFile: (_ uri: String) async throws -> Data?
+    private let getOwnFile: (_ secret: String, _ path: String, _ timeoutMs: UInt64?) async throws -> Data?
+    private let getPublicFile: (_ uri: String, _ timeoutMs: UInt64) async throws -> Data?
+    private let listOwnFiles: (_ secret: String, _ folder: String) async throws -> [String]
+    private let isSessionCurrent: (_ secret: String) async throws -> Bool
+    private let now: () -> ContinuousClock.Instant
 
     init(
         sessionSecret: @escaping (String) async -> String?,
@@ -28,33 +33,50 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         deleteOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Void = {
             try await pubkySessionDelete(sessionSecret: $0, path: $1)
         },
-        getOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Data? = {
-            try await pubkySessionGet(sessionSecret: $0, path: $1, maxBytes: PaykitHomeserver.maxReadBytes)
+        getOwnFile: @escaping (_ secret: String, _ path: String, _ timeoutMs: UInt64?) async throws -> Data? = {
+            try await pubkySessionGet(sessionSecret: $0, path: $1, maxBytes: PaykitHomeserver.maxReadBytes, timeoutMs: $2)
         },
-        getPublicFile: @escaping (_ uri: String) async throws -> Data? = {
-            try await fetchPubkyFileBounded(uri: $0, maxBytes: PaykitHomeserver.maxReadBytes)
-        }
+        getPublicFile: @escaping (_ uri: String, _ timeoutMs: UInt64) async throws -> Data? = {
+            try await fetchPubkyFileBounded(uri: $0, maxBytes: PaykitHomeserver.maxReadBytes, timeoutMs: $1)
+        },
+        listOwnFiles: @escaping (_ secret: String, _ folder: String) async throws -> [String] = {
+            try await pubkySessionListFiles(sessionSecret: $0, dirPath: $1, timeoutMs: PaykitHomeserver.lookupTimeoutMs)
+        },
+        isSessionCurrent: @escaping (_ secret: String) async throws -> Bool = {
+            try await pubkySessionIsCurrent(sessionSecret: $0, timeoutMs: PaykitHomeserver.lookupTimeoutMs)
+        },
+        now: @escaping () -> ContinuousClock.Instant = { .now }
     ) {
         self.sessionSecret = sessionSecret
         self.restoredSessionSecret = restoredSessionSecret ?? sessionSecret
         self.deleteOwnFile = deleteOwnFile
         self.getOwnFile = getOwnFile
         self.getPublicFile = getPublicFile
+        self.listOwnFiles = listOwnFiles
+        self.isSessionCurrent = isSessionCurrent
+        self.now = now
     }
 
-    func get(identity: Data, path: String) async throws -> Data? {
+    /// Paykit gives the call up after `limitMs`, so all its reads together take no longer.
+    func get(identity: Data, path: String, limitMs: UInt64) async throws -> Data? {
+        let started = now()
+        // At least one, as bitkit-core takes no limit of zero.
+        func leftMs() -> UInt64 {
+            let passed = UInt64(started.duration(to: now()) / .milliseconds(1))
+            return limitMs > passed ? limitMs - passed : 1
+        }
         let publicKey = try Self.publicKey(identity)
         let isPublic = path.hasPrefix("/pub/")
         do {
             if let secret = await isPublic ? sessionSecret(publicKey) : restoredSessionSecret(publicKey) {
                 do {
-                    return try await getOwnFile(secret, path)
+                    return try await getOwnFile(secret, path, leftMs())
                 } catch let error as PubkyError where isPublic && Self.isSessionRefused(error) {
                     // Read publicly below.
                 }
             }
             guard isPublic else { throw HomeserverError.Unavailable }
-            return try await getPublicFile("pubky://\(publicKey)\(path)")
+            return try await getPublicFile("pubky://\(publicKey)\(path)", leftMs())
         } catch let error as HomeserverError {
             throw error
         } catch {
@@ -82,7 +104,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
             // bitkit-core fails a delete of a file that isn't there; Paykit asks that one to succeed.
             let remaining: Data?
             do {
-                remaining = try await getOwnFile(secret, path)
+                remaining = try await getOwnFile(secret, path, nil)
             } catch _ {
                 throw failure
             }
@@ -90,15 +112,25 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         }
     }
 
-    /// bitkit-core lists only a folder's first page, with the files of the folders below. Never an empty list for that: Paykit would
-    /// take it that no payment was ever moved there.
-    func list(identity _: Data, folder _: String) async throws -> [String] {
-        throw HomeserverError.Unavailable
+    /// Every file directly in the folder or an error, never a shorter list: Paykit would take it that no payment was ever moved there.
+    func list(identity: Data, folder: String) async throws -> [String] {
+        let secret = try await ownSessionSecret(identity)
+        do {
+            return try await listOwnFiles(secret, folder)
+        } catch let PubkyError.Identity(reason) {
+            throw Self.refusal(reason)
+        } catch {
+            throw HomeserverError.Unavailable
+        }
     }
 
-    /// bitkit-core can't look up past the Pubky client's caches which homeserver an identity names now.
-    func sessionIsCurrent(identity _: Data) async throws -> Bool {
-        throw HomeserverError.Unavailable
+    func sessionIsCurrent(identity: Data) async throws -> Bool {
+        let secret = try await ownSessionSecret(identity)
+        do {
+            return try await isSessionCurrent(secret)
+        } catch {
+            throw HomeserverError.Unavailable
+        }
     }
 
     private func ownSessionSecret(_ identity: Data) async throws -> String {
@@ -138,6 +170,9 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
         case let .InvalidInput(reason) where reason.contains(" exceeds ") && reason.hasSuffix(" bytes"):
             return .TooLarge(limit: maxReadBytes)
+        // It reports a read that ended at its own limit as any other lost connection.
+        case let .Transport(reason) where reason.contains(" exceeded its time limit of "):
+            return .Timeout
         default:
             return .Unavailable
         }

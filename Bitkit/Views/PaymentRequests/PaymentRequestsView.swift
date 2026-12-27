@@ -365,12 +365,32 @@ struct PaymentRequestsLoadingView: View {
 }
 
 struct PaymentRequestsView: View {
-    private struct HistorySection: Identifiable {
+    struct HistorySection: Identifiable {
         let title: String
         var requests: [PaymentRequestEntry]
 
         var id: String {
             title
+        }
+    }
+
+    /// The rows the list builds for `limit`: the open ones first, then the newest of the history under their headings.
+    struct Rows {
+        let active: [PaymentRequestEntry]
+        let history: [HistorySection]
+        let hasMore: Bool
+
+        init(active: [PaymentRequestEntry], history: [PaymentRequestEntry], limit: Int) {
+            self.active = Array(active.prefix(limit))
+            self.history = history.prefix(max(0, limit - active.count)).reduce(into: []) { sections, request in
+                let title = request.createdAt.map { DateFormatterHelpers.getActivityGroupHeader(for: $0) } ?? t("other__earlier")
+                if sections.last?.title == title {
+                    sections[sections.count - 1].requests.append(request)
+                } else {
+                    sections.append(HistorySection(title: title, requests: [request]))
+                }
+            }
+            hasMore = active.count + history.count > limit
         }
     }
 
@@ -380,26 +400,37 @@ struct PaymentRequestsView: View {
     @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     @State private var isShown = false
+    /// How many rows are built. It grows as the user nears the last of them.
+    @State private var rowLimit = Self.rowsPerPage
+
+    private static let rowsPerPage = 50
 
     var body: some View {
+        let active = paymentRequests.active
+        let history = paymentRequests.history
+
         Group {
-            if paymentRequests.active.isEmpty, paymentRequests.history.isEmpty {
+            if active.isEmpty, history.isEmpty {
                 PaykitEmptyList(
-                    hasLoaded: paymentRequests.hasLoaded, isIncomplete: paymentRequests.isIncomplete, lacksWallet: paymentRequests.lacksWallet
+                    hasLoaded: paymentRequests.hasLoaded && !paymentRequests.isHistoryLoading, isIncomplete: paymentRequests.isIncomplete,
+                    lacksWallet: paymentRequests.lacksWallet
                 ) {
                     emptyState
                 }
             } else {
-                // Not lazy: with VoiceOver on, a lazy stack can lay itself out without end when a sheet opens over it.
+                let rows = Rows(active: active, history: history, limit: rowLimit)
+
+                // Not lazy: with VoiceOver on, a lazy stack can lay itself out without end when a sheet opens over it. So only
+                // the newest rows are built, as building them all at once freezes the screen for a long history.
                 VStack(alignment: .leading, spacing: 16) {
-                    if !paymentRequests.active.isEmpty {
+                    if !rows.active.isEmpty {
                         CaptionMText(t("wallet__payment_requests").localizedUppercase, textColor: .white64)
-                        ForEach(paymentRequests.active) { request in
+                        ForEach(rows.active) { request in
                             activeRequestCard(request)
                         }
                     }
 
-                    ForEach(historySections) { section in
+                    ForEach(rows.history) { section in
                         CaptionMText(section.title.localizedUppercase, textColor: .white64)
                             .padding(.top, 8)
                         ForEach(section.requests) { request in
@@ -412,6 +443,10 @@ struct PaymentRequestsView: View {
                                 onOpen: request.hasDetails ? { navigation.navigate(.paymentRequestDetail(request.id)) } : nil
                             )
                         }
+                    }
+
+                    if rows.hasMore {
+                        nextRowsMarker
                     }
                 }
                 .padding(.top, 24)
@@ -446,15 +481,21 @@ struct PaymentRequestsView: View {
         .padding(.bottom, ScreenLayout.floatingFooterClearance)
     }
 
-    private var historySections: [HistorySection] {
-        paymentRequests.history.reduce(into: [HistorySection]()) { sections, request in
-            let title = request.createdAt.map { DateFormatterHelpers.getActivityGroupHeader(for: $0) } ?? t("other__earlier")
-            if sections.last?.title == title {
-                sections[sections.count - 1].requests.append(request)
-            } else {
-                sections.append(HistorySection(title: title, requests: [request]))
+    /// Ends the built rows, and asks for more once it is less than a screen below the visible part.
+    private var nextRowsMarker: some View {
+        Color.clear
+            .frame(height: 1)
+            .accessibilityHidden(true)
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let visible = proxy.bounds(of: .scrollView) else { return false }
+                return visible.maxY > -visible.height
+            } action: { isNear in
+                if isNear {
+                    rowLimit += Self.rowsPerPage
+                }
             }
-        }
+            // A new one after each page, so it asks again when it is still near.
+            .id(rowLimit)
     }
 
     @ViewBuilder

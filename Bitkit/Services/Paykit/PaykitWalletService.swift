@@ -428,6 +428,13 @@ final class PaykitWalletService: Sendable {
         return failure.code() == "stopped"
     }
 
+    /// Whether `failure` is the refusal of a signer on this phone that began a start of the account which was cut short. The call did
+    /// nothing, and can be made again once that start is finished.
+    static func isStartUnfinished(_ failure: Error) -> Bool {
+        guard case let WalletError.Recovery(failure) = failure else { return false }
+        return failure.code() == "account_start_unfinished"
+    }
+
     /// Opens the wallet if the sign-in didn't, and has what follows a read of the feed go by the last one again: only while the node
     /// runs can the payment method tell which payments arrived or are still open, and whether the public invoice was paid. None of
     /// that waits for the session.
@@ -826,11 +833,13 @@ final class PaykitWalletService: Sendable {
             mayRestore: { await Self.mayRestore(identity, enrollment) },
             forgetLists: { await PaykitContactLists.shared.takenOver() },
             restore: { backup in
-                guard let session = await Self.homeserverSession(of: enrollment, .shared) else { throw PaykitRequestsError.walletUnavailable }
+                guard let session = await Self.homeserverSession(of: enrollment, .shared), let dispatchOrigin = Env.paykitDispatchOrigin
+                else { throw PaykitRequestsError.walletUnavailable }
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
                 let host = try await Self.closedWalletHost(store: store, identity: identity, session: session)
                 try await Self.enrollmentFlow(
-                    host, store: store, attempt: PaykitOpenAttempt(), identity: enrollment.identity ?? identity, peer: peer
+                    host, store: store, attempt: PaykitOpenAttempt(), identity: enrollment.identity ?? identity, peer: peer,
+                    dispatchOrigin: dispatchOrigin
                 ).takeBack(backup)
             },
             openWallet: { [self] in await start() }
@@ -1392,7 +1401,7 @@ final class PaykitWalletService: Sendable {
                 let method = paymentMethod(isWalletOpen: { attempt.isCurrent })
                 let host = try walletHost(store: store, homeserver: .app(of: attempt), method: method)
                 opensWith = (host, store, method)
-                return enrollmentFlow(host, store: store, attempt: attempt, identity: identity, peer: peer)
+                return enrollmentFlow(host, store: store, attempt: attempt, identity: identity, peer: peer, dispatchOrigin: dispatchOrigin)
             },
             backup: {
                 guard restoresBackup else { return nil }
@@ -1411,9 +1420,7 @@ final class PaykitWalletService: Sendable {
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
             do {
-                return try await opening.open(
-                    identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner
-                )
+                return try await opening.open(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
             } catch let unreadable as PaykitUnreadableStore.Unreadable {
                 // So the next try gets the store at once.
                 opensWith?.store.revoke()
@@ -1421,7 +1428,9 @@ final class PaykitWalletService: Sendable {
             }
         }
         if let opensWith {
-            let flow = enrollmentFlow(opensWith.host, store: opensWith.store, attempt: attempt, identity: identity, peer: peer)
+            let flow = enrollmentFlow(
+                opensWith.host, store: opensWith.store, attempt: attempt, identity: identity, peer: peer, dispatchOrigin: dispatchOrigin
+            )
             let signerCare = PaykitSigningWallet.SignerCare(
                 restore: { identitySecret in
                     // Where another phone took over, it signs too.
@@ -1434,10 +1443,10 @@ final class PaykitWalletService: Sendable {
                     guard try flow.signerIds.load() != signerId else { return }
                     try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) { try flow.signerIds.save(signerId) }
                 },
-                startAccountAgain: { identitySecret, loss in
+                startAccountAgain: { identitySecret, loss, isFinishing in
                     // Pubky Ring does it for a pubky it manages.
                     guard adopted == nil else { throw WalletError.NotSigner }
-                    try await flow.startAccountAgain(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, loss: loss)
+                    try await flow.startAccountAgain(identitySecret: identitySecret, loss: loss, isFinishing: isFinishing)
                 },
                 noteSigner: { try flow.stateStore.noteSigner(isElsewhere: $0) }
             )
@@ -1491,14 +1500,16 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func enrollmentFlow(
-        _ host: WalletHost, store: PaykitWalletStore, attempt: PaykitOpenAttempt, identity: String, peer: Data
+        _ host: WalletHost, store: PaykitWalletStore, attempt: PaykitOpenAttempt, identity: String, peer: Data, dispatchOrigin: String
     ) -> PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps> {
         PaykitEnrollmentFlow(
             steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
             stateStore: PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt),
             signerIds: .backedUp(attempt, identity: peer),
             clientId: PubkySessionService.clientID,
-            identity: identity
+            identity: identity,
+            dispatchOrigin: dispatchOrigin,
+            checkStillWanted: { try attempt.check() }
         )
     }
 
@@ -1652,6 +1663,8 @@ final class PaykitWalletService: Sendable {
 
     /// A read of the feed that what follows it goes by.
     struct FeedRead {
+        /// Stays when the read is followed again.
+        let id = UUID()
         let end: PaykitFeedReadEnd
         /// The account's, which rises when it starts again.
         let generation: UInt64
@@ -1686,7 +1699,7 @@ final class PaykitWalletService: Sendable {
                 // The account can be lost since that read, or have started again.
                 PaykitAutomaticPayments.shared.afterReceive(
                     wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, end: read.end,
-                    keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
+                    keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead, read: read.id
                 )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
@@ -1696,11 +1709,15 @@ final class PaykitWalletService: Sendable {
 
     /// Has Paykit read what the homeserver holds of payments that ended long ago, so that it knows what was paid already. Nobody waits
     /// for that, and each call does only a small part: the rest goes on once no payment screen is open, after a later read of the feed.
+    /// After a restore it loads those payments, which the lists show as they come.
     private static func updateHistory(of wallet: NativeWallet) async {
+        let requests = PaykitWalletRequests.shared
         var isUpdated = false
+        var isAnyLoaded = false
         while true {
             await PaykitScreenReads.shared.areDone()
             guard !Task.isCancelled, !PaykitWalletPause.shared.stands, !PaykitStoreBackups.shared.isPayScreenOpen else { break }
+            let toLoad = await (try? requests.historyToLoad(of: wallet)) ?? 0
             // The close of the wallet doesn't wait for a homeserver that doesn't answer.
             let goesOn = await withDeadline(.seconds(60)) {
                 do {
@@ -1712,13 +1729,21 @@ final class PaykitWalletService: Sendable {
                     return false
                 }
             }
-            guard goesOn == true else { break }
+            if toLoad > 0, !Task.isCancelled {
+                isAnyLoaded = await requests.showLoaded(wallet) < toLoad || isAnyLoaded
+            }
+            guard goesOn == true else {
+                if !isAnyLoaded, !Task.isCancelled {
+                    await requests.noteNoneLoaded(wallet)
+                }
+                break
+            }
             isUpdated = true
         }
         if isUpdated {
             PaykitStoreBackups.shared.historyMoved()
             PaykitWalletReads.shared.expire()
-            PaykitWalletRequests.shared.notifyChanged()
+            requests.notifyChanged()
         }
     }
 
@@ -1879,12 +1904,18 @@ final class PaykitWalletService: Sendable {
     static func callEnded(_ error: Error? = nil, isRepeated: Bool = false) {
         if let error {
             guard mayTakeEffect(error) else { return }
-            sendPasses.askAfterRead()
-            if !isRepeated {
-                feedWaker.wake()
-            }
+            callKept(readsNow: !isRepeated)
         } else {
             sendPasses.ask()
+            PaykitStoreBackups.shared.changed()
+        }
+    }
+
+    /// Paykit kept what a call was to do, or may have. Its next read of the feed sends that, and no pass can before.
+    static func callKept(readsNow: Bool = true) {
+        sendPasses.askAfterRead()
+        if readsNow {
+            feedWaker.wake()
         }
         PaykitStoreBackups.shared.changed()
     }

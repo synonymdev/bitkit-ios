@@ -73,9 +73,12 @@ final class SubscriptionsModel {
         listRead.loadStarts()
         var listRead = PaykitListRead.read
         do {
-            let subscriptions = try await host.subscriptions()
+            let list = try await host.shownSubscriptions()
             guard load == loads else { return }
-            self.subscriptions = subscriptions
+            subscriptions = list.entries
+            if let refusal = list.refusal {
+                throw refusal
+            }
         } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
             // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
             return
