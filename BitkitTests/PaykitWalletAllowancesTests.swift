@@ -302,7 +302,22 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             resumeReadError = error
         }
 
+        private var heldResumeReads: [CheckedContinuation<Void, Never>]?
+
+        /// What can be resumed is read once `releaseResumeReads` comes, as while the server doesn't answer.
+        func holdResumeReads() {
+            heldResumeReads = []
+        }
+
+        func releaseResumeReads() {
+            heldResumeReads?.forEach { $0.resume() }
+            heldResumeReads = nil
+        }
+
         func allowanceResume(record: Data) async throws -> AllowanceResume {
+            if heldResumeReads != nil {
+                await withCheckedContinuation { heldResumeReads?.append($0) }
+            }
             if let resumeReadError {
                 throw resumeReadError
             }
@@ -3757,6 +3772,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
         let holds = await wallet.confirmedHolds
         XCTAssertEqual(holds.count, 2, "Once for each tap")
+    }
+
+    /// The list is read again beside it, and that read has no end of its own.
+    @MainActor
+    func testAResumeThatFailsSaysSoBeforeTheListIsReadAgain() async throws {
+        try await wallet.set(views: [view(1, confirmationNeeded: true)])
+        let model = PaykitAllowancesModel(host: host())
+        await model.load()
+        let shown = try XCTUnwrap(model.paused)
+        await wallet.holdResumeReads()
+        await wallet.failConfirms(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "wait_ended")))
+
+        var isTold = false
+        let resuming = Task { @MainActor in
+            defer { isTold = true }
+            try await model.resumeAutomaticPayments(shown)
+        }
+        try await waitUntil { isTold }
+
+        XCTAssertFalse(model.isResuming)
+        await wallet.releaseResumeReads()
+        let result = await resuming.result
+        XCTAssertNil(try? result.get())
     }
 
     @MainActor
