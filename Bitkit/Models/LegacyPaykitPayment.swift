@@ -25,6 +25,8 @@ struct LegacyPaykitPayment: Equatable, Identifiable {
     var note = ""
     /// Whether an Allowance paid it without asking.
     var isAutoPaid = false
+    /// For a paid one, the ID of its request, with both ends of the period for one of a subscription.
+    var paidFor = ""
 
     var date: Date {
         Date(timeIntervalSince1970: Double(at) / 1000)
@@ -51,7 +53,7 @@ extension LegacyPaykitPayment {
         else { return nil }
         self.init(
             id: id, contact: contact, amount: Amount(asset: asset, value: value), at: at, kind: kind, note: fields["note"]?.string ?? "",
-            isAutoPaid: fields["isAutoPaid"] == .bool(true)
+            isAutoPaid: fields["isAutoPaid"] == .bool(true), paidFor: fields["paidFor"]?.string ?? ""
         )
     }
 
@@ -66,6 +68,9 @@ extension LegacyPaykitPayment {
         if isAutoPaid {
             fields["isAutoPaid"] = .bool(true)
         }
+        if !paidFor.isEmpty {
+            fields["paidFor"] = .string(paidFor)
+        }
         return .object(fields)
     }
 
@@ -79,7 +84,8 @@ extension LegacyPaykitPayment {
         func payment(_ attempt: LegacyPaykitPaymentAttempt, _ kind: Kind) -> Self? {
             Self(
                 id: attempt.attemptId, publicKey: attempt.counterparty, value: attempt.amount, asset: attempt.asset, at: attempt.admittedAt,
-                kind: kind, note: attempt.note, isAutoPaid: attempt.isAutomatic && kind == .paid
+                kind: kind, note: attempt.note, isAutoPaid: attempt.isAutomatic && kind == .paid,
+                paidFor: paidFor(attempt.paymentRequestId, attempt.periodStartsAt, attempt.periodEndsAt)
             )
         }
         return attempts.compactMap {
@@ -87,7 +93,8 @@ extension LegacyPaykitPayment {
         } + old.receipts.filter { $0.preparedLocally || Occasion($0).map { !attempted.contains($0) } ?? true }.compactMap {
             Self(
                 id: $0.receiptId, publicKey: $0.counterparty, value: $0.amount, asset: $0.asset, at: $0.recordedAt,
-                kind: $0.preparedLocally ? .received : .paid, note: $0.note
+                kind: $0.preparedLocally ? .received : .paid, note: $0.note,
+                paidFor: paidFor($0.paymentRequestId, $0.periodStartsAt, $0.periodEndsAt)
             )
         } + failed.compactMap { payment($0, .failed) }
     }
@@ -115,15 +122,21 @@ extension LegacyPaykitPayment {
         return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }.uuidString.lowercased()
     }
 
+    private static func paidFor(_ requestId: String?, _ startsAt: String?, _ endsAt: String?) -> String {
+        requestId.map { [$0, startsAt, endsAt].compactMap { $0 }.joined(separator: "|") } ?? ""
+    }
+
     private init?(
-        id: String, publicKey: String, value: String?, asset: String?, at timestamp: String, kind: Kind, note: String?, isAutoPaid: Bool = false
+        id: String, publicKey: String, value: String?, asset: String?, at timestamp: String, kind: Kind, note: String?, isAutoPaid: Bool = false,
+        paidFor: String
     ) {
         guard let contact = PubkyPublicKeyFormat.normalized(publicKey), let value, let asset, let date = BackupTimestamp.date(timestamp)
         else { return nil }
         // Through whole microseconds, as a `Date` can hold a millisecond as a hair less.
         let at = Int64((date.timeIntervalSince1970 * 1_000_000).rounded()) / 1000
         self.init(
-            id: id, contact: contact, amount: Amount(asset: asset, value: value), at: at, kind: kind, note: note ?? "", isAutoPaid: isAutoPaid
+            id: id, contact: contact, amount: Amount(asset: asset, value: value), at: at, kind: kind, note: note ?? "", isAutoPaid: isAutoPaid,
+            paidFor: kind == .paid ? paidFor : ""
         )
     }
 

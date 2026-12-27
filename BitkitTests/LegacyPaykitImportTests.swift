@@ -377,7 +377,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         ], "A payee's receipt is no second payment, but tells that its attempt went through")
         let stored = try store.current().legacyPayments(of: PaykitWalletContacts.peer(Self.owner))
         XCTAssertEqual(stored.first { $0.id == "a1" }, LegacyPaykitPayment(
-            id: "a1", contact: "pubky\(Self.alex)", amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000, kind: .paid
+            id: "a1", contact: "pubky\(Self.alex)", amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000, kind: .paid, paidFor: "r1"
         ))
         XCTAssertEqual(stored.first { $0.id == "e7" }, LegacyPaykitPayment(
             id: "e7", contact: "pubky\(Self.alex)", amount: Amount(asset: "btc", value: "0.00015"), at: 1_782_203_400_250, kind: .received
@@ -401,6 +401,80 @@ final class LegacyPaykitImportTests: XCTestCase {
             "period": "Coffee club", "byHand": "Lunch", "noMessage": "", "open": "", "received": "Concert tickets",
         ])
         XCTAssertEqual(stored.filter(\.isAutoPaid).map(\.id), ["period"])
+    }
+
+    func testOnlyAPaymentMadeTellsWhatForARequestOrOnePeriodOfASubscription() {
+        let payments = LegacyPaykitPayment.payments(in: old(
+            attempts: [
+                attempt("once", for: "r1", .succeeded), attempt("june", for: "r2", .succeeded, period: .june),
+                attempt("confirmed", for: "r2", .unresolved, period: .july), attempt("open", for: "r3", .unresolved),
+                attempt("failed", for: "r4", .failed),
+            ],
+            receipts: [
+                receipt("receipt", for: "r2", period: .july), receipt("noAttempt", for: "r5", period: .june), receipt("noRequest", for: nil),
+                receipt("received", for: "r6", madeHere: true),
+            ]
+        ))
+
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: payments.map { ($0.id, $0.paidFor) }).filter { !$0.value.isEmpty }, [
+            "once": "r1", "june": "r2|2026-06-22T12:00:00Z|2026-07-22T12:00:00Z",
+            "confirmed": "r2|2026-07-22T12:00:00Z|2026-08-22T12:00:00Z", "noAttempt": "r5|2026-06-22T12:00:00Z|2026-07-22T12:00:00Z",
+        ])
+        XCTAssertEqual(payments.count, 8)
+    }
+
+    func testAPaymentTwoCopiesHaveUnderDifferentIDsShowsOnceWhicheverCameFirst() throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        for period in [nil, Period.june] {
+            // In the older copy a proof or a receipt tells that the attempt went through, in the newer one it failed.
+            let older = LegacyPaykitPayment.payments(in: old(attempts: [attempt("b", for: "r", .succeeded, period: period)]))
+            let failed = attempt("b", for: "r", .failed, period: period)
+            let withProof = old(attempts: [failed, attempt("proof", for: "r", .succeeded, period: period)])
+            let withReceipt = old(attempts: [failed], receipts: [receipt("a", for: "r", period: period)])
+            for newer in [withProof, withReceipt].map(LegacyPaykitPayment.payments) {
+                for (first, second) in [(older, newer), (newer, older)] {
+                    var (here, other) = (PaykitWalletBackup(), PaykitWalletBackup())
+                    here.addLegacyPayments(first, of: identity)
+                    other.addLegacyPayments(second, of: identity)
+                    var joined = here
+                    joined.add(other)
+                    here.addLegacyPayments(second, of: identity)
+
+                    for backup in [joined, here] {
+                        XCTAssertEqual(backup.legacyPayments(of: identity).map(\.id), ["b"], "The earlier one, then the lower ID")
+                        let saved = backup.parts["legacyImport"]?.object?[identity.hex]?.object?["rows"]?.object
+                        XCTAssertEqual(saved.map { Set($0.keys) }, Set(newer.map(\.id)), "Both stay saved")
+                    }
+                }
+            }
+        }
+    }
+
+    func testPaymentsForSomethingElseOrNotKnownWhatForAllShow() throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        let shorter = Period(startsAt: Period.june.startsAt, endsAt: "2026-06-29T12:00:00Z")
+        var otherContact = attempt("otherContact", for: "r", .succeeded)
+        otherContact.counterparty = Self.robin
+        let payments = LegacyPaykitPayment.payments(in: old(
+            attempts: [
+                attempt("june", for: "r", .succeeded, period: .june), attempt("july", for: "r", .succeeded, period: .july),
+                attempt("week", for: "r", .succeeded, period: shorter), attempt("once", for: "r", .succeeded),
+                attempt("otherRequest", for: "r2", .succeeded), otherContact,
+            ],
+            receipts: [receipt("received", for: "r", madeHere: true, period: .june)]
+        ))
+        // As a build before this one saved them.
+        let earlier = ["x", "y"].map {
+            LegacyPaykitPayment(
+                id: $0, contact: "pubky\(Self.alex)", amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000, kind: .paid
+            )
+        }
+        var backup = PaykitWalletBackup()
+
+        backup.addLegacyPayments(payments + earlier, of: identity)
+
+        XCTAssertEqual(Set(backup.legacyPayments(of: identity).map(\.id)), Set((payments + earlier).map(\.id)))
+        XCTAssertEqual(payments.count, 7)
     }
 
     /// The IDs are those 3.2.1 made for these payments of Alex.
@@ -602,6 +676,97 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         XCTAssertEqual(try payments, ["a1": .paid, "a2": .paid])
         XCTAssertTrue(try isDone)
+    }
+
+    /// What an updated wallet backs up, with the encoders and decoders of a backup and a restore, on a phone with no records.
+    func testAWalletRestoredAfterTheUpdateShowsTheHistoryOnceAndStartsNothing() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let databases = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        func openDatabase(_ name: String) throws {
+            let directory = databases.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            _ = try initDb(basePath: directory.path)
+        }
+        await drainCoreServiceQueue()
+        addTeardownBlock {
+            await self.drainCoreServiceQueue()
+            await self.repointCoreToAppStorage()
+            try? FileManager.default.removeItem(at: databases)
+        }
+        let alex = JSONValue.string("pubky\(Self.alex)")
+        walletBackup = backupWithCopy(["allowances": .object(["pubky\(Self.owner)": .object([
+            "groups": .array([.object([
+                "id": .string("g"), "counterparty": alex, "allowanceIds": .array([.string("ended"), .string("active")]),
+            ])]),
+            "automaticSpends": .array([]), "endedAllowanceIds": .array([.string("pubky\(Self.alex)/ended")]),
+        ])])])
+        state = .success(old(attempts: [
+            attempt("a1", for: "plan", .succeeded, period: .june, note: "Coffee plan"),
+            attempt("a2", for: "beans", .succeeded, note: "Coffee beans"),
+            attempt("a3", for: "plan", .succeeded, period: .july, note: "Coffee plan"),
+        ]))
+
+        try openDatabase("updated")
+        try await activity.upsertList(["a1", "a2", "a3"].map { id in
+            .lightning(LightningActivity(
+                walletId: WalletScope.default, id: "payment-\(id)", txType: .sent, status: .succeeded, value: 1700, fee: nil, invoice: "lnbc1",
+                message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+            ))
+        })
+        try await activity.appendTags(toActivity: "payment-a2", ["before-the-restore"], walletId: WalletScope.default)
+        let updated = start()
+        try await run(updated)
+        XCTAssertEqual(noticesShown(updated), 1)
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        let history = try store.current().legacyPayments(of: identity)
+        XCTAssertEqual(history.map(\.id), ["a1", "a2", "a3"])
+        XCTAssertEqual(history.map(\.note), ["Coffee plan", "Coffee beans", "Coffee plan"])
+        XCTAssertEqual(Set(history.map(\.kind)), [.paid])
+
+        let records = PaykitBackedUpRecords(
+            saved: store, usdtContacts: PaykitUsdtContacts(defaults: defaults), receipts: PaykitRestoredReceipts(defaults: defaults),
+            identity: { nil }, restoreRequests: { _ in }
+        )
+        let kept = try walletBackup.get()
+        let backedUpWallet = try JSONEncoder().encode(WalletBackupV1(
+            version: 1, createdAt: 1, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
+            paykitSdkBackupState: kept.paykitSdkBackupState, paykitPaymentState: kept.paymentState(activeOnchainAttempt: nil),
+            paykitWallet: records.snapshot()
+        ))
+        let before = try await activity.activityBackupSnapshot()
+        let backedUpActivity = try JSONEncoder().encode(ActivityBackupV1(
+            version: 1, createdAt: 1, activities: before.activities, activityTags: before.tags, closedChannels: before.closedChannels
+        ))
+
+        try openDatabase("restored")
+        saved.withLock { $0 = nil }
+        defaults = try makeIsolatedDefaults()
+        await wallet.forgetWrites()
+        let restoredWallet = try JSONDecoder().decode(WalletBackupV1.self, from: backedUpWallet)
+        walletBackup = .success(LegacyPaykitWalletBackup(restoredWallet, recoveredUsdtPayments: []))
+        let restoredRecords = try XCTUnwrap(restoredWallet.paykitWallet)
+        try store.update { $0.add(restoredRecords) }
+        let migration = BackupFieldMigration.apply(backedUpActivity, fieldMigrations: [
+            "activities": migrateBackupActivitiesJson, "activityTags": migrateBackupActivityTagsJson,
+        ])
+        let restoredActivity = try JSONDecoder().decode(ActivityBackupV1.self, from: AndroidBackupJson.normalized(migration.data))
+        try await activity.upsertList(restoredActivity.activities)
+        try await activity.upsertTags(restoredActivity.activityTags)
+
+        for _ in 1 ... 2 {
+            let opened = start()
+            let isIn = try await run(opened)
+            XCTAssertTrue(isIn)
+            XCTAssertEqual(try store.current().legacyPayments(of: identity), history)
+            XCTAssertEqual(noticesShown(opened), 0, "The user was told on the phone before")
+            let after = try await activity.activityBackupSnapshot()
+            XCTAssertEqual(after.activities.map(\.activityId).sorted(), ["payment-a1", "payment-a2", "payment-a3"])
+            XCTAssertEqual(after.tags.map(\.activityId), ["payment-a2"])
+            XCTAssertEqual(after.tags.map(\.tags), [["before-the-restore"]])
+        }
+        XCTAssertEqual(fetches, [1], "What 3.2 left is not read again")
+        let writes = await wallet.writes
+        XCTAssertEqual(writes, [], "Nothing is accepted, paid or changed")
     }
 
     // MARK: - The notice
@@ -1234,7 +1399,8 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     func testWhatTheUsersOtherPhoneReadOnTheHomeserverCountsHereUntilThisOneReadIt() async throws {
         // As both apps write it.
-        let payment = #"{"contact":"pubky\#(Self.alex)","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid"}"#
+        let payment = #"{"contact":"pubky\#(Self.alex)","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid","#
+            + #""paidFor":"r|2026-07-22T12:00:00Z|2026-08-22T12:00:00Z"}"#
         let read = #"{"contacts":{"pubky\#(Self.alex)":"Alex","pubky\#(Self.blocked)":""},"blocked":["pubky\#(Self.robin)"],"#
             + #""payments":{"a1":\#(payment)},"hadSubscription":true}"#
         let identity = try PaykitWalletContacts.peer(Self.owner).hex

@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
 import os
 import Paykit
@@ -80,7 +81,17 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
             "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady", "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo"
         )
         var backup = PaykitWalletBackup()
-        let payments = [
+        // A period paid by hand, as bitkit-core reads it from its proof.
+        let periods = LegacyPaykitPayment.payments(in: LegacyPaykitBackup(
+            contacts: [], blockedPublicKeys: [], paymentAttempts: [LegacyPaykitPaymentAttempt(
+                counterparty: String(alice.dropFirst(5)), paymentRequestId: "aaaabbbb-1111-4222-8333-000000000007",
+                periodStartsAt: "2026-03-01T00:00:00Z", periodEndsAt: "2026-04-01T00:00:00Z",
+                attemptId: "bbbbcccc-1111-4222-8333-000000000072", amount: "0.0002", asset: "btc", admittedAt: "2026-03-03T09:30:00Z",
+                outcome: .succeeded, isAutomatic: false, note: "Gym"
+            )], receipts: []
+        ))
+        XCTAssertEqual(periods.map(\.kind), [.paid])
+        let payments = periods + [
             LegacyPaykitPayment(
                 id: "ccccdddd-1111-4222-8333-000000000001", contact: alice, amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000,
                 kind: .paid, note: "Coffee club", isAutoPaid: true
