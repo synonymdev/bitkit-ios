@@ -68,6 +68,12 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
+    /// Addresses up to `index` were given to contacts, which no scan so far knew of.
+    func reserved(_ account: OnchainAccount, upTo index: UInt32) -> OnchainWalletFloors {
+        guard floors[account.floorKey].map({ $0 < index }) ?? true else { return self }
+        return raise(account, to: index).unscanned(account)
+    }
+
     /// Floors above `maxIndex` are not ones this app wrote. They are dropped, and what was handed out is no longer
     /// known, as after a lost store.
     func withoutFloorsAbove(_ maxIndex: UInt32) -> OnchainWalletFloors {

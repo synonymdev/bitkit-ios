@@ -6,6 +6,52 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
     private let alice = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     private let bob = "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o"
 
+    /// A restore while the bitkit-core wallet is closed, as it is until the restore ended.
+    func testRestoredCeilingsReachTheWalletThatOpensAfterTheRestore() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-restore-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        var environment = FakeSettings(directory: directory, log: log).seam
+        environment.reservedIndexes = { try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults) }
+        let service = OnchainWalletService(
+            core: core.seam, environment: environment,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("floors\($0)") }),
+            createdMark: OnchainCreatedMark(fileUrl: { directory.appendingPathComponent("mark\($0)") })
+        )
+        var operations = AddressWallet().operations
+        operations.reveal = { type, index, isCurrent in
+            try await service.revealReceiveAddresses(account: OnchainAccount(addressType: type), toIndex: index, isCurrent: isCurrent)
+        }
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: operations)
+        await store.restoreBackup(["nativeSegwit": 9])
+        await store.reconcileReservedIndexesWithLdk()
+
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        await store.reconcileReservedIndexesWithLdk()
+        try await service.syncAndScan()
+        let address = try await service.newAddress(account: nil)
+        XCTAssertEqual(address.index, 10)
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
+    }
+
+    func testTheStoredReservedIndexesAreTheHighestAndAnUnreadableLedgerIsNoneOfThem() async throws {
+        let defaults = try makeIsolatedDefaults()
+        XCTAssertEqual(try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults), [:])
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+        await store.restoreBackup(["nativeSegwit": 0, "taproot": 4])
+        _ = try await store.currentOrRotatedPublicAddress(for: alice)
+        let snapshot = await store.backupSnapshot()
+        let stored = try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: stored.map { ($0.key.stringValue, $0.value) }), snapshot)
+        for broken in [Data("{}".utf8), "text"] as [Any] {
+            defaults.set(broken, forKey: PrivatePaykitAddressReservationStore.defaultsKey)
+            XCTAssertThrowsError(try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults))
+        }
+    }
+
     @MainActor
     func testRemovalAndWipeDrainPublicDerivationBeforeClearingReservations() async throws {
         for kind in [ProfileOperationAdmission.Kind.removal, .walletWipe] {

@@ -166,10 +166,8 @@ actor OnchainWalletService: OnchainBackend {
             let task = Task { await importDuringSync(open) }
             _ = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { await task.value }
         }
-        let view = try await viewBeforeSync(open)
         do {
-            _ = try await open.wallet.sync()
-            try await recordSync(open, view)
+            try await syncCore(open)
         } catch {
             // A sync that fails half way stored what it found until then
             await drainEventsLogged()
@@ -178,6 +176,13 @@ actor OnchainWalletService: OnchainBackend {
         await drainEventsLogged()
         // For a store whose scan was recorded and whose step after it failed or never ran
         await hideUnlistedOnce(open)
+    }
+
+    /// The one place that calls bitkit-core's sync, so that every sync records what it found out about the wallet.
+    private func syncCore(_ open: OpenedWallet) async throws {
+        let view = try await viewBeforeSync(open)
+        _ = try await open.wallet.sync()
+        try await recordSync(open, view)
     }
 
     /// Tries again to reveal the accounts below their floor. Returns what the sync that follows covers, `nil` when an
@@ -216,8 +221,8 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// Scans every account with the gap the wallet requires, when a loaded one owes that. Returns true when a scan ran
-    /// to its end, and false when none was owed or a sync, a scan or a server change was running. A scan that fails
-    /// stays owed.
+    /// to its end, and false when none was owed or a sync, a scan, a server change or an import was running. A
+    /// scan that fails stays owed.
     ///
     /// The scan runs on when the caller is cancelled. Only a stop, a wipe or a server change ends it.
     @discardableResult
@@ -226,7 +231,7 @@ actor OnchainWalletService: OnchainBackend {
         guard let stopGap = try await owedScanStopGap(open) else { return false }
         // Nothing suspends between these checks and the flag, so of a sync and a scan only one begins
         guard isOpen(open.wallet) else { throw OnchainWalletNotOpen() }
-        guard !open.work.isScanning, open.work.syncs == 0, open.work.serverChanges == 0 else { return false }
+        guard !open.work.isScanning, open.work.syncs == 0, open.work.serverChanges == 0, open.work.imports == 0 else { return false }
         open.work.isScanning = true
         try await Task {
             try await scan(open, stopGap: stopGap)
@@ -259,9 +264,11 @@ actor OnchainWalletService: OnchainBackend {
         // Fixed before the scan starts: a scan says how far past the revealed addresses nothing was paid, so it counts
         // for an account that was revealed to its floor then, and that the caller did not reveal further meanwhile
         let ready: [OnchainAccount: Int] = try await storeTurn.withTurn {
+            let accounts = try await Self.loadedAccounts(wallet)
+            try applyReservedIndexesLogged(open, accounts)
             let floors = try floors(open)
             var ready: [OnchainAccount: Int] = [:]
-            for account in try await Self.loadedAccounts(wallet) {
+            for account in accounts {
                 do {
                     try await Self.revealToFloor(wallet, floors, account)
                     ready[account] = opened?.reveals[account] ?? 0
@@ -314,7 +321,7 @@ actor OnchainWalletService: OnchainBackend {
                 // A cancelled caller never saves the new server, so the wallet must not stay on it. bitkit-core
                 // finishes the call above also when the caller was cancelled during it.
                 try Task.checkCancellation()
-                _ = try await wallet.sync()
+                try await syncCore(open)
                 await drainEventsLogged()
                 try Task.checkCancellation()
             } catch {
@@ -443,6 +450,8 @@ actor OnchainWalletService: OnchainBackend {
             } else {
                 try await Self.primaryAccount(open.wallet)
             }
+            // Read here too: another device's reservations can arrive while the wallet is open
+            try applyReservedIndexes(open, [target])
             let floors = try floors(open)
             guard floors.mayHandOut(target) else { throw OnchainWalletScanOwed() }
             // The reveal at the open or at the account's load may have failed. bitkit-core does nothing when the
@@ -495,7 +504,8 @@ actor OnchainWalletService: OnchainBackend {
             if let floor = floors.floorOf(account), toIndex <= floor {
                 return
             }
-            guard floors.mayHandOut(account) else { throw OnchainWalletScanOwed() }
+            try applyReservedIndexes(open, [account])
+            guard try self.floors(open).mayHandOut(account) else { throw OnchainWalletScanOwed() }
             guard isCurrent() else { throw CancellationError() }
             try await raiseFloor(open, account, to: toIndex, isLoaded: true) { $0 }
         }
@@ -580,6 +590,9 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     private func importPending(_ open: OpenedWallet, reread: Bool = false) async throws {
+        // No scan starts meanwhile: an index that arrives during one makes it count for nothing
+        open.work.imports += 1
+        defer { open.work.imports -= 1 }
         do {
             let pending = try await accountsToImport(open, reread: reread)
             guard !pending.isEmpty else { return }
@@ -974,8 +987,19 @@ actor OnchainWalletService: OnchainBackend {
             for failure in failedAccounts {
                 Logger.error("Failed to load watch-only account \(failure.recordId): \(Self.redacted(failure.error))", context: Self.context)
             }
-            let floors = try await adoptFloors(store.wallet, walletIndex: walletIndex)
+            var floors = try await adoptFloors(store.wallet, walletIndex: walletIndex)
             let accounts = try await Self.loadedAccounts(store.wallet)
+            do {
+                // Before the first scan, so that one scan covers them too
+                let reserved = try reservedAboveFloor(floors, accounts)
+                if !reserved.isEmpty {
+                    floors = try floorStore.update(walletIndex: walletIndex) { stored in
+                        reserved.reduce(stored ?? floors) { $0.reserved($1.0, upTo: $1.1) }
+                    } ?? floors
+                }
+            } catch is OnchainReservedIndexesUnreadable {
+                logUnreadableReservations()
+            }
             var accountsBelowFloor: [OnchainAccount] = []
             for account in accounts {
                 do {
@@ -1238,10 +1262,58 @@ actor OnchainWalletService: OnchainBackend {
         try await storeTurn.withTurn {
             let open = try requireOpen()
             try await load(open.wallet)
+            try applyReservedIndexesLogged(open, [account])
             // When this fails the account stays loaded, and `newAddress` reveals again before it hands anything out
             try await Self.revealToFloor(open.wallet, floors(open), account)
             try await then(open)
         }
+    }
+
+    /// Makes the indexes that are reserved for contacts floors of the loaded main accounts, so that the wallet gives
+    /// none of them to somebody else and its scan looks beyond them. A restore brings them, and another device on the
+    /// wallet. It hands out nothing, so it works while a scan is owed. The caller reveals up to the floors after it.
+    ///
+    /// Called in the store turn. Throws `OnchainReservedIndexesUnreadable` when they cannot be read.
+    private func applyReservedIndexes(_ open: OpenedWallet, _ accounts: [OnchainAccount]) throws {
+        for (account, index) in try reservedAboveFloor(floors(open), accounts) {
+            // A scan or sync that runs now did not ask for these addresses
+            opened?.reveals[account, default: 0] += 1
+            opened?.importRaises += 1
+            try updateFloors(open) { $0.reserved(account, upTo: index) }
+        }
+    }
+
+    /// The reserved indexes above the floors, of main accounts: watch-only ones have no reservations.
+    private func reservedAboveFloor(_ floors: OnchainWalletFloors, _ accounts: [OnchainAccount]) throws -> [(OnchainAccount, UInt32)] {
+        let accounts = accounts.filter { $0.accountIndex == 0 }
+        guard !accounts.isEmpty else { return [] }
+        let reserved: [AddressType: UInt32]
+        do {
+            reserved = try environment.reservedIndexes()
+        } catch {
+            throw OnchainReservedIndexesUnreadable()
+        }
+        return accounts.compactMap { account in
+            guard let index = reserved[account.addressType], floors.floorOf(account).map({ index > $0 }) ?? true else { return nil }
+            guard index <= Self.maxRevealIndex else {
+                Logger.error("Refused the reserved index of \(account.floorKey): out of range", context: Self.context)
+                return nil
+            }
+            return (account, index)
+        }
+    }
+
+    /// For the steps that hand out nothing: they go on without the reserved indexes, and `newAddress` asks again.
+    private func applyReservedIndexesLogged(_ open: OpenedWallet, _ accounts: [OnchainAccount]) throws {
+        do {
+            try applyReservedIndexes(open, accounts)
+        } catch is OnchainReservedIndexesUnreadable {
+            logUnreadableReservations()
+        }
+    }
+
+    private func logUnreadableReservations() {
+        Logger.error("The indexes reserved for contacts cannot be read: no new address until they can", context: Self.context)
     }
 
     /// Reveals at every open, load, scan and new address, with no record of what was revealed before: bitkit-core
@@ -1392,6 +1464,10 @@ struct OnchainWalletScanOwed: Error, Equatable {}
 /// A full scan of the wallet is running, and no sync until it ended.
 struct OnchainScanRunning: Error, Equatable {}
 
+/// Which receive indexes are reserved for contacts cannot be read, so the next address could be one of them. No
+/// address is handed out; balance, sends and scans go on.
+struct OnchainReservedIndexesUnreadable: Error, Equatable {}
+
 /// What `OnchainWalletService.facts` answers.
 struct OnchainWalletFacts: Equatable, Sendable {
     /// The wallet's own balance can be shown.
@@ -1445,6 +1521,8 @@ private final class NetworkWork: @unchecked Sendable {
     /// Syncs that began and did not end, also those that wait for the import.
     var syncs = 0
     var serverChanges = 0
+    /// Imports that read ldk-node's indexes, also after the sync that began one went on without it.
+    var imports = 0
 }
 
 /// What a sync covers: the accounts loaded when it began, revealed up to what was known by then.
@@ -1634,6 +1712,9 @@ struct OnchainWalletEnvironment: Sendable {
     var addressTypes: @Sendable () -> (selected: AddressType, monitored: [AddressType])
     /// The records to load: tracked, and set up or being set up.
     var watchOnlyAccounts: @Sendable (_ walletIndex: Int) throws -> [WatchOnlyAccountRecord]
+    /// The highest receive index of each address type that is reserved for a contact, here or on another device on the
+    /// wallet. It must not wait for whoever reserves them, who waits for this wallet.
+    var reservedIndexes: @Sendable () throws -> [AddressType: UInt32]
     var electrumUrl: @Sendable () -> String
     var storeUrl: @Sendable (_ walletIndex: Int) -> URL
     var prepareStoreDirectory: @Sendable (URL) throws -> Void
@@ -1668,6 +1749,7 @@ struct OnchainWalletEnvironment: Sendable {
             return (state.selectedType, state.monitoredTypes)
         },
         watchOnlyAccounts: { try WatchOnlyAccountStore.enabledAccounts(for: $0) },
+        reservedIndexes: { try PrivatePaykitAddressReservationStore.storedReservedIndexes() },
         electrumUrl: { ElectrumConfigService().getCurrentServer().fullUrl },
         storeUrl: { OnchainWalletStorage.storeUrl(walletIndex: $0) },
         prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },

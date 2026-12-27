@@ -69,6 +69,7 @@ final class OnchainWalletNativeTests: XCTestCase {
             passphrase: { _ in nil },
             addressTypes: { (.nativeSegwit, [.nativeSegwit]) },
             watchOnlyAccounts: { _ in [] },
+            reservedIndexes: { [:] },
             electrumUrl: { Self.unreachableServer },
             storeUrl: { _ in storeUrl },
             prepareStoreDirectory: { try OnchainWalletStorage.prepareDirectory($0, isBackedUp: false) },

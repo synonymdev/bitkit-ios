@@ -609,7 +609,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("setServer") || $0 == "sync" })
 
         try await service.setElectrumServer("ssl://new.example:50002")
-        XCTAssertEqual(wallet.calls.suffix(2), ["setServer ssl://new.example:50002", "sync"])
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("setServer") || $0 == "sync" }.suffix(2), ["setServer ssl://new.example:50002", "sync"])
 
         // bitkit-core ends the scan, which stays owed and can start again
         wallet.fullScanError = OnchainWalletError.SyncSuperseded
@@ -2160,13 +2160,20 @@ final class OnchainWalletServiceTests: XCTestCase {
     // MARK: - Electrum server
 
     func testAServerChangeSyncsWithTheNewServer() async throws {
+        try settings.forgetCreation()
+        settings.ldkReadError = nil
         let wallet = core.willOpen()
         _ = try await service.open(walletIndex: 0)
 
+        try await service.importLdkIndexes()
         try await service.setElectrumServer("ssl://new.example:50002")
 
         XCTAssertEqual(wallet.electrumUrl, "ssl://new.example:50002")
-        XCTAssertEqual(wallet.calls.suffix(2), ["setServer ssl://new.example:50002", "sync"])
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("setServer") || $0 == "sync" }.suffix(2), ["setServer ssl://new.example:50002", "sync"])
+        // It is a sync as any other: the wallet is complete now
+        let facts = try await service.facts()
+        XCTAssertTrue(facts.syncedOnce)
+        XCTAssertTrue(facts.completeOnce)
     }
 
     func testAServerChangeGoesBackWhenTheSyncFails() async throws {
@@ -2181,7 +2188,11 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         XCTAssertEqual(wallet.electrumUrl, settings.electrumUrl)
         XCTAssertEqual(
-            wallet.calls.suffix(3), ["setServer ssl://other-network.example:50002", "sync", "setServer \(settings.electrumUrl)"]
+            wallet.calls.filter { $0.hasPrefix("setServer") || $0 == "sync" }.suffix(3), [
+                "setServer ssl://other-network.example:50002",
+                "sync",
+                "setServer \(settings.electrumUrl)",
+            ]
         )
     }
 
@@ -2451,6 +2462,9 @@ final class FakeSettings: @unchecked Sendable {
     var addressTypes: (selected: Bitkit.AddressType, monitored: [Bitkit.AddressType]) = (.nativeSegwit, [.nativeSegwit])
     var accounts: [Bitkit.WatchOnlyAccountRecord] = []
     var accountsError: Error?
+    /// The highest indexes the reservation ledger holds, and an error when it cannot be read.
+    var reservedIndexes: [Bitkit.AddressType: UInt32] = [:]
+    var reservedError: Error?
     var electrumUrl = "ssl://electrum.example:50001"
     var prepareError: Error?
 
@@ -2522,6 +2536,12 @@ final class FakeSettings: @unchecked Sendable {
                     throw error
                 }
                 return self.accounts
+            },
+            reservedIndexes: {
+                if let error = self.reservedError {
+                    throw error
+                }
+                return self.reservedIndexes
             },
             electrumUrl: { self.electrumUrl },
             storeUrl: { self.directory.appendingPathComponent("wallet\($0)/onchain") },

@@ -659,7 +659,7 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         await assertScanOwed()
     }
 
-    func testASlowVssServerHoldsNeitherTheSyncNorItsScan() async throws {
+    func testASlowVssServerDoesNotHoldTheSyncAndHoldsTheScanUntilItsDeadline() async throws {
         let hold = Hold()
         settings.ldkReadHold = hold
         settings.ldkImportTimeout = 0.6
@@ -667,11 +667,12 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         service = makeService()
         let wallet = try await openUsedSeed()
 
-        // The sync and its scan end while the read is still waiting
+        // The sync ends while the read is still waiting. A scan waits for its end
         try await service.syncAndScan()
 
         XCTAssertEqual(settings.ldkReads.count, 1)
-        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
+        XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, 1)
+        XCTAssertTrue(scans(wallet).isEmpty)
         XCTAssertEqual(try record().imported, [])
         await assertImportPending()
 
@@ -682,6 +683,8 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertNil(error)
         XCTAssertEqual(settings.ldkReads.count, 2)
         XCTAssertEqual(try record().floors, [nativeSegwit.floorKey: 4])
+        try await service.runOwedScan()
+        XCTAssertEqual(scans(wallet), ["fullScan(1000)"])
 
         // The answer that comes after the wait was given up changes nothing
         settings.ldkIndexes = [index("native_segwit", 6), index("taproot", 6)]
@@ -751,32 +754,36 @@ final class OnchainLdkIndexImportTests: XCTestCase {
         XCTAssertTrue(scans(wallet).isEmpty)
     }
 
-    func testAnImportThatEndsDuringTheScanIsLeftToTheNextOne() async throws {
+    func testNoScanStartsWhileAnImportRunsThatItsSyncDidNotWaitFor() async throws {
         let readHold = Hold()
-        let scanHold = Hold()
         settings.ldkReadHold = readHold
         settings.ldkIndexes = [index("native_segwit", 6)]
         let wallet = try await openUsedSeed()
-        wallet.fullScanHold = scanHold
         let service = try XCTUnwrap(service)
+        // The sync goes on without the import after its grace
+        try await service.sync()
+        XCTAssertEqual(wallet.calls.filter { $0 == "sync" }.count, 1)
+        let during = try await service.runOwedScan()
+        XCTAssertFalse(during)
+        XCTAssertTrue(scans(wallet).isEmpty)
 
-        let sync = Task { try await service.syncAndScan() }
-        await scanHold.waitUntilReached()
-        // The scan began without the answer; now it comes
         readHold.release()
         for _ in 0 ..< 200 where try record().floors.isEmpty {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        wallet.fullScanHold = nil
-        scanHold.release()
-        try await sync.value
-
-        // The scan does not count for what the import revealed meanwhile
-        await assertScanOwed()
         try await service.syncAndScan()
-        XCTAssertEqual(scans(wallet).count, 2)
+        // One scan covers what the import revealed
+        XCTAssertEqual(scans(wallet).count, 1)
         let address = try await service.newAddress(account: nil)
         XCTAssertEqual(address.index, 7)
+    }
+
+    func testAScanStartsAfterAnImportThatFailed() async throws {
+        settings.ldkReadError = URLError(.timedOut)
+        try await openUsedSeed()
+        try await service.sync()
+        let ran = try await service.runOwedScan()
+        XCTAssertTrue(ran)
     }
 
     func testACancelledSyncDoesNotWaitForTheServer() async throws {

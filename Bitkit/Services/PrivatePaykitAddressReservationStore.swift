@@ -330,7 +330,26 @@ actor PrivatePaykitAddressReservationStore {
         return (address: address, addressType: addressType)
     }
 
+    /// The highest reserved index of each address type as stored, for the on-chain wallet. Not through the actor, which
+    /// waits for that wallet while it reserves. An index the ledger does not hold yet comes from the wallet itself.
+    /// Throws when there is a ledger that cannot be read.
+    nonisolated static func storedReservedIndexes(defaults: UserDefaults = .standard) throws -> [AddressType: UInt32] {
+        guard defaults.object(forKey: defaultsKey) != nil else { return [:] }
+        guard let data = defaults.data(forKey: defaultsKey), let ledger = decodeStoredLedger(data), ledger.version == schemaVersion else {
+            throw ProfileRemovalStore.StoreError.unavailable
+        }
+        return highestReservedIndexes(ledger).reduce(into: [:]) { result, entry in
+            if let addressType = AddressType.from(string: entry.key) {
+                result[addressType] = entry.value
+            }
+        }
+    }
+
     private func highestReservedReceiveIndexByAddressType() -> [String: UInt32] {
+        Self.highestReservedIndexes(ledger)
+    }
+
+    private static func highestReservedIndexes(_ ledger: Ledger) -> [String: UInt32] {
         var highest = ledger.reservedReceiveIndexesByAddressType.compactMapValues { $0.max() }
         for (addressType, ceiling) in ledger.restoredReservedReceiveIndexCeilingsByAddressType {
             highest[addressType] = max(highest[addressType] ?? 0, ceiling)
