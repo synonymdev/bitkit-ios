@@ -179,6 +179,21 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         }
     }
 
+    func testACallDuringWhichPaykitRefusedWhatItHadKeptTellsOnlyOfANewAllowance() async throws {
+        var told: [PaykitActionsUnderWay.Action] = []
+        let telling = underWay.wentThrough.sink { told.append($0.action) }
+        defer { telling.cancel() }
+        for (index, action) in [PaykitActionsUnderWay.Action.accept, .decline, .end, .propose].enumerated() {
+            let answering = start(action, on: subjects[0])
+            await call.waitForCall(index + 1)
+            underWay.keptWasRefused()
+            call.answer()
+            try await answering.value
+            XCTAssertNil(underWay.action(on: subjects[0]), "It can be made again")
+        }
+        XCTAssertEqual(told, [.propose, .propose])
+    }
+
     func testAnActionFromBeforeASignOutTouchesNoneAfterIt() async throws {
         var told = 0
         let telling = underWay.wentThrough.sink { _ in told += 1 }

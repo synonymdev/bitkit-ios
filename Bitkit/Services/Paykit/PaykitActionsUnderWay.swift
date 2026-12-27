@@ -69,11 +69,11 @@ final class PaykitActionsUnderWay {
         } catch {
             throw end(started, on: subject) ? error : CancellationError()
         }
-        guard underWay[subject]?.id == started.id else { return answer }
-        let record = record(answer)
-        underWay[subject]?.sentAt = .now
-        underWay[subject]?.record = record
-        wentThrough.send((action, subject, record))
+        guard var sent = underWay[subject], sent.id == started.id else { return answer }
+        sent.sentAt = .now
+        sent.record = record(answer)
+        underWay[subject] = sent
+        tell(sent, on: subject)
         let isListed = await isListed(answer)
         // The read that the call had asked for can have begun before `sentAt`, and the next one comes up to a minute later.
         if !isListed, underWay[subject]?.id == started.id {
@@ -92,14 +92,17 @@ final class PaykitActionsUnderWay {
         }
     }
 
-    /// Ends one whose call went through and tells of it. What may have been refused instead tells nobody that it went through, so a
-    /// sheet about it stays, and the lists say how it ended. The one for a new Allowance closes all the same: left open, it could send
-    /// a second one beside the first.
+    /// Ends one whose call went through and tells of it.
     private func endSent(_ started: UnderWay, on subject: Subject) {
         guard let sent = underWay[subject], end(started, on: subject) else { return }
-        if !sent.mayBeRefused || sent.action == .propose {
-            wentThrough.send((sent.action, subject, sent.record))
-        }
+        tell(sent, on: subject)
+    }
+
+    /// What may have been refused instead tells nobody that it went through, so a sheet about it stays, and the lists say how it ended.
+    /// The one for a new Allowance closes all the same: left open, it could send a second one beside the first.
+    private func tell(_ sent: UnderWay, on subject: Subject) {
+        guard !sent.mayBeRefused || sent.action == .propose else { return }
+        wentThrough.send((sent.action, subject, sent.record))
     }
 
     /// The server refused for good something that Paykit had kept, which can be any of what is under way.
