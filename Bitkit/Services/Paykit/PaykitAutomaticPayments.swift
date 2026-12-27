@@ -1079,7 +1079,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             try (lastAllowances.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject), file.load())
         }
         for allowance in known {
-            if Self.mayStillPay(allowance), allowance.status != .proposed, allowance.isExecuted(by: appId), !isNotResumed(allowance.record) {
+            if Self.mayStillPay(allowance), !Self.isProposal(allowance), allowance.isExecuted(by: appId), !isNotResumed(allowance.record) {
                 paying.mayYetPay.insert(allowance.counterparty)
             }
             let mayPay = isEnabled && Self.pays(allowance) && !isNotResumed(allowance.record) && allowance.isExecuted(by: appId)
@@ -1117,6 +1117,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Not one that waits for its answer, or for the check of its acceptance: it starts with that acceptance.
     private static func wasAccepted(_ allowance: AllowanceView) -> Bool {
         allowance.role == .allower && ![.proposed, .awaitingConflictCheck].contains(allowance.status)
+    }
+
+    /// One that waits for its answer, also while Paykit checks it for a conflict.
+    private static func isProposal(_ allowance: AllowanceView) -> Bool {
+        allowance.status == .proposed || allowance.status == .awaitingConflictCheck && allowance.acceptanceCreatedAtMs == nil
     }
 
     /// Neither over nor one the contact pays under: this wallet pays under it, or may once it is accepted or goes on.

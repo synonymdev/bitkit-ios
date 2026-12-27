@@ -3557,29 +3557,32 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testWhatCameWhileAMessageOfItsContactWaitedStaysTheUsersAlsoWhenThatWasTheAcceptance() async throws {
-        var new = try allowance(3, of: 5)
-        new.acceptanceCreatedAtMs = nowMs
-        var offered = new
-        offered.status = .proposed
-        offered.acceptanceCreatedAtMs = nil
-        let service = await service(paying: [offered])
-        // The contact's clock can be ahead.
-        let earlier = try request(1, from: 5, madeAt: nowMs + 1000)
-        let contact = new.counterparty
-        unjudged.withLock { $0 = [contact] }
-        await wallet.set(requests: [earlier])
-        await look(by: service)
+        for status in [AllowanceStatus.proposed, .awaitingConflictCheck] {
+            var new = try allowance(3, of: 5)
+            new.acceptanceCreatedAtMs = nowMs
+            var offered = new
+            offered.status = status
+            offered.acceptanceCreatedAtMs = nil
+            let service = await service(paying: [offered])
+            // The contact's clock can be ahead.
+            let earlier = try request(1, from: 5, madeAt: nowMs + 1000)
+            let contact = new.counterparty
+            unjudged.withLock { $0 = [contact] }
+            await wallet.set(requests: [earlier])
+            await look(by: service)
 
-        unjudged.withLock { $0 = [] }
-        await wallet.set(allowances: [new])
-        await read([earlier], by: service)
-        await read([earlier], by: service)
-        pass(minutes: 1)
-        let later = try request(2, from: 5, madeAt: nowMs)
-        await read([earlier, later], by: service)
-        await service.payWaiting()?.value
+            unjudged.withLock { $0 = [] }
+            await wallet.set(allowances: [new])
+            await read([earlier], by: service)
+            await read([earlier], by: service)
+            pass(minutes: 1)
+            let later = try request(2, from: 5, madeAt: nowMs)
+            await read([earlier, later], by: service)
+            await service.payWaiting()?.value
 
-        XCTAssertEqual(payer.payments.map(\.request), [later.id])
+            XCTAssertEqual(payer.payments.map(\.request), [later.id], "\(status)")
+            startOver()
+        }
     }
 
     func testAReadIsMadeThoughItsLookCantBeNotedWhenNothingCouldBePaid() async throws {
