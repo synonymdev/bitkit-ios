@@ -17,7 +17,7 @@ index 15b3fa4..73c8766 100644
 +    signal: AbortSignal.timeout(timeout),
    });
    if (!response.ok) throw new Error(`USDT fixture HTTP ${response.status}`);
-@@ -35,4 +36,36 @@ export function usdtFixture<T>(method: string, params: unknown[] = []): Promise<
+@@ -35,4 +36,44 @@ export function usdtFixture<T>(method: string, params: unknown[] = []): Promise<
  }
 
 +export async function checkUsdtServices(stage: string, fundingTx?: string) {
@@ -43,6 +43,14 @@ index 15b3fa4..73c8766 100644
 +      return receipt?.status === '0x1' && receipt.transactionHash.toLowerCase() === fundingTx.toLowerCase();
 +    },
 +  };
++  if (stage === 'startup') {
++    checks.token = async () => {
++      const result = await localUsdtRpc<string>(process.env.USDT_RPC_URL, 'eth_call', [
++        { to: USDT_TOKEN, data: `0x70a08231${addressTopic(USDT_PAYMASTER).slice(2)}` }, 'latest',
++      ], 30_000);
++      return /^0x[0-9a-f]{64}$/i.test(result);
++    };
++  }
 +  const results = await Promise.all(Object.entries(checks).map(async ([name, probe]) => {
 +    const start = Date.now();
 +    const ok = await probe().catch(() => false);
@@ -76,6 +84,13 @@ index db19c1f..dac7ed3 100644
 +  checkUsdtServices,
    fundUsdt,
    prepareUsdtFixture,
+@@ -44,5 +45,5 @@ async function expectUsdtBalance(atomicBalance: bigint) {
+       return displayed.replace(/\s/g, '').replace(/^\$/, '') === amount;
+     },
+-    { timeout: 90_000, interval: 1_000, timeoutMsg: `Expected USDT wallet balance ${amount}` }
++    { timeout: atomicBalance === 0n ? 180_000 : 90_000, interval: 1_000, timeoutMsg: `Expected USDT wallet balance ${amount}` }
+   );
+ }
 @@ -66,5 +67,33 @@ async function fundWallet(amount: string, atomicAmount: bigint) {
    expect(await usdtBalance(address)).toBe(atomicAmount);
    await expectUsdtBalance(atomicAmount);
@@ -85,7 +100,7 @@ index db19c1f..dac7ed3 100644
 +
 +async function requireHealthyUsdt(stage: string, txid?: string) {
 +  await browser.waitUntil(() => checkUsdtServices(stage, txid), {
-+    timeout: 30_000, interval: 2000, timeoutMsg: `USDT services unavailable: ${stage}`,
++    timeout: stage === 'startup' ? 90_000 : 30_000, interval: 2000, timeoutMsg: `USDT services unavailable: ${stage}`,
 +  });
 +}
 +

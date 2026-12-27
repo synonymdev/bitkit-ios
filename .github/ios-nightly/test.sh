@@ -30,7 +30,7 @@ for attempt in 1 2 3; do
     scenario=${marker##*/}
     scenario=${scenario%-submitted}
     if [[ "$filter" == *"$scenario"* ]]; then
-      echo "::error::$scenario already submitted a Lightning payment; refusing to repeat it"
+      echo "::error::$scenario payment submission started; refusing to repeat it"
       exit 1
     fi
   done

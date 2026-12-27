@@ -1,12 +1,35 @@
 diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
 --- a/test/specs/spark.e2e.ts
 +++ b/test/specs/spark.e2e.ts
-@@ -31,4 +31,5 @@
+@@ -31,4 +31,6 @@
  import { launchFreshApp, reinstallApp } from '../helpers/setup';
  import { ciIt } from '../helpers/suite';
  import { paySparkInvoice } from '../helpers/spark-payment';
 +import { connect } from 'node:http2';
++import { writeFileSync } from 'node:fs';
 
+@@ -48,8 +50,20 @@
+ async function sparkFixture(...args: string[]): Promise<string> {
+   const { stdout } = await runCommand(resolve(__dirname, '../../scripts/local-backend'), args, {
+-    timeout: 120_000,
++    timeout: args[0] === 'spark-fund' ? 240_000 : 120_000,
+   });
+   return stdout.trim();
+ }
++
++async function fundSpark(scenario: 'spark_3' | 'spark_4', address: string, sats: number) {
++  writeFileSync(`artifacts/${scenario}-submitted`, new Date().toISOString(), { flag: 'wx' });
++  try {
++    const txid = await sparkFixture('spark-fund', address, String(sats));
++    if (!/^[a-f0-9]{64}$/.test(txid)) throw new Error('Invalid funding response');
++    return txid;
++  } catch (error) {
++    const reason = (error as { killed?: boolean })?.killed ? 'timeout' : 'command failure';
++    throw new Error(`${scenario} funding ${reason}; submission unverified, not resubmitting`);
++  }
++}
+
+ async function sparkChain<T>(path: string): Promise<T> {
 @@ -94,2 +95,29 @@
 +function operatorReady(port: number): Promise<boolean> {
 +  return new Promise((resolve) => {
@@ -69,3 +92,13 @@ diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
      await tapAndExpect({ id: 'Close' }, { anyVisible: [{ id: 'TotalBalance-primary' }] });
 
      await browser.waitUntil(
+@@ -344,3 +386,3 @@
+     const address = await copySparkDepositAddress();
+-    const txid = await sparkFixture('spark-fund', address, String(depositSats));
++    const txid = await fundSpark('spark_3', address, depositSats);
+
+@@ -376,3 +418,3 @@
+     await swipeFullScreen('down');
+-    const fundingTxid = await sparkFixture('spark-fund', savingsAddress, String(fundingSats));
++    const fundingTxid = await fundSpark('spark_4', savingsAddress, fundingSats);
+     await waitForSparkTransaction(fundingTxid, /^in the mempool$/);
