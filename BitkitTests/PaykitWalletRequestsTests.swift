@@ -2043,7 +2043,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let request = request(from: other.bytes)
         await wallet.set(requests: [request])
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
-        await destinations.set(begins: "a2")
         await destinations.set(answer: .success(
             PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a2")), publicFailures: [])
         ))
