@@ -145,7 +145,7 @@ index 0312b4b..410c6e8 100644
 -  await acknowledgeReceivedPayment({ timeout: 90_000 });
 -  await expectFundedSparkWallet(amount);
 +  await paySparkInvoice(scenario, invoice, amount, sparkFixture, async () => {
-+    await acknowledgeReceivedPayment({ timeout: 90_000 });
++    await acknowledgeReceivedPayment({ timeout: 210_000 });
 +    await expectFundedSparkWallet(amount);
 +  });
  }

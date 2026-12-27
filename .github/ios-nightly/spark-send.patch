@@ -60,6 +60,12 @@ diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
 +
  async function receiveSparkLightning(scenario: string, amount = lightningFundingSats) {
    const originalInvoice = await getReceiveAddress('lightning');
+@@ -103,4 +144,5 @@ async function receiveSparkLightning(scenario: string, amount = lightningFundingSats) {
+   await swipeFullScreen('down');
+
++  await waitForOperators();
+   await paySparkInvoice(scenario, invoice, amount, sparkFixture, async () => {
+     await acknowledgeReceivedPayment({ timeout: 210_000 });
 @@ -298,11 +326,24 @@
      await expectTextWithin('ReviewAmount-primary', formatSats(sendSats));
 -    await dragOnElement('GRAB', 'right', 0.95);
