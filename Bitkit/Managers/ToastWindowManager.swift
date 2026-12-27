@@ -135,6 +135,18 @@ class ToastWindowManager: ObservableObject {
         hideToast()
     }
 
+    /// Drops the messages about payment requests, payments to contacts and Allowances, on screen and waiting, as the identity they
+    /// are for is gone. The others stay, such as the one that says why it is.
+    func removePaymentToasts() {
+        let isForPayment = { (toast: Toast) in
+            ["PaymentRequest", "Allowance"].contains { toast.accessibilityIdentifier?.hasPrefix($0) == true }
+        }
+        queuedToasts.removeAll(where: isForPayment)
+        if let currentToast, isForPayment(currentToast) {
+            hideToast()
+        }
+    }
+
     func pauseAutoHide() {
         guard autoHideStartTime != nil else { return } // No active auto-hide to pause
         cancelAutoHide()
