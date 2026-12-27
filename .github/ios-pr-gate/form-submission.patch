@@ -36,7 +36,31 @@ diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
 +    outcome.appeared?.some(target => 'id' in target && target.id === 'ExpiredLightningToast');
 +  const submit = () => actAndExpect(
      `type id:${id}`,
-@@ -580,10 +588,23 @@
+@@ -545,15 +553,16 @@
+       const checkBeforeClear = driver.isIOS && verifyClear && ['RecipientInput', 'QRInput'].includes(id);
+-      let cleared = !checkBeforeClear;
+-      if (cleared) await current.clearValue();
++      const initial = checkBeforeClear ? await current.getAttribute('value') : null;
++      let cleared = false;
++      if (!checkBeforeClear || (initial !== '' && initial !== null)) {
++        await current.clearValue();
++        cleared = true;
++      }
+       if (verifyClear) {
+         let emptySeen = false;
+-        let firstRead = checkBeforeClear;
+         let actual: unknown;
+         await browser.waitUntil(
+           async () => {
+-            const input = firstRead ? current : elementById(id);
+-            const alreadyVisible = firstRead;
+-            firstRead = false;
+-            if (!alreadyVisible && !(await input.isDisplayed())) {
++            const input = elementById(id);
++            if (!(await input.isDisplayed())) {
+               emptySeen = false;
+               return false;
+@@ -580,10 +589,23 @@
        }
        // setValue clears again internally; that would invalidate the verified clear.
 -      if (verifyClear) await elementById(id).addValue(text);
@@ -61,6 +85,14 @@ diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
  }
 
  async function iosKeyboardVisible() {
+diff --git a/test/helpers/ios-diagnostics.ts b/test/helpers/ios-diagnostics.ts
+--- a/test/helpers/ios-diagnostics.ts
++++ b/test/helpers/ios-diagnostics.ts
+@@ -262,3 +262,3 @@
+     body: body === undefined ? undefined : JSON.stringify(body),
+-    signal: AbortSignal.timeout(endpoint.includes('recording') ? 30_000 : 10_000),
++    signal: AbortSignal.timeout(endpoint === 'source' || endpoint.includes('recording') ? 30_000 : 10_000),
+   });
 diff --git a/test/helpers/hardware-wallet.ts b/test/helpers/hardware-wallet.ts
 --- a/test/helpers/hardware-wallet.ts
 +++ b/test/helpers/hardware-wallet.ts
