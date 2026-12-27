@@ -353,6 +353,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Running payments of each request or Billing Period, and those a payment went out for that has not failed since.
     private var paymentsInFlight: [PaykitIncomingRequest.ID: Int] = [:]
     private var paidRequests: Set<PaykitIncomingRequest.ID> = []
+    /// What each of those attempts paid: Paykit's list may no longer have an attempt by the time it is told as failed.
+    private var paidByAttempt: [String: PaykitIncomingRequest.ID] = [:]
     private var neverMade: Set<PaykitIncomingRequest.ID> = []
     /// The payment without a request that has no answer yet, by the contact's identity. Paykit takes each one for a new payment.
     private var contactsBeingPaid: [Data: UUID] = [:]
@@ -1148,6 +1150,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             lock.withLock {
                 if payment.result.mayHaveGoneOut, !sentNothing, !failedAttempts.contains(attemptId ?? "") {
                     paidRequests.insert(id)
+                    if let attemptId {
+                        paidByAttempt[attemptId] = id
+                    }
                 }
             }
             return payment
@@ -2692,6 +2697,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func storeRemoved() {
         lock.withLock {
             paidRequests = []
+            paidByAttempt = [:]
             neverMade = []
             contactsBeingPaid = [:]
             contactPayments = [:]
@@ -2774,12 +2780,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             apply: { [journal, effects] outcome in
                 let attemptId = PaykitOutcomeRank.attemptId(outcome)
                 let payment = payments.first { $0.attemptId == attemptId }
-                if PaykitOutcomeRank(outcome) == .failed, let payment, let requestHash = payment.requestHash {
+                if PaykitOutcomeRank(outcome) == .failed {
                     self.lock.withLock {
                         self.failedAttempts.insert(attemptId)
-                        self.paidRequests.remove(PaykitIncomingRequest.ID(
-                            request: RequestId(payee: payment.payee, requestHash: requestHash), periodStart: payment.period?.startsAt
-                        ))
+                        if let id = self.paidByAttempt.removeValue(forKey: attemptId) {
+                            self.paidRequests.remove(id)
+                        }
+                        if let payment, let requestHash = payment.requestHash {
+                            self.paidRequests.remove(PaykitIncomingRequest.ID(
+                                request: RequestId(payee: payment.payee, requestHash: requestHash), periodStart: payment.period?.startsAt
+                            ))
+                        }
                     }
                 }
                 let isTold = self.lock.withLock { self.attemptsToldPaid.contains(attemptId) }

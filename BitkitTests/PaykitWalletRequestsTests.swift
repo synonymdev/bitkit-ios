@@ -3033,6 +3033,39 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(requests.map(\.status), [.payable])
     }
 
+    @MainActor
+    func testAFailedPaymentPaykitNoLongerListsCanBePaidAgain() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let pending = PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: [])
+        for isToldDuringTheCall in [true, false] {
+            (ledger, effects) = (PaykitMemoryLedger(), FakeEffects())
+            let wallet = FakeWallet(plans: plans, orders: orders)
+            self.wallet = wallet
+            await wallet.set(requests: [request])
+            await wallet.set(begins: "a1")
+            await wallet.set(payResult: pending)
+            let host = host()
+            let fail = { try await host.handleOutcomes([.failed(attemptId: "a1", reason: "no route")], wallet: wallet) }
+
+            await wallet.holdPay()
+            let payment = Task { try await host.pay(request.id, plan: self.lightningPlan) }
+            while await !wallet.isPaying {
+                await Task.yield()
+            }
+            if isToldDuringTheCall {
+                try await fail()
+            }
+            await wallet.endPay()
+            _ = try await payment.value
+            await host.outcomesHandled()
+            if !isToldDuringTheCall {
+                try await fail()
+            }
+
+            XCTAssertEqual(host.requestsBeingPaid, [], "Told during the call: \(isToldDuringTheCall)")
+        }
+    }
+
     func testARefusedPaymentLeavesTheRequestPayable() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
