@@ -424,6 +424,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             defer { (goneBeforeRead, heldBeforeRead) = ([:], [:]) }
             return (goneBeforeRead, heldBeforeRead)
         }
+        let known = manualRequests
         // The requests first: one that arrives in between with its Allowance then waits for the next pass, instead of looking as if
         // no Allowance covered it.
         var requests = try await reads.requests(of: wallet)
@@ -450,7 +451,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let early = isAnswerDeferred ? Self.decided(among: requests, paying: paying) : []
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         try noteStarts(
-            &paying, requests: requests, gone: gone, startable: startable.filter { !held.contains($0.key) },
+            &paying, requests: requests, known: known, gone: gone, startable: startable.filter { !held.contains($0.key) },
             leavesOpen: isAnswerDeferred, early: early
         )
         let isUserHere = await isUserHere()
@@ -469,6 +470,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard await payInTurn(payable), !Task.isCancelled else { return }
         // So the proofs don't wait for the feed's next read.
         sendQueued()
+    }
+
+    /// Those left to the user by now, none while that can't be read.
+    private var manualRequests: Set<String> {
+        (try? lock.withLock { try file.load() })?.manualRequests ?? []
     }
 
     /// Without the user in front of the app, iOS could stop it in the middle of a payment. And the wallet opens and reads before
@@ -780,7 +786,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard let wallet = await wallet() else { return }
         var paying = try await payingAllowances(wallet)
         _ = try await awaitingMessages(unstarted(paying.allowances), of: wallet)
-        try await noteStarts(&paying, requests: wallet.requests().listed())
+        let known = manualRequests
+        try await noteStarts(&paying, requests: wallet.requests().listed(), known: known)
     }
 
     /// Since when contacts are gone, for a read of the feed that begins now. `afterReceive` gets it back with what the read brought.
@@ -816,8 +823,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// too once a look before a read didn't count. With `leavesOpen` nothing starts and nothing is decided yet, as an Allowance whose
     /// answer still waits may cover the requests.
     private func noteStarts(
-        _ paying: inout Paying, requests: OneTimeRequestList, gone: [String: UInt64] = [:], startable: [String: Int] = [:], leavesOpen: Bool = false,
-        early: Set<String> = []
+        _ paying: inout Paying, requests: OneTimeRequestList, known: Set<String>, gone: [String: UInt64] = [:], startable: [String: Int] = [:],
+        leavesOpen: Bool = false, early: Set<String> = []
     ) throws {
         let nowMs = now().paykitMs
         var isAnyStopped = false
@@ -849,7 +856,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
             if requests.leftOut == 0 {
-                state.manualRequests.formIntersection(requests.entries.map(\.id.key))
+                // Only those noted before the list was read: a look before a read notes more meanwhile.
+                state.manualRequests.subtract(known.subtracting(requests.entries.map(\.id.key)))
             }
             // Also those that couldn't be written down before, and those that came after `requests` were read.
             state.manualRequests.formUnion(leftForGood)

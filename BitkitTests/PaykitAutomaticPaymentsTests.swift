@@ -3633,6 +3633,30 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [])
     }
 
+    func testAPassKeepsWhatALookNotedSinceItReadTheRequests() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let first = try allowance()
+        let service = await service(paying: [first])
+        await wallet.setWhileAdmitting { [wallet] in
+            await wallet?.set(requests: [request])
+            try? await service.beginRead(of: wallet!)
+            service.endRead()
+        }
+        // The pass asks the wallet again, so the look runs while it is under way.
+        await wallet.set(requests: [])
+        await service.payWaiting()?.value
+        XCTAssertEqual(try file.load().manualRequests, [request.id.key])
+
+        await wallet.set(allowances: [first, new])
+        await read([request], by: service)
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {
         payer.answer(.success(.refused(code: "allowance_execution_held")))
         let service = try await service(paying: [allowance()])
