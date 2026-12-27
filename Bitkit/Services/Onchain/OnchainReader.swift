@@ -34,9 +34,10 @@ protocol OnchainReader: Sendable {
 
 /// One reading of what the app's balance is derived from. The on-chain numbers are the wallet's; Lightning and the
 /// sweeps of closed channels are ldk-node's for as long as it holds channels.
+/// Each half can be missing on its own: the node runs without the wallet, and the wallet without the node.
 struct OnchainBalanceReading {
-    let node: BalanceDetails
-    let onchain: OnchainBalance
+    let node: BalanceDetails?
+    let onchain: OnchainBalance?
     /// The wallet's spendable coins. Empty in a reading taken without them.
     var outputs: [OnchainUtxo] = []
 }

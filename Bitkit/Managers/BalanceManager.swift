@@ -33,21 +33,20 @@ class BalanceManager {
     /// - Parameter exitInTransfer: the running Spark exit's transfer and what it still brings to savings, counted in
     ///   place of that transfer's fixed amount.
     func deriveBalanceState(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async throws -> BalanceState {
-        guard var reading = await onchainReader.balanceReading() else {
+        guard let reading = await onchainReader.balanceReading(), var balanceDetails = reading.node, var onchain = reading.onchain else {
             throw AppError(message: "Balance details unavailable", debugMessage: "LightningService.balances is nil")
         }
+        var outputs = reading.outputs
         let channels = await MainActor.run { lightningService.channels } ?? []
         let activeTransfers = try transferService.getActiveTransfers()
 
         // A sweep, current or saved on its transfer, is matched against the wallet's spendable outputs, read together
         // with the balances.
-        let hasSweepTxid = reading.node.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
+        let hasSweepTxid = balanceDetails.pendingBalancesFromChannelClosures.contains { Self.sweepTxid(of: $0) != nil }
             || activeTransfers.contains { $0.sweepShares?.isEmpty == false }
-        if hasSweepTxid, let snapshot = await onchainReader.balanceReadingWithOutputs() {
-            reading = snapshot
+        if hasSweepTxid, let snapshot = await onchainReader.balanceReadingWithOutputs(), let node = snapshot.node, let balance = snapshot.onchain {
+            (balanceDetails, onchain, outputs) = (node, balance, snapshot.outputs)
         }
-        let balanceDetails = reading.node
-        let outputs = reading.outputs
 
         let pendingChannelsSats = await getPendingChannelsSats(
             transfers: activeTransfers,
@@ -74,7 +73,7 @@ class BalanceManager {
         let toSavingsAmount = pendingCloseAmount
         let toSpendingAmount = pendingChannelsSats
 
-        let totalOnchainSats = reading.onchain.totalSats.minusOrZero(onchainToSubtract)
+        let totalOnchainSats = onchain.totalSats.minusOrZero(onchainToSubtract)
         let totalLightningSats = balanceDetails.totalLightningBalanceSats
             .minusOrZero(pendingChannelsSats)
             .minusOrZero(lightningToSubtract)
@@ -94,7 +93,7 @@ class BalanceManager {
             "Active transfers: \(activeTransfers.count)"
         )
         Logger.debug(
-            "Balances in ldk-node: onchain=\(reading.onchain.totalSats) lightning=\(balanceDetails.totalLightningBalanceSats)"
+            "Balances in ldk-node: onchain=\(onchain.totalSats) lightning=\(balanceDetails.totalLightningBalanceSats)"
         )
         Logger.debug(
             "Balances in state: onchain=\(totalOnchainSats) lightning=\(totalLightningSats) toSavings=\(toSavingsAmount) toSpending=\(toSpendingAmount) lnSubtract=\(lightningToSubtract)"

@@ -30,7 +30,7 @@ final class LdkOnchainReaderTests: XCTestCase {
         let read = await reader.balanceReading()
         let reading = try XCTUnwrap(read)
         XCTAssertEqual(reading.onchain, OnchainBalance(totalSats: 5000, spendableSats: 4000))
-        XCTAssertEqual(reading.node.totalLightningBalanceSats, 300)
+        XCTAssertEqual(reading.node?.totalLightningBalanceSats, 300)
         XCTAssertEqual(reading.outputs, [])
     }
 
@@ -162,6 +162,21 @@ final class LdkOnchainReaderTests: XCTestCase {
         )
     }
 
+    /// ldk-node gives both halves or none. The bitkit-core wallet and the node are read apart.
+    func testABalanceNeedsBothHalvesOfTheReading() async throws {
+        let whole = FakeOnchainReader.reading(total: 5000, spendable: 4000)
+        let reader = FakeOnchainReader()
+        for half in [OnchainBalanceReading(node: whole.node, onchain: nil), OnchainBalanceReading(node: nil, onchain: whole.onchain)] {
+            reader.reading = half
+            do {
+                _ = try await manager(reader).deriveBalanceState()
+                XCTFail("A balance was derived from one half")
+            } catch {
+                XCTAssertEqual((error as? Bitkit.AppError)?.message, "Balance details unavailable")
+            }
+        }
+    }
+
     func testTheBalanceIsDerivedFromTheReadersNumbers() async throws {
         let reader = FakeOnchainReader()
         reader.set(total: 5000, spendable: 4000)
@@ -195,7 +210,11 @@ final class LdkOnchainReaderTests: XCTestCase {
         XCTAssertEqual(state.totalOnchainSats, 5400)
         XCTAssertEqual(reader.readingsWithOutputs, 1)
 
-        // The coins cannot be read now: the first reading stays
+        // Only a half can be read now: the first reading stays
+        reader.withOutputs = OnchainBalanceReading(node: nil, onchain: reader.withOutputs?.onchain)
+        state = try await manager(reader).deriveBalanceState()
+        XCTAssertEqual(state.totalOnchainSats, 5000)
+        // The coins cannot be read now
         reader.withOutputs = nil
         state = try await manager(reader).deriveBalanceState()
         XCTAssertEqual(state.totalOnchainSats, 5000)
