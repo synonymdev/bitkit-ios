@@ -132,7 +132,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var listed: Set<String> = []
         /// The contacts with one among them that this wallet pays under or still may.
         var contacts: Set<Data> = []
-        /// Those that pay on this phone, or may once they go on. A proposal pays nothing.
+        /// Those that pay on this phone, or may once they go on. A proposal pays nothing, and none does while they are off.
         var mayYetPay: [AllowanceView] = []
         /// Those of whom only a read of the wallet can tell whether they are deleted.
         var unclear: Set<Data> = []
@@ -1218,7 +1218,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             try (lastAllowances.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject), file.load())
         }
         for allowance in known {
-            if Self.mayStillPay(allowance), !Self.isProposal(allowance), allowance.isExecuted(by: appId), !isNotResumed(allowance.record) {
+            if isEnabled, Self.mayStillPay(allowance), !Self.isProposal(allowance), allowance.isExecuted(by: appId),
+               !isNotResumed(allowance.record)
+            {
                 paying.mayYetPay.append(allowance)
             }
             let mayPay = isEnabled && Self.pays(allowance) && !isNotResumed(allowance.record) && allowance.isExecuted(by: appId)

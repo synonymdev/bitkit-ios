@@ -2827,6 +2827,30 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1, "Only one that came since")
     }
 
+    /// Its contact's clock is ahead, so the request looks as if it came after they are on again.
+    func testWhileAllowancesAreOffOneBeingCheckedCoversNothing() async throws {
+        var (accepted, checked) = try (allowance(), allowance(status: .awaitingConflictCheck))
+        (accepted.acceptanceCreatedAtMs, checked.acceptanceCreatedAtMs) = (nowMs, nowMs)
+        let service = await service(paying: [accepted])
+        pass(minutes: 1)
+        isEnabled.withLock { $0 = false }
+        await wallet.set(allowances: [checked])
+        let request = try request(madeAt: nowMs + 2 * 60 * 1000)
+        await read([request], by: service)
+
+        pass(minutes: 1)
+        service.noteSwitch()
+        isEnabled.withLock { $0 = true }
+        await wallet.set(allowances: [accepted])
+        await read([request], by: service)
+        await read([request], by: service)
+        XCTAssertEqual(payer.payments, [])
+
+        let later = try self.request(2)
+        await read([request, later], by: service)
+        XCTAssertEqual(payer.payments.map(\.request), [later.id])
+    }
+
     func testAllowancesTurnedOffWhileOneIsPaidPayNoneAfterIt() async throws {
         let service = try await service(paying: [allowance()])
         payer.holdNext()
