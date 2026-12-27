@@ -1992,7 +1992,8 @@ struct OnchainWalletEnvironment: Sendable {
     }
 
     static let live = OnchainWalletEnvironment(
-        allowsOpen: { WipeCoordinator.shared.allowsWalletWork },
+        // A unit test that does not bring its own wallet must not get the one of the simulator it runs on
+        allowsOpen: { !Env.isUnitTest && WipeCoordinator.shared.allowsWalletWork },
         isRestorePending: { BackupService.shared.hasPendingWalletRestore() },
         mnemonic: { try Keychain.loadString(key: .bip39Mnemonic(index: $0)) },
         passphrase: { try Keychain.loadString(key: .bip39Passphrase(index: $0)) },

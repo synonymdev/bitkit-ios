@@ -672,7 +672,7 @@ struct OnchainWalletStarterEnvironment: Sendable {
 
 extension OnchainWalletStarterEnvironment {
     static let live = OnchainWalletStarterEnvironment(
-        allowsWork: { WipeCoordinator.shared.allowsWalletWork },
+        allowsWork: OnchainWalletEnvironment.live.allowsOpen,
         addressTypes: OnchainWalletEnvironment.live.addressTypes,
         watchOnlyAccounts: OnchainWalletEnvironment.live.watchOnlyAccounts
     )
