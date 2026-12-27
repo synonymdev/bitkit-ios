@@ -32,6 +32,7 @@ struct PaymentRequestCard: View {
     var status: String?
     var isHighlighted = true
     var paymentDirection: PaymentRequestEntry.Direction?
+    var onlyWay: PaykitPaymentOption?
     var amountStatus: String?
     var isActionDisabled = false
     var onOpen: (() -> Void)?
@@ -181,8 +182,8 @@ struct PaymentRequestCard: View {
         if let paymentDirection {
             CircularIcon(
                 icon: paymentDirection.icon,
-                iconColor: request.paymentColors.icon,
-                backgroundColor: request.paymentColors.background,
+                iconColor: request.paymentColors(onlyWay: onlyWay).icon,
+                backgroundColor: request.paymentColors(onlyWay: onlyWay).background,
                 size: 40
             )
         } else if let contact {
@@ -699,7 +700,8 @@ struct PaymentRequestDetailView: View {
     }
 
     private func details(_ request: PaymentRequestEntry, createdAt: Date) -> some View {
-        let iconColor: Color = request.paymentDirection != nil && request.paymentOption == .usdt ? .usdtAccent : .purpleAccent
+        // As the arrow of a paid one. One nothing was paid for yet is purple.
+        let iconColor = request.paymentDirection == nil ? Color.purpleAccent : request.paymentColors.icon
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
             LabeledDetailCell(

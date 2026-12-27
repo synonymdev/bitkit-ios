@@ -623,9 +623,9 @@
 "other__connection_back_title" = "Connexió a Internet restaurada";
 "other__connection_back_msg" = "Bitkit s\'ha reconnectat amb èxit a Internet.";
 "other__contact_restart__nav_title" = "Reinicia els pagaments a contactes";
-"other__contact_restart__title" = "Pagaments a contactes\n<accent>aturats</accent>";
-"other__contact_restart__text" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis. Pot ser que calgui tornar a connectar algunes botigues.";
-"other__contact_restart__text_ring" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre'l allà i toca «Set up again».";
+"other__contact_restart__title" = "Pagaments a contactes <accent>aturats</accent>";
+"other__contact_restart__text" = "Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia els pagaments a contactes per continuar. Els pagaments automàtics continuaran desactivats fins que els reprenguis.";
+"other__contact_restart__text_ring" = "Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre'l allà i toca «Set up again».";
 "other__contact_restart__continue" = "Reinicia";
 "other__contact_restart__open_ring" = "Obre Pubky Ring";
 "other__contact_restart__success" = "Els pagaments a contactes tornen a funcionar";
@@ -1686,6 +1686,7 @@
 "wallet__payment_request_sent_description" = "Has enviat una sol·licitud de pagament";
 "wallet__payment_request_queued_description" = "La teva sol·licitud de pagament està a la cua i s'enviarà automàticament";
 "wallet__payment_request_sending" = "Enviant la sol·licitud";
+"wallet__payment_request_sending_headline" = "Enviant\n<accent>la sol·licitud</accent>";
 "wallet__payment_request_waiting" = "Esperant el pagament";
 "wallet__payment_request_note" = "Nota";
 "wallet__payment_request_for" = "Concepte";
@@ -1725,7 +1726,7 @@
 "subscriptions__description_placeholder" = "Per a què és aquesta subscripció?";
 "subscriptions__empty_description" = "Ara mateix no tens cap subscripció activa de cap proveïdor.";
 "subscriptions__empty_headline" = "Benvingut a\n<accent>Subscripcions</accent>";
-"subscriptions__ended_by_update" = "Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar. Les sol·licituds de pagament obertes d'abans ja no es poden pagar.";
+"subscriptions__ended_by_update" = "Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar.";
 "subscriptions__every_days" = "Cada {count} dies";
 "subscriptions__every_months" = "Cada {count} mesos";
 "subscriptions__every_weeks" = "Cada {count} setmanes";
@@ -1758,6 +1759,7 @@
 "subscriptions__proposal_queued_title" = "A la cua";
 "subscriptions__proposal_queued_status" = "Proposta a la cua";
 "subscriptions__proposal_sent_description" = "Has enviat una proposta de subscripció a";
+"subscriptions__proposal_sending_headline" = "Enviant\n<accent>la proposta</accent>";
 "subscriptions__proposal_sent_headline" = "Proposta\n<accent>enviada</accent>";
 "subscriptions__proposal_sent_status" = "Proposta enviada";
 "subscriptions__propose_subscription" = "Proposar subscripció";

@@ -652,9 +652,9 @@
 "other__connection_back_title" = "Conexão com a Internet Restaurada.";
 "other__connection_back_msg" = "Bitkit se reconectou com sucesso.";
 "other__contact_restart__nav_title" = "Reiniciar pagamentos a contatos";
-"other__contact_restart__title" = "Pagamentos a contatos\n<accent>parados</accent>";
-"other__contact_restart__text" = "O servidor das suas solicitações de pagamento perdeu dados. Seu dinheiro, seus contatos e seu histórico estão seguros. Reinicie para voltar a pagar contatos e receber solicitações. Os pagamentos automáticos continuam desativados até você retomá-los. Talvez seja necessário conectar algumas lojas novamente.";
-"other__contact_restart__text_ring" = "O servidor das suas solicitações de pagamento perdeu dados. Seu dinheiro, seus contatos e seu histórico estão seguros. O Pubky Ring gerencia sua pubky: abra-a lá e toque em “Set up again”.";
+"other__contact_restart__title" = "Pagamentos a contatos <accent>parados</accent>";
+"other__contact_restart__text" = "Seu dinheiro, seus contatos e seu histórico estão seguros. Reinicie os pagamentos a contatos para continuar. Os pagamentos automáticos continuam desativados até você retomá-los.";
+"other__contact_restart__text_ring" = "Seu dinheiro, seus contatos e seu histórico estão seguros. O Pubky Ring gerencia sua pubky: abra-a lá e toque em “Set up again”.";
 "other__contact_restart__continue" = "Reiniciar";
 "other__contact_restart__open_ring" = "Abrir Pubky Ring";
 "other__contact_restart__success" = "Os pagamentos a contatos voltaram a funcionar";
@@ -1819,6 +1819,7 @@
 "wallet__payment_request_sent_description" = "Você enviou uma solicitação de pagamento";
 "wallet__payment_request_queued_description" = "Sua solicitação de pagamento está na fila e será enviada automaticamente";
 "wallet__payment_request_sending" = "Enviando solicitação";
+"wallet__payment_request_sending_headline" = "Enviando\n<accent>solicitação</accent>";
 "wallet__payment_request_waiting" = "Aguardando pagamento";
 "wallet__payment_request_note" = "Nota";
 "wallet__payment_request_for" = "Para";
@@ -1858,7 +1859,7 @@
 "subscriptions__description_placeholder" = "Para que é esta assinatura?";
 "subscriptions__empty_description" = "No momento, você não tem nenhuma assinatura ativa de nenhum provedor.";
 "subscriptions__empty_headline" = "Bem-vindo às\n<accent>Assinaturas</accent>";
-"subscriptions__ended_by_update" = "Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.";
+"subscriptions__ended_by_update" = "Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente.";
 "subscriptions__every_days" = "A cada {count} dias";
 "subscriptions__every_months" = "A cada {count} meses";
 "subscriptions__every_weeks" = "A cada {count} semanas";
@@ -1891,6 +1892,7 @@
 "subscriptions__proposal_queued_title" = "Na Fila";
 "subscriptions__proposal_queued_status" = "Proposta na fila";
 "subscriptions__proposal_sent_description" = "Você enviou uma proposta de assinatura para";
+"subscriptions__proposal_sending_headline" = "Enviando\n<accent>proposta</accent>";
 "subscriptions__proposal_sent_headline" = "Proposta\n<accent>Enviada</accent>";
 "subscriptions__proposal_sent_status" = "Proposta enviada";
 "subscriptions__propose_subscription" = "Propor Assinatura";

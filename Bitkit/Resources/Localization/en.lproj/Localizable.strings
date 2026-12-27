@@ -644,9 +644,9 @@
 "other__connection_back_title" = "Internet Connection Restored";
 "other__connection_back_msg" = "Bitkit successfully reconnected to the Internet.";
 "other__contact_restart__nav_title" = "Restart Contact Payments";
-"other__contact_restart__title" = "Contact payments\n<accent>stopped</accent>";
-"other__contact_restart__text" = "The server for your payment requests lost data. Your money, contacts and history are safe. Restart to pay contacts and get requests again. Automatic payments stay off until you resume them. Some shops may need to be connected again.";
-"other__contact_restart__text_ring" = "The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.";
+"other__contact_restart__title" = "Contact payments <accent>stopped</accent>";
+"other__contact_restart__text" = "Your money, contacts and history are safe. Restart contact payments to continue. Automatic payments will stay off until you resume them.";
+"other__contact_restart__text_ring" = "Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.";
 "other__contact_restart__continue" = "Restart";
 "other__contact_restart__open_ring" = "Open Pubky Ring";
 "other__contact_restart__success" = "Contact payments work again";
@@ -1811,6 +1811,7 @@
 "wallet__payment_request_sent_description" = "You have sent a payment request";
 "wallet__payment_request_queued_description" = "Your payment request is queued and will send automatically";
 "wallet__payment_request_sending" = "Sending request";
+"wallet__payment_request_sending_headline" = "Sending\n<accent>Request</accent>";
 "wallet__payment_request_waiting" = "Waiting for payment";
 "wallet__payment_request_waiting_for_recipient" = "Waiting for {name} to pay";
 "wallet__payment_request_note" = "Note";
@@ -1851,7 +1852,7 @@
 "subscriptions__description_placeholder" = "What is this subscription for?";
 "subscriptions__empty_description" = "At the moment, you don’t have any active subscriptions from any providers.";
 "subscriptions__empty_headline" = "Welcome To\n<accent>Subscriptions</accent>";
-"subscriptions__ended_by_update" = "This update ended your earlier subscriptions and allowances. Please set them up again. Open payment requests from before can no longer be paid.";
+"subscriptions__ended_by_update" = "This update ended your previous subscriptions and allowances. Please set them up again.";
 "subscriptions__every_days" = "Every {count} days";
 "subscriptions__every_months" = "Every {count} months";
 "subscriptions__every_weeks" = "Every {count} weeks";
@@ -1883,6 +1884,7 @@
 "subscriptions__proposal_queued_title" = "Queued";
 "subscriptions__proposal_queued_status" = "Proposal queued";
 "subscriptions__proposal_sent_description" = "You have sent a subscription proposal to";
+"subscriptions__proposal_sending_headline" = "Sending\n<accent>Proposal</accent>";
 "subscriptions__proposal_sent_headline" = "Sent\n<accent>Proposal</accent>";
 "subscriptions__proposal_sent_status" = "Proposal sent";
 "subscriptions__propose_subscription" = "Propose Subscription";

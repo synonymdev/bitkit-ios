@@ -28,8 +28,9 @@ struct PaykitSubscription: Identifiable, Hashable {
     let note: String?
     let proposalExpiresAt: Date?
     let recurrence: Recurrence
-    /// The endpoint identifiers its terms accept that Bitkit can pay each period to; empty for one the user created.
-    let acceptedPaymentEndpointIdentifiers: [String]
+    /// The endpoint identifiers its terms accept that Bitkit can pay each period to. For one the user created, those Paykit's
+    /// record names, empty while it isn't read.
+    private(set) var acceptedPaymentEndpointIdentifiers: [String]
     /// The payee may have canceled the proposal since the backup this wallet was restored from, which its review says.
     let isHeld: Bool
     /// Paykit pays nothing on it now, so it isn't active, though it never ended.
@@ -170,6 +171,20 @@ struct PaykitSubscription: Identifiable, Hashable {
     func notExpiring() -> PaykitSubscription {
         var subscription = self
         subscription.mayBeBehind = true
+        return subscription
+    }
+
+    /// The one way the terms of one the user created accept, as the balance it is paid from; nil for several ways, and where
+    /// the terms aren't known here.
+    var onlyWay: PaykitPaymentOption? {
+        guard isCreatedByUser else { return nil }
+        let ways = Set(acceptedPaymentEndpointIdentifiers.map { PaykitPaymentOption(endpoint: $0) })
+        return ways.count == 1 ? ways.first ?? nil : nil
+    }
+
+    func accepting(_ identifiers: [String]) -> PaykitSubscription {
+        var subscription = self
+        subscription.acceptedPaymentEndpointIdentifiers = identifiers
         return subscription
     }
 

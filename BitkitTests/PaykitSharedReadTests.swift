@@ -103,6 +103,22 @@ final class PaykitSharedReadTests: XCTestCase {
         XCTAssertEqual(new.began, Date(timeIntervalSince1970: 1200))
     }
 
+    func testAnAnswerWhoseReadTheClockWasSetBackDuringSaysNothingOfALaterDeadline() async throws {
+        let (shared, wallet) = (PaykitSharedRead<Int>(), Wallet())
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1000))
+        for (end, began) in [(500, .distantPast), (600, Date(timeIntervalSince1970: 500))] as [(TimeInterval, Date)] {
+            let answer = try await shared.timed(of: wallet, now: clock.withLock { $0 }) { [self] in
+                clock.withLock { $0 = Date(timeIntervalSince1970: end) }
+                return next()
+            }
+            XCTAssertEqual(answer.began, began, "Ended at \(end)")
+            let later = try await shared.timed(of: wallet, now: Date(timeIntervalSince1970: 2000)) { [self] in next() }
+            XCTAssertEqual(later.value, answer.value)
+            XCTAssertEqual(later.began, began, "Ended at \(end), and asked for once the clock is past its beginning")
+            shared.expire()
+        }
+    }
+
     func testAnotherWalletNeverGetsAKeptAnswer() async throws {
         let shared = PaykitSharedRead<Int>()
         var wallet = Wallet()

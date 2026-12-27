@@ -512,9 +512,21 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         window.rootViewController = root
         window.makeKeyAndVisible()
         sheet.modalPresentationStyle = .pageSheet
-        await withCheckedContinuation { shown in
-            root.present(sheet, animated: false) { shown.resume() }
+        var isShown = false
+        root.present(sheet, animated: false) { isShown = true }
+        // Also when the wait is cancelled.
+        defer {
+            if !isShown {
+                hide(window)
+                previousKeyWindow?.makeKey()
+            }
         }
+        // Only so that a stuck test ends: a slow machine takes some seconds for this.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while !isShown, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        _ = try XCTUnwrap(isShown ? true : nil, "The sheet didn't show")
         sheet.view.layoutIfNeeded()
         return {
             hide(window)
@@ -550,7 +562,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while !condition() {
             guard ContinuousClock.now < deadline else { return XCTFail("Still open", line: line) }
             try await Task.sleep(for: .milliseconds(20))

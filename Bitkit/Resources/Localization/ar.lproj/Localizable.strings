@@ -567,9 +567,9 @@
 "other__connection_back_title" = "تمت استعادة اتصال الإنترنت";
 "other__connection_back_msg" = "أعاد Bitkit الاتصال بالإنترنت بنجاح.";
 "other__contact_restart__nav_title" = "إعادة تشغيل المدفوعات لجهات الاتصال";
-"other__contact_restart__title" = "المدفوعات لجهات الاتصال\n<accent>توقفت</accent>";
-"other__contact_restart__text" = "فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. أعد التشغيل لتدفع لجهات الاتصال وتتلقى الطلبات من جديد. تبقى الدفعات التلقائية متوقفة حتى تستأنفها. قد تحتاج بعض المتاجر إلى الربط من جديد.";
-"other__contact_restart__text_ring" = "فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Set up again».";
+"other__contact_restart__title" = "المدفوعات لجهات الاتصال <accent>توقفت</accent>";
+"other__contact_restart__text" = "أموالك وجهات اتصالك وسجلك في أمان. أعد تشغيل مدفوعات جهات الاتصال للمتابعة. تبقى الدفعات التلقائية متوقفة حتى تستأنفها.";
+"other__contact_restart__text_ring" = "أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Set up again».";
 "other__contact_restart__continue" = "إعادة التشغيل";
 "other__contact_restart__open_ring" = "فتح Pubky Ring";
 "other__contact_restart__success" = "عادت المدفوعات لجهات الاتصال إلى العمل";
@@ -1654,6 +1654,7 @@
 "wallet__payment_request_sent_description" = "لقد أرسلت طلب دفع";
 "wallet__payment_request_queued_description" = "طلب الدفع الخاص بك في قائمة الانتظار وسيُرسل تلقائيًا";
 "wallet__payment_request_sending" = "جارٍ إرسال الطلب";
+"wallet__payment_request_sending_headline" = "جارٍ إرسال\n<accent>الطلب</accent>";
 "wallet__payment_request_waiting" = "في انتظار الدفع";
 "wallet__payment_request_note" = "ملاحظة";
 "wallet__payment_request_for" = "مقابل";
@@ -1693,7 +1694,7 @@
 "subscriptions__description_placeholder" = "ما الغرض من هذا الاشتراك؟";
 "subscriptions__empty_description" = "ليس لديك حاليًا أي اشتراكات نشطة من أي مزودين.";
 "subscriptions__empty_headline" = "مرحبًا بك في\n<accent>الاشتراكات</accent>";
-"subscriptions__ended_by_update" = "أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد. لم يعد من الممكن دفع طلبات الدفع السابقة التي ما زالت مفتوحة.";
+"subscriptions__ended_by_update" = "أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد.";
 "subscriptions__every_days" = "كل {count} أيام";
 "subscriptions__every_months" = "كل {count} أشهر";
 "subscriptions__every_weeks" = "كل {count} أسابيع";
@@ -1726,6 +1727,7 @@
 "subscriptions__proposal_queued_title" = "في الانتظار";
 "subscriptions__proposal_queued_status" = "العرض في قائمة الانتظار";
 "subscriptions__proposal_sent_description" = "لقد أرسلت عرض اشتراك إلى";
+"subscriptions__proposal_sending_headline" = "جارٍ إرسال\n<accent>العرض</accent>";
 "subscriptions__proposal_sent_headline" = "تم إرسال\n<accent>العرض</accent>";
 "subscriptions__proposal_sent_status" = "تم إرسال العرض";
 "subscriptions__propose_subscription" = "اقتراح اشتراك";

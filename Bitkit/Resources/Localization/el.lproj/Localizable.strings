@@ -593,9 +593,9 @@
 "other__connection_back_title" = "Η σύνδεση στο διαδίκτυο αποκαταστάθηκε";
 "other__connection_back_msg" = "Το Bitkit επανασυνδέθηκε επιτυχώς στο διαδίκτυο.";
 "other__contact_restart__nav_title" = "Επανεκκίνηση πληρωμών σε επαφές";
-"other__contact_restart__title" = "Οι πληρωμές σε επαφές\n<accent>σταμάτησαν</accent>";
-"other__contact_restart__text" = "Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση για να πληρώνετε ξανά επαφές και να λαμβάνετε αιτήματα. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε. Ορισμένα καταστήματα ίσως χρειαστεί να συνδεθούν ξανά.";
-"other__contact_restart__text_ring" = "Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Set up again».";
+"other__contact_restart__title" = "Οι πληρωμές σε επαφές <accent>σταμάτησαν</accent>";
+"other__contact_restart__text" = "Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση των πληρωμών σε επαφές για να συνεχίσετε. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε.";
+"other__contact_restart__text_ring" = "Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Set up again».";
 "other__contact_restart__continue" = "Επανεκκίνηση";
 "other__contact_restart__open_ring" = "Άνοιγμα Pubky Ring";
 "other__contact_restart__success" = "Οι πληρωμές σε επαφές λειτουργούν ξανά";
@@ -1558,6 +1558,7 @@
 "wallet__payment_request_sent_description" = "Έστειλες αίτημα πληρωμής";
 "wallet__payment_request_queued_description" = "Το αίτημα πληρωμής σου είναι σε αναμονή και θα σταλεί αυτόματα";
 "wallet__payment_request_sending" = "Αποστολή αιτήματος";
+"wallet__payment_request_sending_headline" = "Αποστολή\n<accent>αιτήματος</accent>";
 "wallet__payment_request_waiting" = "Αναμονή πληρωμής";
 "wallet__payment_request_note" = "Σημείωση";
 "wallet__payment_request_for" = "Για";
@@ -1597,7 +1598,7 @@
 "subscriptions__description_placeholder" = "Για τι είναι αυτή η συνδρομή;";
 "subscriptions__empty_description" = "Αυτή τη στιγμή δεν έχεις ενεργές συνδρομές από κανέναν πάροχο.";
 "subscriptions__empty_headline" = "Καλώς ήρθες στις\n<accent>συνδρομές</accent>";
-"subscriptions__ended_by_update" = "Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά. Τα ανοιχτά αιτήματα πληρωμής από πριν δεν μπορούν πλέον να πληρωθούν.";
+"subscriptions__ended_by_update" = "Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά.";
 "subscriptions__every_days" = "Κάθε {count} ημέρες";
 "subscriptions__every_months" = "Κάθε {count} μήνες";
 "subscriptions__every_weeks" = "Κάθε {count} εβδομάδες";
@@ -1630,6 +1631,7 @@
 "subscriptions__proposal_queued_title" = "Σε αναμονή";
 "subscriptions__proposal_queued_status" = "Πρόταση σε αναμονή";
 "subscriptions__proposal_sent_description" = "Έστειλες πρόταση συνδρομής σε";
+"subscriptions__proposal_sending_headline" = "Αποστολή\n<accent>πρότασης</accent>";
 "subscriptions__proposal_sent_headline" = "Η πρόταση\n<accent>στάλθηκε</accent>";
 "subscriptions__proposal_sent_status" = "Η πρόταση στάλθηκε";
 "subscriptions__propose_subscription" = "Πρόταση συνδρομής";
