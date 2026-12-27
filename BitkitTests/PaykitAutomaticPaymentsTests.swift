@@ -448,13 +448,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private func read(_ requests: [OneTimeRequest], by service: PaykitAutomaticPayments, isReconciled: Bool = true) async {
         let (gone, awaitingRead) = (service.goneAtMs, service.awaitingRead)
         await wallet.set(requests: requests)
+        service.noteRead()
         await service.afterReceive(wallet, isReconciled: isReconciled, gone: gone, awaitingRead: awaitingRead).value
     }
 
     /// What a read of the feed does before it and as it ends.
     private func look(by service: PaykitAutomaticPayments) async {
-        await service.beginRead(of: wallet)
-        service.endRead()
+        do {
+            try await service.beginRead(of: wallet)
+            service.endRead()
+        } catch {
+            XCTFail("No read: \(error)")
+        }
     }
 
     private func peer(_ seed: UInt8 = 3) throws -> (publicKey: String, bytes: Data) {
@@ -707,7 +712,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [], "The user pays it by hand, so nothing pays it a second time")
     }
 
-    func testARequestIsPaidThoughTheAnswerToItsAllowanceWaitedInTheFeed() async throws {
+    func testARequestSeenWhileTheAnswerToItsAllowanceWaitedStaysTheUsers() async throws {
         try await wallet.set(allowances: [allowance(status: .proposed)])
         let request = try request()
         await wallet.set(requests: [request])
@@ -721,7 +726,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await wallet.set(allowances: [accepted])
         await service.afterReceive(wallet, isReconciled: true).value
 
-        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+        XCTAssertEqual(payer.payments, [], "Its date doesn't tell that it was made after the acceptance")
     }
 
     func testAnAllowanceWhoseEndFailedPaysOnlyWhatIsAskedForLater() async throws {
@@ -1259,16 +1264,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                     await look(by: service)
                 case .besideAnotherRead:
                     await wallet.set(allowances: [])
-                    await service.beginRead(of: wallet)
-                    await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
                     await wallet.set(allowances: [accepted])
                     service.endRead()
                     service.endRead()
                 case .beforeAnotherRead:
                     await wallet.set(allowances: [])
-                    await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
                     await wallet.set(allowances: [accepted])
-                    await service.beginRead(of: wallet)
+                    try await service.beginRead(of: wallet)
                     service.endRead()
                     service.endRead()
                 }
@@ -1310,7 +1315,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await look(by: service)
         pass(minutes: 1)
         let before = try request(1)
-        await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
         await read([before], by: service)
         let during = try request(2)
         await read([before, during], by: service)
@@ -1671,13 +1676,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testOnlyOpenBitcoinRequestsAnActiveAllowanceCoversArePaid() async throws {
-        let refusal = PaymentRefusal(noPointer: .init())
         let left = try [
             request(1, from: 4),
             request(2, amount: PaykitUsdt.amount(units: 1_000_000)),
             request(3, amount: Amount(asset: PaykitBitcoin.asset, value: "0.000000015")),
             request(4, manualOnly: true),
-            request(5, held: refusal),
+            request(5, held: PaykitFakeRefusal(.attemptFailed)),
             request(6, status: .cancelled),
             request(7, status: .expired),
             request(8, status: .mayBePaid),
@@ -3399,11 +3403,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let handedBack = OSAllocatedUnfairLock(initialState: 0)
         let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
         defer { handBacks.cancel() }
-        let last = UUID()
         await wallet.set(requests: [request])
+        service.noteRead()
 
         for _ in 0 ..< 2 {
-            await service.afterReceive(wallet, isReconciled: true, read: last).value
+            await service.afterReceive(wallet, isReconciled: true).value
         }
 
         XCTAssertEqual(payer.payments.count, 2)
@@ -3425,6 +3429,257 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.payWaiting()?.value
 
         XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testARequestStaysTheUsersThroughAReadThatPutsOffAnotherContactsMessage() async throws {
+        let other = try allowance(2, of: 6)
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let service = await service(paying: [other])
+        // By the contact's clock, which is ahead, newer than the acceptance.
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        unjudged.withLock { $0 = [other.counterparty] }
+        await wallet.set(requests: [request])
+        await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
+
+        unjudged.withLock { $0 = [] }
+        await wallet.set(allowances: [other, new])
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    /// Paykit knows by the answer all that the read brought, so what follows it later is no new read.
+    func testAReadFollowedAfterAPaymentWasHeldIsNoNewReadForIt() async throws {
+        let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
+        payer.answer(held, held)
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        await read([], by: service)
+        await wallet.set(requests: [request])
+
+        // Answered, and what follows it waits.
+        service.noteRead()
+        await service.payWaiting()?.value
+        await service.afterReceive(wallet, isReconciled: true).value
+
+        XCTAssertEqual(payer.payments.count, 2)
+        XCTAssertEqual(handedBack.withLock { $0 }, 0)
+    }
+
+    /// The app can have closed once a request was shown and before what follows its read. The next read can bring an Allowance.
+    func testARequestStoredAsTheAppClosedStaysTheUsersWhenTheFirstReadBringsAnAllowance() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let service = await service(paying: [])
+        await wallet.set(requests: [request])
+
+        try await service.beginRead(of: wallet)
+        await wallet.set(allowances: [new])
+        service.endRead()
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    /// The read after a look that missed something can bring the Allowance and a request from before it, as the app closes.
+    func testAnAllowanceStartsAnewAfterARestartWhenALookMissedSomething() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let before = await service(paying: [])
+        await wallet.set(isComplete: false)
+        await look(by: before)
+        await wallet.set(isComplete: true)
+        await wallet.set(allowances: [new])
+        await wallet.set(requests: [request])
+
+        let after = service()
+        await look(by: after)
+        await read([request], by: after)
+        await read([request], by: after)
+        await after.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    /// As while a running payment holds up the pass over what the first of the two reads brought.
+    func testARequestStaysTheUsersWhenTheNextReadBringsTheAllowanceBeforeAPass() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let service = await service(paying: [])
+        await look(by: service)
+        await wallet.set(requests: [request])
+        service.noteRead()
+
+        try await service.beginRead(of: wallet)
+        await wallet.set(allowances: [new])
+        service.endRead()
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testNoReadIsMadeWhileALookThatDidntCountCantBeNoted() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = service()
+        await wallet.set(isComplete: false)
+        try await wallet.set(allowances: [allowance()])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        do {
+            try await service.beginRead(of: wallet)
+            XCTFail("The read would be made")
+        } catch {}
+    }
+
+    func testAFileThatCantBeDecodedHoldsNoReadUp() async throws {
+        let service = service()
+        await wallet.set(isComplete: false)
+        try FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not a state".utf8).write(to: file.url)
+        addTeardownBlock { [url = file.url] in try? FileManager.default.removeItem(at: url) }
+
+        await look(by: service)
+    }
+
+    func testWhatCameWhileAMessageOfItsContactWaitedStaysTheUsersAlsoWhenThatWasTheAcceptance() async throws {
+        for status in [AllowanceStatus.proposed, .awaitingConflictCheck] {
+            var new = try allowance(3, of: 5)
+            new.acceptanceCreatedAtMs = nowMs
+            var offered = new
+            offered.status = status
+            offered.acceptanceCreatedAtMs = nil
+            let service = await service(paying: [offered])
+            // The contact's clock can be ahead.
+            let earlier = try request(1, from: 5, madeAt: nowMs + 1000)
+            let contact = new.counterparty
+            unjudged.withLock { $0 = [contact] }
+            await wallet.set(requests: [earlier])
+            await look(by: service)
+
+            unjudged.withLock { $0 = [] }
+            await wallet.set(allowances: [new])
+            await read([earlier], by: service)
+            await read([earlier], by: service)
+            pass(minutes: 1)
+            let later = try request(2, from: 5, madeAt: nowMs)
+            await read([earlier, later], by: service)
+            await service.payWaiting()?.value
+
+            XCTAssertEqual(payer.payments.map(\.request), [later.id], "\(status)")
+            startOver()
+        }
+    }
+
+    func testAReadIsMadeThoughItsLookCantBeNotedWhenNothingCouldBePaid() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = service()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        // The second of two reads under way doesn't count.
+        try await service.beginRead(of: wallet)
+        try await service.beginRead(of: wallet)
+    }
+
+    func testAnAcceptanceReadWithAllowancesOffPaysNothingAskedForBeforeAfterARestart() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var new = try allowance(3, of: 5)
+        var offered = new
+        offered.status = .proposed
+        offered.acceptanceCreatedAtMs = nil
+        let service = service()
+        await wallet.set(allowances: [offered])
+        isEnabled.withLock { $0 = false }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        do {
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            try await service.beginRead(of: wallet)
+            XCTFail("The read would be made")
+        } catch {}
+
+        // The read that is made once the mark can be saved brings the acceptance.
+        await look(by: service)
+        new.acceptanceCreatedAtMs = nowMs
+        await wallet.set(allowances: [new])
+        service.noteSwitch()
+        isEnabled.withLock { $0 = true }
+        // The contact's clock can be ahead.
+        let earlier = try request(1, from: 5, madeAt: nowMs + 1000)
+        let after = self.service()
+        await look(by: after)
+        await read([earlier], by: after)
+        await read([earlier], by: after)
+        await after.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testAPassKeepsWhatALookNotedSinceItReadTheRequests() async throws {
+        var new = try allowance(3, of: 5)
+        new.acceptanceCreatedAtMs = nowMs
+        let request = try request(1, from: 5, madeAt: nowMs + 1000)
+        let first = try allowance()
+        let service = await service(paying: [first])
+        await wallet.setWhileAdmitting { [wallet] in
+            await wallet?.set(requests: [request])
+            try? await service.beginRead(of: wallet!)
+            service.endRead()
+        }
+        // The pass asks the wallet again, so the look runs while it is under way.
+        await wallet.set(requests: [])
+        await service.payWaiting()?.value
+        XCTAssertEqual(try file.load().manualRequests, [request.id.key])
+
+        await wallet.set(allowances: [first, new])
+        await read([request], by: service)
+        await read([request], by: service)
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.map(\.request), [])
+    }
+
+    func testALookDoesntCountWhenAllowancesAreSwitchedOffWhileItLooks() async throws {
+        let service = service()
+        await wallet.set(isComplete: false)
+        await look(by: service)
+        await wallet.set(isComplete: true)
+        try await wallet.set(allowances: [allowance()])
+        try await wallet.set(requests: [request(1, from: 5, madeAt: nowMs)])
+        await wallet.setWhileAdmitting { [isEnabled] in isEnabled.withLock { $0 = false } }
+
+        await look(by: service)
+
+        XCTAssertEqual(try file.load().hasMissedLook, true)
+    }
+
+    func testAFileThatCanNeverBeReadHoldsNoReadUpWithoutAnAllowance() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+        file = PaykitStateFile(url: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        try await service().beginRead(of: wallet)
     }
 
     func testAHeldAllowanceThatPaysAfterTheNextReadAsksTheUserNothing() async throws {

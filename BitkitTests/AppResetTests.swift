@@ -15,6 +15,18 @@ final class AppResetTests: XCTestCase {
         XCTAssertEqual(resetBeforeStop, true)
     }
 
+    func testNoMessageAboutAPaymentOutlivesAWipe() async throws {
+        await hideToasts()
+        PaykitAppOutcomeEffects.show(.paid)
+
+        try await AppReset.withPubkySessionsHeld(PubkySessionService(), contacts: nil, stopPaykitWallet: {
+            PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+        }) {}
+
+        let left = await hideToasts()
+        XCTAssertEqual(left, [])
+    }
+
     func testRemoteCleanupThatIgnoresCancellationDoesNotHoldTheWipe() async {
         let started = ContinuousClock.now
 

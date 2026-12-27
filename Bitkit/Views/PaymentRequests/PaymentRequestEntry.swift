@@ -54,7 +54,7 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.note
         case let .sent(request): request.note
-        case .legacy: ""
+        case let .legacy(payment): payment.note
         }
     }
 
@@ -83,20 +83,13 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
-    /// Of a payment from Bitkit 3.2 there is nothing more to tell than its row does.
-    var hasDetails: Bool {
-        switch self {
-        case .incoming, .sent: true
-        case .legacy: false
-        }
-    }
-
     /// Whether this wallet paid it under an Allowance.
     var isAutoPaid: Bool {
-        if case let .incoming(request, _) = self {
-            return request.isAutoPaid
+        switch self {
+        case let .incoming(request, _): request.isAutoPaid
+        case .sent: false
+        case let .legacy(payment): payment.isAutoPaid
         }
-        return false
     }
 
     var isBeingPaidAutomatically: Bool {

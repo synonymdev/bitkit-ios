@@ -437,6 +437,46 @@ final class LnurlPayConfirmTests: XCTestCase {
         ), payee: "pubkycontact")), request: .init(request: requestId))
     }
 
+    func testWhyAContactCantBePaidGoesWithTheIdentity() async {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        await hideToasts()
+        let lnurl = "https://example.com/pay"
+        let app = AppViewModel()
+        app.lnurlPayData = LnurlPayData(
+            uri: lnurl, callback: lnurl, minSendable: 223_000, maxSendable: 223_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        // For another amount than the one to pay, so the contact's details are asked for again, and no wallet is open.
+        app.contactPaymentContext = ContactPaymentContext(
+            publicKey: "pubkycontact", destinations: requestContext(lnurl: lnurl, sats: 100).destinations
+        )
+        let view = LnurlPayConfirm(
+            navigationPath: .constant([]), isSubmittingPayment: .constant(false), requestPinCheck: { false }, routingCacheResetAttempted: false
+        )
+        .environmentObject(app)
+        .environmentObject(WalletViewModel())
+        .environmentObject(SheetViewModel())
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environmentObject(SettingsViewModel.shared)
+        .environmentObject(TagManager())
+        .environmentObject(ContactsManager())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.rootViewController?.view.layoutIfNeeded()
+        await eventually("the user hears why") { ToastWindowManager.shared.currentToast?.title == t("slashtags__error_pay_title") }
+
+        ToastWindowManager.shared.removePaymentToasts()
+
+        let left = await hideToasts()
+        XCTAssertEqual(left, [])
+    }
+
     func testAmountScreenSurvivesContextResetDuringDismissal() async {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")

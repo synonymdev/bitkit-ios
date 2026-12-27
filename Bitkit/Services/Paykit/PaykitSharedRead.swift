@@ -104,8 +104,8 @@ extension AllowanceList {
 /// What a screen shows of a list, also while that isn't complete.
 struct PaykitShownList<Entry: Sendable>: Sendable {
     let entries: [Entry]
-    /// As `PaykitRecordList.refusal`.
-    let refusal: PaykitRequestsError?
+    /// As `PaykitRecordList.refusal`, or why others that belong in the list can't be read.
+    let refusal: Error?
 
     func listed() throws -> [Entry] {
         if let refusal {

@@ -71,6 +71,10 @@ struct PaykitAllowance: Identifiable, Hashable {
         recordedStatus == .active || recordedStatus == .awaitingAnswer || isHeldForCheck
     }
 
+    var isDeclinedOrEnded: Bool {
+        recordedStatus == .declined || recordedStatus == .ended
+    }
+
     /// Proposed by this wallet and not answered yet.
     var isAwaitingAnswer: Bool {
         recordedStatus == .awaitingAnswer
@@ -233,10 +237,12 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private static let context = "PaykitWalletAllowances"
 
-    private static let events = PassthroughSubject<PaykitAllowanceEvent, Never>()
+    /// With the `paymentToastRemovals` as it was told, so that one still on its way when its identity leaves isn't told to the next.
+    private static let events = PassthroughSubject<(event: PaykitAllowanceEvent, removals: Int), Never>()
     /// Received on the main thread. One publisher for all: a view that names a new one each time it updates subscribes anew,
     /// and loses the event that is on its way to the main thread just then.
-    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main).eraseToAnyPublisher()
+    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main)
+        .filter { $0.removals == ToastWindowManager.paymentToastRemovals }.map(\.event).eraseToAnyPublisher()
 
     private let wallet: @Sendable () async -> PaykitAllowancesWallet?
     private let state: PaykitStateFile<PaykitAllowanceState>
@@ -307,7 +313,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
-        events.send(event)
+        events.send((event, ToastWindowManager.paymentToastRemovals))
     }
 
     /// Whether the wallet is closed only while the app is in the background, so the list stays as last read.
@@ -393,11 +399,14 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             PaykitAllowanceTry(seen: seen, perPaymentSats: perPaymentSats, monthlySats: monthlySats, limits: limits, record: record)
         }
         // The Allowance of an earlier try the user wasn't shown can be among the records left out, also among those that never open.
-        if var unseen = try await unseenAllowance(for: publicKey, of: open ?? attempt(limits), wallet, isRepeated: open != nil) {
+        if let (found, isOfTry) = try await unseenAllowance(for: publicKey, of: open ?? attempt(limits), wallet, isRepeated: open != nil) {
+            var unseen = found
             // One that no earlier try sent was set elsewhere, so what is picked now isn't for it.
-            let earlier = open?.found(unseen) ?? attempt(nil, record: unseen.record)
+            let earlier = open.map { isOfTry ? $0.found(unseen) : $0 } ?? attempt(nil, record: unseen.record)
             try mutateState { $0.setOpenTry(earlier, of: identity, for: peer) }
-            keepLimits(of: earlier, for: &unseen, identity)
+            if isOfTry {
+                keepLimits(of: earlier, for: &unseen, identity)
+            }
             notifyChanged()
             throw PaykitAllowanceError.alreadySet(unseen)
         }
@@ -422,10 +431,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             let unseen = try? await unseenAllowance(for: publicKey, of: current, wallet)
             storeChanged()
             // Any other one leaves open whether this one was sent.
-            guard var unseen, current.isOf(unseen) else { throw error }
-            note { $0.setOpenTry(current.found(unseen), of: identity, for: peer) }
-            keepLimits(of: current, for: &unseen, identity)
-            return unseen.record
+            guard let (found, isOfTry) = unseen, isOfTry else { throw error }
+            var match = found
+            note { $0.setOpenTry(current.found(match), of: identity, for: peer) }
+            keepLimits(of: current, for: &match, identity)
+            return match.record
         }
         // Until the user is shown that it was set, see `shows`. The app can end before that, and before its limits are kept.
         note { $0.setOpenTry(attempt(limits, record: sent.record), of: identity, for: peer) }
@@ -442,7 +452,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey),
               let attempt = lock.withLock({ try? state.load() })?.openTry(of: identity, for: peer)
         else { return }
-        let isAnother = lock.withLock { lastShown.allowances }.contains { $0.record == record && !attempt.isOf($0) }
+        let isAnother = lastRead.contains { $0.record == record && !attempt.isOf($0) }
         guard attempt.record != nil || isAnother else { return }
         if let limits = attempt.limits, attempt.record == record, !keep(limits, for: record, identity) {
             return
@@ -487,7 +497,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// the user signed in again, and then nothing here knows of it until the wallet read its feed.
     private func unseenAllowance(
         for publicKey: String, of attempt: PaykitAllowanceTry, _ wallet: PaykitAllowancesWallet, isRepeated: Bool = false
-    ) async throws -> PaykitAllowance? {
+    ) async throws -> (PaykitAllowance, isOfTry: Bool)? {
         var failure: Error?
         let sentAt = lock.withLock { mayHaveSentAt }
         if !wasReadWhole(wallet, sentAt) {
@@ -509,13 +519,16 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !attempt.seen.contains($0.record)
         }
         if let found = unseen.first(where: attempt.isOf) ?? unseen.first {
-            return found
+            // Limits alone tell it only where no record is left out, as the one of the try can be among those.
+            return (found, attempt.isOf(found) && (attempt.record != nil || isWhole))
         }
         if let failure {
             throw failure
         }
         _ = try allowances.listed()
-        guard isRepeated ? isWhole : hasAllThatOpen, wasReadWhole else { throw PaykitAllowanceError.unavailable }
+        // One that the list names as declined or ended is over, so nothing of that try can be among the records left out.
+        let isOver = allowances.entries.contains { $0.record == attempt.record && $0.isDeclinedOrEnded }
+        guard isRepeated && !isOver ? isWhole : hasAllThatOpen, wasReadWhole else { throw PaykitAllowanceError.unavailable }
         return nil
     }
 

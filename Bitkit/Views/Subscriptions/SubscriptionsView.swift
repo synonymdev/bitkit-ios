@@ -49,14 +49,20 @@ final class SubscriptionsModel {
 
     let underWay: PaykitActionsUnderWay
     private let host: PaykitRequestsHost
+    private let retryDelay: TimeInterval
     private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
+    @ObservationIgnored private var nextLoad: Task<Void, Never>?
+    /// Whose subscriptions the list has.
+    @ObservationIgnored private var listedIdentity: Data?
 
     init(
-        host: PaykitRequestsHost = PaykitWalletRequests.shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil
+        host: PaykitRequestsHost = PaykitWalletRequests.shared, retryDelay: TimeInterval = 30, underWay: PaykitActionsUnderWay? = nil,
+        walletStarts: PaykitWalletStarts? = nil
     ) {
         self.host = host
+        self.retryDelay = retryDelay
         self.underWay = underWay ?? .shared
         self.walletStarts = walletStarts ?? .shared
     }
@@ -70,8 +76,17 @@ final class SubscriptionsModel {
     func load() async {
         loads += 1
         let load = loads
+        let started = Date()
         listRead.loadStarts()
+        if let identity = host.identity {
+            if let listedIdentity, listedIdentity != identity {
+                // None of what was read for one shows for the next.
+                (subscriptions, listRead) = ([], .unread)
+            }
+            listedIdentity = identity
+        }
         var listRead = PaykitListRead.read
+        var isRepeated = false
         do {
             let list = try await host.shownSubscriptions()
             guard load == loads else { return }
@@ -90,10 +105,22 @@ final class SubscriptionsModel {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.warn("Subscriptions not loaded: \(PaykitWalletService.describe(error))", context: "SubscriptionsModel")
-            listRead = PaykitListRead(failure: error)
+            listRead = self.listRead.after(error)
+            isRepeated = PaykitListRead.isRepeated(after: error)
         }
         guard load == loads else { return }
         self.listRead = listRead
+        nextLoad?.cancel()
+        // A proposal expires only by a read since its deadline.
+        let deadline = subscriptions.filter(\.isProposal).compactMap(\.proposalExpiresAt).filter { $0 > started }.min()
+        let delays = [isRepeated ? retryDelay : nil, deadline.map { max(0, $0.timeIntervalSinceNow) }]
+        nextLoad = delays.compactMap(\.self).min().map { delay in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                await self?.load()
+            }
+        }
     }
 
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription
@@ -112,7 +139,7 @@ final class SubscriptionsModel {
         _ proposal: PaykitSubscription, request: RequestId
     ) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
         guard case let .sent(approved) = try await host.acceptSubscription(request, isHoldShown: proposal.isHeld) else { return .kept }
-        let accepted = try await host.subscriptions()
+        let accepted = try await host.incomingSubscriptions()
         guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
@@ -235,6 +262,7 @@ struct SubscriptionsView: View {
             await model.load()
             await allowances.load()
         }
+        .task(id: selectedTab) { await paymentRequests.loadIfFailed() }
         .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await model.load() }
         }

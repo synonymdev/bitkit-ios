@@ -23,8 +23,8 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     private let deleteOwnFile: (_ secret: String, _ path: String) async throws -> Void
     private let getOwnFile: (_ secret: String, _ path: String, _ timeoutMs: UInt64?) async throws -> Data?
     private let getPublicFile: (_ uri: String, _ timeoutMs: UInt64) async throws -> Data?
-    private let listOwnFiles: (_ secret: String, _ folder: String) async throws -> [String]
-    private let isSessionCurrent: (_ secret: String) async throws -> Bool
+    private let listOwnFiles: (_ secret: String, _ folder: String, _ timeoutMs: UInt64) async throws -> [String]
+    private let isSessionCurrent: (_ secret: String, _ timeoutMs: UInt64) async throws -> Bool
     private let now: () -> ContinuousClock.Instant
 
     init(
@@ -39,11 +39,11 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         getPublicFile: @escaping (_ uri: String, _ timeoutMs: UInt64) async throws -> Data? = {
             try await fetchPubkyFileBounded(uri: $0, maxBytes: PaykitHomeserver.maxReadBytes, timeoutMs: $1)
         },
-        listOwnFiles: @escaping (_ secret: String, _ folder: String) async throws -> [String] = {
-            try await pubkySessionListFiles(sessionSecret: $0, dirPath: $1, timeoutMs: PaykitHomeserver.lookupTimeoutMs)
+        listOwnFiles: @escaping (_ secret: String, _ folder: String, _ timeoutMs: UInt64) async throws -> [String] = {
+            try await pubkySessionListFiles(sessionSecret: $0, dirPath: $1, timeoutMs: $2)
         },
-        isSessionCurrent: @escaping (_ secret: String) async throws -> Bool = {
-            try await pubkySessionIsCurrent(sessionSecret: $0, timeoutMs: PaykitHomeserver.lookupTimeoutMs)
+        isSessionCurrent: @escaping (_ secret: String, _ timeoutMs: UInt64) async throws -> Bool = {
+            try await pubkySessionIsCurrent(sessionSecret: $0, timeoutMs: $1)
         },
         now: @escaping () -> ContinuousClock.Instant = { .now }
     ) {
@@ -60,15 +60,13 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     /// Paykit gives the call up after `limitMs`, so all its reads together take no longer.
     func get(identity: Data, path: String, limitMs: UInt64) async throws -> Data? {
         let started = now()
-        // At least one, as bitkit-core takes no limit of zero.
         func leftMs() -> UInt64 {
-            let passed = UInt64(started.duration(to: now()) / .milliseconds(1))
-            return limitMs > passed ? limitMs - passed : 1
+            self.leftMs(of: limitMs, since: started)
         }
         let publicKey = try Self.publicKey(identity)
         let isPublic = path.hasPrefix("/pub/")
         do {
-            if let secret = await isPublic ? sessionSecret(publicKey) : restoredSessionSecret(publicKey) {
+            if let secret = try await isPublic ? sessionSecret(publicKey) : restoredSecret(publicKey, within: leftMs()) {
                 do {
                     return try await getOwnFile(secret, path, leftMs())
                 } catch let error as PubkyError where isPublic && Self.isSessionRefused(error) {
@@ -114,9 +112,9 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
 
     /// Every file directly in the folder or an error, never a shorter list: Paykit would take it that no payment was ever moved there.
     func list(identity: Data, folder: String) async throws -> [String] {
-        let secret = try await ownSessionSecret(identity)
+        let (secret, leftMs) = try await lookupSession(identity)
         do {
-            return try await listOwnFiles(secret, folder)
+            return try await listOwnFiles(secret, folder, leftMs)
         } catch let PubkyError.Identity(reason) {
             throw Self.refusal(reason)
         } catch {
@@ -125,9 +123,9 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     }
 
     func sessionIsCurrent(identity: Data) async throws -> Bool {
-        let secret = try await ownSessionSecret(identity)
+        let (secret, leftMs) = try await lookupSession(identity)
         do {
-            return try await isSessionCurrent(secret)
+            return try await isSessionCurrent(secret, leftMs)
         } catch {
             throw HomeserverError.Unavailable
         }
@@ -135,6 +133,27 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
 
     private func ownSessionSecret(_ identity: Data) async throws -> String {
         guard let secret = try await restoredSessionSecret(Self.publicKey(identity)) else { throw HomeserverError.Unavailable }
+        return secret
+    }
+
+    /// The own session for a lookup, and what is left of its limit after the wait for it.
+    private func lookupSession(_ identity: Data) async throws -> (secret: String, leftMs: UInt64) {
+        let started = now()
+        let publicKey = try Self.publicKey(identity)
+        guard let secret = try? await restoredSecret(publicKey, within: Self.lookupTimeoutMs) else { throw HomeserverError.Unavailable }
+        return (secret, leftMs(of: Self.lookupTimeoutMs, since: started))
+    }
+
+    /// At least one, as bitkit-core takes no limit of zero.
+    private func leftMs(of limitMs: UInt64, since started: ContinuousClock.Instant) -> UInt64 {
+        let passed = UInt64(started.duration(to: now()) / .milliseconds(1))
+        return limitMs > passed ? limitMs - passed : 1
+    }
+
+    /// As `restoredSessionSecret`, waiting no longer than `limitMs` for a session that is being restored.
+    private func restoredSecret(_ publicKey: String, within limitMs: UInt64) async throws -> String? {
+        let restored = restoredSessionSecret
+        guard let secret = await withDeadline(.milliseconds(limitMs), { await restored(publicKey) }) else { throw HomeserverError.Timeout }
         return secret
     }
 

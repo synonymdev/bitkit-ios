@@ -1521,7 +1521,7 @@ struct SendSheet: View {
                 paymentRequests.obstacleClosingReview(of: request).toast(in: app)
             }
         } else if error != nil {
-            app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t("slashtags__error_pay_not_opened_msg"))
+            PaymentNavigationHelper.tellContactNotOpened(.warning, t("slashtags__error_pay_not_opened_msg"), in: app)
         }
         sheets.hideSheet()
     }
@@ -2296,10 +2296,10 @@ struct SendSheet: View {
             }
             return
         }
-        guard isCurrentPresentation else { return PaykitAppOutcomeEffects.show(.contactPaymentFailed) }
+        guard isCurrentPresentation else { return await PaykitSend(context: context).tellUnsent() }
         guard app.ownsContactPaymentContext(context) else {
             // A link that couldn't be read emptied Send while the hardware wallet signed, so no review is left to show again.
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
+            PaymentNavigationHelper.tellContactNotOpened(.error, t("wallet__contact_pay_refused"), in: app)
             sheets.hideSheetIfActive(.send, reason: "The payment a hardware wallet signed can't be reviewed again")
             return
         }
@@ -2321,11 +2321,11 @@ struct SendSheet: View {
         } catch {
             guard isCurrentPresentation, app.ownsContactPaymentContext(context) else {
                 // Send left the payment before it could show the new review, so nothing else says that it sent nothing.
-                return PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+                return await PaykitSend(context: context).tellUnsent()
             }
             guard !(error is CancellationError) else { return }
             Logger.warn("No new review for a contact's payment: \(error)", context: "SendSheet")
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
+            PaymentNavigationHelper.tellContactNotOpened(.error, AppViewModel.toastDescription(for: error), in: app)
         }
     }
 

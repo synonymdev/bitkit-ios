@@ -114,6 +114,7 @@ final class LegacyPaykitImport {
     private var retryAt: [String: Date] = [:]
     /// What the last try that left the payments out says of the next one.
     private var afterFailure: [String: Progress] = [:]
+    private var endOfWait: Task<Void, Never>?
     /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
     private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
 
@@ -145,13 +146,15 @@ final class LegacyPaykitImport {
         finished = []
         retryAt = [:]
         afterFailure = [:]
+        endOfWait?.cancel()
         dueNotice = nil
         // Also one on screen, which would tell the next identity.
         ToastWindowManager.shared.removeToast(Self.noticeIdentifier)
     }
 
-    /// An empty list of payments says that there were none only once this is `over`.
+    /// An empty list of payments says that there were none only once this is `over`. It is told to ask again when the wait ends.
     func progress() -> Progress {
+        endOfWait?.cancel()
         guard let publicKey = openIdentity().flatMap(PubkyPublicKeyFormat.normalized), !blocksIn.contains(publicKey), !finished.contains(publicKey),
               let identity = try? PaykitWalletContacts.peer(publicKey)
         else { return .over }
@@ -166,7 +169,21 @@ final class LegacyPaykitImport {
             blocksIn.insert(publicKey)
             return .over
         }
-        return isWaitOver(for: identity, in: backup) ? .over : afterFailure[publicKey] ?? .due
+        guard !isWaitOver(for: identity, in: backup) else { return .over }
+        if let since = backup.legacyImportWaitingSince(of: identity) {
+            tellEnd(ofWaitSince: since)
+        }
+        return afterFailure[publicKey] ?? .due
+    }
+
+    /// Without a connection no later try tells a list that is open by then.
+    private func tellEnd(ofWaitSince since: Date) {
+        let left = Self.waitLimit - currentDate().timeIntervalSince(since)
+        endOfWait = Task {
+            try? await Task.sleep(for: .seconds(left))
+            guard !Task.isCancelled else { return }
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        }
     }
 
     /// The user asked to try again, so what `start` runs doesn't wait.
@@ -226,9 +243,9 @@ final class LegacyPaykitImport {
     }
 
     /// The user adds `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
-    /// block. Called before it is saved.
-    func forget(_ contact: String, of publicKey: String) {
-        changeAdded(contact, of: publicKey) { saved, contact, identity in
+    /// block. Called before it is saved, which only goes on once this is kept.
+    func forget(_ contact: String, of publicKey: String) throws {
+        try changeAdded(contact, of: publicKey) { saved, contact, identity in
             guard !saved.isLegacyImportDone(of: identity) || saved.legacyContactNames(of: identity)[contact] != nil else { return }
             saved.setLegacyAdded([contact], of: identity)
         }
@@ -236,18 +253,23 @@ final class LegacyPaykitImport {
 
     /// `contact`, which the user was adding, could not be saved, so it stays what it was on 3.2.
     func remember(_ contact: String, of publicKey: String) {
-        changeAdded(contact, of: publicKey) { saved, contact, identity in
-            saved.removeLegacyAdded([contact], of: identity)
+        do {
+            try changeAdded(contact, of: publicKey) { saved, contact, identity in
+                saved.removeLegacyAdded([contact], of: identity)
+            }
+        } catch {
+            Logger.warn("Whom the user couldn't add is not saved: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
-    private func changeAdded(_ contact: String, of publicKey: String, _ change: (inout PaykitWalletBackup, String, Data) -> Void) {
+    private func changeAdded(_ contact: String, of publicKey: String, _ change: (inout PaykitWalletBackup, String, Data) -> Void) throws {
         guard let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
+        let identity = try PaykitWalletContacts.peer(publicKey)
         do {
-            let identity = try PaykitWalletContacts.peer(publicKey)
             try saved.update { change(&$0, contact, identity) }
-        } catch {
-            Logger.warn("Whom the user adds is not saved: \(PaykitWalletService.describe(error))", context: Self.context)
+        } catch is Swift.DecodingError {
+            // Damaged, so no run gets to block anyone either.
+            Logger.warn("Whom the user adds is not saved, as what is saved can't be read", context: Self.context)
         }
     }
 
@@ -446,8 +468,8 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// Whether `publicKey` had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it kept the
-    /// acceptance after a cancellation: better one notice too many than a subscription that ends unnoticed.
+    /// Whether `publicKey` had accepted a subscription, which no payment tells of before the first one. 3.2 also kept the acceptance
+    /// after a cancellation: better one notice too many than a subscription that ends unnoticed.
     private static func hasAcceptedSubscription(in state: [String: JSONValue], of publicKey: String) -> Bool {
         (state["subscriptions"]?.object ?? [:]).contains { identity, subscriptions in
             PubkyPublicKeyFormat.matches(publicKey, identity) && subscriptions.object?["acceptances"]?.array?.isEmpty == false

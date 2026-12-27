@@ -5183,17 +5183,21 @@ final class PaykitWalletServiceTests: XCTestCase {
 
         try await whileTheFeedRuns(wallet) {
             try await waitUntil("The first read asks") { wallet.count(of: "allow list") == 1 }
-            // It asks beside the feed, which can take longer to handle that read.
-            try await waitUntil("The first read is handled") { wallet.feedWaits == 1 }
+            // It asks beside the feed, which can take longer to handle that read. So can the lookup of the payments, for which only
+            // the last of several reads counts.
+            func isHandled(_ read: Int) -> Bool {
+                wallet.feedWaits == read && wallet.count(of: "payment outcomes") == read
+            }
+            try await waitUntil("The first read is handled") { isHandled(1) }
             wallet.endWait()
             try await waitUntil("The next read tries again") { wallet.count(of: "allow list") == 2 }
-            try await waitUntil("The next read is handled") { wallet.feedWaits == 2 }
+            try await waitUntil("The next read is handled") { isHandled(2) }
             XCTAssertTrue(awaitsFirstRead())
 
             wallet.allowListError = nil
             wallet.endWait()
             try await waitUntil("The read after it is noted") { !awaitsFirstRead() }
-            try await waitUntil("The noted read is handled") { wallet.feedWaits == 3 }
+            try await waitUntil("The noted read is handled") { isHandled(3) }
             wallet.endWait()
             try await waitUntil("What the last read brings is followed") { wallet.count(of: "payment outcomes") == 4 }
         }
@@ -6093,23 +6097,26 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     func testTheHistoryIsUpdatedToItsEndAfterEachWholeReadOfTheFeed() async throws {
         let wallet = FeedWallet(hasMore: true)
-        wallet.historyAnswers = [.success(true), .success(true), .success(false), .success(true), .failure(URLError(.timedOut))]
+        // The first one is asked for as the wallet opens.
+        wallet.historyAnswers = [
+            .success(false), .success(true), .success(true), .success(false), .success(true), .failure(URLError(.timedOut)),
+        ]
         try await whileTheFeedRuns(wallet) {
             try await waitUntil { wallet.receives > 2 }
-            XCTAssertEqual(wallet.count(of: "history"), 0, "More waits to be read")
+            XCTAssertEqual(wallet.count(of: "history"), 1, "No read got to the end, as without the Dispatch")
 
             wallet.hasMore = false
-            try await waitUntil { wallet.count(of: "history") == 3 }
+            try await waitUntil { wallet.count(of: "history") == 4 }
             try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(wallet.count(of: "history"), 3)
-
-            wallet.endWait()
-            try await waitUntil { wallet.count(of: "history") == 5 }
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(wallet.count(of: "history"), 5, "The next read asks again")
+            XCTAssertEqual(wallet.count(of: "history"), 4)
 
             wallet.endWait()
             try await waitUntil { wallet.count(of: "history") == 6 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.count(of: "history"), 6, "The next read asks again")
+
+            wallet.endWait()
+            try await waitUntil { wallet.count(of: "history") == 7 }
         }
     }
 
@@ -6165,7 +6172,8 @@ final class PaykitWalletServiceTests: XCTestCase {
             let wallet = FeedWallet()
             wallet.store = Data(repeating: 0x61, count: PaykitStoreBackup.maxSize)
             try await whileTheFeedRuns(wallet) {
-                try await waitUntil(name) { wallet.feedWaits == 1 && wallet.count(of: "history") == 1 }
+                // Once as it opens, and once after its first read.
+                try await waitUntil(name) { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 }
                 if isTooLarge {
                     let outcome = await service.triggerBackup(category: .paykitStore)
                     XCTAssertEqual(outcome, .failed, name)
@@ -6962,9 +6970,11 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await waitUntil { wallet.receives > 2 }
         }
 
-        for list in ["requests", "recurring requests", "blocked"] {
+        for list in ["recurring requests", "blocked"] {
             XCTAssertEqual(wallet.count(of: list), 0, list)
         }
+        // Only the look at what is stored before each read.
+        XCTAssertLessThanOrEqual(wallet.count(of: "requests"), wallet.receives)
     }
 
     /// It can bring the cancellation of a request that is still open here.
@@ -7041,6 +7051,40 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testRecordsStillBeingListedAreReadAgainBeforeWaiting() {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false, recordsUnlisted: true), .readAgain)
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: true), .backOff)
+    }
+
+    /// Also when the newer read came to its own late end by then.
+    @MainActor
+    func testTheLateEndOfAReadLeavesWhoAskedSinceToTheNewerOne() async {
+        for isNewerOver in [false, true] {
+            let reads = PaykitFeedReads()
+            let ended = OSAllocatedUnfairLock(initialState: [String]())
+            func wait(_ name: String) {
+                let (end, _) = reads.nextEnd()
+                Task {
+                    for await _ in end {}
+                    ended.withLock { $0.append(name) }
+                }
+            }
+            reads.feedStarted()
+            reads.begins()
+            wait("asked during the first read")
+            let first = reads.endsLater()
+            reads.begins()
+            wait("asked during the second read")
+            var second = isNewerOver ? reads.endsLater() : nil
+
+            reads.ended(late: first)
+
+            XCTAssertTrue(reads.nextEnd().isUnderWay, "The second read goes on")
+            await eventually("the first wait ends") { ended.withLock { $0 } == ["asked during the first read"] }
+
+            second = second ?? reads.endsLater()
+            reads.ended(late: second)
+
+            XCTAssertFalse(reads.nextEnd().isUnderWay)
+            await eventually("the second wait ends") { ended.withLock { $0.count } == 2 }
+        }
     }
 
     func testAClosedFeedForgetsItsReadsAndAResetEndsItsWait() async throws {
@@ -7576,6 +7620,56 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAReadWaitsNoLongerThanItsLimitForASessionThatIsBeingRestored() async {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let homeserver = PaykitHomeserver(
+            sessionSecret: { _ in nil },
+            restoredSessionSecret: { _ in
+                try? await Task.sleep(for: .seconds(5))
+                return "secret"
+            },
+            getOwnFile: { _, _, _ in Data() }
+        )
+        let started = ContinuousClock.now
+
+        do {
+            _ = try await homeserver.get(identity: identity, path: "/priv/paykit/file", limitMs: 200)
+            XCTFail("The session came after the limit")
+        } catch {
+            XCTAssertEqual(error as? HomeserverError, .Timeout)
+        }
+
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
+    }
+
+    /// The wait for a session that is being restored counts, as in a read of a file.
+    func testAListAndTheSessionCheckHaveWhatTheWaitForTheSessionLeft() async throws {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let clock = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let limits = OSAllocatedUnfairLock(initialState: [UInt64]())
+        let homeserver = PaykitHomeserver(
+            sessionSecret: { _ in nil },
+            restoredSessionSecret: { _ in
+                clock.withLock { $0 += .milliseconds(3000) }
+                return "secret"
+            },
+            listOwnFiles: { _, _, timeoutMs in
+                limits.withLock { $0.append(timeoutMs) }
+                return []
+            },
+            isSessionCurrent: { _, timeoutMs in
+                limits.withLock { $0.append(timeoutMs) }
+                return true
+            },
+            now: { clock.withLock { $0 } }
+        )
+
+        _ = try await homeserver.list(identity: identity, folder: "/priv/paykit/")
+        _ = try await homeserver.sessionIsCurrent(identity: identity)
+
+        XCTAssertEqual(limits.withLock { $0 }, [5000, 5000])
+    }
+
     private struct OwnFileRead {
         let publicKey: String
         let result: Result<Data?, Error>
@@ -7613,7 +7707,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testAFolderIsListedThroughTheSession() async throws {
         let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         for names in [["a.json", "b.json"], []] {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { secret, folder in
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { secret, folder, _ in
                 XCTAssertEqual(secret, "secret")
                 XCTAssertEqual(folder, "/priv/paykit/")
                 return names
@@ -7638,7 +7732,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             (CancellationError(), .Unavailable),
         ]
         for (failure, expected) in failures {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { _, _ in throw failure })
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, listOwnFiles: { _, _, _ in throw failure })
             do {
                 let listed = try await homeserver.list(identity: identity, folder: "/priv/paykit/")
                 XCTFail("\(failure) listed \(listed)")
@@ -7651,7 +7745,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testWhetherTheSessionIsAtTheIdentitysHomeserverIsNeverGuessed() async throws {
         let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         for answer in [true, false] {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { secret in
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { secret, _ in
                 XCTAssertEqual(secret, "secret")
                 return answer
             })
@@ -7664,7 +7758,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             PubkyError.Identity(reason: "a cookie session names no homeserver"), PubkyError.Transport(reason: ""), CancellationError(),
         ]
         for failure in failures {
-            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { _ in throw failure })
+            let homeserver = PaykitHomeserver(sessionSecret: { _ in "secret" }, isSessionCurrent: { _, _ in throw failure })
             do {
                 let isCurrent = try await homeserver.sessionIsCurrent(identity: identity)
                 XCTFail("\(failure) answered \(isCurrent)")
@@ -8159,11 +8253,14 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     private let waitEnds = AsyncStream<Void>.makeStream()
+    private let waits = OSAllocatedUnfairLock(initialState: 0)
     /// How many waits for news began, each once a read of the feed is handled.
-    private(set) var feedWaits = 0
+    var feedWaits: Int {
+        waits.withLock { $0 }
+    }
 
     override func feedWait(seconds _: UInt32) async throws -> FeedWake {
-        feedWaits += 1
+        waits.withLock { $0 += 1 }
         for await _ in waitEnds.stream {
             break
         }

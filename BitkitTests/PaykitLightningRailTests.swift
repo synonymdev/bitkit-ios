@@ -510,10 +510,53 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(spark.sends, 1, "The refused send must not hold the invoice")
     }
 
+    func testOnlyThePaymentThatWasReviewedGoesOutOrOneUnderThePlansAllowance() async {
+        let method = method()
+        let prepared = OSAllocatedUnfairLock(initialState: 0)
+        spark.whilePreparing = { prepared.withLock { $0 += 1 } }
+        spark.refusal = URLError(.notConnectedToInternet)
+        let (reviewed, byHand) = (plan, payment)
+        var automatic = byHand
+        (automatic.userStarted, automatic.allowanceRecordKey) = (false, Data([1]))
+        var underAllowance = reviewed
+        underAllowance.allowance = "01"
+        var lunch = reviewed
+        (lunch.paysFor, lunch.reviewedReference) = ("request-1", "Lunch")
+        func changed(_ payment: MethodPayment, _ change: (inout MethodPayment) -> Void) -> MethodPayment {
+            var payment = payment
+            change(&payment)
+            return payment
+        }
+        let refused: [(String, PaykitPaymentPlan, MethodPayment)] = [
+            ("another contact", reviewed, changed(byHand) { $0.payee = Data(repeating: 9, count: 32) }),
+            ("another invoice", reviewed.reviewed(for: changed(byHand) { $0.payload = "lnbcrt1" }), byHand),
+            ("another endpoint", reviewed.reviewed(for: changed(byHand) { $0.endpoint = PaykitBitcoin.lightningLnurl }), byHand),
+            ("not started by the user", reviewed, changed(byHand) { $0.userStarted = false }),
+            ("under an allowance", reviewed, automatic),
+            ("by hand", underAllowance, byHand),
+            ("under another allowance", underAllowance, changed(automatic) { $0.allowanceRecordKey = Data([2]) }),
+            ("for a request", reviewed, changed(byHand) { $0.paymentReference = "Lunch" }),
+            ("for another request", lunch, changed(byHand) { $0.paymentReference = "Dinner" }),
+            ("without a request", lunch, byHand),
+        ]
+        let allowed: [(String, PaykitPaymentPlan, MethodPayment)] = [
+            ("reviewed", reviewed, byHand), ("under its allowance", underAllowance, automatic),
+            ("for its request", lunch, changed(byHand) { $0.paymentReference = "Lunch" }),
+        ]
+
+        for (index, (name, plan, payment)) in (refused + allowed).enumerated() {
+            prepared.withLock { $0 = 0 }
+            let payment = changed(payment) { $0.attemptId = "attempt-\(index)" }
+            _ = try? await plans.during(plan) { try await method.pay(payment: payment) }
+            XCTAssertEqual(prepared.withLock { $0 }, index < refused.count ? 0 : 1, name)
+        }
+    }
+
     func testARequestThatEndsWhileSparkPreparesThePaymentIsNotPaid() async throws {
         let request = PaykitReviewedRequest(expiresAtMs: nil)
         spark.whilePreparing = { request.close() }
-        let plan = PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats, paysFor: "request-1", request: request)
+        var plan = plan
+        (plan.paysFor, plan.request) = ("request-1", request)
         let method = method()
 
         do {
@@ -663,9 +706,13 @@ final class PaykitLightningRailTests: XCTestCase {
                         case .quickPayEnds:
                             app.handleLdkNodeEvent(ended("quickpay", isPaid: isQuickPayPaid))
                         case .paykitAnswers:
-                            _ = await following(in: app)
+                            let send = PaykitSend(context: context, rails: rails)
+                            let payment = PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: admitted(on: .ldk))
+                            let route = await send.route(after: payment)
+                            XCTAssertEqual(route, .pending(paymentHash: invoiceHash, retryRoute: .confirm, paymentRequest: Self.invoice), name)
+                            await send.follow(payment, to: route, in: app)
                         case .paymentEnds:
-                            listNodePayment(isPaid ? .succeeded : .failed)
+                            listNodePayment(isPaid ? .succeeded : .failed, changedAt: 1)
                             app.handleLdkNodeEvent(ended(invoiceHash, isPaid: isPaid))
                         }
                         done.insert(step)
@@ -753,7 +800,7 @@ final class PaykitLightningRailTests: XCTestCase {
 
     /// The user's choice to pay the invoice from spending.
     private var plan: PaykitPaymentPlan {
-        PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats)
+        PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats).reviewed(for: payment)
     }
 
     /// Its own event and Paykit's outcome both report an end, in either order.

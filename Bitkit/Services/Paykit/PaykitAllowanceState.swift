@@ -79,6 +79,7 @@ struct PaykitAllowanceTry: Codable, Equatable {
     /// What is left of it once the user saw the Allowance `record`: nothing after its own.
     func shown(_ record: Data) -> Self? {
         guard record != self.record else { return nil }
+        guard !seen.contains(record) else { return self }
         var left = self
         left.seen.append(record)
         return left

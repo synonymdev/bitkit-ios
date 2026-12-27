@@ -57,6 +57,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             (leftOut, isLeftOutForGood) = (records, forGood)
         }
 
+        private var opensAfterRead = false
+
+        /// What is left out opens once the next read answered.
+        func openAfterNextRead() {
+            opensAfterRead = true
+        }
+
         /// Whether it listed all it holds, which it hasn't after a restore until it first read all from its server.
         private var isComplete = true
 
@@ -109,6 +116,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let missing = UInt64(views.count - answer.count)
             views = viewsAfterRead ?? views
             viewsAfterRead = nil
+            if opensAfterRead {
+                (opensAfterRead, leftOut) = (false, [])
+            }
             if holdsNextRead {
                 holdsNextRead = false
                 await withCheckedContinuation { heldReads.append($0) }
@@ -1145,6 +1155,34 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(found?.limits, Self.limits)
     }
 
+    /// The list read last is that of the earlier identity until the next one's is read.
+    func testATryNotesAnotherAllowanceTheUserSawOnceAndOnlyFromItsOwnIdentitysList() async throws {
+        let contact = try counterparty()
+        await wallet.failProposals(with: noAnswer)
+        _ = try? await host().propose(to: contact.publicKey, terms: Self.terms, limits: Self.limits)
+        try await wallet.set(views: [view(2, proposedHere: false)])
+        let signedIn = OSAllocatedUnfairLock<Data?>(initialState: identity)
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in wallet }, state: stateFile, walletBackup: walletBackup, identity: { signedIn.withLock { $0 } },
+            automaticPayments: idlePayments(), isEnabled: { true }, tell: { _ in }, storeChanged: {}
+        )
+        func seen() throws -> [Data]? {
+            try stateFile.load().openTry(of: identity, for: contact.bytes)?.seen
+        }
+
+        signedIn.withLock { $0 = Data(repeating: 5, count: 32) }
+        _ = try await host.allowances()
+        signedIn.withLock { $0 = identity }
+        host.shows(Data([2]), for: contact.publicKey)
+        XCTAssertEqual(try seen(), [], "Of another identity's list")
+
+        _ = try await host.allowances()
+        for _ in 0 ..< 2 {
+            host.shows(Data([2]), for: contact.publicKey)
+            XCTAssertEqual(try seen(), [Data([2])])
+        }
+    }
+
     func testTheDollarsPickedAreKeptUntilTheWalletBackupHasThem() async throws {
         let contact = try counterparty().publicKey
         let first = try view(1, status: .proposed)
@@ -1681,11 +1719,75 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         // The first one reads the feed.
         _ = try? await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
         let before = await wallet.reads
+        await wallet.openAfterNextRead()
 
         _ = try? await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
 
         let reads = await wallet.reads
         XCTAssertEqual(reads - before, 1)
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1)
+    }
+
+    /// The contact declined it, or it was ended, before the user was shown that it was set.
+    @MainActor
+    func testAnEarlierAllowanceThatIsOverBlocksNoNewOneWhileAnotherRecordNeverOpens() async throws {
+        let contact = try counterparty().publicKey
+        for status in [AllowanceStatus.rejected, .ended] {
+            startAnew()
+            let host = host()
+            try await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+            let (first, unreadable) = try (view(1, status: status), view(9))
+            await wallet.set(views: [first, unreadable])
+            await wallet.leaveOut([unreadable.record], forGood: true)
+
+            _ = try? await host.propose(to: contact, terms: Self.terms, limits: Self.limits)
+
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 2, "\(status)")
+        }
+    }
+
+    @MainActor
+    func testAFirstAllowanceGoesOutBesideARecordThatNeverOpens() async throws {
+        let unreadable = try view(9)
+        await wallet.set(views: [unreadable])
+        await wallet.leaveOut([unreadable.record], forGood: true)
+
+        try await host().propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits)
+
+        let proposals = await wallet.proposals.count
+        XCTAssertEqual(proposals, 1)
+    }
+
+    /// The one of the try can be the record that never opens, and another with the same limits one set elsewhere.
+    @MainActor
+    func testLimitsAloneMakeAnAllowanceThatOfAnUnclearTryOnlyWhereNoRecordIsLeftOut() async throws {
+        let contact = try counterparty().publicKey
+        let (matching, unreadable) = try (view(1, status: .proposed), view(9))
+        func propose() async -> PaykitAllowance? {
+            do {
+                try await host().propose(to: contact, terms: Self.terms, limits: Self.limits)
+                return nil
+            } catch let PaykitAllowanceError.alreadySet(allowance) {
+                return allowance
+            } catch {
+                return nil
+            }
+        }
+        await wallet.failProposals(with: noAnswer)
+        _ = await propose()
+        await wallet.failProposals(with: nil)
+        await wallet.set(views: [matching, unreadable])
+        await wallet.leaveOut([unreadable.record], forGood: true)
+
+        let beside = await propose()
+        await wallet.leaveOut([])
+        let whole = await propose()
+
+        XCTAssertEqual(beside?.record, matching.record)
+        XCTAssertNil(beside?.limits)
+        XCTAssertEqual(whole?.limits, Self.limits)
     }
 
     /// The record that never opens can be the one of the try that got no answer: two would pay up to twice the limits.

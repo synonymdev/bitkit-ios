@@ -506,7 +506,7 @@ struct SendAmountView: View {
                 } catch let error where !(error is CancellationError) {
                     Logger.error(error, context: "Failed to check the contact's payment details")
                     guard ownsVisit() else { return }
-                    app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
+                    PaymentNavigationHelper.tellContactNotOpened(.error, AppViewModel.toastDescription(for: error), in: app)
                     return
                 }
                 guard ownsVisit(), try enteredPaykitAmount() == entered else { return }
@@ -714,21 +714,21 @@ struct SendAmountView: View {
                 app.paykitSwapRoute = route.quoted(quote, contacts: contactsManager.contacts)
                 return true
             case let .none(reason):
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: reason)
+                PaymentNavigationHelper.tellContactNotOpened(.error, reason, in: app)
             case let .service(leg):
                 Logger.error("Unexpected service route \(leg.service)", context: "SendAmountView")
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("common__error_body"))
+                PaymentNavigationHelper.tellContactNotOpened(.error, t("common__error_body"), in: app)
             case .direct:
                 // Savings now covers the payment, so it goes on-chain directly.
                 app.paykitSwapRoute = nil
                 selectFundingSource(.savings)
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("common__error_body"))
+                PaymentNavigationHelper.tellContactNotOpened(.error, t("common__error_body"), in: app)
             }
         } catch is CancellationError {
             return false
         } catch {
             Logger.error("Failed to route Paykit payment through Pubky Swaps: \(error)", context: "SendAmountView")
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            PaymentNavigationHelper.tellContactNotOpened(.error, error.localizedDescription, in: app)
         }
         return false
     }

@@ -156,6 +156,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
                 navigation.navigate(.contacts)
             }),
             ("another sheet", { _, sheets, _ in sheets.showSheet(.receive) }),
+            ("signed out", { _, _, _ in ToastWindowManager.shared.removePaymentToasts() }),
         ]
         defer { ToastWindowManager.shared.hideToast() }
 
@@ -180,6 +181,29 @@ final class PaymentNavigationHelperTests: XCTestCase {
                 XCTAssertNil(ToastWindowManager.shared.currentToast, name)
                 XCTAssertNil(app.contactPaymentContext, name)
             }
+        }
+    }
+
+    /// Also when it waits behind how an earlier payment ended.
+    func testWhyAContactCantBePaidGoesWithTheIdentity() async {
+        let app = contactPayApp(sheets: SheetViewModel()) { _ in self.contactPayInvoice }
+        for waits in [false, true] {
+            await hideToasts()
+            if waits {
+                PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+            }
+            await openContactPayment(app: app) {
+                .failure(messageKey: "usdt__error_pending")
+            } present: { _, _ in
+                XCTFail("Opened Send")
+            }
+            let shown = ToastWindowManager.shared.currentToast?.description
+            XCTAssertEqual(shown, t(waits ? "wallet__payment_request_failed" : "usdt__error_pending"))
+
+            ToastWindowManager.shared.removePaymentToasts()
+
+            let left = await hideToasts()
+            XCTAssertEqual(left, [], "waits: \(waits)")
         }
     }
 

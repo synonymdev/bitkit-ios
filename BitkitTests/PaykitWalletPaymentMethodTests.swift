@@ -238,6 +238,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             return plan
         }
 
+        func stagedPlan(for _: MethodPayment) -> PaykitPaymentPlan? {
+            stagedPlan()
+        }
+
         private var _begun: [String] = []
 
         /// The attempts named as paying the staged plan.
@@ -245,8 +249,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             locked { _begun }
         }
 
-        func began(attemptId: String) {
+        /// Whether another attempt began to pay the plan since it was read.
+        var isPlanTaken = false
+
+        func began(_: PaykitPaymentPlan, attemptId: String) -> Bool {
+            guard !isPlanTaken else { return false }
             locked { _begun.append(attemptId) }
+            return true
         }
 
         private var _preview: PaykitPreview?
@@ -1515,6 +1524,32 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(rails.lightningSends.isEmpty)
+    }
+
+    func testAPaymentSendsNothingOnceAnotherOneTookItsPlan() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.isPlanTaken = true
+        let cases: [(PaykitPaymentPlan, MethodPayment)] = [
+            (PaykitPaymentPlan(rail: .lightning, amountSats: 1500), payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "a1")),
+            (
+                PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 300),
+                payment(p2wpkh, payload: address, attemptId: "a2")
+            ),
+            (.usdt(units: 1_000_000, feeCap: 20), MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a3",
+                paymentReference: nil
+            )),
+        ]
+
+        for (plan, payment) in cases {
+            rails.plan = plan
+            let outcome = try await subject.pay(payment: payment)
+            XCTAssertEqual(outcome, .failed, payment.endpoint)
+        }
+
+        XCTAssertEqual([rails.lightningSends.count, rails.onchainSends.count, usdt.sent.count], [0, 0, 0])
     }
 
     func testTheReviewedRequestsPaymentAtAnotherAmountSendsNothing() async throws {

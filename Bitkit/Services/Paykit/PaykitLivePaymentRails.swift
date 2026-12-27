@@ -3,6 +3,7 @@ import Foundation
 import LDKNode
 import os
 import struct Paykit.Amount
+import struct Paykit.MethodPayment
 
 /// The wallet's real rails under the Paykit payment method: Lightning through `LightningService` (channels, else Spark),
 /// LNURL-pay through bitkit-core, on-chain through `OnchainSendAttemptService` from savings, or from spending as a Spark
@@ -78,8 +79,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         plans.current
     }
 
-    func began(attemptId: String) {
-        plans.began(attemptId: attemptId)
+    func stagedPlan(for payment: MethodPayment) -> PaykitPaymentPlan? {
+        plans.plan(for: payment)
+    }
+
+    func began(_ plan: PaykitPaymentPlan, attemptId: String) -> Bool {
+        plans.began(plan, attemptId: attemptId)
     }
 
     func preview() -> PaykitPreview? {
