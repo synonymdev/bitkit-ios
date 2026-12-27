@@ -12,7 +12,6 @@ final class OnchainEventActivityTests: XCTestCase {
     private var wallet: FakeOnchainWallet!
     private var pump: OnchainEventPump!
     private var notices: NoticeLog!
-    private var legacy: Bitkit.ActivityService!
 
     private static let now = Date()
     private static var nowSeconds: UInt64 {
@@ -51,7 +50,6 @@ final class OnchainEventActivityTests: XCTestCase {
         let log = NoticeLog()
         notices = log
         await pump.setEffects(OnchainEventEffects(notice: { log.add($0) }))
-        legacy = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
     }
 
     override func tearDown() async throws {
@@ -147,7 +145,7 @@ final class OnchainEventActivityTests: XCTestCase {
             )]
         )
         try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
-        try await legacy.syncPaymentsAsReleased([payment])
+        try await ReleasedActivityWriter().store(payment)
     }
 
     private func stored(_ txid: String, file: StaticString = #filePath, line: UInt = #line) async throws -> OnchainActivity {
@@ -377,7 +375,7 @@ final class OnchainEventActivityTests: XCTestCase {
             )
         }
         try await activity.appendTags(toActivity: original, ["rent"])
-        try await legacy.handleOnchainTransactionReplaced(txid: original, conflicts: [replacement])
+        try await ReleasedActivityWriter().replace(original, by: replacement)
         let before = try await stored(replacement)
         XCTAssertEqual(before.boostTxIds, [original])
         let hidden = try await stored(original)
@@ -763,20 +761,9 @@ final class OnchainEventActivityTests: XCTestCase {
         let txid = Self.txid(86)
         let left = BitkitCore.TransactionDetails(walletId: WalletScope.default, txId: txid, amountSats: 0, inputs: [], outputs: [])
         try await ServiceQueue.background(.core) { try BitkitCore.upsertTransactionDetails(detailsList: [left]) }
-        let asked = NoticeLog()
-        let reader = Bitkit.ActivityService(coreService: .shared, nodeTransactionLookup: { requested in
-            asked.add(.removed(txid: requested))
-            return LDKNode.TransactionDetails(
-                amountSats: 777, inputs: [],
-                outputs: [.init(scriptpubkey: "0014", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: Self.ours, value: 777, n: 0)]
-            )
-        })
 
-        let found = try await reader.getTransactionDetails(txid: txid)
-
-        XCTAssertEqual(asked.all, [.removed(txid: txid)])
-        XCTAssertEqual(found?.amountSats, 777)
-        XCTAssertEqual(found?.outputs.count, 1)
+        let found = try await activity.getTransactionDetails(txid: txid)
+        XCTAssertNil(found)
 
         // The next proof for the transaction takes it for missing as well, and removes it
         let evicted = OnchainWalletEvent(id: 0, txid: txid, own: false, history: false, kind: .evicted)
@@ -786,8 +773,10 @@ final class OnchainEventActivityTests: XCTestCase {
 
         // The apply of the transaction writes the real row
         try await apply([Self.received(txid)])
-        let stored = try await ServiceQueue.background(.core) { try BitkitCore.getTransactionDetails(walletId: WalletScope.default, txId: txid) }
+        let stored = try await activity.getTransactionDetails(txid: txid)
         XCTAssertEqual(stored?.outputs.isEmpty, false)
+        let ofAnotherWallet = try await activity.getTransactionDetails(txid: txid, walletId: "hardware-wallet")
+        XCTAssertNil(ofAnotherWallet)
     }
 
     func testAnEventBitkitCoreRefusesIsNotGivenUpWhileNothingCanBeWritten() async throws {

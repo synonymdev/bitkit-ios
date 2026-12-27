@@ -37,7 +37,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             if state == "unreadable" {
                 try Data("unreadable".utf8).write(to: marker)
             }
-            let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+            let activity = Bitkit.ActivityService()
             activity.setPrivatePaykitContactResolvers(invoice: { _ in
                 XCTFail("Rejected receipt reached invoice lookup")
                 return nil
@@ -46,42 +46,24 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                 return nil
             }, receiptOperation: { try await admission.withReceiptAttribution($0) })
             let hash = String(repeating: "a", count: 64)
-            let payments = [
-                invoicePayment(hash: hash),
-                LDKNode.PaymentDetails(id: hash, kind: .onchain(txid: hash, status: .unconfirmed), amountMsat: 5_000_000,
-                                       feePaidMsat: 0, direction: .inbound, status: .succeeded,
-                                       latestUpdateTimestamp: UInt64(Date().timeIntervalSince1970)),
-            ]
-            for payment in payments {
-                do {
-                    try await activity.syncPaymentsAsReleased([payment])
-                    XCTFail("Receipt started while wallet admission was closed: \(state)")
-                } catch {
-                    let underlying = (error as? Bitkit.AppError)?.underlyingError ?? error
-                    XCTAssertTrue(underlying is ProfileRemovalStore.StoreError, "Unexpected error: \(error)")
-                }
+            do {
+                try await activity.syncLdkNodePayments([invoicePayment(hash: hash)])
+                XCTFail("Receipt started while wallet admission was closed: \(state)")
+            } catch {
+                let underlying = (error as? Bitkit.AppError)?.underlyingError ?? error
+                XCTAssertTrue(underlying is ProfileRemovalStore.StoreError, "Unexpected error: \(error)")
             }
-            let details = LDKNode.TransactionDetails(amountSats: 5000, inputs: [], outputs: [])
-            for confirmed in [false, true] {
-                do {
-                    if confirmed {
-                        try await activity.handleOnchainTransactionConfirmed(txid: hash, details: details)
-                    } else {
-                        try await activity.handleOnchainTransactionReceived(txid: hash, details: details)
-                    }
-                    XCTFail("Rejected onchain event entered its storage path")
-                } catch is ProfileRemovalStore.StoreError {}
-            }
-            let storedDetails = try await Bitkit.ServiceQueue.background(.core) {
-                try BitkitCore.getTransactionDetails(walletId: WalletScope.default, txId: hash)
-            }
-            XCTAssertNil(storedDetails)
+            let rows = try await activity.get(walletId: WalletScope.default)
+            XCTAssertTrue(rows.isEmpty)
+            // The wallet's event stores the payment, and its contact is not looked up
+            try await receive(hash, at: ["bcrt1qreserved"], with: activity)
+            let stored = try await activity.getOnchainActivityByTxId(txid: hash)
+            XCTAssertNil(try XCTUnwrap(stored).contact)
+            _ = try await activity.delete(id: hash)
             if state == "reserved" {
                 try await admission.drain(before: scope)
                 try admission.persist(scope)
             }
-            let rows = try await activity.get(walletId: WalletScope.default)
-            XCTAssertTrue(rows.isEmpty)
         }
     }
 
@@ -96,7 +78,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         let encoded = try JSONEncoder().encode(PrivatePaykitService.PrivatePaykitState(contacts: [contact: state]))
         UserDefaults.standard.set(encoded, forKey: PrivatePaykitService.cacheStateKey)
         let privateService = PrivatePaykitService(profileAdmission: admission)
-        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let activity = Bitkit.ActivityService()
         activity.setPrivatePaykitContactResolvers(invoice: { hash in
             await privateService.contactPublicKeyForReceipt(paymentHash: hash)
         }, onchainAddresses: nil, receiptOperation: { operation in
@@ -110,7 +92,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                 latestUpdateTimestamp: timestamp
             )
         }
-        try await activity.syncPaymentsAsReleased([payments[1]])
+        try await activity.syncLdkNodePayments([payments[1]])
         var rows = try await activity.get(filter: .lightning, walletId: WalletScope.default)
         guard case let .lightning(baseline) = try XCTUnwrap(rows.first) else { return XCTFail("Missing baseline receipt") }
         XCTAssertEqual(baseline.contact, contact)
@@ -119,15 +101,15 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         defer { admission.release(removal) }
         let hiddenLiveContact = await privateService.contactPublicKey(forPrivateInvoicePaymentHash: hashes[0])
         XCTAssertNil(hiddenLiveContact)
-        try await activity.syncPaymentsAsReleased([payments[2]])
+        try await activity.syncLdkNodePayments([payments[2]])
         try admission.persist(removal)
-        try await activity.syncPaymentsAsReleased([payments[0], payments[3]])
+        try await activity.syncLdkNodePayments([payments[0], payments[3]])
         let retained = await privateService.state.contacts[contact]
         XCTAssertEqual(retained?.localInvoice?.paymentHash, hashes[0])
         XCTAssertEqual(retained?.receivedInvoicePaymentHashes, Array(hashes.dropFirst()))
         _ = try await privateService.closeAndClear()
         try admission.complete(removal)
-        try await activity.syncPaymentsAsReleased(payments)
+        try await activity.syncLdkNodePayments(payments)
         rows = try await activity.get(filter: .lightning, walletId: WalletScope.default)
         XCTAssertEqual(rows.count, 4)
         for case let .lightning(row) in rows {
@@ -157,7 +139,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             return try XCTUnwrap(addresses[index])
         }
         let reservations = PrivatePaykitAddressReservationStore(defaults: defaults, operations: addressOperations)
-        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let activity = Bitkit.ActivityService()
         activity.setPrivatePaykitContactResolvers(invoice: nil, onchainAddresses: { address, outputs in
             let revision = await reservations.attributionRevision
             guard let contacts = try? await reservations.contactsForReceipt(
@@ -168,20 +150,8 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         }, receiptOperation: { operation in
             try await ProfileOperationAdmission.shared.withReceiptAttribution(operation)
         })
-        let timestamp = UInt64(Date().timeIntervalSince1970)
-        var payments: [LDKNode.PaymentDetails] = []
         func receive(_ number: Int, at index: UInt32) async throws {
-            let txid = String(repeating: String(number), count: 64)
-            let address = try XCTUnwrap(addresses[index])
-            UserDefaults.standard.set(address, forKey: "onchainAddress")
-            let details = BitkitCore.TransactionDetails(walletId: WalletScope.default, txId: txid, amountSats: 5000, inputs: [], outputs: [
-                TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 5000, n: 0),
-            ])
-            try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
-            let payment = LDKNode.PaymentDetails(id: txid, kind: .onchain(txid: txid, status: .unconfirmed), amountMsat: 5_000_000,
-                                                 feePaidMsat: 0, direction: .inbound, status: .succeeded, latestUpdateTimestamp: timestamp)
-            payments.append(payment)
-            try await activity.syncPaymentsAsReleased([payment])
+            try await self.receive(String(repeating: String(number), count: 64), at: [XCTUnwrap(addresses[index])], with: activity)
         }
         try await receive(1, at: 7)
         let admission = ProfileOperationAdmission.shared
@@ -195,7 +165,9 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         try await receive(3, at: 7)
         _ = try await reservations.clearContactAssignmentsForRemoval()
         try admission.complete(removal)
-        try await activity.syncPaymentsAsReleased(payments)
+        for (number, index) in [(1, UInt32(7)), (2, 3), (3, 7)] {
+            try await receive(number, at: index)
+        }
         let rows = try await activity.get(filter: .onchain, walletId: WalletScope.default)
         XCTAssertEqual(rows.count, 3)
         for case let .onchain(row) in rows {
@@ -213,14 +185,14 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         let service = try invoiceService(hash: hash, contact: contact, admission: admission)
         let captured = expectation(description: "Invoice association captured")
         let gate = ReceiptGate()
-        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let activity = Bitkit.ActivityService()
         activity.setPrivatePaykitContactResolvers(invoice: { hash in
             let result = await service.contactPublicKeyForReceipt(paymentHash: hash)
             captured.fulfill()
             await gate.wait()
             return result
         }, onchainAddresses: nil, receiptOperation: { try await admission.withReceiptAttribution($0) })
-        let syncing = Task { try await activity.syncPaymentsAsReleased([self.invoicePayment(hash: hash)]) }
+        let syncing = Task { try await activity.syncLdkNodePayments([self.invoicePayment(hash: hash)]) }
         await fulfillment(of: [captured], timeout: 5)
         do {
             let removal = try admission.reserve(kind: .removal, id: UUID(), expected: admission.snapshot())
@@ -259,10 +231,10 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                 let captured = expectation(description: "Association captured before invalidation")
                 let gate = ReceiptGate()
                 let worker = ReceiptWorker()
-                let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+                let activity = Bitkit.ActivityService()
                 let payment = invoicePayment(hash: hash)
                 if existingRow {
-                    try await activity.syncPaymentsAsReleased([payment])
+                    try await activity.syncLdkNodePayments([payment])
                 }
                 activity.setPrivatePaykitContactResolvers(invoice: { hash in
                     let result = await service.contactPublicKeyForReceipt(paymentHash: hash)
@@ -274,7 +246,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                     await worker.set(task)
                     try await task.value
                 })
-                let syncing = Task { try await activity.syncPaymentsAsReleased([payment]) }
+                let syncing = Task { try await activity.syncLdkNodePayments([payment]) }
                 await fulfillment(of: [captured], timeout: 5)
                 var wiping: ProfileOperationAdmission.Scope?
                 if wipe {
@@ -304,7 +276,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
                     activity.setPrivatePaykitContactResolvers(invoice: { hash in
                         await service.contactPublicKeyForReceipt(paymentHash: hash)
                     }, onchainAddresses: nil, receiptOperation: { try await admission.withReceiptAttribution($0) })
-                    try await activity.syncPaymentsAsReleased([payment])
+                    try await activity.syncLdkNodePayments([payment])
                     let replacementRows = try await activity.get(filter: .lightning, walletId: WalletScope.default)
                     guard case let .lightning(replacementRow) = try XCTUnwrap(replacementRows.first)
                     else { return XCTFail("Missing replacement receipt") }
@@ -351,7 +323,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
         }
         let reservations = PrivatePaykitAddressReservationStore(defaults: defaults, operations: addressOperations)
         let admission = ProfileOperationAdmission.shared
-        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let activity = Bitkit.ActivityService()
         activity.setPrivatePaykitContactResolvers(invoice: nil, onchainAddresses: { address, outputs in
             let revision = await reservations.attributionRevision
             guard let contacts = try? await reservations.contactsForReceipt(
@@ -361,23 +333,8 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             return contacts.contact(receivingAddress: address, outputAddresses: outputs)
         }, receiptOperation: { try await admission.withReceiptAttribution($0) })
         let txid = String(repeating: wipe ? "f" : (ambiguous ? "e" : "d"), count: 64)
-        let address = try XCTUnwrap(addresses[7])
-        UserDefaults.standard.set(address, forKey: "onchainAddress")
-        let outputs = try [UInt32(7), 3].enumerated().map { position, index in
-            try BitkitCore.TxOutput(
-                scriptpubkey: "",
-                scriptpubkeyType: "v0_p2wpkh",
-                scriptpubkeyAddress: XCTUnwrap(addresses[index]),
-                value: 5000,
-                n: UInt32(position)
-            )
-        }
-        let details = BitkitCore.TransactionDetails(walletId: WalletScope.default, txId: txid, amountSats: 10000, inputs: [], outputs: outputs)
-        try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
-        let payment = LDKNode.PaymentDetails(id: txid, kind: .onchain(txid: txid, status: .unconfirmed), amountMsat: 10_000_000,
-                                             feePaidMsat: 0, direction: .inbound, status: .succeeded,
-                                             latestUpdateTimestamp: UInt64(Date().timeIntervalSince1970))
-        let syncing = Task { try await activity.syncPaymentsAsReleased([payment]) }
+        let received = try [UInt32(7), 3].map { try XCTUnwrap(addresses[$0]) }
+        let receiving = Task { try await self.receive(txid, at: received, with: activity) }
         await fulfillment(of: [captured], timeout: 5)
         let cleanup = try admission.reserve(kind: wipe ? .walletWipe : .removal, id: UUID(), expected: admission.snapshot())
         defer {
@@ -393,7 +350,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             try admission.complete(cleanup)
         }
         await gate.release()
-        try await syncing.value
+        try await receiving.value
         let rows = try await activity.get(filter: .onchain, walletId: WalletScope.default)
         guard case let .onchain(row) = try XCTUnwrap(rows.first(where: { $0.activityId == txid })) else { return XCTFail("Missing receipt") }
         XCTAssertEqual(row.value, 10000)
@@ -408,12 +365,26 @@ final class PrivatePaymentReceiptTests: XCTestCase {
             try await admission.withReceiptAttribution { canAttribute in XCTAssertTrue(canAttribute()) }
             let replacement = try nativeAddresses(directory: directory.appendingPathComponent("replacement"))
             XCTAssertEqual(replacement, addresses, "Same-seed replacement must not restore the ended wallet's association")
-            try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
-            try await activity.syncPaymentsAsReleased([payment])
+            try await receive(txid, at: received, with: activity)
             let replaced = try await activity.get(filter: .onchain, walletId: WalletScope.default)
             guard case let .onchain(replacementRow) = try XCTUnwrap(replaced.first) else { return XCTFail("Missing replacement receipt") }
             XCTAssertNil(replacementRow.contact)
         }
+    }
+
+    /// A payment of 5,000 sats to each of `addresses`, as the wallet's event brings it.
+    private func receive(_ txid: String, at addresses: [String], with activity: Bitkit.ActivityService) async throws {
+        let outputs = addresses.enumerated().map { index, address in
+            BitkitCore.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: address, value: 5000, n: UInt32(index))
+        }
+        try await activity.applyOnchainWalletEvents([OnchainWalletEvent(
+            id: 1, txid: txid, own: false, history: false,
+            kind: .received(transaction: OnchainEventTransaction(
+                amountSats: Int64(5000 * addresses.count), feeSats: nil, feeRate: nil, address: addresses[0],
+                firstSeen: UInt64(Date().timeIntervalSince1970), inputs: [], outputs: outputs
+            ))
+        )])
+        await activity.attributeOnchainReceiptContact(txid: txid, address: addresses[0], outputAddresses: addresses)
     }
 
     private func nativeAddresses(directory: URL) throws -> [UInt32: String] {

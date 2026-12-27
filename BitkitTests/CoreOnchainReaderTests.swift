@@ -175,7 +175,7 @@ final class CoreOnchainReaderTests: XCTestCase {
         XCTAssertEqual(state.balanceInTransferToSavings, 500)
 
         // The node stops, and the wallet finds the sweep
-        let coin = OnchainUtxo(ldk: SpendableUtxo(outpoint: OutPoint(txid: txid, vout: 0), valueSats: 480))
+        let coin = OnchainUtxo(outpoint: OnchainOutpoint(txid: txid, vout: 0), valueSats: 480)
         let onchain = OnchainBalance(totalSats: 5480, spendableSats: 5480)
         reader.reading = OnchainBalanceReading(node: nil, onchain: onchain)
         reader.withOutputs = OnchainBalanceReading(node: nil, onchain: onchain, outputs: [coin])
@@ -577,7 +577,7 @@ final class CoreOnchainReaderTests: XCTestCase {
                 sweeps.append(.broadcastAwaitingConfirmation(
                     channelId: channel, latestBroadcastHeight: 1, latestSpendingTxid: sweepTxid, amountSatoshis: sats
                 ))
-                coins.append(OnchainUtxo(ldk: SpendableUtxo(outpoint: OutPoint(txid: sweepTxid, vout: 0), valueSats: sats)))
+                coins.append(OnchainUtxo(outpoint: OnchainOutpoint(txid: sweepTxid, vout: 0), valueSats: sats))
                 expected += sats
             }
             var held: [OnchainUtxo] = []
@@ -893,7 +893,7 @@ final class ReadableWallet: OnchainReadableWallet, @unchecked Sendable {
     var completeOnce = true
     /// The answers in their order. The last one stays.
     var balances = [OnchainBalance(totalSats: 5000, spendableSats: 4000)]
-    var outputs = [OnchainUtxo(ldk: SpendableUtxo(outpoint: OutPoint(txid: "ab", vout: 1), valueSats: 4000))]
+    var outputs = [OnchainUtxo(outpoint: OnchainOutpoint(txid: "ab", vout: 1), valueSats: 4000)]
     /// Nil when the list cannot be read.
     var listed: [String: UInt32]? = [:]
     private(set) var outputReads = 0
