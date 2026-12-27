@@ -236,6 +236,17 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertTrue(PubkyProfileManager.isManagedByRing(publicKey: pubky))
     }
 
+    @MainActor
+    func testRingsApprovalOfBitkitsOwnPubkyKeepsItsSessionUntilTheRenewedOneTookItsPlace() throws {
+        try isolatePaykitStorage()
+        try isolateKeychain(.paykitSession, .paykitWalletBackup)
+        try Keychain.upsert(key: .paykitSession, data: Data("own".utf8))
+
+        try installRingsApproval()
+
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "own")
+    }
+
     func testAStartSaidToBeInRingBecomesOneToMakeHereOnceRingNoLongerManages() {
         let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
         let lost = PaykitAccountLoss(defaults: { UserDefaults(suiteName: #function)! }, appId: { nil })
@@ -275,6 +286,14 @@ final class PubkyRingManagesOwnTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// The marker as Bitkit saves it for the app Ring approved.
+    private func installRingsApproval(session: String = "ring") throws {
+        var next = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        next.appId = Data([5])
+        next.ringSession = session
+        try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(next)
+    }
 
     private func saveMarker(identity: String? = nil, isSignedElsewhere: Bool) throws {
         var marker = try PaykitEnrollmentState.fresh(identity: identity ?? pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)

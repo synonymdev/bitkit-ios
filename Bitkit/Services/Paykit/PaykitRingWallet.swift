@@ -207,7 +207,10 @@ extension PaykitRingSignInCalls {
                         PaykitWalletService.keepBackedUpRecords()
                         try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
                         // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
-                        try Keychain.delete(key: .paykitSession)
+                        // Bitkit's own pubky keeps it until the renewed one took its place, which revokes it.
+                        if !PubkyProfileManager.isOwnPubky(next.identity) {
+                            try Keychain.delete(key: .paykitSession)
+                        }
                     }
                     // For Bitkit's own pubky: Ring signs for the app it approved, until Paykit answers that this phone does.
                     var next = next
