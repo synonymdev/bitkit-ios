@@ -1,4 +1,3 @@
-import BitkitCore
 import Foundation
 import LDKNode
 
@@ -8,8 +7,6 @@ import LDKNode
 protocol OnchainReader: Sendable {
     /// The wallet's total and spendable balance as last shown. Nil before the first.
     @MainActor var lastBalance: OnchainBalance? { get }
-    /// When the wallet last synced, in seconds since 1970, as last read. Nil for a wallet that never did.
-    @MainActor var lastSyncTime: UInt64? { get }
 
     /// What the balance is derived from. Nil when nothing of it can be read.
     func balanceReading() async -> OnchainBalanceReading?
@@ -22,10 +19,6 @@ protocol OnchainReader: Sendable {
     /// The height of the block each of `txids` is in, 0 while unconfirmed, from one read of the wallet's list. One the
     /// wallet does not list is left out. Nil when it has no list now.
     func confirmationHeights(txids: [String]) async -> [String: UInt32]?
-
-    /// The inputs and outputs of a transaction of the wallet `walletIndex`, read from the wallet without the network.
-    /// Nil when the wallet does not have it or is another wallet's.
-    func transactionDetails(txid: String, walletIndex: Int) async -> BitkitCore.TransactionDetails?
 }
 
 /// One reading of what the app's balance is derived from. The on-chain numbers are the wallet's; Lightning and the

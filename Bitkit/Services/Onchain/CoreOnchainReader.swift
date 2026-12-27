@@ -1,4 +1,3 @@
-import BitkitCore
 import Foundation
 import LDKNode
 
@@ -39,10 +38,6 @@ struct CoreOnchainReader: OnchainReader, @unchecked Sendable {
         )
     }
 
-    @MainActor var lastSyncTime: UInt64? {
-        (defaults.object(forKey: Self.lastSyncKey) as? Int).map { UInt64(max(0, $0)) }
-    }
-
     static func clearSyncTime(defaults: UserDefaults) {
         defaults.removeObject(forKey: lastSyncKey)
     }
@@ -77,11 +72,6 @@ struct CoreOnchainReader: OnchainReader, @unchecked Sendable {
         return txids.reduce(into: [:]) { heights, txid in
             heights[txid] = listed[txid.lowercased()]
         }
-    }
-
-    /// The inputs and outputs of a transaction are stored with its activity.
-    func transactionDetails(txid _: String, walletIndex _: Int) async -> BitkitCore.TransactionDetails? {
-        nil
     }
 
     private func listed() async -> [String: UInt32]? {

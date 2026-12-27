@@ -571,7 +571,7 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// A node that does not run reads the setting when it starts. One that began to start during the change may have read it
     /// before. The on-chain wallet has an added type already, so the node takes that one at its next start and nobody waits.
     /// A type goes from the node first: that waits for the start to end, and is refused when it takes too long.
-    private func nodeFollows(enabled: Bool, _ change: (any OnchainBackend) async throws -> Void) async throws {
+    private func nodeFollows(enabled: Bool, _ change: (any OnchainAddressTypeWallet) async throws -> Void) async throws {
         let deadline = ContinuousClock.now + addressTypeWork.nodeStartLimit
         while addressTypeWork.isNodeStarting() {
             if enabled {

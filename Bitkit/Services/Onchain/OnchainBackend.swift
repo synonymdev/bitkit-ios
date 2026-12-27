@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Errors are the wallet engine's own and reach the caller unchanged, so that each keeps its text. Code that acts
 /// on why a transaction could not be built or sent reads the reason with `OnchainError.of`.
-protocol OnchainBackend: OnchainSendWallet, Sendable {
+protocol OnchainBackend: OnchainSendWallet, OnchainAddressTypeWallet {
     /// Read from the wallet's store, once every wallet sync requested before it has ended.
     func balance(account: OnchainAccount) async throws -> OnchainBalance
     /// What `address` holds now, whether or not it is one of the wallet's. Asks the server.
@@ -20,11 +20,6 @@ protocol OnchainBackend: OnchainSendWallet, Sendable {
     /// `isCurrent` is asked right before the addresses are revealed, as in `newAddress`.
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32, isCurrent: @escaping @Sendable () -> Bool) async throws
 
-    func monitoredAddressTypes() async throws -> [AddressType]
-    func setPrimaryAddressType(_ type: AddressType) async throws
-    func addMonitoredAddressType(_ type: AddressType) async throws
-    func removeMonitoredAddressType(_ type: AddressType) async throws
-
     func spendableOutputs() async throws -> [OnchainUtxo]
     /// `from` limits the selection to these coins; `nil` selects from every spendable coin.
     func selectUtxos(
@@ -37,9 +32,6 @@ protocol OnchainBackend: OnchainSendWallet, Sendable {
     /// The rate, rounded up to a whole sat/vB, a child needs to bring its parent to the target.
     func cpfpFeeRate(parentTxid: String) async throws -> UInt64
 
-    /// Whether the wallet's own events link a replacement to the activity it replaces. The app records the link
-    /// itself only for a wallet that does not.
-    var replacementsComeAsEvents: Bool { get }
     /// Replaces the wallet's own unconfirmed `txid` by one that pays `satsPerVByte`.
     func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome
     /// Spends an output of the unconfirmed `txid` to `destination`, or to a new address of the wallet, at a rate
@@ -47,6 +39,14 @@ protocol OnchainBackend: OnchainSendWallet, Sendable {
     func accelerateByCpfp(txid: String, satsPerVByte: UInt64, destination: String?) async throws -> OnchainSendOutcome
 
     func sync() async throws
+}
+
+/// The address types a wallet monitors: the on-chain wallet's, and ldk-node's, which follows it.
+protocol OnchainAddressTypeWallet: Sendable {
+    func monitoredAddressTypes() async throws -> [AddressType]
+    func setPrimaryAddressType(_ type: AddressType) async throws
+    func addMonitoredAddressType(_ type: AddressType) async throws
+    func removeMonitoredAddressType(_ type: AddressType) async throws
 }
 
 /// The part of the wallet the send journal works with: it prepares the transactions of one payment and tells what

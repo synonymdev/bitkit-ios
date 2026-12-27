@@ -78,14 +78,9 @@ final class CoreOnchainReaderTests: XCTestCase {
     func testTheLastNumbersAreTheOnesTheAppShows() throws {
         let reader = try makeReader()
         XCTAssertNil(reader.lastBalance)
-        XCTAssertNil(reader.lastSyncTime)
         reader.defaults.set(5000, forKey: "totalOnchainSats")
         reader.defaults.set(4000, forKey: "spendableOnchainBalanceSats")
-        CoreOnchainReader.saveSyncTime(Date(timeIntervalSince1970: 1_790_000_000), defaults: reader.defaults)
         XCTAssertEqual(reader.lastBalance, OnchainBalance(totalSats: 5000, spendableSats: 4000))
-        XCTAssertEqual(reader.lastSyncTime, 1_790_000_000)
-        CoreOnchainReader.clearSyncTime(defaults: reader.defaults)
-        XCTAssertNil(reader.lastSyncTime)
     }
 
     func testTheWalletsTransactionsAreItsList() async throws {
@@ -938,7 +933,6 @@ final class ReadableWallet: OnchainReadableWallet, @unchecked Sendable {
 final class FakeOnchainReader: OnchainReader, @unchecked Sendable {
     var reading: OnchainBalanceReading?
     var withOutputs: OnchainBalanceReading?
-    var syncTime: UInt64?
     var txids: Set<String>?
     var heights: [String: UInt32] = [:]
     private(set) var readingsWithOutputs = 0
@@ -975,13 +969,6 @@ final class FakeOnchainReader: OnchainReader, @unchecked Sendable {
         reading?.onchain
     }
 
-    @MainActor var lastSyncTime: UInt64? {
-        syncTime
-    }
-
-    let allAccountsSyncedHeight: UInt32? = nil
-    let ownAccountsSyncedHeight: UInt32? = nil
-
     /// Runs after the numbers were read and before they are answered.
     var afterReading: (@MainActor () async -> Void)?
 
@@ -1002,9 +989,5 @@ final class FakeOnchainReader: OnchainReader, @unchecked Sendable {
 
     func confirmationHeights(txids: [String]) async -> [String: UInt32]? {
         heights.filter { txids.contains($0.key) }
-    }
-
-    func transactionDetails(txid _: String, walletIndex _: Int) async -> BitkitCore.TransactionDetails? {
-        nil
     }
 }

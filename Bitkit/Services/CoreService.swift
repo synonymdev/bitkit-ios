@@ -1627,17 +1627,6 @@ class ActivityService {
         }
     }
 
-    private func recordRbfBoost(originalActivityId: String, replacementTxid: String, feeRate: UInt32) async throws {
-        try await ServiceQueue.background(.core) {
-            try BitkitCore.recordRbfBoost(
-                walletId: WalletScope.default, originalActivityId: originalActivityId,
-                replacementTxId: replacementTxid, feeRate: UInt64(feeRate)
-            )
-            self.metadataChangedSubject.send()
-            self.activitiesChangedSubject.send()
-        }
-    }
-
     /// Create sent onchain activity from send result so it appears immediately; LDK events update it later (e.g. confirmation).
     ///
     /// `walletId` scopes the row: a transfer funded from a watch-only hardware wallet is written
@@ -2313,10 +2302,10 @@ class ActivityService {
     /// Boosts the activity's transaction and records the boost on it.
     ///
     /// `broadcast` sends the boost: a child for a received transaction (`isCpfp`), a replacement for a sent one. It
-    /// returns the boost transaction's ID once the network took it. It returns nil when that is not known; nothing is
-    /// recorded then, and the wallet's events show the boost when it arrives.
+    /// returns the child's ID once the network took it. It returns nil when that is not known, and for a replacement;
+    /// nothing is recorded then, and the wallet's events show the boost when it arrives.
     func boostOnchainTransaction(
-        activityId: String, feeRate: UInt32,
+        activityId: String,
         broadcast: @escaping (_ txid: String, _ isCpfp: Bool) async throws -> String?
     ) async throws {
         try await ServiceQueue.background(.core) {
@@ -2348,24 +2337,10 @@ class ActivityService {
                 Logger.info("Executing RBF boost for outgoing transaction", context: "CoreService.boostOnchainTransaction")
                 Logger.debug("Original transaction ID: \(onchainActivity.txId)", context: "CoreService.boostOnchainTransaction")
 
-                // Use RBF for outgoing transactions
-                guard let txid = try await broadcast(onchainActivity.txId, false) else { return }
+                // Use RBF for outgoing transactions. The wallet's events link the replacement.
+                _ = try await broadcast(onchainActivity.txId, false)
 
                 Logger.info("RBF transaction created", context: "CoreService.boostOnchainTransaction")
-
-                // The replacement is already broadcast, so a failed record must not report the boost as failed.
-                do {
-                    try await self.recordRbfBoost(originalActivityId: activityId, replacementTxid: txid, feeRate: feeRate)
-                    Logger.info(
-                        "Marked an activity as replaced by fee",
-                        context: "CoreService.boostOnchainTransaction"
-                    )
-                } catch {
-                    Logger.warn(
-                        "Failed to record RBF boost of an activity for its broadcast replacement: \(error)",
-                        context: "CoreService.boostOnchainTransaction"
-                    )
-                }
             }
         }
     }

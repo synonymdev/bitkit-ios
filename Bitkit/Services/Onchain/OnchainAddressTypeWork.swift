@@ -6,7 +6,7 @@ import Foundation
 struct OnchainAddressTypeWork {
     var wallet: () -> any OnchainBackend = { OnchainWallets.sending }
     /// ldk-node, which follows the on-chain wallet: it pays closed channels to its own addresses.
-    var node: any OnchainBackend = LdkOnchainBackend.shared
+    var node: any OnchainAddressTypeWallet = LdkAddressTypes.shared
     var hasNode: @MainActor () -> Bool = { LightningService.shared.hasNode }
     /// The node may have read the setting already and does not take a change yet.
     var isNodeStarting: @MainActor () -> Bool = { LightningService.shared.isStarting }

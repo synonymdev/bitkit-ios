@@ -399,22 +399,6 @@ struct OnchainSendPendingContext: Hashable {
 actor OnchainSendAttemptService {
     static let shared = OnchainSendAttemptService()
 
-    /// The coin sets a release tries, smallest first: the original's coins alone, then with the wallet's other coins
-    /// added one at a time, largest first. A small payment's coins may not cover the release's output and higher fee;
-    /// growing one coin at a time stops at the first set that can pay, so dust coins join only when nothing smaller would.
-    /// Only confirmed coins join the original's: nodes holding a candidate refuse a replacement that adds an unconfirmed
-    /// input (BIP125 rule 2), and an unconfirmed parent can still be replaced or evicted.
-    static func releaseInputSets(
-        spendable: [OnchainUtxo], original: Set<OnchainOutpoint>, confirmedTxids: Set<String>
-    ) -> [[OnchainUtxo]] {
-        let isOriginal = { (utxo: OnchainUtxo) in original.contains(utxo.outpoint) }
-        let originals = spendable.filter(isOriginal)
-        guard !originals.isEmpty else { return [] }
-        let others = spendable.filter { !isOriginal($0) && confirmedTxids.contains($0.outpoint.txid) }.sorted { $0.valueSats > $1.valueSats }
-        // Each set starts with every original coin, so a release spends them all.
-        return (0 ... others.count).map { originals + others.prefix($0) }
-    }
-
     /// A release must spend at least one of the original's coins, and pay more than any candidate, so it replaces a
     /// candidate a node may still hold.
     static func releaseOutbids(_ prepared: PreparedOnchainSend, _ attempt: OnchainSendAttempt) -> Bool {
@@ -433,12 +417,6 @@ actor OnchainSendAttemptService {
         let originalRate = UInt64(max(recovery.satsPerVbyte, 1))
         let scaledFee = (recovery.candidateFeeRates?.values.max()).map { (originalFee * UInt64($0) + originalRate - 1) / originalRate } ?? 0
         return max(recovery.candidateFeeSats?.values.max() ?? 0, originalFee, scaledFee)
-    }
-
-    /// The sync requested for a check proves a fresh view once it succeeds. Otherwise only a sync that finished later
-    /// than the one read before the request counts; one finished in the same second may predate it.
-    static func isOnchainSync(_ latest: UInt64?, after previous: UInt64, requestedSyncSucceeded: Bool = false) -> Bool {
-        requestedSyncSucceeded || (latest ?? 0) > previous
     }
 
     static func walletId(index: Int) -> String {

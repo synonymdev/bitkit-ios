@@ -608,27 +608,6 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertTrue(attemptsStore.snapshot().isEmpty, "The send block stayed after the proof was removed")
     }
 
-    func testReleaseAddsWalletCoinsWhenTheOriginalCoinsFallShort() {
-        func utxo(_ byte: String, _ value: UInt64) -> OnchainUtxo {
-            OnchainUtxo(outpoint: OnchainOutpoint(txid: Txid(String(repeating: byte, count: 32)), vout: 0), valueSats: value)
-        }
-        let original = utxo("11", 1200)
-        let small = utxo("22", 5000)
-        let large = utxo("33", 90000)
-        let medium = utxo("55", 20000)
-        let unconfirmed = utxo("44", 500_000)
-        let originalInput: Set = [OnchainOutpoint(txid: String(repeating: "11", count: 32), vout: 0)]
-        let confirmed = Set(["22", "33", "55"].map { String(repeating: $0, count: 32) })
-        let sets = OnchainSendAttemptService.releaseInputSets(
-            spendable: [small, original, unconfirmed, large, medium], original: originalInput, confirmedTxids: confirmed
-        )
-        // The original's own coin stays even unconfirmed; an unconfirmed extra coin is never added (BIP125 rule 2).
-        XCTAssertEqual(sets.map { $0.map(\.valueSats) }, [[1200], [1200, 90000], [1200, 90000, 20000], [1200, 90000, 20000, 5000]])
-        XCTAssertTrue(OnchainSendAttemptService.releaseInputSets(
-            spendable: [small, large], original: originalInput, confirmedTxids: confirmed
-        ).isEmpty, "A release without an original coin is never built")
-    }
-
     func testReleaseMustSpendAnOriginalCoinAndOutbidEveryCandidate() async throws {
         let (_, _, _, attempt) = try await unknownRequestPayment(state: .canceled)
         let inputs = try XCTUnwrap(attempt.recoveryContext?.inputs)
@@ -642,14 +621,6 @@ final class PaykitPaymentProofServiceTests: XCTestCase {
         XCTAssertFalse(OnchainSendAttemptService.releaseOutbids(
             release([OnchainOutpoint(txid: String(repeating: "99", count: 32), vout: 7)], fee: candidateFee + 1), attempt
         ))
-    }
-
-    func testOnlyASyncFinishedAfterTheRequestCountsAsFresh() {
-        XCTAssertFalse(OnchainSendAttemptService.isOnchainSync(nil, after: 0))
-        XCTAssertFalse(OnchainSendAttemptService.isOnchainSync(1_800_000_000, after: 1_800_000_000))
-        XCTAssertTrue(OnchainSendAttemptService.isOnchainSync(1_800_000_001, after: 1_800_000_000))
-        // The requested sync's own success counts even when it finished in the same second.
-        XCTAssertTrue(OnchainSendAttemptService.isOnchainSync(1_800_000_000, after: 1_800_000_000, requestedSyncSucceeded: true))
     }
 
     func testApprovedReleaseFinishesAfterItsProofWasRemoved() async throws {

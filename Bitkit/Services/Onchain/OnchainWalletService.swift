@@ -1182,11 +1182,6 @@ actor OnchainWalletService: OnchainBackend {
         return (coins.first { $0.keychain == .internal } ?? coins.first)?.address
     }
 
-    /// bitkit-core's `Replaced` event links a fee bump to the activity it replaces.
-    nonisolated var replacementsComeAsEvents: Bool {
-        true
-    }
-
     /// What a send of everything, or of `utxos`, would pay and deliver now, and what it would leave in the wallet.
     func quoteSendAll(address: String, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?) async throws -> OnchainSendAllQuote {
         let quote = try await wallet().quoteSendAll(
