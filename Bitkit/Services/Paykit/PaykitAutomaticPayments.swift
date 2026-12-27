@@ -890,7 +890,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// closed before it. So what is stored is looked at before each read, see `decided`.
     private func noteStored(_ wallet: PaykitAutomaticPaymentsWallet) async {
         do {
-            let requests = try await wallet.requests().listed()
+            let requests = try await reads.requests(of: wallet)
             let manual = try lock.withLock { try file.load() }.manualRequests
             // Where nothing waits for a decision, the Allowances aren't asked for.
             guard requests.entries.contains(where: { [.open, .blocked, .unrecorded].contains($0.status) && !manual.contains($0.id.key) })
