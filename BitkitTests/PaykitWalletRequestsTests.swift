@@ -10501,6 +10501,44 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(blocked.subscriptions, [hidden])
     }
 
+    func testAPaymentOfARunningSubscriptionMayHaveGoneOutUntilItsPeriodIsShownAsPaid() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        await wallet.set(activity: [[]])
+        let (host, payee) = try (host(), key(3).bytes)
+        let start = Date().paykitMs - dayMs - dayMs / 2
+        func period(_ number: UInt64) -> BillingPeriod {
+            BillingPeriod(startsAt: start + number * dayMs, endsAt: start + (number + 1) * dayMs)
+        }
+        func mayBePaid(paid: [UInt64], unclear: [UInt64] = []) async throws -> Bool? {
+            await wallet.set(recurring: [recurring(
+                status: .subscribed, payee: payee, startsAt: start, paidPeriods: paid.map(period), unpaidPeriods: unclear.map(period)
+            )])
+            return try await host.runningSubscriptions().subscriptions.first?.mayBePaid
+        }
+        let isUnpaid = try await mayBePaid(paid: [0])
+        XCTAssertEqual(isUnpaid, false)
+
+        let requests = try await host.incomingRequests()
+        let request = try XCTUnwrap(requests.first { $0.period == period(1) })
+        XCTAssertEqual(request.status, .payable)
+        let outcome = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: outcome), publicFailures: []))
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(request, plan: self.lightningPlan) }
+        await eventually("Paykit pays") { await wallet.isPaying }
+        let isUnderWay = try await mayBePaid(paid: [0])
+        XCTAssertEqual(isUnderWay, true)
+
+        await wallet.endPay()
+        _ = try await payment.value
+        let isSentOut = try await mayBePaid(paid: [0])
+        XCTAssertEqual(isSentOut, true)
+        let isPaid = try await mayBePaid(paid: [0, 1])
+        XCTAssertEqual(isPaid, false)
+        let isAnotherUnclear = try await mayBePaid(paid: [0, 1], unclear: [2])
+        XCTAssertEqual(isAnotherUnclear, true)
+    }
+
     func testASubscriptionTheUserCreatedRunsUntilItIsCanceledAlsoWithABlockedPayer() async throws {
         await wallet.set(activity: [[]])
         let order = try createdSubscription(3)
@@ -10713,7 +10751,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let states: [(delivery: MessageDelivery?, isOnItsWay: Bool, isJustSent: Bool)] = [
             (nil, false, true), (.kept(batchId: Data([1])), true, true), (.queued(tries: 3, lastError: "transport"), true, true),
             (.waitingForAdmission(sinceMs: 1, tries: 3), true, true), (.certificateNotCurrent(sinceMs: 1, tries: 3), true, true),
-            (.accepted(acceptedAtMs: 1), false, false), (.failed(reason: "refused", failedAtMs: 1), false, true),
+            (.accepted(acceptedAtMs: 1), false, false), (.failed(reason: "refused", failedAtMs: 1), true, true),
         ]
         for (delivery, isOnItsWay, isJustSent) in states {
             if let delivery {
@@ -10735,6 +10773,42 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try orders.save([oneTime])
         let ofRequest = try await host().isCancelOnItsWay()
         XCTAssertFalse(ofRequest, "A one-time request keeps no profile")
+    }
+
+    func testACancelThatFailedForGoodIsOnItsWayUntil30DaysAfterItWasMade() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        await recordCancels()
+        let cancelledAt = startMs + 100 * dayMs
+        let clock = OSAllocatedUnfairLock(initialState: cancelledAt)
+        let host = host(now: { clock.withLock { Date(paykitMs: $0) } })
+        let order = try createdSubscription(5)
+        try orders.save([order])
+        try await host.cancelSentRequest(order.id)
+        // Paykit takes no second one, so that doesn't count.
+        clock.withLock { $0 += dayMs }
+        await wallet.set(cancelSentError: .Permanent(failure: PaykitFakeFailure(code: "cancelled")))
+        let again = await refusal { try await host.cancelSentRequest(order.id) }
+        XCTAssertEqual(again as? PaykitRequestsError, .requestUnavailable)
+
+        // One saved without its time counts from when it failed.
+        let failedAt = cancelledAt + 10 * dayMs
+        await wallet.set(delivery: .failed(reason: "refused", failedAtMs: failedAt), for: message(5))
+        let saved = try XCTUnwrap(orders.saved.first)
+        var untimed = saved
+        untimed.cancelSentAtMs = nil
+        for (order, since) in [(saved, cancelledAt), (untimed, failedAt)] {
+            try orders.save([order])
+            // The clock can be set back.
+            let expected: [(atMs: UInt64, isOnItsWay: Bool)] = [
+                (0, true), (since - 1, true), (since, true), (since + 30 * dayMs - 1, true), (since + 30 * dayMs, false),
+            ]
+            for (atMs, isOnItsWay) in expected {
+                clock.withLock { $0 = atMs }
+                let later = try await host.isCancelOnItsWay()
+                let now = try await host.isCancelOnItsWay(justSent: [message(5)])
+                XCTAssertEqual([later, now], [isOnItsWay, isOnItsWay], "\(atMs), since \(since)")
+            }
+        }
     }
 
     func testACancelPaykitKeptIsOnItsWayUntilAReadOfTheFeedDecidesIt() async throws {
@@ -10790,14 +10864,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let file = PaykitSentRequestFile(url: url)
         var order = try createdSubscription(5, .cancelled)
-        order.cancelMsgId = "message"
+        (order.cancelMsgId, order.cancelSentAtMs) = ("message", startMs)
         try file.save([order])
         XCTAssertEqual(try file.load(), [order])
 
         var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
         XCTAssertNotNil(saved[0].removeValue(forKey: "cancelMsgId"))
+        XCTAssertNotNil(saved[0].removeValue(forKey: "cancelSentAtMs"))
         try JSONSerialization.data(withJSONObject: saved).write(to: url)
-        order.cancelMsgId = nil
+        (order.cancelMsgId, order.cancelSentAtMs) = (nil, nil)
         XCTAssertEqual(try file.load(), [order], "As a version before this one saved it")
 
         // The wallet backup keeps no subscription, and a one-time request without it.

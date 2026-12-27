@@ -293,6 +293,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// does once it has synced, or never, so it isn't asked at each pass for good.
     static let receiptWait: TimeInterval = 10 * 60
 
+    /// How long after a cancel its payer may still pay the subscription without having heard of it: by then the last payment list it
+    /// got has run out. Paykit gives up on a message after as long.
+    private static let unheardCancelLimit: TimeInterval = 30 * 24 * 60 * 60
+
     /// How old the last read of the feed may be when a payment starts.
     static let freshRead: TimeInterval = 5
     /// Paykit's code for a server that gave no answer.
@@ -870,7 +874,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let listed = try await recurringRequests(wallet).list.listed()
         let hasAllPaid = try await reads.recurringRequests(of: wallet).isWhole
         let hasAllSent = await (try? reads.activity(of: wallet).isWhole) == true
-        let (beingPaid, date) = (Set(requestsBeingPaid.map(\.request)), now())
+        let (beingPaid, date) = (requestsBeingPaid, now())
         func running(_ subscription: PaykitSubscription?, isShown: Bool, mayBePaid: Bool = false) -> PaykitRunningSubscription? {
             guard let subscription, subscription.lifecycleState == .activeRecurring else { return nil }
             let endsAt = subscription.recurrence.endDate
@@ -887,7 +891,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return running(
                 PaykitSubscription(open, payee: payee), isShown: !isHidden && !blocked.contains(request.id.payee),
-                mayBePaid: beingPaid.contains(request.id) || request.periods.contains { $0.mayBePaid || $0.beingPaidHere }
+                mayBePaid: Self.mayBePaid(request, beingPaid: beingPaid)
             )
         }
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
@@ -895,6 +899,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             running(PaykitSubscription(order), isShown: (try? Self.peer(order.payer)).map { !blocked.contains($0) } ?? true)
         }
         return PaykitRunningSubscriptions(subscriptions: paid + sent, isWhole: hasAllPaid && hasAllSent)
+    }
+
+    /// Whether a payment of the subscription is under way or unclear, also one of `beingPaid` that Paykit doesn't show yet.
+    private static func mayBePaid(_ request: RecurringRequest, beingPaid: Set<PaykitIncomingRequest.ID>) -> Bool {
+        let paid = Set(request.periods.filter(\.paid).map(\.billingPeriod.startsAt))
+        return request.periods.contains { !$0.paid && ($0.mayBePaid || $0.beingPaidHere) } || beingPaid.contains {
+            $0.request == request.id && !($0.periodStart.map(paid.contains) ?? false)
+        }
     }
 
     /// Ends a subscription as the user would by hand; one that ended meanwhile is no error. Returns the message that tells the payer
@@ -914,26 +926,30 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether a payer may still have to hear that this identity canceled a subscription, and could pay it until then: Paykit kept
-    /// the cancel, or tries to send it, or can't say. One it gave up on doesn't count any more, nor does one it no longer knows,
-    /// unless it is of `justSent`.
+    /// the cancel, or tries to send it, or can't say. One that failed for good counts for `unheardCancelLimit`, and one Paykit no
+    /// longer knows only if it is of `justSent`.
     func isCancelOnItsWay(justSent: Set<String> = []) async throws -> Bool {
         let wallet = try await openWallet()
         for order in try savedOrders() where order.frequency != nil {
             if order.isCancelKept == true {
                 return true
             }
-            if let msgId = order.cancelMsgId, await isOnItsWay(msgId, wallet, isJustSent: justSent.contains(msgId)) {
+            if await isCancelOnItsWay(order, wallet, justSent: justSent) {
                 return true
             }
         }
         return false
     }
 
-    private func isOnItsWay(_ msgId: String, _ wallet: PaykitRequestsWallet, isJustSent: Bool) async -> Bool {
+    private func isCancelOnItsWay(_ order: PaykitSentRequest, _ wallet: PaykitRequestsWallet, justSent: Set<String>) async -> Bool {
+        guard let msgId = order.cancelMsgId else { return false }
         do {
             return switch try await wallet.messageDelivery(msgId: msgId) {
             case .accepted: false
-            case .failed, nil: isJustSent
+            // Negative once the clock was set back, so it still counts then.
+            case let .failed(_, failedAtMs):
+                now().timeIntervalSince(Date(paykitMs: order.cancelSentAtMs ?? failedAtMs)) < Self.unheardCancelLimit
+            case nil: justSent.contains(msgId)
             default: true
             }
         } catch {
@@ -2822,11 +2838,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // First, so the last read doesn't count for it.
             lock.withLock { _ = keptCancels.insert(id) }
         }
+        let date = now()
         try mutateOrders { orders in
             if let index = orders.firstIndex(where: { $0.id == id }) {
                 orders[index].status = .cancelled
                 orders[index].isCancelKept = isKept ? true : nil
-                orders[index].cancelMsgId = msgId ?? orders[index].cancelMsgId
+                if let msgId {
+                    (orders[index].cancelMsgId, orders[index].cancelSentAtMs) = (msgId, date.paykitMs)
+                }
             }
         }
     }
