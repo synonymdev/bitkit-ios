@@ -667,12 +667,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// needs: whether the Allowance `record` may still pay the request, as both are now, the wallet can, and the user doesn't
     /// have its payment sheet open.
     private func isDue(_ id: RequestId, sats: UInt64, under record: Data) async -> Bool {
-        guard isEnabled(), await isUserHere(), await canPay(sats), let wallet = await wallet() else { return false }
+        guard isEnabled(), await canPay(sats), let wallet = await wallet() else { return false }
         do {
             let paying = try await payingAllowances(wallet).allowances
             guard let request = try await wallet.requestNow(id), await openRequest() != id else { return false }
-            // Last, as the user can delete the contact while the rest waits for the wallet.
-            guard try await isContactNow(id.payee, wallet) == true else { return false }
+            // Last, as the user can delete the contact while the rest waits for the wallet, and leave the app while the server is asked.
+            guard try await isContactNow(id.payee, wallet) == true, await isUserHere() else { return false }
             // By what is noted now, as the contact can be gone and back since.
             return try candidates([request], allowances: paying).first?.usable.contains { $0.record == record } == true
         } catch {

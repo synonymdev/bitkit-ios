@@ -2859,6 +2859,20 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(try file.load().goneAtMs, [contact.hex: nowMs], "Gone again")
     }
 
+    func testNothingIsPaidOnceTheUserLeftTheAppWhileTheServerIsAskedForTheContact() async throws {
+        try listFromBackup(peer())
+        let service = try await service(paying: [allowance()])
+        await wallet.setWhileListingContacts { [isAppActive] in isAppActive.withLock { $0 = false } }
+        let request = try request()
+
+        await read([request], by: service)
+        XCTAssertEqual(payer.payments, [])
+
+        isAppActive.withLock { $0 = true }
+        await service.payWaiting()?.value
+        XCTAssertEqual(payer.payments.map(\.request), [request.id], "Once they are back")
+    }
+
     func testARequestUnderAnAllowanceThatCantStartYetShowsWhileTheWalletCantTellOfItsContact() async throws {
         let contact = try peer().bytes
         let service = service()
