@@ -572,7 +572,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             } else if lacked.contains(request.id) {
                 received = received.unread(since: readAt[request.id])
             }
-            var shown = received.shown(beingPaid: beingPaid)
+            var shown = received.shown(beingPaid: beingPaid, at: now())
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         })
@@ -597,7 +597,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             recurring.behind.contains($0.requestId) ? $0.unread(since: recurring.readAt[$0.requestId]) : $0
         }
         let beingPaid = requestsBeingPaid
-        return await offeringBeforeLoss(periods.map { $0.shown(beingPaid: beingPaid) })
+        return await offeringBeforeLoss(periods.map { $0.shown(beingPaid: beingPaid, at: now()) })
     }
 
     /// The `requests` with those as payable that may be paid only since the server lost the account, which Paykit tells without
@@ -628,7 +628,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         let beingPaid = requestsBeingPaid
-        return requests.map { offered.contains($0.id) ? $0.shownFromBeforeLoss().shown(beingPaid: beingPaid) : $0 }
+        return requests.map { offered.contains($0.id) ? $0.shownFromBeforeLoss().shown(beingPaid: beingPaid, at: now()) : $0 }
     }
 
     private func isOnlyBeforeLoss(_ request: PaykitIncomingRequest, _ payer: PaykitDestinationWallet) async -> Bool {

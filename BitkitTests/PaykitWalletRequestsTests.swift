@@ -899,7 +899,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
-    /// When a sample request expires. The lists judge it by the real clock, and by the one of a test that has its own.
+    /// When a sample request expires, by the real clock and by the one of a test that has its own.
     private lazy var expiresAtMs = max(Date().paykitMs, startMs) + dayMs
 
     private func oneTime(
