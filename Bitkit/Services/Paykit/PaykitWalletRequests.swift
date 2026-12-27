@@ -1175,7 +1175,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Paykit gave no answer, as without a connection, before the payment method got anything.
-    private struct NothingSent: Error {
+    struct NothingSent: Error {
         let code: String
     }
 
@@ -1231,7 +1231,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async throws -> PaykitPayment {
         let wallet = try await openWallet()
         guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
-        var plan = try await invoiced(plan, to: destination)
+        var plan = try await invoiced(plan, to: destination, for: id)
         try await readFeedByHand(wallet)
         // What a request says never changes, so the one last listed does, without waiting for the wallet once more. Whether it can
         // still be paid is Paykit's to check.
@@ -1294,7 +1294,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         _ plan: PaykitPaymentPlan, for id: PaykitIncomingRequest.ID, to destination: PaykitDestination, wallet: PaykitRequestsWallet,
         needsRead: Bool = false
     ) async throws -> PaykitPaymentPlan {
-        var plan = try await invoiced(plan, to: destination)
+        var plan = try await invoiced(plan, to: destination, for: id)
         if !needsRead {
             try await readFeedByHand(wallet)
         } else if await (try? readFeedUnlessFresh(wallet)) == nil {
@@ -1498,15 +1498,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// `plan` with the invoice of the LNURL it pays. It is asked for before Paykit is told to pay: Paykit waits only so long for the
-    /// payment method, and a slow server would use that up.
-    private func invoiced(_ plan: PaykitPaymentPlan, to destination: PaykitDestination) async throws -> PaykitPaymentPlan {
+    /// payment method, and a slow server would use that up. So without one nothing changed for `id`, the request or Billing Period it pays.
+    private func invoiced(
+        _ plan: PaykitPaymentPlan, to destination: PaykitDestination, for id: PaykitIncomingRequest.ID? = nil
+    ) async throws -> PaykitPaymentPlan {
         guard destination.kind == .lnurl, let msats = PaykitBitcoin.msats(destination.amount) else { return plan }
         var plan = plan
         do {
             plan.lnurlInvoice = try await lnurl.invoice(lnurl: destination.payload, amountMsats: msats, comment: plan.lnurlComment)
-        } catch let refused as PaykitSendRefused {
-            throw refused
         } catch {
+            if let id {
+                lock.withLock { _ = neverMade.insert(id) }
+            }
+            guard !(error is PaykitSendRefused) else { throw error }
             try Task.checkCancellation()
             Logger.warn("No invoice from an LNURL: \(error)", context: Self.context)
             throw AppError(paymentFailureReason: nil)

@@ -121,7 +121,6 @@ enum PaykitContactPayment: Equatable {
         // The contact did share details; this phone's clock only keeps them from being used.
         case "waiting_for_list_clock_behind": return "wallet__contact_pay_clock_behind"
         case "unsupported_endpoint": return "slashtags__error_pay_not_opened_msg"
-        case "transport_no_answer": return unanswered
         case let code:
             let otherwise = if case .RetryLater = error {
                 "other__try_again"

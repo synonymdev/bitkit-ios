@@ -276,6 +276,16 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             return "m"
         }
 
+        private var endDelivery: MessageDelivery?
+
+        func set(endDelivery: MessageDelivery?) {
+            self.endDelivery = endDelivery
+        }
+
+        func messageDelivery(msgId _: String) async throws -> MessageDelivery? {
+            endDelivery
+        }
+
         private var confirmError: Error?
 
         func failConfirms(with error: Error?) {
@@ -2108,7 +2118,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(underWay.action(on: .allowance(asked.record)), .accept)
         try await model.end(accepted)
         XCTAssertNil(underWay.action(on: .allowance(accepted.record)), "It reads as ended")
-        for answer in [model.accept, model.reject, model.end] {
+        for answer in [model.accept, model.reject, { try await model.end($0) }] {
             do {
                 try await answer(asked)
                 XCTFail("Nothing says yet how it ends")
@@ -3007,7 +3017,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
                 let during = await isDue()
                 checks.withLock { $0 += [before, during] }
             }
-            try? await ending.withLock { $0 }?.end(ended)
+            _ = try? await ending.withLock { $0 }?.end(ended)
             return nil
         }
         ending.withLock { $0 = app.host }
@@ -3175,6 +3185,38 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await wallet.set(views: [ended(view)])
             shown = try await app.host.allowances()
             XCTAssertEqual(shown.map { $0.status(at: Self.now) }, [.ended], payer)
+        }
+    }
+
+    /// Paykit names the message also of an end that it only kept, and an end that failed goes out later.
+    @MainActor
+    func testTheUserHearsThatAnEndIsntConfirmedYetUnlessItIs() async throws {
+        let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+        let kept = MessageDelivery.kept(batchId: Data([1]))
+        let cases: [(name: String, delivery: MessageDelivery?, error: Error?, status: AllowanceStatus, isRecorded: Bool, isTold: Bool)] = [
+            ("sent", .queued(tries: 0, lastError: nil), nil, .ended, true, false), ("kept", kept, nil, .ended, false, true),
+            ("kept before the error", nil, noAnswer, .ended, false, true), ("not kept", nil, noAnswer, .accepted, true, true),
+            ("ended before", nil, noAnswer, .ended, true, false),
+        ]
+        for (name, delivery, error, status, isRecorded, isTold) in cases {
+            await wallet.reset()
+            var view = try view(1)
+            view.executorAppId = Data([7])
+            let app = try await app([view], file: automaticFile())
+            let underWay = PaykitActionsUnderWay()
+            let model = PaykitAllowancesModel(host: app.host, underWay: underWay)
+            await model.load()
+            let shown = try XCTUnwrap(model.entries.first)
+            view.status = status
+            view.endNotRecorded = !isRecorded
+            await wallet.set(endDelivery: delivery)
+            await wallet.failChanges(with: error)
+            await wallet.setWhileEnding { [wallet, view] in await wallet?.set(views: [view]) }
+            var tells: [Bool] = []
+
+            try await model.end(shown) { tells.append(underWay.tellsUnconfirmed(.allowance(shown.record))) }
+
+            XCTAssertEqual(tells, isTold ? [true] : [], name)
         }
     }
 

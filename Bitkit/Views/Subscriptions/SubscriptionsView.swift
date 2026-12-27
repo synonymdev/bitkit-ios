@@ -897,7 +897,7 @@ struct SubscriptionSheet: View {
             case let .allowanceReview(entry):
                 AllowanceReviewView(model: allowances, entry: entry, isAnswered: isAnswered) { close(reason: "Allowance review closed") }
             case let .allowanceDetail(entry):
-                AllowanceDetailView(model: allowances, entry: entry)
+                AllowanceDetailView(model: allowances, entry: entry) { tellUnconfirmed(.allowance(entry.record)) }
             }
         }
         .background {

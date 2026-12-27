@@ -86,6 +86,10 @@
             throw CancellationError()
         }
 
+        func messageDelivery(msgId _: String) async throws -> MessageDelivery? {
+            nil
+        }
+
         func confirmAllowanceExecutor(hold _: AllowanceHold, userConfirmed _: Bool) async throws {
             throw CancellationError()
         }

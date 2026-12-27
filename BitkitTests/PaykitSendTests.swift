@@ -1159,7 +1159,7 @@ final class PaykitSendTests: XCTestCase {
                 "wallet__payment_request_waiting_for_details", "wallet__payment_request_waiting_for_details"
             ),
             (
-                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended"],
+                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended", "transport_no_answer"],
                 "wallet__payment_request_identity_unconfirmed", "wallet__payment_request_identity_unconfirmed"
             ),
             (

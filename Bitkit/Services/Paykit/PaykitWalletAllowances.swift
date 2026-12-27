@@ -11,6 +11,7 @@ protocol PaykitAllowancesWallet: Sendable {
     func acceptAllowance(record: Data) async throws -> String
     func rejectAllowance(record: Data) async throws -> String
     func endAllowance(record: Data) async throws -> String
+    func messageDelivery(msgId: String) async throws -> MessageDelivery?
     func confirmAllowanceExecutor(hold: AllowanceHold, userConfirmed: Bool) async throws
     func resumeAllowanceExecutor(record: Data) async throws
     func allowanceResume(record: Data) async throws -> AllowanceResume
@@ -638,11 +639,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         notifyChanged()
     }
 
-    func end(_ allowance: PaykitAllowance) async throws {
+    /// Returns whether nothing confirms the end yet: it is kept here and goes out later.
+    @discardableResult
+    func end(_ allowance: PaykitAllowance) async throws -> Bool {
         try await pendingChanges.run { try await endNow(allowance) }
     }
 
-    private func endNow(_ allowance: PaykitAllowance) async throws {
+    private func endNow(_ allowance: PaykitAllowance) async throws -> Bool {
         let wasEnding = automaticPayments.isEnding(allowance.record.hex)
         automaticPayments.noteEnd(of: allowance.record)
         defer { notifyChanged() }
@@ -650,19 +653,26 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         do {
             let wallet = try await openWallet()
             asked = wallet
-            _ = try await sending { try await userWaits(on: wallet) { try await wallet.endAllowance(record: allowance.record) } }
+            let message = try await sending { try await userWaits(on: wallet) { try await wallet.endAllowance(record: allowance.record) } }
+            // Paykit names the message also of an end that it only kept.
+            let delivery = try? await wallet.messageDelivery(msgId: message)
             await automaticPayments.payWaiting()
+            guard case .kept = delivery else { return false }
+            return true
         } catch {
             Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
             // Paykit keeps an end before it sends it, so a call that failed in between ended it all the same. The list says so.
             let listed = try? await asked?.allowances().entries.first { $0.record == allowance.record }
-            guard listed?.status != .ended else { return }
+            if let listed, listed.status == .ended {
+                return listed.endNotRecorded
+            }
             // The one before may have gone out.
             if !wasEnding, !Self.mayGoOut(error) {
                 automaticPayments.noteEndFailed(of: allowance.record)
             }
             // `endAgain` goes on with one that stays noted. Another app can still pay under it until then, which the user is told.
             guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else { throw error }
+            return true
         }
     }
 

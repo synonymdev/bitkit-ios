@@ -5094,6 +5094,55 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty, "A refused invoice uses up no attempt")
     }
 
+    /// Paykit wasn't told to pay, so what the lists show doesn't wait for their next read.
+    @MainActor
+    func testARequestAndAPeriodWhoseLnurlGivesNoInvoiceArePayableAtOnce() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        try await wallet.set(requests: [request(from: key(1).bytes)])
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: Date().paykitMs - dayMs / 2)])
+        var plan = PaykitPaymentPlan(rail: .lightning, amountSats: 20)
+        plan.destination = destination(PaykitBitcoin.lightningLnurl, amount: PaykitBitcoin.amount(sats: 20), payload: "lnurl1xyz")
+        let (isAsked, isRead) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: true))
+        await wallet.set(duringRequests: {
+            while !isRead.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        })
+        let limits: [(min: UInt64, max: UInt64)?] = [nil, (20001, 9_000_000)]
+        for limits in limits {
+            var lnurl = PaykitLnurlPay.fake(limits: limits)
+            lnurl.decode = { [decode = lnurl.decode] in
+                while !isAsked.withLock({ $0 }) {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                return try await decode($0)
+            }
+            let host = host(lnurl: lnurl)
+            let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let model = PaymentRequestsModel(host: host, checks: checks, isWalletPaused: { false })
+            let following = Task { await model.follow() }
+            defer { following.cancel() }
+            await eventually("the list offers both") { model.incoming.map(\.status) == [.payable, .payable] }
+            await model.load()
+            isRead.withLock { $0 = false }
+            await wallet.holdRecurring()
+            PaykitWalletReads.shared.expire()
+
+            for request in model.incoming {
+                isAsked.withLock { $0 = false }
+                let payment = Task { try await host.pay(request, plan: plan) }
+                await eventually("it shows as being paid") { model.incoming.first { $0.id == request.id }?.status == .beingPaid }
+                isAsked.withLock { $0 = true }
+                let result = await payment.result
+                XCTAssertThrowsError(try result.get())
+                await eventually("it can be paid again") { model.incoming.map(\.status) == [.payable, .payable] }
+            }
+
+            isRead.withLock { $0 = true }
+            await wallet.releaseRecurring()
+        }
+    }
+
     func testAPaymentReadsTheFeedFirstUnlessItWasJustRead() async throws {
         let now = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1000))
         let host = host(now: { now.withLock { $0 } })
@@ -5203,7 +5252,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             _ = try await host.destinations(of: due)
             XCTFail("Expected no review")
         } catch {
-            XCTAssertEqual(PaymentRequestObstacle(opening: error), .refused)
+            XCTAssertEqual(PaymentRequestObstacle(opening: error), .contactUnchecked)
         }
 
         let (periodCalls, previews) = await (wallet.periodCalls.count, destinations.periods.count)
@@ -5397,7 +5446,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             _ = try await host.destinations(of: request.id, held: nil, hasRates: false)
             XCTFail("Expected no review")
         } catch {
-            XCTAssertEqual(PaymentRequestObstacle(opening: error), .refused)
+            XCTAssertEqual(PaymentRequestObstacle(opening: error), .contactUnchecked)
         }
 
         isAnswered.withLock { $0 = true }
@@ -12276,7 +12325,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 check()
                 return nil
             }, automaticPayments: app.automatic, tell: { _ in }, storeChanged: {})
-            try? await allowances.end(ended)
+            _ = try? await allowances.end(ended)
         })
 
         await app.automatic.afterReceive(wallet, isReconciled: true).value
