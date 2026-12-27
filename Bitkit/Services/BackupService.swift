@@ -881,8 +881,11 @@ class BackupService {
                 paykitStores.willStore(taken)
             }
             paykitStores.stored(taken)
-        } catch let refusal as PaykitStoreBackup.Refusal where refusal != .tooLarge {
+        } catch let refusal as PaykitStoreBackup.Refusal where [.newerVersion, .olderStore].contains(refusal) {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
+        } catch PaykitStoreBackup.Refusal.tooLarge {
+            paykitStores.refusedAsTooLarge()
+            throw PaykitStoreBackup.Refusal.tooLarge
         }
         try requireWipeGeneration(wipeGeneration)
         paykitStores.settled(taken)

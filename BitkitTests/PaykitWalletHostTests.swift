@@ -1480,6 +1480,22 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
+    func testAWalletWhoseStoreAndBackupCantBeReadComesBackAsANewApp() async throws {
+        func opened(from stored: String) async throws -> String? {
+            let service = BackupService(fetchBackup: { _ in Data(stored.utf8) })
+            let steps = FakeSteps()
+            return try await openReplacing(steps, enrolled(steps)) { try await service.readablePaykitStore(of: Data([0xAB])) }?.wallet
+        }
+        for broken in ["no json", #"{"createdAt":1,"stores":{}}"#, #"{"version":0,"createdAt":1,"stores":{}}"#, #"{"version":2}"#] {
+            let wallet = try await opened(from: broken)
+            XCTAssertEqual(wallet, "wallet", broken)
+        }
+        do {
+            _ = try await opened(from: #"{"version":3}"#)
+            XCTFail("A later version of the app can read it")
+        } catch PaykitStoreBackup.Refusal.newerVersion {}
+    }
+
     func testWhileTheBackupCantBeReachedNoNewAppIsEnrolledAndALaterOpeningGoesOn() async throws {
         let steps = FakeSteps()
         let stateStore = try await enrolled(steps)
@@ -5970,6 +5986,41 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Older payments may have left the store with it, so a copy that was too large can fit.
+    func testAStoreThatWasTooLargeIsBackedUpAgainOnceTheHistoryMoved() async throws {
+        let suite = "PaykitWalletServiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = BackupService(defaults: defaults, putMerged: { _, _, _, build in
+            _ = try await build()
+            return Bitkit.MergedCopy(version: 1, digest: nil)
+        }, fetchBackup: { _ in nil })
+        for (isTooLarge, answers, backups) in [(true, [true, true, false], 1), (true, [false], 0), (false, [true, false], 0)] {
+            let name = "too large: \(isTooLarge), \(answers)"
+            let wallet = FeedWallet()
+            wallet.store = Data(repeating: 0x61, count: PaykitStoreBackup.maxSize)
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil(name) { wallet.feedWaits == 1 && wallet.count(of: "history") == 1 }
+                if isTooLarge {
+                    let outcome = await service.triggerBackup(category: .paykitStore)
+                    XCTAssertEqual(outcome, .failed, name)
+                }
+                let asked = OSAllocatedUnfairLock(initialState: 0)
+                let listener = PaykitStoreBackups.shared.changedPublisher.sink { asked.withLock { $0 += 1 } }
+                defer { listener.cancel() }
+                // After the next read, and once more after the one that follows, which finds nothing refused since.
+                for isFirst in [true, false] {
+                    let calls = wallet.count(of: "history")
+                    wallet.historyAnswers = answers.map { .success($0) }
+                    wallet.endWait()
+                    try await waitUntil(name) { wallet.count(of: "history") == calls + answers.count }
+                    try await Task.sleep(for: .milliseconds(100))
+                    XCTAssertEqual(asked.withLock { $0 }, backups, "\(name), first: \(isFirst)")
+                }
+            }
+        }
+    }
+
     func testTheHistoryWaitsWhileAPaymentScreenIsOpen() async throws {
         PaykitStoreBackups.shared.isPayScreenOpen = true
         defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
@@ -7735,6 +7786,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             throw reconciliationError
         }
         return reconciliations.isEmpty ? .done(report: nil) : reconciliations.removeFirst()
+    }
+
+    /// What a backup of its store is.
+    var store = Data()
+
+    override func backup() async throws -> Data {
+        store
     }
 
     /// What the next updates of the history answer, nil for one that lasts until `releaseHistory`; false once there are none left.

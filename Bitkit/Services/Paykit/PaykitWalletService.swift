@@ -1716,6 +1716,7 @@ final class PaykitWalletService: Sendable {
             isUpdated = true
         }
         if isUpdated {
+            PaykitStoreBackups.shared.historyMoved()
             PaykitWalletReads.shared.expire()
             PaykitWalletRequests.shared.notifyChanged()
         }
