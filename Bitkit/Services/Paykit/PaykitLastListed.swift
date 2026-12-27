@@ -29,6 +29,8 @@ struct PaykitLastListed<ID: Hashable, Record> {
             lacked = []
             readAt = [:]
         }
+        // A clock set back since leaves no read in the future.
+        readAt = readAt.mapValues { min($0, date) }
         if isComplete {
             readAt.merge(listed.map { ($0, date) }) { _, new in new }
         }

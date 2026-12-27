@@ -182,7 +182,7 @@ enum PaykitSubscriptionReminders {
     static func fromScreen(refresh isRefresh: Bool) -> Task<Void, Never> {
         inOrder {
             if isRefresh {
-                await refresh { try? await PaykitWalletRequests.shared.subscriptions() }
+                await refresh { try? await PaykitWalletRequests.shared.incomingSubscriptions() }
             } else {
                 await removeAll()
             }
