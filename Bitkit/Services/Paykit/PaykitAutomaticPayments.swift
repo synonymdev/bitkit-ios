@@ -923,6 +923,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             heldForRead = held.reduce(into: [:]) { $0[$1] = heldForRead[$1] ?? lastWait }
             guard !leavesOpen else {
                 state.manualRequests.formUnion(early)
+                state.stoppedAllowances.formUnion(paying.stopped)
                 return
             }
             let running = Set(paying.allowances.map(\.record.hex))
@@ -1221,14 +1222,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
             let mayPay = isEnabled && Self.pays(allowance) && !isNotResumed(allowance.record) && allowance.isExecuted(by: appId)
                 && state.endingAllowances?.contains(allowance.record.hex) != true
-            let isContact = try await mayPay ? isContact(allowance.counterparty, wallet) : nil
-            if mayPay, isContact == false {
+            let isChecked = allowance.role == .allower && allowance.status == .awaitingConflictCheck && allowance.acceptanceCreatedAtMs != nil
+            let isContact = try await mayPay || isChecked ? isContact(allowance.counterparty, wallet) : nil
+            if isContact == false {
                 paying.notKept.insert(allowance.counterparty)
             }
             guard mayPay, isContact != false else {
-                if Self.wasAccepted(allowance) {
+                if Self.wasAccepted(allowance) || isContact == false {
                     paying.stopped.insert(allowance.record.hex)
-                } else if allowance.role == .allower, allowance.status == .awaitingConflictCheck, allowance.acceptanceCreatedAtMs != nil {
+                } else if isChecked {
                     paying.checked.append(allowance)
                 }
                 continue

@@ -2759,6 +2759,27 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await assertOnlyNewRequestsArePaid(meanwhile, by: service)
     }
 
+    /// Also one whose acceptance is still checked then, and while a message of somebody else waits.
+    func testAnAllowanceStartsAnewOnceItsContactRemovedElsewhereIsBack() async throws {
+        let contact = try peer().bytes
+        for (status, end) in [
+            (.accepted, .complete), (.awaitingConflictCheck, .complete), (.accepted, .deferred), (.awaitingConflictCheck, .deferred),
+        ] as [(AllowanceStatus, PaykitFeedReadEnd)] {
+            var (before, accepted) = try (allowance(status: status), allowance())
+            (before.acceptanceCreatedAtMs, accepted.acceptanceCreatedAtMs) = (nowMs, nowMs)
+            let service = await service(paying: [before])
+            pass(minutes: 1)
+            await wallet.delete(peer: contact)
+            let meanwhile = try request(1)
+            await service.afterReceive(wallet, isReconciled: true, end: end).value
+
+            await wallet.addBack(peer: contact)
+            await wallet.set(allowances: [accepted])
+            try await assertOnlyNewRequestsArePaid(meanwhile, by: service, "\(status), \(end)")
+            startOver()
+        }
+    }
+
     func testARequestUnderAnAllowanceThatCantStartYetShowsWhileTheWalletCantTellOfItsContact() async throws {
         let contact = try peer().bytes
         let service = service()
