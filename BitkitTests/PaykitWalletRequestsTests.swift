@@ -2039,8 +2039,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     @MainActor
     func testAPaymentThatWaitsBehindAnotherContactsPaymentIsStopped() async throws {
         let plans = try XCTUnwrap(plans)
-        let contact = try key(1)
-        let request = request(from: contact.bytes)
+        let (contact, other) = try (key(1), key(2))
+        let request = request(from: other.bytes)
         await wallet.set(requests: [request])
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
         await destinations.set(begins: "a2")
