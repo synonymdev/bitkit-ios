@@ -207,7 +207,7 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         try await contacts.removeContact(publicKey: answered.publicKey)
         let gone = "gone \(answered.bytes.hex)"
-        XCTAssertEqual(told.withLock { $0 }, ["left \(answered.publicKey)", gone, gone], "After each of the two steps")
+        XCTAssertEqual(told.withLock { $0 }, ["left \(answered.publicKey)", gone, gone], "Once the grant went, and at the end")
 
         told.withLock { $0 = [] }
         try await contacts.saveContact(publicKey: answered.publicKey)
