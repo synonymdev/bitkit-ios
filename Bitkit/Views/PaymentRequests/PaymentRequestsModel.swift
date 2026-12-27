@@ -600,9 +600,8 @@ final class PaymentRequestsModel {
         let lastTry = max(readAt, started)
         let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
             .compactMap { $0.recurrence.nextPeriod(after: lastTry) }
-        let deadlines = lists.sent.value.filter {
-            readAt != .distantPast && $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: readAt))
-        }.compactMap(\.expiresAt).filter { $0 > lastTry }
+        let deadlines = lists.sent.value.filter { $0.frequency == nil && [.sending, .requested].contains($0.shownStatus(at: lastTry)) }
+            .compactMap(\.expiresAt).filter { $0 > lastTry }
         let renewal = (periods.map(\.startDate) + deadlines).min().map { max(0, $0.timeIntervalSince(now())) }
         guard let delay = [renewal, hasFailed ? retryDelay : nil].compactMap(\.self).min() else { return }
         nextLoad = Task { [weak self] in

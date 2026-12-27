@@ -608,6 +608,20 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
     }
 
+    func testASentRequestExpiresAlsoWhileTheReceivedOnesCantBeRead() async throws {
+        let deadline = start.addingTimeInterval(0.2)
+        host.sent = [PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: deadline, invoice: nil,
+            address: "bcrt1qrequest", status: .requested
+        )]
+        host.oneTimeFailure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertEqual(model.sent.map { $0.shownStatus(at: deadline) }, [.requested])
+
+        date = deadline
+        try await waits { model.sent.map { $0.shownStatus(at: deadline) } == [.expired] }
+    }
+
     func testTheListIsReadOnceAsARequestExpiresWhileTheirFileIsDamaged() async throws {
         model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
         host.sent = [PaykitSentRequest(
