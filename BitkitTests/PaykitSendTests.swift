@@ -179,6 +179,7 @@ final class PaykitSendTests: XCTestCase {
             (request, "no_private_lists", false), (contact, "identity_unconfirmed", false), (request, "unsupported_endpoint", false),
         ]
         for (context, code, asksForReview) in cases {
+            notices.withLock { $0 = [] }
             host.answer = .success(PaykitPayment(result: .refused(code: code), attempt: nil))
             let send = send(context)
             let plan = try send.plan(rail: .onchain, sats: 1500, destination: context.destination(.onchain))
@@ -189,6 +190,7 @@ final class PaykitSendTests: XCTestCase {
             } catch is PaykitDestinationChanged {
                 XCTAssertTrue(asksForReview, code)
             }
+            XCTAssertEqual(notices.withLock { $0 }, [], "Its screen is there to show it: \(code)")
             do {
                 let gone = try await send.pay(plan, isShown: { false })
                 XCTAssertNil(gone, code)
@@ -196,9 +198,9 @@ final class PaykitSendTests: XCTestCase {
             } catch is CancellationError {
                 XCTAssertTrue(asksForReview, "Without its screen there is no review to show again: \(code)")
             }
+            XCTAssertEqual(notices.withLock { $0 }, context.incomingPaymentRequest == nil ? [.failed] : [], code)
         }
         XCTAssertEqual(host.paid.count, cases.count * 2, "Nothing is paid again by itself")
-        XCTAssertEqual(notices.withLock { $0 }, [])
     }
 
     func testAHardwarePaymentWhoseDestinationChangedIsNotKeptForItsOldAddress() async {
@@ -251,6 +253,50 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertNil(gone)
         XCTAssertEqual(notices.withLock { $0 }, [.paid])
         XCTAssertEqual(host.paid.map(\.recipient), ["request", "request"])
+    }
+
+    /// Another payment can be on the screen by then, so what says that a contact's payment sent nothing names no reason.
+    func testTheAppSaysOnceThatAContactsPaymentSentNothingOnceItsScreenIsGone() async throws {
+        var unsent = attempt(.onchain)
+        unsent.state = .failed
+        unsent.failureReason = PaykitPaymentRefusal.earlierSendOpen.rawValue
+        let answers: [Result<PaykitPayment, Error>] = [
+            .success(PaykitPayment(result: .refused(code: "identity_unconfirmed"), attempt: nil)),
+            .success(PaykitPayment(result: .outcome(.failed(attemptId: "a1", reason: "refused")), attempt: unsent)),
+            .failure(WalletError.Storage(failure: .Unknown)),
+            .failure(PaykitSendRefused(reason: "earlier payment to this contact unanswered", message: t("usdt__error_pending"))),
+        ]
+        for answer in answers {
+            notices.withLock { $0 = [] }
+            host.answer = answer
+            let send = send(contact)
+            let plan = try send.plan(rail: .onchain, sats: 1500, destination: contact.destination(.onchain))
+
+            do {
+                let gone = try await send.pay(plan, isShown: { false })
+                XCTAssertNil(gone, "\(answer)")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(answer): \(error)")
+            }
+
+            XCTAssertEqual(notices.withLock { $0 }, [.failed], "\(answer)")
+        }
+    }
+
+    func testAPaymentThatTheWalletLeftSaysNothingOnceItsScreenIsGone() async throws {
+        for error in [CancellationError(), WalletError.Closed] as [Error] {
+            host.answer = .failure(error)
+            let send = send(contact)
+            let plan = try send.plan(rail: .onchain, sats: 1500, destination: contact.destination(.onchain))
+
+            do {
+                _ = try await send.pay(plan, isShown: { false })
+                XCTFail("Nothing was paid: \(error)")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+        }
+        XCTAssertEqual(notices.withLock { $0 }, [])
     }
 
     /// USDT's review shows itself how its payment goes on, also after a link took Send over.
@@ -1038,6 +1084,21 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Paying a contact without a request
 
+    /// Whatever the contact can be paid with: Paykit would take the next payment for one more.
+    func testAContactWhosePaymentHasNoAnswerIsNotOpenedForAnotherOne() async throws {
+        host.contactAnswer = { [destinations] _, _ in destinations }
+        host.contactsBeingPaid = ["contact"]
+
+        let whilePaying = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+        XCTAssertEqual(whilePaying, .failure(messageKey: "usdt__error_pending"))
+        XCTAssertEqual(host.contactAsks, [])
+
+        let other = try await PaykitContactPayment.resolve("other", includesUsdt: false, host: host)
+        host.contactsBeingPaid = []
+        let answered = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+        XCTAssertEqual([other, answered], [.open(destinations), .open(destinations)])
+    }
+
     /// Who never sent a list may not have added this wallet back, so it isn't waited for.
     func testASavedContactWithoutAUsableListIsNeverAskedForItsPublicDetails() async throws {
         host.contacts = ["contact"]
@@ -1561,6 +1622,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
     var contacts: Set<String> = []
+    var contactsBeingPaid: Set<String> = []
     var listSenders: Set<String> = []
     /// What the host yields as the contact's lists arrive; the wait is over at once without it.
     var arrivals: AsyncStream<Void>?
@@ -1593,6 +1655,10 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func hasSentList(_ publicKey: String) -> Bool {
         listSenders.contains(publicKey)
+    }
+
+    func isPaying(contact publicKey: String) -> Bool {
+        contactsBeingPaid.contains(publicKey)
     }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {

@@ -332,6 +332,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var paymentsInFlight: [PaykitIncomingRequest.ID: Int] = [:]
     private var paidRequests: Set<PaykitIncomingRequest.ID> = []
     private var neverMade: Set<PaykitIncomingRequest.ID> = []
+    /// The contacts, by identity, whose payment without a request has no answer yet. Paykit takes each one for a new payment.
+    private var contactsBeingPaid: Set<Data> = []
     /// How many payments are under way whose own screen shows how they end.
     private var paymentsOnScreen = 0
     /// The latest payment's view of each request or Billing Period, gone once no payment of it is prepared any more.
@@ -1135,9 +1137,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    func isPaying(contact publicKey: String) -> Bool {
+        guard let payee = try? Self.peer(publicKey) else { return false }
+        return lock.withLock { contactsBeingPaid.contains(payee) }
+    }
+
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
-        try await orderWork {
-            let payee = try Self.peer(publicKey)
+        let payee = try Self.peer(publicKey)
+        guard lock.withLock({ contactsBeingPaid.insert(payee).inserted }) else {
+            throw PaykitSendRefused(reason: "earlier payment to this contact unanswered", message: t("usdt__error_pending"))
+        }
+        defer { lock.withLock { _ = contactsBeingPaid.remove(payee) } }
+        return try await orderWork {
             let payer = try await openContactPay()
             let wallet = try await openWallet()
             guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }

@@ -325,6 +325,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.00001", rail: .lightning, createdAtMs: 1
         )
 
+        attempt.paysFor = "request"
         attempt.failureReason = PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue
         try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
         attempt.failureReason = "no route"
@@ -332,7 +333,11 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         attempt.failureReason = PaykitPaymentRefusal.invoiceExpired.rawValue
         try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
 
-        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.invoiceExpired)])
+        attempt.paysFor = nil
+        try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
+
+        // The reason a contact's payment without a request failed would read as if it were about the payment on the screen.
+        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.invoiceExpired), .failed])
         XCTAssertEqual(PaykitPaymentRefusal.invoiceAlreadyPaid.messageKey, "wallet__send_quickpay__already_paid")
     }
 

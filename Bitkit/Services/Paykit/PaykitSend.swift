@@ -99,15 +99,23 @@ struct PaykitSend {
         } catch {
             if let refused = usdtRefusal(error, of: plan) {
                 payment = refused
-            } else if PaykitRequestsError.isQuietEnd(error, isShown: isShown()) {
+            } else if PaykitRequestsError.isQuietEnd(error, isShown: true) {
                 throw CancellationError()
-            } else {
+            } else if isShown() {
                 throw error
+            } else {
+                await tellUnsent()
+                throw CancellationError()
             }
         }
-        if case let .refused(code) = payment.result, isDestinationChanged(code) {
-            guard isShown() else { throw CancellationError() }
-            throw PaykitDestinationChanged()
+        if case let .refused(code) = payment.result {
+            if !isShown() {
+                await tellUnsent()
+            }
+            if isDestinationChanged(code) {
+                guard isShown() else { throw CancellationError() }
+                throw PaykitDestinationChanged()
+            }
         }
         if case let .outcome(outcome) = payment.result, case .paid = PaykitOutcomeRank(outcome) {
             // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
@@ -120,6 +128,12 @@ struct PaykitSend {
             await effects.notify(notice)
         }
         return payment
+    }
+
+    /// Says that a contact's payment, whose screen is gone, sent nothing. A request shows in its list that it is still open.
+    private func tellUnsent() async {
+        guard context.incomingPaymentRequest == nil else { return }
+        await effects.notify(.failed)
     }
 
     /// Whether Paykit only doubts a payment that the app saw settle, as while its service is away. Send follows an attempt from its next

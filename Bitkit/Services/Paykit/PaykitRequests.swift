@@ -504,7 +504,9 @@ protocol PaykitRequestsHost: Sendable {
     func hasSentList(_ publicKey: String) -> Bool
     /// Yields each time a private list of the contact arrives, from this call until `wait` is over.
     func listArrivals(from publicKey: String, within wait: Duration) -> AsyncStream<Void>
-    /// Pays a contact without a request exactly as the user approved it.
+    /// Whether a payment of the contact without a request has no answer yet.
+    func isPaying(contact publicKey: String) -> Bool
+    /// Pays a contact without a request exactly as the user approved it, one payment at a time.
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment
 }
 
@@ -616,6 +618,10 @@ extension PaykitRequestsHost {
 
     func listArrivals(from _: String, within _: Duration) -> AsyncStream<Void> {
         AsyncStream { $0.finish() }
+    }
+
+    func isPaying(contact _: String) -> Bool {
+        false
     }
 
     func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
