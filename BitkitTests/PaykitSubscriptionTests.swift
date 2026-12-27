@@ -664,6 +664,22 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertFalse(try proposal.isExpiredVisible(at: date(february)), "The user never accepted it")
     }
 
+    /// The phone's clock can run behind the one Paykit goes by.
+    func testAProposalPaykitCallsExpiredCantBeAcceptedWhileItIsStillListed() throws {
+        let now = try date("2027-01-15T08:00:00Z")
+        XCTAssertTrue(try paid(.open, proposalExpiresAt: february).notExpiring().isProposalActionable(at: now))
+
+        let expired = try paid(.expired, proposalExpiresAt: february)
+        XCTAssertFalse(expired.isProposalVisible(at: now))
+        XCTAssertTrue(expired.isExpired(at: now))
+
+        let kept = expired.notExpiring()
+        XCTAssertTrue(kept.isProposalVisible(at: now))
+        XCTAssertFalse(kept.isExpired(at: now))
+        XCTAssertFalse(kept.isProposalActionable(at: now))
+        XCTAssertFalse(kept.canCancel(at: now))
+    }
+
     func testARequestThatCannotBeShownAsASubscriptionIsNotListed() throws {
         for status: RecurringRequestStatus in [.blocked, .unrecorded, .other, .divergent] {
             XCTAssertNil(try PaykitSubscription(recurringRequest(status), payee: "pubkypayee"), "\(status)")
