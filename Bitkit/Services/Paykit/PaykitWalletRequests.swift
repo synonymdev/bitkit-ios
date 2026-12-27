@@ -808,8 +808,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             expiredSubscriptions = Expired(wallet: wallet as AnyObject, ids: ids, readAt: readAt)
             return ids
         }
+        // Their records name the ways their terms accept, which colors what was paid. Read after `readAt` is taken, so it moves no expiry.
+        var accepted: [Data: [String]] = [:]
+        if sent.contains(where: { $0.paidPeriods?.isEmpty == false }) {
+            let records = await (try? reads.shownActivity(of: wallet))?.entries ?? []
+            accepted = Dictionary(
+                records.compactMap { record in record.requestHash.map { ($0, record.acceptedEndpointIdentifiers ?? []) } }
+            ) { first, _ in first }
+        }
         let entries = list.entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() } + sent.compactMap { order in
-            PaykitSubscription(order).map { order.isRecordUnloaded != true && $0.isExpired(at: readAt) ? $0 : $0.notExpiring() }
+            PaykitSubscription(order).map { created in
+                let subscription = created.accepting(order.requestHash.flatMap { accepted[$0] } ?? [])
+                return order.isRecordUnloaded != true && subscription.isExpired(at: readAt) ? subscription : subscription.notExpiring()
+            }
         }
         return PaykitShownList(entries: entries, refusal: refusal)
     }

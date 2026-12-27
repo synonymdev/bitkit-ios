@@ -2055,13 +2055,40 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(failed.description, "wallet__payment_request_status_unavailable")
     }
 
+    func testAPaymentOverAnUnknownWayIsPurple() {
+        let legacy = PaymentRequestEntry.legacy(
+            LegacyPaykitPayment(id: "old", contact: "pubkyold", amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)
+        )
+
+        XCTAssertNil(legacy.paymentOption)
+        XCTAssertEqual(legacy.paymentColors.icon, .purpleAccent)
+        XCTAssertEqual(legacy.paymentColors.background, .purple16)
+    }
+
+    func testARequestInDollarsThatUsdtPaidHasTheUsdtColors() {
+        var request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data([7]), requestHash: Data([1])), record: Data([1]), amount: Amount(asset: "usd", value: "5"),
+                paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .paid, held: nil, manualOnly: true, divergent: false,
+                receipt: nil
+            ),
+            payee: "pubkypayee"
+        )
+        request.paidEndpoint = PaykitUsdt.identifier
+        let entry = PaymentRequestEntry.incoming(request, needsCheck: false)
+
+        XCTAssertEqual(entry.paymentOption, .usdt)
+        XCTAssertEqual(entry.paymentColors.icon, .usdtAccent)
+        XCTAssertEqual(entry.paymentColors.background, .usdtAccent.opacity(0.16))
+    }
+
     func testARequestReadsAsBeingSentUntilPaykitHasIt() {
         var request = sent(0, status: .sending)
 
         let sending = PaymentRequestSentView.content(for: request)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.title) }, "Payment Request")
         XCTAssertEqual(sending.image, "hourglass")
-        XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.headline) }, "Sending request")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.headline) }, "Sending\n<accent>Request</accent>")
         XCTAssertNil(sending.description, "It promises nothing")
 
         request.msgId = "m1"
