@@ -566,7 +566,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let (requests, lacked, readAt) = lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
             let requests = lastRequests
-                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began, now: now())
                 .map { ended.contains($0.id) ? $0.ended : $0 }
             return (requests, lastRequests.lacked, lastRequests.readAt)
         }
@@ -731,7 +731,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
             let requests = lastSubscriptions
-                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began, now: now())
                 .map { ended.contains($0.id) ? $0.ended : $0 }
             let behind = list.complete ? lastSubscriptions.lacked : Set(requests.map(\.id))
             return (PaykitShownList(entries: requests, refusal: list.refusal), behind, lastSubscriptions.readAt)
