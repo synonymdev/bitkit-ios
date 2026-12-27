@@ -94,7 +94,7 @@ struct PaykitStoreBackup: Codable, Equatable {
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decode(Int.self, forKey: .version)
-        createdAt = try container.decode(UInt64.self, forKey: .createdAt)
+        createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
         stores = try container.decode([String: Entry].self, forKey: .stores).compactMapValues(\.store)
     }
 
@@ -234,6 +234,8 @@ final class PaykitStoreBackups: @unchecked Sendable {
     private var open: Open?
     private var changes: UInt64 = 0
     private var isPaying = false
+    /// Whether the open wallet's last copy was too large for the wallet backup, and no other one was asked for since.
+    private var isTooLarge = false
     private var payScreenClosed: (@Sendable () -> Void)?
     private let changedSubject = PassthroughSubject<Void, Never>()
 
@@ -311,13 +313,27 @@ final class PaykitStoreBackups: @unchecked Sendable {
             changes &+= 1
             // Kept across launches: a change whose backup the app was closed before is backed up after the next opening.
             saved = nil
+            isTooLarge = false
         }
         changedSubject.send()
+    }
+
+    /// The copy taken last is too large for the wallet backup.
+    func refusedAsTooLarge() {
+        lock.withLock { isTooLarge = true }
+    }
+
+    /// Older payments may have left the store, so one that was too large can fit now. Any other is backed up with its next change.
+    func historyMoved() {
+        if lock.withLock({ isTooLarge }) {
+            changed()
+        }
     }
 
     func closed() {
         lock.withLock {
             open = nil
+            isTooLarge = false
         }
     }
 
@@ -385,6 +401,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
     /// `taken` needs no further backup, unless something changed since.
     func settled(_ taken: Taken) {
         lock.withLock {
+            isTooLarge = false
             guard changes == taken.changes, let appId = open?.appId, appId.hex == taken.store.appId else { return }
             saved = Saved(appId: appId, cursor: taken.store.cursor)
         }
