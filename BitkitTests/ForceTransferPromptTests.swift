@@ -64,26 +64,46 @@ final class ForceTransferPromptTests: XCTestCase {
         XCTAssertFalse(sheets.isReplacingSheet)
     }
 
-    /// The prompt opens a moment after its retry is over when it closes another sheet first.
-    func testAPromptThatClosesAnotherSheetFirstOpensOnlyForTheLatestRetry() async throws {
+    /// The user's own sheet stays: the prompt opens once it is gone, and only for the latest retry.
+    func testAPromptWaitsForAnOpenSheetAndOpensOnlyForTheLatestRetry() async throws {
         for isReplaced in [true, false] {
             try start()
-            sheets.showSheet(.receivedTx)
+            sheets.showSheet(.pubkyAuthApproval)
+            let approval = try XCTUnwrap(sheets.activeSheetConfiguration)
             transfer.giveUpInterval = 0
             transfer.startCoopCloseRetries(channels: [channel("a"), channel("b")])
-            await transfer.coopCloseRetryTask?.value
-            XCTAssertEqual(sheets.replacingSheetID, .forceTransfer)
+            let retry = try XCTUnwrap(transfer.coopCloseRetryTask)
+            await nextTurn()
+            XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, approval.presentationID)
+            XCTAssertFalse(sheets.isReplacingSheet)
 
             if isReplaced {
                 transfer.giveUpInterval = 60
                 transfer.startCoopCloseRetries(channels: [channel("d")])
             }
-            await eventually { !self.sheets.isReplacingSheet }
+            sheets.hideSheet()
+            await retry.value
 
             XCTAssertEqual(asked, isReplaced ? nil : ["a", "b"])
             transfer.coopCloseRetryTask?.cancel()
             await transfer.coopCloseRetryTask?.value
         }
+    }
+
+    func testAPromptThatWaitedForAnotherLeavesTheSheetThatTookItsPlace() async throws {
+        await transfer.offerForceTransfer(channels: [channel("c")])
+        let waiting = Task { await transfer.offerForceTransfer(channels: [channel("a")]) }
+        await nextTurn()
+
+        sheets.showSheet(.pubkyAuthApproval)
+        await eventually { self.sheets.activeSheetConfiguration?.id == .pubkyAuthApproval }
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds * 3))
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .pubkyAuthApproval)
+        XCTAssertFalse(sheets.isReplacingSheet)
+
+        sheets.hideSheet()
+        await waiting.value
+        XCTAssertEqual(asked, ["a"])
     }
 
     func testAnOpenPromptKeepsItsChannelsWhileARetryRuns() async throws {
@@ -198,6 +218,45 @@ final class ForceTransferPromptTests: XCTestCase {
         }
     }
 
+    /// As when the progress screen comes back after the PIN: the selection is closed once, and the retry has what is left.
+    func testAConfirmedTransferClosesAndRecordsAChannelOnce() async throws {
+        node.refuses = false
+        node.failsToClose = ["b"]
+        transfer.onTransferToSavingsConfirm(channels: [channel("a"), channel("b")], withdrawsSpark: false)
+
+        let failed = try await transfer.closeSelectedChannels()
+        let failedAgain = try await transfer.closeSelectedChannels()
+        await eventually { self.node.tried.count >= 3 }
+        await nextTurn()
+
+        XCTAssertEqual(ids(failed), ["b"])
+        XCTAssertEqual(ids(failedAgain), ["b"])
+        XCTAssertEqual(node.tried.sorted(), ["a", "b", "b"], "Both once, and the retry's first try of the one left")
+        XCTAssertEqual(try storage.getActiveTransfers().compactMap(\.channelId).sorted(), ["a"])
+    }
+
+    func testAScreenThatComesBackToATransferClosesNothingUntilTheNextOne() async throws {
+        node.refuses = false
+        node.holdsAnswers = true
+        transfer.onTransferToSavingsConfirm(channels: [channel("a"), channel("b")], withdrawsSpark: false)
+        let first = Task { try await transfer.closeSelectedChannels() }
+        await eventually { self.node.tried.count == 2 }
+        let meanwhile = Task { try await transfer.closeSelectedChannels() }
+        await nextTurn()
+        node.answer()
+        _ = try await first.value
+        _ = try await meanwhile.value
+        _ = try await transfer.closeSelectedChannels()
+
+        XCTAssertEqual(node.tried.sorted(), ["a", "b"])
+        XCTAssertEqual(try storage.getActiveTransfers().compactMap(\.channelId).sorted(), ["a", "b"])
+        XCTAssertNil(transfer.coopCloseRetryTask)
+
+        transfer.onTransferToSavingsConfirm(channels: [channel("d")], withdrawsSpark: false)
+        _ = try await transfer.closeSelectedChannels()
+        XCTAssertEqual(node.tried.sorted(), ["a", "b", "d"])
+    }
+
     func testAPromptAsksOnlyAboutChannelsThatAreNotClosed() async throws {
         node.open = [channel("c")]
         await transfer.offerForceTransfer(channels: [channel("a"), channel("c")])
@@ -303,6 +362,8 @@ private final class FakeNode {
     var refuses = true
     /// The channels that can't be closed by force either.
     var failsToForce: Set<String> = []
+    /// The channels whose other side doesn't agree, when it agrees to the others.
+    var failsToClose: Set<String> = []
     /// Whether closes wait for `answer()`.
     var holdsAnswers = false
     private(set) var tried: [String] = []
@@ -319,7 +380,7 @@ private final class FakeNode {
         if holdsAnswers {
             await withCheckedContinuation { held.append($0) }
         }
-        if force ? failsToForce.contains(id) : refuses {
+        if force ? failsToForce.contains(id) : refuses || failsToClose.contains(id) {
             throw AppError(message: "Not closed", debugMessage: nil)
         }
         open?.removeAll { $0.channelId == channel.channelId }
