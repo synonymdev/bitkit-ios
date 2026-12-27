@@ -188,11 +188,6 @@ struct PaykitSubscription: Identifiable, Hashable {
         return subscription
     }
 
-    /// One the user created as the list shows it: it stays open past its deadline while its record may say more.
-    func asShown(_ order: PaykitSentRequest, at date: Date) -> PaykitSubscription {
-        order.isRecordUnloaded != true && isExpired(at: date) ? self : notExpiring()
-    }
-
     /// Whether the user can accept it: its frequency and one of its payment methods are Bitkit's.
     func isProposalActionable(at date: Date) -> Bool {
         isPayer && isProposalVisible(at: date) && !hasProposalExpired(at: date) && recurrence.unit.isSupported

@@ -2,6 +2,14 @@ import Foundation
 import os
 import Paykit
 
+extension Date {
+    /// The time to go by for a read that began at this one and ended at `end`. When the clock was set back meanwhile, nothing tells how
+    /// long ago the read began, so it says nothing of what passed since.
+    func readTime(endedAt end: Date) -> Date {
+        self > end ? .distantPast : self
+    }
+}
+
 /// One answer of the wallet for all who ask it for the same, as the lists, the bell and the request sheet do when they hear of news:
 /// it takes one call after the other, and with a long history each of these takes seconds. The answer is kept until `expire` tells that
 /// something can have changed it.
@@ -61,7 +69,15 @@ final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
             answer = new
             return new
         }
-        return try await (given.task.value, given.began)
+        let value = try await given.task.value
+        return lock.withLock {
+            let began = given.began.readTime(endedAt: now())
+            // For who asks later as well.
+            if began != given.began, answer?.id == given.id {
+                answer?.began = began
+            }
+            return (value, began)
+        }
     }
 
     /// Who asks from now on gets a new answer. One still being read began before the change, so it is only for those who wait for it.

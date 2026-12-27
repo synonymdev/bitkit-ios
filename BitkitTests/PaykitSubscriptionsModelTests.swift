@@ -314,6 +314,28 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(reads, 2, "Once")
     }
 
+    func testTheSubscriptionsLoadAgainAsAProposalExpiresThoughTheClockWasPutRightDuringTheLoad() async throws {
+        let ahead = OSAllocatedUnfairLock<TimeInterval>(initialState: 3600)
+        var request = recurring(1, status: .open)
+        request.proposalExpiresAtMs = Date().addingTimeInterval(0.5).paykitMs
+        let host = try FakeHost(subscriptions: [[XCTUnwrap(PaykitSubscription(request, payee: payee))]], holdsFirst: true)
+        let model = SubscriptionsModel(host: host, underWay: underWay, now: { Date().addingTimeInterval(ahead.withLock { $0 }) })
+        let load = Task { await model.load() }
+        while await host.reads == 0 {
+            await Task.yield()
+        }
+        ahead.withLock { $0 = 0 }
+        await host.release()
+        await load.value
+
+        for _ in 0 ..< 300 where await host.reads < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let reads = await host.reads
+        XCTAssertEqual(reads, 2, "Once")
+    }
+
     func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async throws {
         let shown = try subscription(1)
         let host = FakeHost(subscriptions: [[], [], [shown], [shown]])

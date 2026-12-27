@@ -574,7 +574,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let (requests, lacked, readAt) = lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
             let requests = lastRequests
-                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began, now: now())
                 .map { ended.contains($0.id) ? $0.ended : $0 }
             return (requests, lastRequests.lacked, lastRequests.readAt)
         }
@@ -739,7 +739,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
             let requests = lastSubscriptions
-                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began, now: now())
                 .map { ended.contains($0.id) ? $0.ended : $0 }
             let behind = list.complete ? lastSubscriptions.lacked : Set(requests.map(\.id))
             return (PaykitShownList(entries: requests, refusal: list.refusal), behind, lastSubscriptions.readAt)
@@ -793,30 +793,34 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let asked = now()
         let wallet = try await openWallet()
         let (list, behind) = try await paidSubscriptions(wallet)
-        let expired = lock.withLock {
-            // One whose record can say more than was read stays as it was.
-            let before = expiredSubscriptions.ids(in: wallet as AnyObject, at: now())
-            let ids = Set(list.entries.filter { behind.contains($0.id) ? before.contains($0.id) : $0.isExpired(at: asked) }.map(\.id))
-            expiredSubscriptions = Expired(wallet: wallet as AnyObject, ids: ids, readAt: asked)
-            return ids
-        }
-        var (entries, refusal) = (list.entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, list.refusal)
+        var (sent, refusal) = ([PaykitSentRequest](), list.refusal)
         do {
-            let sent = try await sentRequests()
-            // Their records name the ways their terms accept, which colors what was paid.
-            var accepted: [Data: [String]] = [:]
-            if sent.contains(where: { $0.paidPeriods?.isEmpty == false }) {
-                let records = await (try? reads.shownActivity(of: wallet))?.entries ?? []
-                accepted = Dictionary(
-                    records.compactMap { record in record.requestHash.map { ($0, record.acceptedEndpointIdentifiers ?? []) } }
-                ) { first, _ in first }
-            }
-            entries += sent.compactMap { order in
-                PaykitSubscription(order).map { $0.accepting(order.requestHash.flatMap { accepted[$0] } ?? []).asShown(order, at: asked) }
-            }
+            sent = try await sentRequests()
         } catch let error as Swift.DecodingError {
             // The file of the sent ones is damaged, so waiting for them would hide the others for good.
             refusal = refusal ?? error
+        }
+        let readAt = asked.readTime(endedAt: now())
+        let expired = lock.withLock {
+            // One whose record can say more than was read stays as it was.
+            let before = expiredSubscriptions.ids(in: wallet as AnyObject, at: now())
+            let ids = Set(list.entries.filter { behind.contains($0.id) ? before.contains($0.id) : $0.isExpired(at: readAt) }.map(\.id))
+            expiredSubscriptions = Expired(wallet: wallet as AnyObject, ids: ids, readAt: readAt)
+            return ids
+        }
+        // Their records name the ways their terms accept, which colors what was paid. Read after `readAt` is taken, so it moves no expiry.
+        var accepted: [Data: [String]] = [:]
+        if sent.contains(where: { $0.paidPeriods?.isEmpty == false }) {
+            let records = await (try? reads.shownActivity(of: wallet))?.entries ?? []
+            accepted = Dictionary(
+                records.compactMap { record in record.requestHash.map { ($0, record.acceptedEndpointIdentifiers ?? []) } }
+            ) { first, _ in first }
+        }
+        let entries = list.entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() } + sent.compactMap { order in
+            PaykitSubscription(order).map { created in
+                let subscription = created.accepting(order.requestHash.flatMap { accepted[$0] } ?? [])
+                return order.isRecordUnloaded != true && subscription.isExpired(at: readAt) ? subscription : subscription.notExpiring()
+            }
         }
         return PaykitShownList(entries: entries, refusal: refusal)
     }
@@ -2251,6 +2255,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
         let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }
+        let readAt = date.readTime(endedAt: now())
         let expired = lock.withLock {
             let before = expiredOrders.ids(in: wallet as AnyObject, at: now())
             let shownIds = Set(shown.map(\.id))
@@ -2262,9 +2267,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     return isOpen ?? true
                 }
                 // Its record can be still to load, behind or not readable now, and an order from an older backup is as it was then.
-                return shownIds.contains(order.id) && (isOpen ?? activity.lacks(order, at: date))
+                return readAt == date && shownIds.contains(order.id) && (isOpen ?? activity.lacks(order, at: date))
             }.map(\.id))
-            expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids, readAt: date)
+            expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids, readAt: readAt)
             return ids
         }
         return shown.map { order in
