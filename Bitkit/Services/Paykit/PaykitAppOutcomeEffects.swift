@@ -105,8 +105,10 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
-    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws {
-        let removals = ToastWindowManager.paymentToastRemovals
+    func apply(
+        _ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool,
+        removals: Int = ToastWindowManager.paymentToastRemovals
+    ) async throws {
         let attemptId = PaykitOutcomeRank.attemptId(outcome)
         switch PaykitOutcomeRank(outcome) {
         case .paid:

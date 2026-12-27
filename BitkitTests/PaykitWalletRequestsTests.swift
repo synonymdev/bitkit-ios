@@ -558,8 +558,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return paymentList
         }
 
+        /// Runs once Paykit is asked how payments ended, before it answers.
+        private var duringOutcomes: (@Sendable () async -> Void)?
+
+        func set(duringOutcomes: @escaping @Sendable () async -> Void) {
+            self.duringOutcomes = duringOutcomes
+        }
+
         func paymentOutcomes() async throws -> [PaymentOutcome] {
-            outcomes
+            await duringOutcomes?()
+            return outcomes
         }
 
         /// The attempt whose outcome can't be acknowledged.
@@ -605,6 +613,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func reconcile() async throws -> WalletReconciliation {
             reconciles += 1
+            await duringOutcomes?()
             guard let reconciled else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) }
             outcomes = reconciled
             return WalletReconciliation(resolved: reconciled, doubtful: [], payerSkipped: false)
@@ -612,6 +621,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func resumePayments() async throws -> [PaymentOutcome] {
             resumes += 1
+            await duringOutcomes?()
             if let resumeError {
                 throw resumeError
             }
@@ -715,7 +725,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.failingAttemptId = failingAttemptId
         }
 
-        func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws {
+        func apply(
+            _ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool, removals _: Int
+        ) async throws {
             if let failingAttemptId, payment?.attemptId == failingAttemptId {
                 throw URLError(.cannotWriteToFile)
             }
@@ -8290,6 +8302,66 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let acknowledged = await wallet.acknowledged
         XCTAssertEqual(acknowledged.count, 4)
+    }
+
+    func testASignOutWhileOneOutcomeIsHandledTellsNothingOfTheNext() async throws {
+        let outcomes = ["a1", "a2"].map { PaymentOutcome.failed(attemptId: $0, reason: "no route") }
+        await wallet.set(payments: [paymentEntry("a1"), paymentEntry("a2")], outcomes: [])
+        for (leaves, count) in [(false, 2), (true, 0)] {
+            ledger = PaykitMemoryLedger()
+            let told = OSAllocatedUnfairLock(initialState: 0)
+            var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in told.withLock { $0 += 1 } })
+            effects.isToldByApp = { attemptId, _ in
+                if leaves, attemptId == "a1" {
+                    await ToastWindowManager.shared.removePaymentToasts()
+                }
+                return false
+            }
+            let before = await wallet.acknowledged
+
+            try await host(effects: effects).handleOutcomes(outcomes, wallet: wallet)
+
+            XCTAssertEqual(told.withLock { $0 }, count, "signed out: \(leaves)")
+            let acknowledged = await wallet.acknowledged
+            XCTAssertEqual(Array(acknowledged.dropFirst(before.count)), outcomes)
+        }
+    }
+
+    /// Paykit's answer can come after the sign-out, which doesn't wait for it without end.
+    func testAnOutcomeAskedForBeforeASignOutTellsNothing() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let outcome = PaymentOutcome.failed(attemptId: "a1", reason: "no route")
+        let asks: [(String, (PaykitWalletRequests, FakeWallet) async throws -> Void)] = [
+            ("feed", { host, wallet in await host.afterReceive(wallet) }),
+            ("resume", { host, wallet in _ = try await host.resumePayments(wallet) }),
+            ("reconcile", { host, wallet in try await host.reconcile(wallet) }),
+            ("payment", { host, _ in _ = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true }) }),
+        ]
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        for (name, ask) in asks {
+            for (leaves, count) in [(false, 1), (true, 0)] {
+                (ledger, wallet) = (PaykitMemoryLedger(), FakeWallet(plans: plans, orders: orders))
+                await wallet.set(requests: [request])
+                await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: name == "payment" ? [] : [outcome])
+                await wallet.set(reconciled: [outcome])
+                await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: outcome), publicFailures: []))
+                let leave = { @Sendable in
+                    guard leaves else { return }
+                    await ToastWindowManager.shared.removePaymentToasts()
+                }
+                await wallet.set(duringOutcomes: leave)
+                await wallet.set(beforePaying: leave)
+                let told = OSAllocatedUnfairLock(initialState: 0)
+                var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in told.withLock { $0 += 1 } })
+                effects.isToldByApp = { _, _ in false }
+
+                try await ask(host(destinations: destinations, effects: effects), wallet)
+
+                XCTAssertEqual(told.withLock { $0 }, count, "\(name), signed out: \(leaves)")
+                let acknowledged = await wallet.acknowledged
+                XCTAssertEqual(acknowledged, [outcome], name)
+            }
+        }
     }
 
     func testAnUncertainOutcomeIsKeptAlsoWhenALaterOneCantBeHandled() async throws {
