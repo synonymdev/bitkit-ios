@@ -1,0 +1,138 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -1666,3 +1666,12 @@
+   | 'SendAmountExceededToast';
+
++export async function withChannelReadyToast(confirm: () => Promise<void>) {
++  const [toast, channel] = await Promise.allSettled([
++    waitForToast('SpendingBalanceReadyToast'),
++    confirm(),
++  ]);
++  if (channel.status === 'rejected') throw channel.reason;
++  if (toast.status === 'rejected') throw toast.reason;
++}
++
+ /** Wait for a toast by test id. Prefer `waitToDisappear` for iOS: success toasts live in a separate
+diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
+--- a/test/specs/send.e2e.ts
++++ b/test/specs/send.e2e.ts
+@@ -27,3 +27,3 @@
+   doNavigationClose,
+-  waitForToast,
++  withChannelReadyToast,
+   dismissBackgroundPaymentsTimedSheet,
+@@ -102,10 +102,7 @@
+     // open a channel
+-    await openLNDAndSync(lnd, rpc, ldkNodeId);
+-    await electrum?.waitForSync();
+-
+-    // wait for channel to be active
+-    await waitForActiveChannel(lnd, ldkNodeId);
+-
+-    // Toast message
+-    await waitForToast('SpendingBalanceReadyToast');
++    await withChannelReadyToast(async () => {
++      await openLNDAndSync(lnd, rpc, ldkNodeId);
++      await electrum?.waitForSync();
++      await waitForActiveChannel(lnd, ldkNodeId);
++    });
+
+@@ -421,7 +418,7 @@
+     // open a channel and wait until active
+-    await openLNDAndSync(lnd, rpc, ldkNodeId);
+-    await electrum?.waitForSync();
+-    await waitForActiveChannel(lnd, ldkNodeId);
+-
+-    await waitForToast('SpendingBalanceReadyToast');
++    await withChannelReadyToast(async () => {
++      await openLNDAndSync(lnd, rpc, ldkNodeId);
++      await electrum?.waitForSync();
++      await waitForActiveChannel(lnd, ldkNodeId);
++    });
+
+diff --git a/test/specs/lightning.e2e.ts b/test/specs/lightning.e2e.ts
+--- a/test/specs/lightning.e2e.ts
++++ b/test/specs/lightning.e2e.ts
+@@ -25,3 +25,3 @@
+   waitForBackup,
+-  waitForToast,
++  withChannelReadyToast,
+ } from '../helpers/actions';
+@@ -90,10 +90,7 @@
+     // open a channel
+-    await openLNDAndSync(lnd, rpc, ldkNodeId);
+-    await electrum?.waitForSync();
+-
+-    // wait for channel to be active
+-    await waitForActiveChannel(lnd, ldkNodeId);
+-
+-    // Toast message
+-    await waitForToast('SpendingBalanceReadyToast');
++    await withChannelReadyToast(async () => {
++      await openLNDAndSync(lnd, rpc, ldkNodeId);
++      await electrum?.waitForSync();
++      await waitForActiveChannel(lnd, ldkNodeId);
++    });
+
+diff --git a/test/specs/lnurl.e2e.ts b/test/specs/lnurl.e2e.ts
+--- a/test/specs/lnurl.e2e.ts
++++ b/test/specs/lnurl.e2e.ts
+@@ -28,3 +28,3 @@
+   doNavigationClose,
+-  waitForToast,
++  withChannelReadyToast,
+   dismissBackgroundPaymentsTimedSheet,
+@@ -157,10 +157,7 @@
+       // Confirm channel by mining and syncing
+-      await mineBlocks(6);
+-      await electrum?.waitForSync();
+-
+-      // Wait for channel to be active
+-      await waitForActiveChannel(lnd as any, ldkNodeID);
+-
+-      // Success toast/flow
+-      await waitForToast('SpendingBalanceReadyToast');
++      await withChannelReadyToast(async () => {
++        await mineBlocks(6);
++        await electrum?.waitForSync();
++        await waitForActiveChannel(lnd as any, ldkNodeID);
++      });
+       await acknowledgeExternalSuccess();
+diff --git a/test/specs/multiaddress.e2e.ts b/test/specs/multiaddress.e2e.ts
+--- a/test/specs/multiaddress.e2e.ts
++++ b/test/specs/multiaddress.e2e.ts
+@@ -28,3 +28,3 @@
+   elementByText,
+-  waitForToast,
++  withChannelReadyToast,
+   enterAmount,
+@@ -234,5 +234,6 @@
+
+-      await mineBlocks(6);
+-      await electrum?.waitForSync();
+-      await waitForToast('SpendingBalanceReadyToast');
++      await withChannelReadyToast(async () => {
++        await mineBlocks(6);
++        await electrum?.waitForSync();
++      });
+
+diff --git a/test/specs/transfer.e2e.ts b/test/specs/transfer.e2e.ts
+--- a/test/specs/transfer.e2e.ts
++++ b/test/specs/transfer.e2e.ts
+@@ -15,3 +15,3 @@
+   tryDismissQuickPayIntroIfVisible,
+-  waitForToast,
++  withChannelReadyToast,
+   acknowledgeExternalSuccess,
+@@ -103,6 +103,7 @@
+
+-    await mineBlocks(6);
+-    await electrum?.waitForSync();
+-    await waitForToast('SpendingBalanceReadyToast');
++    await withChannelReadyToast(async () => {
++      await mineBlocks(6);
++      await electrum?.waitForSync();
++    });
+
+     if (dismissedQuickPay) {
