@@ -35,6 +35,25 @@ final class ForegroundNotificationTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testAMessageStillOnItsWayIsNotShownOnceItsIdentityLeft() async {
+        for leaves in [false, true] {
+            var isShown = false
+            let (settings, answer) = AsyncStream<UNAuthorizationStatus>.makeStream()
+            let posted = PaykitAllowanceNotifier.post(
+                title: "Paid", body: "Alex", authorization: { await settings.first { _ in true } ?? .denied }
+            ) { isShown = true }
+
+            if leaves {
+                ToastWindowManager.shared.removePaymentToasts()
+            }
+            answer.yield(.denied)
+
+            await posted?.value
+            XCTAssertEqual(isShown, !leaves)
+        }
+    }
+
     func testOnlyPaykitV01NotificationsAreRemovedAfterTheUpdate() {
         let ids = [
             "paykit-subscription-pubkyme|pubkythem|request-1|2026-12-01T00:00:00.000Z",
