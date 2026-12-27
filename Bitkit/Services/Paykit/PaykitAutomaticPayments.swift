@@ -861,10 +861,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             try mutateState { $0.stoppedAllowances.insert(record.hex) }
         }
         guard let wallet = await wallet() else { return }
+        let known = notedRequests
+        // The requests first: one can arrive together with another Allowance that covers it, which is there then as well.
+        let requests = try await wallet.requests().listed()
         var paying = try await payingAllowances(wallet)
         _ = try await awaitingMessages(unstarted(paying.allowances), of: wallet)
-        let known = notedRequests
-        try await noteStarts(&paying, requests: wallet.requests().listed(), known: known)
+        try noteStarts(&paying, requests: requests, known: known)
     }
 
     /// Since when contacts are gone, for a read of the feed that begins now. `afterReceive` gets it back with what the read brought.
