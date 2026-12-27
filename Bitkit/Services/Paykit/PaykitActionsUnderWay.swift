@@ -54,11 +54,11 @@ final class PaykitActionsUnderWay {
 
     /// Makes `call`, once the user confirmed it with Face ID or the PIN, unless an action on the same subject is under way. One that
     /// failed is over at once and can be made again. One that went through is over when `isListed` says that the list shows it, and
-    /// else once the feed was read to its end: Paykit may have kept it. `record` is for `wentThrough`. Nobody hears why one failed that a
-    /// sign-out ended before.
+    /// else once the feed was read to its end: Paykit may have kept it. One that isn't `busyUntilRead` can be made again before that.
+    /// `record` is for `wentThrough`. Nobody hears why one failed that a sign-out ended before.
     func run<T>(
-        _ action: Action, on subject: Subject, _ call: () async throws -> T, record: (T) -> Data? = { _ in nil },
-        isListed: (T) async -> Bool = { _ in true }
+        _ action: Action, on subject: Subject, busyUntilRead: Bool = true, _ call: () async throws -> T,
+        record: (T) -> Data? = { _ in nil }, isListed: (T) async -> Bool = { _ in true }
     ) async throws -> T {
         guard underWay[subject] == nil else { throw CancellationError() }
         let started = UnderWay(action: action)
@@ -74,13 +74,12 @@ final class PaykitActionsUnderWay {
         underWay[subject]?.sentAt = .now
         underWay[subject]?.record = record
         wentThrough.send((action, subject, record))
-        guard await isListed(answer) else {
-            // The read that the call had asked for can have begun before `sentAt`, and the next one comes up to a minute later.
-            if underWay[subject]?.id == started.id {
-                readFeed()
-            }
-            return answer
+        let isListed = await isListed(answer)
+        // The read that the call had asked for can have begun before `sentAt`, and the next one comes up to a minute later.
+        if !isListed, underWay[subject]?.id == started.id {
+            readFeed()
         }
+        guard isListed || !busyUntilRead else { return answer }
         if end(started, on: subject) {
             wentThrough.send((action, subject, record))
         }
