@@ -70,7 +70,10 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         await PaykitScreenReads.shared.areDone()
         let changes = await lists.contactChanges
         let list = try await wallet.allowList()
-        contactsRead(Set(Self.saved(in: list).map(\.pubky)))
+        // One from before a contact changed here, or of a wallet that closed meanwhile, doesn't tell who is a contact now.
+        if let open = await self.wallet(), (open as AnyObject) === (wallet as AnyObject) {
+            await lists.ifUnchanged(since: changes) { contactsRead(Set(Self.saved(in: list).map(\.pubky))) }
+        }
         let entries = try Self.contacts(in: list)
         await lists.contactsRead(entries, of: wallet, asOf: changes)
         return entries

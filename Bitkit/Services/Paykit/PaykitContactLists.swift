@@ -407,6 +407,12 @@ actor PaykitContactLists {
         contacts = (entries.map { Self.key($0.publicKey) }, sources.now())
     }
 
+    /// Runs `body` unless a contact changed here since `contactChanges` was `changes`. None can change meanwhile.
+    func ifUnchanged(since changes: Int, _ body: @Sendable () -> Void) {
+        guard changes == contactChanges else { return }
+        body()
+    }
+
     private func contactsChanged() {
         contacts = nil
         contactChanges += 1
