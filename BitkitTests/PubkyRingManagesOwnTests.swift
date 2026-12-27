@@ -25,6 +25,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         try Keychain.upsert(key: .pubkySecretKey, data: Data(Self.secretKeyHex.utf8))
         SharedRingEntry.removeAll()
         removeRingRecord()
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         MainActor.assumeIsolated {
             savedIsInstalled = PaykitRingLink.isInstalled
             PaykitRingLink.isInstalled = { true }
@@ -39,6 +40,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         }
         removeRingRecord()
         SharedRingEntry.removeAll()
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         AdoptedPubkyReference.current = savedReference
         try super.tearDownWithError()
     }
@@ -275,25 +277,42 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load()?.ringSession)
     }
 
-    func testAStartSaidToBeInRingBecomesOneToMakeHereOnceRingNoLongerManages() {
+    /// A new or restored Bitkit: the refused enrollment leaves no marker, so only the answer itself says who signs.
+    @MainActor
+    func testARefusalWithoutAMarkerSendsTheRetryToRing() async throws {
+        let savedRenew = PubkyProfileManager.renewSession
+        defer { PubkyProfileManager.renewSession = savedRenew }
+        PubkyProfileManager.renewSession = { _ in }
+        let manager = PubkyProfileManager()
+        manager.publicKey = pubky
+        try addRingRecord()
+        var asked = 0
+
+        try await manager.retryPaykitWallet(
+            start: { await self.start(refused: asked == 0) },
+            askRing: { _ in
+                asked += 1
+                return .signedIn
+            }
+        )
+
+        XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
+        XCTAssertEqual(asked, 1)
+        XCTAssertFalse(PubkyProfileManager.isManagedByRing(publicKey: pubky), "Bitkit signs, as the start after it said")
+    }
+
+    /// What a read said gives way once Ring no longer manages the pubky, while the user's own refused start stays in Ring.
+    func testOnlyTheUsersRefusedStartStaysInRing() throws {
         let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
         let lost = PaykitAccountLoss(defaults: { UserDefaults(suiteName: #function)! }, appId: { nil })
 
         lost.found(.inRing(loss), at: lost.version)
         lost.found(.lost(loss), at: lost.version)
-
         XCTAssertEqual(lost.state, .lost(loss))
-    }
 
-    func testTheUsersRefusedStartStaysInRing() throws {
-        let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
-        let lost = PaykitAccountLoss(defaults: { UserDefaults(suiteName: #function)! }, appId: { nil })
-        lost.found(.lost(loss), at: lost.version)
         let begun = try XCTUnwrap(lost.begin())
-
         lost.ended(.inRing(loss), at: begun.version)
         lost.found(.lost(loss), at: lost.version)
-
         XCTAssertEqual(lost.state, .inRing(loss))
     }
 
@@ -321,6 +340,22 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         next.appId = Data([5])
         next.ringSession = session
         try PaykitRingSignInCalls.live(closeWallet: { _ in }).saveEnrollment(next)
+    }
+
+    /// A start of the wallet, as the signer ID's sharing sees Paykit's answer.
+    private func start(refused: Bool) async -> Error? {
+        let signerIds = PaykitSignerIdStore(load: { Data([0xAB]) }, save: { _ in })
+        do {
+            _ = try await PaykitWalletService.sharingSignerId(signerIds, attempt: PaykitOpenAttempt(), adopted: nil, identity: pubky) {
+                if refused {
+                    throw WalletError.NotSigner
+                }
+                return "wallet"
+            }
+            return nil
+        } catch {
+            return error
+        }
     }
 
     private func saveMarker(identity: String? = nil, isSignedElsewhere: Bool) throws {

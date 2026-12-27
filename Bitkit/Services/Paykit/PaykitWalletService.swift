@@ -1309,6 +1309,10 @@ final class PaykitWalletService: Sendable {
         return heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
     }
 
+    /// The pubky made in Bitkit that another installation signs for, as Paykit answered last in this run of the app. The marker can't
+    /// always say so, as a refused first enrollment drops it.
+    static let signedElsewherePubky = OSAllocatedUnfairLock<String?>(initialState: nil)
+
     /// Where Pubky Ring finds the ID Bitkit signs a pubky's account with, after a call that opens the wallet or signs: shared once
     /// it succeeds, taken back when Paykit answers that another installation signs. Any other answer doesn't say, so the entry stays.
     /// A pubky made in Bitkit keeps none while that answer is noted, as its wallet opens without signing.
@@ -1324,14 +1328,24 @@ final class PaykitWalletService: Sendable {
                 let marker = adopted == nil ? try store.load() : nil
                 if let marker, marker.isSignedElsewhere == true, PubkyPublicKeyFormat.matches(marker.identity, pubky) {
                     SharedRingEntry.signerId.remove(for: pubky)
-                } else if let signerId = try signerIds.load() {
-                    SharedRingEntry.signerId.share(signerId.hex, for: pubky)
+                } else {
+                    if adopted == nil {
+                        signedElsewherePubky.withLock { $0 = nil }
+                    }
+                    if let signerId = try signerIds.load() {
+                        SharedRingEntry.signerId.share(signerId.hex, for: pubky)
+                    }
                 }
             }
             return wallet
         } catch WalletError.NotSigner {
             // As above: the entry of a sign-in made since stays.
-            try? attempt.write { SharedRingEntry.signerId.remove(for: pubky) }
+            try? attempt.write {
+                SharedRingEntry.signerId.remove(for: pubky)
+                if adopted == nil {
+                    signedElsewherePubky.withLock { $0 = pubky }
+                }
+            }
             throw WalletError.NotSigner
         }
     }
@@ -1344,6 +1358,7 @@ final class PaykitWalletService: Sendable {
         if isElsewhere {
             try? attempt.write { SharedRingEntry.signerId.remove(for: identity) }
         }
+        signedElsewherePubky.withLock { $0 = isElsewhere ? identity : nil }
         try store.noteSigner(isElsewhere: isElsewhere)
     }
 

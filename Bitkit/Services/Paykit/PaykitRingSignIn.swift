@@ -82,6 +82,10 @@ struct PaykitRingSignInCalls {
     var now: () -> Date = Date.init
     var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     var isOwnPubky: (String) -> Bool = { PubkyProfileManager.isOwnPubky($0) }
+    /// Whether Ring shares the key of `pubky`, so it isn't one Ring only refers to.
+    var isRingsPubky: (String) -> Bool = { pubky in
+        SharedPubkyKeychain.listRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
+    }
 }
 
 /// Signs in with a pubky Pubky Ring manages: Ring approves Bitkit's enrollment and grants its homeserver session, and Bitkit
@@ -388,7 +392,19 @@ actor PaykitRingSignIn {
     }
 
     private func mayTakeWallet(_ state: PaykitRingSignInState) throws -> Bool {
-        try !isLeftBehind(state) && calls.mayTakeWallet(state.pubky)
+        try Self.mayTakeWallet(state, calls)
+    }
+
+    /// Ring was asked to approve a pubky made in Bitkit because it signs for it, which a restart can leave nothing else to say. So
+    /// that one may take the wallet while its key is here and Ring still shares it.
+    private static func mayTakeWallet(_ state: PaykitRingSignInState, _ calls: PaykitRingSignInCalls) throws -> Bool {
+        if state.isOfOwnPubky == true {
+            guard calls.isOwnPubky(state.pubky) else { return false }
+            if calls.isRingsPubky(state.pubky) {
+                return true
+            }
+        }
+        return try calls.mayTakeWallet(state.pubky)
     }
 
     private func reopen(_ saved: PaykitRingSignInState, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {

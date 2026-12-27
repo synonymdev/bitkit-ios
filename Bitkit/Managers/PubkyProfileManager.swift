@@ -2490,20 +2490,25 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Whether `publicKey` is linked from Ring, or it was made in Bitkit, Paykit answered last that another installation signs for it, and
-    /// Ring shares the same pubky. Ring shares none that it only refers to, so a pubky another phone signs for stays Bitkit's to say.
+    /// Ring shares the same pubky. The marker keeps that answer, or this run of the app does. Ring shares none that it only refers to, so a pubky
+    /// another phone signs for stays Bitkit's to say.
     nonisolated static func isSharedByRing(
         publicKey: String?,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
         storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
-        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities
+        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities,
+        answered: String? = PaykitWalletService.signedElsewherePubky.withLock { $0 }
     ) -> Bool {
         if let adopted {
             return adopted.sourceApp == SharedPubkyKeychain.ringSourceApp && PubkyPublicKeyFormat.matches(adopted.pubky, publicKey)
         }
-        guard isOwnPubky(publicKey, adopted: nil, storedKey: storedKey), let marker = try? store.load(), marker.isSignedElsewhere == true,
-              PubkyPublicKeyFormat.matches(marker.identity, publicKey)
-        else { return false }
+        guard isOwnPubky(publicKey, adopted: nil, storedKey: storedKey) else { return false }
+        if !PubkyPublicKeyFormat.matches(answered, publicKey) {
+            guard let marker = try? store.load(), marker.isSignedElsewhere == true,
+                  PubkyPublicKeyFormat.matches(marker.identity, publicKey)
+            else { return false }
+        }
         return ringPubkys().contains { PubkyPublicKeyFormat.matches($0, publicKey) }
     }
 
