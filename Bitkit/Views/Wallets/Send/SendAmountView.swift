@@ -24,7 +24,7 @@ struct SendAmountView: View {
     let hwSend: HwSendCoordinator
 
     @State private var amountViewModel: AmountInputViewModel
-    @State private var maxSendableAmount: UInt64?
+    @State private var savingsMaximum = SavingsMaximum()
     /// The amount Available filled in, so a recovered fee rate can tell a tap of Available from the same number typed
     @State private var availableTapSats: UInt64?
     @State private var routingFee: UInt64 = 0
@@ -125,8 +125,7 @@ struct SendAmountView: View {
             return maxSendLightning >= routingFee ? maxSendLightning - routingFee : 0
         } else {
             guard savingsRefusal == nil else { return 0 }
-            // For onchain, show max sendable amount if calculated, otherwise fall back to total balance
-            return maxSendableAmount ?? UInt64(wallet.spendableOnchainBalanceSats)
+            return savingsMaximum.available(balanceSats: UInt64(wallet.spendableOnchainBalanceSats))
         }
     }
 
@@ -416,7 +415,15 @@ struct SendAmountView: View {
                 Task {
                     await calculateRoutingFee()
                 }
-                maxSendableAmount = nil
+                savingsMaximum.calculated(nil)
+            }
+        }
+        .onChange(of: savingsRefusal, initial: true) { _, refusal in
+            // What was calculated before savings were ready did not count every coin
+            if savingsMaximum.refusalChanged(isRefused: refusal != nil) {
+                Task {
+                    await calculateMaxSendableAmount()
+                }
             }
         }
         .onChange(of: hwSend.walletId) {
@@ -722,7 +729,8 @@ struct SendAmountView: View {
             amountSats: amountSats,
             source: source,
             lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: source, maxSendLightningSats: wallet.maxSendLightningSats),
-            onchainSpendableSats: source == .savings ? maxSendableAmount ?? UInt64(max(0, wallet.spendableOnchainBalanceSats)) : 0,
+            onchainSpendableSats: source == .savings
+                ? savingsMaximum.available(balanceSats: UInt64(max(0, wallet.spendableOnchainBalanceSats))) : 0,
             request: request,
             hasSwapFallback: hasSwapFallback
         )
@@ -949,13 +957,12 @@ struct SendAmountView: View {
             )
 
             await MainActor.run {
-                maxSendableAmount = maxAmount
+                savingsMaximum.calculated(maxAmount)
             }
         } catch {
             Logger.error("Failed to calculate max sendable amount: \(error)")
             await MainActor.run {
-                // Keep as nil on error - availableAmount will fall back to total balance
-                maxSendableAmount = nil
+                savingsMaximum.calculated(nil)
             }
         }
     }
@@ -986,6 +993,42 @@ struct SendAmountView: View {
                 routingFee = 0
             }
         }
+    }
+}
+
+/// The most that savings can send after the fee.
+struct SavingsMaximum: Equatable {
+    private(set) var sats: UInt64?
+    private(set) var isRefused = false
+    /// Savings were refused while the screen was open, and nothing was calculated since.
+    private(set) var isOutdated = false
+
+    /// Answers whether it has to be calculated again: savings are ready, and it is not known what they can send.
+    mutating func refusalChanged(isRefused: Bool) -> Bool {
+        self.isRefused = isRefused
+        guard isRefused else { return isOutdated }
+        sats = nil
+        isOutdated = true
+        return false
+    }
+
+    /// `nil` when it could not be calculated.
+    mutating func calculated(_ sats: UInt64?) {
+        // It began before savings were ready, or before they stopped being so
+        guard !isRefused else { return }
+        self.sats = sats
+        if sats != nil {
+            isOutdated = false
+        }
+    }
+
+    /// The whole balance stands in for a maximum that is not known yet, but not after a refusal: the user has been
+    /// waiting for this number and would get it without the fee.
+    func available(balanceSats: UInt64) -> UInt64 {
+        if isRefused || isOutdated {
+            return 0
+        }
+        return sats ?? balanceSats
     }
 }
 

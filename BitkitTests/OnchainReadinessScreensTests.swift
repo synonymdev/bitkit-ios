@@ -81,6 +81,25 @@ final class OnchainReadinessScreensTests: XCTestCase {
         XCTAssertFalse(spends(routed: true))
     }
 
+    func testTheMaximumIsCalculatedAgainWhenSavingsAreReady() {
+        var maximum = SavingsMaximum()
+        XCTAssertFalse(maximum.refusalChanged(isRefused: false), "the screen opened with savings ready")
+        XCTAssertEqual(maximum.available(balanceSats: 1000), 1000)
+        maximum.calculated(900)
+        XCTAssertEqual(maximum.available(balanceSats: 1000), 900)
+
+        XCTAssertFalse(maximum.refusalChanged(isRefused: true))
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 0)
+        maximum.calculated(900)
+        XCTAssertTrue(maximum.refusalChanged(isRefused: false))
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 0, "neither the old maximum nor the balance without the fee")
+        maximum.calculated(nil)
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 0)
+        maximum.calculated(4900)
+        XCTAssertEqual(maximum.available(balanceSats: 5000), 4900)
+        XCTAssertFalse(maximum.refusalChanged(isRefused: false))
+    }
+
     func testTheScreenStaysOnUntilTheLastViewLetsItGo() {
         var isOn: [Bool] = []
         let awake = ScreenAwake { isOn.append($0) }
