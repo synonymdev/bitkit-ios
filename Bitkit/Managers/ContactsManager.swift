@@ -1475,9 +1475,12 @@ class ContactsManager: ObservableObject {
         contacts.removeAll()
     }
 
-    /// Notes `walletKeys` and every contact listed or edited here as deleted, also while a removal of one is still under way.
+    /// Notes `walletKeys` and every contact listed, edited or last seen here as deleted, also while a removal of one is still under
+    /// way. With an account the server lost, those last seen can be the only ones this phone still knows.
     private func noteAllDeleted(_ walletKeys: [String], of owner: String) {
-        let keys = walletKeys + contacts.map(\.publicKey) + contactEdits.edits(of: owner).keys
+        var keys = walletKeys + contacts.map(\.publicKey)
+        keys += contactEdits.edits(of: owner).keys
+        keys += rememberedContacts.contacts(of: owner).keys
         for key in keys {
             walletRemovals[[owner, key]]?.staysNoted = true
         }

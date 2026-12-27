@@ -2042,6 +2042,20 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "No import brings them back to a new profile")
     }
 
+    /// As after a start with an account the server lost: nothing is listed, and only the names seen before are there.
+    func testBestEffortDeleteNotesTheContactsLastSeenWhenNoneCouldBeListedSinceTheStart() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let before = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await before.loadContacts(for: ownerKey)
+        await before.waitForProfileRefreshForTesting()
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        await manager.deleteAllContactsBestEffort()
+
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()])
+    }
+
     func testBestEffortDeleteNotesTheContactsItCouldNotRemoveAsDeleted() async throws {
         storeEdits([carolKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
