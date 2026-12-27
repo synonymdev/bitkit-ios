@@ -1665,7 +1665,12 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
     /// Changes of the address types: called with "add taproot" and the like, and may fail them.
     var onTypeChange: (@MainActor (String) throws -> Void)?
 
+    var monitoredError: Error?
+
     func monitoredAddressTypes() async throws -> [Bitkit.AddressType] {
+        if let monitoredError {
+            throw monitoredError
+        }
         guard let monitored else { throw OnchainSendAttemptError.retryUnavailable }
         return monitored
     }

@@ -167,6 +167,21 @@ final class AddressTypeSettingsTests: XCTestCase {
         }
     }
 
+    func testAPruneKeepsATypeThatGotMoneyWhileTheNodeLetGoOfIt() async {
+        let wallet = ObservingBackend(), node = ObservingBackend()
+        settings.addressTypeWork.node = node
+        settings.addressTypeWork.hasNode = { true }
+        for balance in [1, nil] as [UInt64?] {
+            settings.addressTypesToMonitor = [.legacy, .nativeSegwit]
+            wallet.typeBalances = [.legacy: 0]
+            node.onTypeChange = { _ in wallet.typeBalances[.legacy] = balance }
+            let isDone = await settings.pruneEmptyAddressTypesAfterRestore(using: wallet)
+            XCTAssertEqual(isDone, balance != nil, "One it cannot read is looked at again")
+            XCTAssertEqual(Set(settings.addressTypesToMonitor), [.legacy, .nativeSegwit])
+            XCTAssertEqual(wallet.removedTypes, [])
+        }
+    }
+
     func testAPruneKeepsATypeTheNodeKeeps() async {
         let wallet = ObservingBackend(), node = ObservingBackend()
         settings.addressTypeWork.node = node
