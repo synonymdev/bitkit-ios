@@ -256,13 +256,19 @@ private struct Unloadable {
     let count: UInt64
 }
 
-/// What was over when `wallet` last read the records of it.
+/// What was over when `wallet` last read the records of it, at `readAt`.
 private struct Expired<ID: Hashable> {
     weak var wallet: AnyObject?
-    let ids: Set<ID>
+    var ids: Set<ID> = []
+    var readAt = Date.distantPast
 
-    func ids(in wallet: AnyObject) -> Set<ID> {
-        self.wallet === wallet ? ids : []
+    /// Once `date` is before that read, the clock was ahead then and has been put right. They are dropped, so they don't count
+    /// again once it passes that time.
+    mutating func ids(in wallet: AnyObject, at date: Date) -> Set<ID> {
+        if readAt > date {
+            ids = []
+        }
+        return self.wallet === wallet ? ids : []
     }
 }
 
@@ -789,9 +795,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let (list, behind) = try await paidSubscriptions(wallet)
         let expired = lock.withLock {
             // One whose record can say more than was read stays as it was.
-            let before = expiredSubscriptions.ids(in: wallet as AnyObject)
+            let before = expiredSubscriptions.ids(in: wallet as AnyObject, at: now())
             let ids = Set(list.entries.filter { behind.contains($0.id) ? before.contains($0.id) : $0.isExpired(at: asked) }.map(\.id))
-            expiredSubscriptions = Expired(wallet: wallet as AnyObject, ids: ids)
+            expiredSubscriptions = Expired(wallet: wallet as AnyObject, ids: ids, readAt: asked)
             return ids
         }
         var (entries, refusal) = (list.entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, list.refusal)
@@ -1053,7 +1059,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         await reminders {
             // The phone that took over reminds of them.
             guard !PaykitWalletPause.shared.stands else { return nil }
-            return try? await self.subscriptions()
+            // Only those the user pays have reminders, and they don't need the file of the sent ones, which may be damaged.
+            return try? await self.incomingSubscriptions()
         }
     }
 
@@ -1333,7 +1340,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 // Its cancellation may be further on in the feed, so it waits for the read that gets there.
                 guard !isBehind(wallet) else { throw NotStarted.behind }
                 guard await isDue() else { throw NotStarted.notDue }
-                // Again, as a read can end while that asks the wallet.
+                // A sign-out can begin while that asks the wallet, which goes on answering until all that is under way has ended.
+                guard let open = await self.wallet(), open as AnyObject === wallet as AnyObject else { throw NotStarted.notDue }
+                // Again, as a read can end meanwhile.
                 guard !isBehind(wallet) else { throw NotStarted.behind }
                 return try await wallet.payUnderAllowance(
                     id: request.id, allowance: record, endpoint: destination.endpoint
@@ -2301,12 +2310,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return order.shownStatus(at: date) == .expired || order.status == .failed && order.frequency != nil
         }
         let overdue = shown.filter(isOverdue)
-        guard let deadline = overdue.compactMap(\.expiresAt).max() else { return shown }
-        let list = try await reads.shownActivity(of: wallet, since: deadline, now: now())
+        // One that had expired is looked at also while its contact is blocked, as its record can say by now that it was paid.
+        let expiredBefore = lock.withLock { expiredOrders.ids(in: wallet as AnyObject, at: now()) }
+        let hidden = saved.filter { expiredBefore.contains($0.id) && isOverdue($0) }
+        guard let deadline = (overdue + hidden).compactMap(\.expiresAt).max() else { return shown }
+        let list: PayeeActivityList
+        do {
+            list = try await reads.shownActivity(of: wallet, since: deadline, now: now())
+        } catch {
+            switch error {
+            case is CancellationError, WalletError.Closed, PaykitRequestsError.walletUnavailable: throw error
+            default:
+                // When only hidden ones are looked at, the list doesn't wait for their records: they stay as they were.
+                guard overdue.isEmpty, !Task.isCancelled else { throw error }
+                return shown
+            }
+        }
         let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
         let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }
         let expired = lock.withLock {
-            let before = expiredOrders.ids(in: wallet as AnyObject)
+            let before = expiredOrders.ids(in: wallet as AnyObject, at: now())
             let shownIds = Set(shown.map(\.id))
             let ids = Set(saved.filter(isOverdue).filter { order in
                 // The order follows an answer or a payment only later.
@@ -2318,7 +2341,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 // Its record can be still to load, behind or not readable now, and an order from an older backup is as it was then.
                 return shownIds.contains(order.id) && (isOpen ?? activity.lacks(order, at: date))
             }.map(\.id))
-            expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids)
+            expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids, readAt: date)
             return ids
         }
         return shown.map { order in
@@ -2645,8 +2668,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func resumePayments(_ wallet: PaykitRequestsWallet, for resumes: PaykitPaymentResumes? = nil) async throws -> PaykitResumedPayments {
         let resumes = resumes ?? self.resumes
         let changes = reads.changes
-        let before = try await reads.payments(of: wallet)
         let removals = ToastWindowManager.paymentToastRemovals
+        let before = try await reads.payments(of: wallet)
         let outcomes: [PaymentOutcome]
         do {
             outcomes = try await wallet.resumePayments()

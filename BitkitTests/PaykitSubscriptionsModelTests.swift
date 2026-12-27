@@ -196,6 +196,21 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
 
     // MARK: Subscriptions
 
+    /// Paykit refuses to accept it, while the review holds the proposal as it was opened.
+    func testAReviewOffersNoSwipeOnceTheListCallsItsProposalExpired() async throws {
+        let opened = try subscription(1, status: .open)
+        let other = try subscription(2, status: .open)
+        for (status, isOffered) in [(RecurringRequestStatus.open, true), (.expired, false)] {
+            let model = try subscriptions(FakeHost(subscriptions: [[subscription(1, status: status).notExpiring(), other]]))
+            await model.load()
+
+            let reviewed = model.reviewed(opened)
+
+            XCTAssertEqual(reviewed.id, opened.id)
+            XCTAssertEqual(reviewed.isProposalActionable(at: Date(paykitMs: startMs)), isOffered, "\(status)")
+        }
+    }
+
     func testALoadThatEndsAfterANewerOneKeepsItsResultToItself() async throws {
         let (older, newer) = try (subscription(1), subscription(2))
         let host = FakeHost(subscriptions: [[older], [newer]], holdsFirst: true)
@@ -584,7 +599,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(sent.image, "check")
         let queued = SubscriptionProposalSentView.content(for: .queued)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(queued.title) }, "Queued")
-        XCTAssertEqual(queued.image, "check")
+        XCTAssertEqual(queued.image, "hourglass")
 
         let failed = SubscriptionProposalSentView.content(for: .failed)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.title) }, "Subscription")

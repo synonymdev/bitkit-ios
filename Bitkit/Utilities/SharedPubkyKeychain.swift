@@ -104,16 +104,23 @@ enum SharedPubkyKeychain {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound
     }
 
-    /// Publishes the record of the key that `loadSecretKey` reads. Without a key it removes what a sign-out couldn't. Whoever takes the
-    /// records out for good deletes the key first, so one published before that goes with them.
-    static func publishOwn(loadSecretKey: () throws -> String?) throws {
+    /// Publishes the record of the key that `loadSecretKey` reads and removes Bitkit's others, which a sign-out couldn't. Without a key
+    /// it removes all of Bitkit's. Whoever takes the records out for good deletes the key first, so one published before that goes with
+    /// them.
+    static func publishOwn(delete: (CFDictionary) -> OSStatus = SecItemDelete, loadSecretKey: () throws -> String?) throws {
         ownRecords.lock()
         defer { ownRecords.unlock() }
         guard let secretKeyHex = try loadSecretKey(), !secretKeyHex.isEmpty else {
-            try removeOwnRecords()
+            try removeOwnRecords(delete: delete)
             return
         }
-        try publishOwn(pubky: derivedPubky(fromSecretKeyHex: secretKeyHex), secretKeyHex: secretKeyHex)
+        let pubky = try derivedPubky(fromSecretKeyHex: secretKeyHex)
+        publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+        do {
+            try removeOwnRecords(keeping: pubky, delete: delete)
+        } catch {
+            Logger.warn("Failed to remove the earlier shared pubky records: \(error)", context: "SharedPubkyKeychain")
+        }
     }
 
     static func publishOwn(pubky: String, secretKeyHex: String) {
@@ -144,7 +151,7 @@ enum SharedPubkyKeychain {
         SecItemDelete(query as CFDictionary)
     }
 
-    /// Best effort: `publishOwn` removes what is left at the next start without a key.
+    /// Best effort: `publishOwn` removes what is left at the next start.
     static func removeAllOwn() {
         do {
             try removeAllOwnOrThrow()
@@ -164,6 +171,7 @@ enum SharedPubkyKeychain {
     }
 
     private static func removeOwnRecords(
+        keeping pubky: String? = nil,
         copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching,
         delete: (CFDictionary) -> OSStatus = SecItemDelete
     ) throws {
@@ -182,8 +190,9 @@ enum SharedPubkyKeychain {
             guard let account = item[kSecAttrAccount as String] as? String else { throw KeychainError.failedToLoad }
             return account
         }
+        let kept = pubky.map { account(sourceApp: ownSourceApp, pubky: $0) }
         var areRemoved = true
-        for account in accounts where account.hasPrefix("\(ownSourceApp):") {
+        for account in accounts where account.hasPrefix("\(ownSourceApp):") && account != kept {
             var item = baseQuery
             item[kSecAttrAccount as String] = account
             let result = delete(item as CFDictionary)

@@ -12,7 +12,8 @@ final class PaykitLightningRailTests: XCTestCase {
     private static let invoice = ChannelFreeRailTests.invoice
     /// The invoice's own amount.
     private static let sats: UInt64 = 20
-    private let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+    /// Made in the test that uses it, as one made before another test signed out counts as of an identity that left.
+    private lazy var context = ContactPaymentContext(publicKey: "contact", destinations: [])
 
     private var spark: FakeSpark!
     private var plans: PaykitPaymentPlans!

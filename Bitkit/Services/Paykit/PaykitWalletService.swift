@@ -1835,7 +1835,7 @@ final class PaykitWalletService: Sendable {
                     keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
                 )
             }
-            await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
+            await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.incomingSubscriptions() }
             guard !Task.isCancelled else { return }
         }
     }
