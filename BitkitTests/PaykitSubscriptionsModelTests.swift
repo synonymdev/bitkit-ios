@@ -622,6 +622,8 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let queued = SubscriptionProposalSentView.content(for: .queued)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(queued.title) }, "Queued")
         XCTAssertEqual(queued.image, "hourglass")
+        let sending = SubscriptionProposalSentView.content(for: .sending)
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(sending.headline) }, "Sending\n<accent>Proposal</accent>")
 
         let failed = SubscriptionProposalSentView.content(for: .failed)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.title) }, "Subscription")
