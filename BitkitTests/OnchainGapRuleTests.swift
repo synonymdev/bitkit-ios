@@ -535,7 +535,7 @@ final class OnchainGapRuleTests: XCTestCase {
                         storeSeed = nil
                         try floorStore.update(walletIndex: 0) { _ in OnchainWalletFloors() }
                     }
-                case 2, 3, 4, 5 where hasSeed:
+                case 2, 3, 4, 5:
                     guard hasSeed else { continue }
                     try await openOnce(Int(random.next(6)))
                     restartApp()

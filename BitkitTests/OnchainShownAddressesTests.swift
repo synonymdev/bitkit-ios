@@ -2,7 +2,7 @@
 import XCTest
 
 /// User defaults that stay in memory.
-final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+final class MemoryDefaults: UserDefaults {
     private let lock = NSLock()
     private var values: [String: Any] = [:]
 
