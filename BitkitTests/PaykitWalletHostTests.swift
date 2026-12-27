@@ -6881,6 +6881,36 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: true), .backOff)
     }
 
+    @MainActor
+    func testTheLateEndOfAReadLeavesWhoAskedSinceToTheNewerOne() async {
+        let reads = PaykitFeedReads()
+        let ended = OSAllocatedUnfairLock(initialState: [String]())
+        func wait(_ name: String) {
+            let (end, _) = reads.nextEnd()
+            Task {
+                for await _ in end {}
+                ended.withLock { $0.append(name) }
+            }
+        }
+        reads.feedStarted()
+        reads.begins()
+        wait("asked during the first read")
+        reads.endsLater()
+        reads.begins()
+        wait("asked during the second read")
+
+        reads.ended(late: true)
+
+        XCTAssertTrue(reads.nextEnd().isUnderWay, "The second read goes on")
+        await eventually("the first wait ends") { ended.withLock { $0 } == ["asked during the first read"] }
+
+        reads.endsLater()
+        reads.ended(late: true)
+
+        XCTAssertFalse(reads.nextEnd().isUnderWay)
+        await eventually("the second wait ends") { ended.withLock { $0.count } == 2 }
+    }
+
     func testAClosedFeedForgetsItsReadsAndAResetEndsItsWait() async throws {
         let reads = PaykitFeedReads()
         reads.opened(identity: "identity")
