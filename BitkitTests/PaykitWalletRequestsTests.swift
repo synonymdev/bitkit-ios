@@ -11404,6 +11404,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    /// The wallet of a sign-out still answers until all that is under way with it has ended.
+    func testNothingIsPaidByItselfOnceItsWalletIsNoLongerTheOpenOne() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        var request = try oneTime(payee: key(5).bytes)
+        request.manualOnly = false
+        await wallet.set(requests: [request])
+        for next in [nil, FakeWallet(plans: plans, orders: orders)] {
+            let open = OSAllocatedUnfairLock<FakeWallet?>(initialState: wallet)
+            let host = host(
+                destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans),
+                openWallet: { open.withLock { $0 } }
+            )
+            host.noteRead(wallet, end: .complete)
+
+            let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: {
+                open.withLock { $0 = next }
+                return true
+            })
+
+            XCTAssertNil(result, "another opened: \(next != nil)")
+            XCTAssertEqual(host.requestsBeingPaid, [])
+        }
+        let payments = await wallet.allowancePayCalls.count
+        XCTAssertEqual(payments, 0)
+    }
+
     func testARequestInAReadThatLeftMoreIsListedToPayByHandThoughNoPassRan() async throws {
         let wallet = try XCTUnwrap(wallet)
         var request = try oneTime(payee: key(5).bytes)
