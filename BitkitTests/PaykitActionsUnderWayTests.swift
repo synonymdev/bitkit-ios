@@ -179,7 +179,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         }
     }
 
-    func testACallDuringWhichPaykitRefusedWhatItHadKeptTellsOnlyOfANewAllowance() async throws {
+    func testACallDuringWhichPaykitRefusedWhatItHadKeptTellsOnlyOfANewAllowance() async {
         var told: [PaykitActionsUnderWay.Action] = []
         let telling = underWay.wentThrough.sink { told.append($0.action) }
         defer { telling.cancel() }
@@ -188,10 +188,26 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             await call.waitForCall(index + 1)
             underWay.keptWasRefused()
             call.answer()
-            try await answering.value
+            _ = try? await answering.value
             XCTAssertNil(underWay.action(on: subjects[0]), "It can be made again")
         }
         XCTAssertEqual(told, [.propose, .propose])
+    }
+
+    /// A swipe goes back to its start for an error alone, and nothing else would free it in a sheet that stays.
+    func testASwipeWhoseEndPaykitMayHaveRefusedStartsAgainAndSaysNothing() async throws {
+        for isListed in [true, false] {
+            do {
+                try await underWay.run(.end, on: subjects[0]) { underWay.keptWasRefused() } isListed: { isListed }
+                XCTFail("The swipe stays at its end, listed: \(isListed)")
+            } catch {
+                XCTAssertTrue(PaykitRequestsError.isQuietEnd(error, isShown: true), "\(error)")
+            }
+            XCTAssertEqual(underWay.action(on: subjects[0]), isListed ? nil : .end)
+            underWay.reset()
+        }
+        // Its sheet closes.
+        try await underWay.run(.end, on: subjects[0]) {}
     }
 
     func testAnActionFromBeforeASignOutTouchesNoneAfterIt() async throws {
