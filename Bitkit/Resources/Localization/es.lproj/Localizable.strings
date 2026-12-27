@@ -1056,6 +1056,7 @@
 "migration__title" = "Migración del Monedero";
 "migration__headline" = "MIGRANDO\n<accent>MONEDERO</accent>";
 "migration__description" = "Por favor espere mientras los datos de su antiguo monedero se migran a esta nueva versión de Bitkit...";
+"migration__passphrase_unreadable" = "Sus bitcoins están a salvo, pero Bitkit no pudo leer la frase de acceso de su antiguo monedero. Restaure su monedero con su frase de recuperación y su frase de acceso.";
 "migration__network_required_title" = "Problemas de red detectados";
 "migration__network_required_msg" = "Asegúrese de tener una conexión a internet estable. Los datos pueden mostrarse de forma incorrecta mientras se intenta conectar.";
 "settings__adv__suggestions_reset" = "Restablecer sugerencias";

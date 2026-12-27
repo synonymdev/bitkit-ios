@@ -2,6 +2,16 @@ import Foundation
 
 // MARK: - Electrum Server Management
 
+struct ElectrumConnectionResult: Equatable {
+    let success: Bool
+    let host: String
+    let port: String
+    var errorMessage: String?
+    /// The user connected to the server that was in use already. The screen then shows whether it is connected and
+    /// reports no update.
+    var wasInUse = false
+}
+
 extension SettingsViewModel {
     func loadElectrumSettings() {
         // Check connection status first
@@ -14,7 +24,7 @@ extension SettingsViewModel {
         updateForm(with: currentServer)
     }
 
-    func resetElectrumToDefault() async -> (success: Bool, host: String, port: String, errorMessage: String?)? {
+    func resetElectrumToDefault() async -> ElectrumConnectionResult? {
         guard isCurrentServerConnection(serverConnectionGeneration) else { return nil }
         let defaultServer = electrumConfigService.getDefaultServer()
         updateForm(with: defaultServer)
@@ -22,7 +32,7 @@ extension SettingsViewModel {
         return await connectToElectrumServer()
     }
 
-    func connectToElectrumServer() async -> (success: Bool, host: String, port: String, errorMessage: String?)? {
+    func connectToElectrumServer() async -> ElectrumConnectionResult? {
         await connectToElectrumServer(restartNode: { electrumUrl, rgsUrl in
             try await self.lightningService.restart(electrumServerUrl: electrumUrl, rgsServerUrl: rgsUrl)
         }, waitForConnection: {
@@ -36,7 +46,7 @@ extension SettingsViewModel {
         restartNode: @escaping (String, String?) async throws -> Void,
         waitForConnection: @escaping () async throws -> Void,
         isNodeRunning: @escaping () -> Bool
-    ) async -> (success: Bool, host: String, port: String, errorMessage: String?)? {
+    ) async -> ElectrumConnectionResult? {
         await withServerConnection { generation in
             await self.performElectrumConnection(
                 generation: generation, restartNode: restartNode, waitForConnection: waitForConnection, isNodeRunning: isNodeRunning
@@ -49,7 +59,7 @@ extension SettingsViewModel {
         restartNode: (String, String?) async throws -> Void,
         waitForConnection: () async throws -> Void,
         isNodeRunning: () -> Bool
-    ) async -> (success: Bool, host: String, port: String, errorMessage: String?)? {
+    ) async -> ElectrumConnectionResult? {
         guard isCurrentServerConnection(generation) else { return nil }
         electrumIsLoading = true
         defer {
@@ -68,7 +78,7 @@ extension SettingsViewModel {
         }.value
         guard isCurrentServerConnection(generation) else { return nil }
         if let validationError {
-            return (success: false, host: host, port: port, errorMessage: validationError)
+            return ElectrumConnectionResult(success: false, host: host, port: port, errorMessage: validationError)
         }
 
         // Create server config (don't save yet - only save after successful connection)
@@ -77,6 +87,8 @@ extension SettingsViewModel {
             portString: port,
             protocolType: protocolType
         )
+
+        let wasInUse = serverConfig.fullUrl == electrumConfigService.getCurrentServer().fullUrl
 
         do {
             // Restart the Lightning node with the new Electrum server
@@ -99,7 +111,7 @@ extension SettingsViewModel {
                 // Check if node is actually running with the previous server
                 electrumIsConnected = lightningService.status?.isRunning == true
 
-                return (success: false, host: host, port: port, errorMessage: t("settings__es__server_error_description"))
+                return ElectrumConnectionResult(success: false, host: host, port: port, errorMessage: t("settings__es__server_error_description"))
             }
 
             // Only save the configuration after successful connection validation
@@ -111,7 +123,7 @@ extension SettingsViewModel {
 
             Logger.info("Successfully connected to Electrum server: \(serverConfig.fullUrl)")
 
-            return (success: true, host: host, port: port, errorMessage: nil)
+            return ElectrumConnectionResult(success: true, host: host, port: port, wasInUse: wasInUse)
         } catch {
             guard isCurrentServerConnection(generation) else { return nil }
 
@@ -124,11 +136,11 @@ extension SettingsViewModel {
             // Check if node is actually running with the previous server
             electrumIsConnected = lightningService.status?.isRunning == true
 
-            return (success: false, host: host, port: port, errorMessage: nil)
+            return ElectrumConnectionResult(success: false, host: host, port: port, errorMessage: nil)
         }
     }
 
-    func onElectrumScan(_ data: String) async -> (success: Bool, host: String, port: String, errorMessage: String?)? {
+    func onElectrumScan(_ data: String) async -> ElectrumConnectionResult? {
         guard isCurrentServerConnection(serverConnectionGeneration) else { return nil }
         let parseResult = parseElectrumScanData(data)
 

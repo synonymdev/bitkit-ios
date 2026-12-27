@@ -79,6 +79,15 @@ final class OnchainShownAddresses: @unchecked Sendable {
         }
     }
 
+    /// For another wallet.
+    func clear() {
+        lock.withLock {
+            defaults.set("", forKey: Self.savedAddressKey)
+            defaults.removeObject(forKey: Self.lastShownKey)
+            defaults.removeObject(forKey: Self.toldKey)
+        }
+    }
+
     private func told() -> OnchainToldReceipt? {
         defaults.data(forKey: Self.toldKey).flatMap { try? JSONDecoder().decode(OnchainToldReceipt.self, from: $0) }
     }

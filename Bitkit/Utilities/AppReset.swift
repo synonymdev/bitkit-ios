@@ -119,13 +119,16 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        try await Self.withConnectionRecoveryPaused(recovery: .shared) {
-            try await Self.withWipeAdmission(
-                permitsRemoteCleanup: permitsRemoteCleanup,
-                acquireTimeout: Self.waitTimeout,
-                commit: { try Keychain.delete(key: .wipePending) }
-            ) { _ in
-                try await steps()
+        // A create, restore or import that began before the gate went up saves its seed first, which the wipe then deletes
+        try await WalletIdentityTurn.shared.withTurn {
+            try await Self.withConnectionRecoveryPaused(recovery: .shared) {
+                try await Self.withWipeAdmission(
+                    permitsRemoteCleanup: permitsRemoteCleanup,
+                    acquireTimeout: Self.waitTimeout,
+                    commit: { try Keychain.delete(key: .wipePending) }
+                ) { _ in
+                    try await steps()
+                }
             }
         }
     }

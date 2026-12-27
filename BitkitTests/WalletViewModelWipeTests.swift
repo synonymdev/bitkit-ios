@@ -34,6 +34,16 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         lock.withLock { _events }
     }
 
+    /// Thrown by the wipe of the on-chain wallet, which the tests run in the same order as the node's steps.
+    var onchainWipeError: Error?
+
+    func wipeOnchainWallet() throws {
+        record("wipeOnchain")
+        if let onchainWipeError {
+            throw onchainWipeError
+        }
+    }
+
     private func record(_ event: String) {
         lock.withLock { _events.append(event) }
     }
@@ -106,7 +116,8 @@ final class WalletViewModelWipeTests: XCTestCase {
             transferService: Bitkit.TransferService(lightningService: .shared),
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
-            nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout
+            nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout,
+            wipeOnchainWallet: { _ in try node.wipeOnchainWallet() }
         )
     }
 
@@ -165,9 +176,23 @@ final class WalletViewModelWipeTests: XCTestCase {
         try await wallet.stopForWipe()
         try await wallet.wipe()
 
-        XCTAssertEqual(node.events, ["stop", "wipeStorage"])
+        XCTAssertEqual(node.events, ["stop", "wipeOnchain", "wipeStorage"])
         XCTAssertFalse(node.hasNode)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    /// Without its record, the next wallet would pass for one updated in place as long as ldk-node's files are there.
+    func testAWipeWhoseOnchainStoreCannotBeDeletedKeepsTheNodesFilesAndCanRunAgain() async throws {
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        node.onchainWipeError = NodeFailure()
+        await assertThrowsAsync { try await wallet.wipe() } _: { XCTAssertTrue($0 is NodeFailure) }
+        XCTAssertEqual(node.events, ["wipeOnchain"])
+
+        node.onchainWipeError = nil
+        try await wallet.wipe()
+        XCTAssertEqual(node.events, ["wipeOnchain", "wipeOnchain", "wipeStorage"])
     }
 
     func testWipeGivesUpOnAStartThatHangsAndTouchesNothing() async throws {
@@ -198,7 +223,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         await assertThrowsAsync { try await start.value }
         try await wallet.stopForWipe()
         try await wallet.wipe()
-        XCTAssertEqual(node.events, ["setup", "start", "stop", "wipeStorage"])
+        XCTAssertEqual(node.events, ["setup", "start", "stop", "wipeOnchain", "wipeStorage"])
     }
 
     func testWipeWaitsForAFailingStartInFlightBeforeStopping() async throws {

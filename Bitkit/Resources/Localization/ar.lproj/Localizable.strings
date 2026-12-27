@@ -978,6 +978,7 @@
 "migration__title" = "ترحيل المحفظة";
 "migration__headline" = "جارٍ\n<accent>ترحيل المحفظة</accent>";
 "migration__description" = "يرجى الانتظار أثناء ترحيل بيانات محفظتك القديمة إلى إصدار Bitkit الجديد...";
+"migration__passphrase_unreadable" = "عملات البيتكوين الخاصة بك آمنة، لكن تعذّر على Bitkit قراءة عبارة المرور لمحفظتك القديمة. استعد محفظتك باستخدام عبارة الاسترداد وعبارة المرور.";
 "migration__network_required_title" = "تم اكتشاف مشاكل في الشبكة";
 "migration__network_required_msg" = "يرجى التأكد من أن لديك اتصالاً مستقرًا بالإنترنت. قد تظهر البيانات بشكل غير صحيح أثناء محاولة الاتصال.";
 "settings__adv__reset_title" = "إعادة تعيين الاقتراحات؟";

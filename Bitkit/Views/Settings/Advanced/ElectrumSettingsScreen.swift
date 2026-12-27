@@ -130,7 +130,7 @@ struct ElectrumSettingsScreen: View {
                   settings.isCurrentServerConnection(generation) else { return }
             // Sync wallet state to update node lifecycle state for app status
             wallet.syncState()
-            showToast(result.success, result.host, result.port, result.errorMessage)
+            showToast(result)
         }
     }
 
@@ -141,23 +141,24 @@ struct ElectrumSettingsScreen: View {
                   settings.isCurrentServerConnection(generation) else { return }
             // Sync wallet state to update node lifecycle state for app status
             wallet.syncState()
-            showToast(result.success, result.host, result.port, result.errorMessage)
+            showToast(result)
         }
     }
 
-    private func showToast(_ success: Bool, _ host: String, _ port: String, _ errorMessage: String?) {
-        if success {
+    private func showToast(_ result: ElectrumConnectionResult) {
+        if result.success {
+            guard !result.wasInUse else { return }
             app.toast(
                 type: .success,
                 title: t("settings__es__server_updated_title"),
-                description: t("settings__es__server_updated_message", variables: ["host": host, "port": port]),
+                description: t("settings__es__server_updated_message", variables: ["host": result.host, "port": result.port]),
                 accessibilityIdentifier: "ElectrumUpdatedToast"
             )
         } else {
             app.toast(
                 type: .warning,
                 title: t("settings__es__error_peer"),
-                description: errorMessage ?? t("settings__es__server_error_description"),
+                description: result.errorMessage ?? t("settings__es__server_error_description"),
                 accessibilityIdentifier: "ElectrumErrorToast"
             )
         }

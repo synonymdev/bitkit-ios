@@ -1,0 +1,217 @@
+@testable import Bitkit
+import XCTest
+
+private struct DiedHere: Error {}
+
+/// A phone that keeps the order of what a flow does to it.
+private final class RecordingPhone: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _steps: [String] = []
+    private var _seed: String?
+    private var _passphrase: String?
+    var allowsWork = true
+    var seedIsUnreadable = false
+    /// The step before which the app dies.
+    var diesBefore: String?
+    /// Runs in the middle of each flow, so that flows started together would overlap.
+    var pause: @Sendable () async -> Void = {}
+
+    init(seed: String? = nil, passphrase: String? = nil) {
+        _seed = seed
+        _passphrase = passphrase
+    }
+
+    var steps: [String] {
+        lock.withLock { _steps }
+    }
+
+    var seed: String? {
+        lock.withLock { _seed }
+    }
+
+    var passphrase: String? {
+        lock.withLock { _passphrase }
+    }
+
+    func step(_ name: String, _ change: (RecordingPhone) -> Void = { _ in }) throws {
+        try lock.withLock {
+            if diesBefore == name {
+                throw DiedHere()
+            }
+            _steps.append(name)
+            change(self)
+        }
+    }
+
+    func wipe() throws {
+        try step("wipe") {
+            $0._seed = nil
+            $0._passphrase = nil
+        }
+    }
+
+    func writer(turn: WalletIdentityTurn = WalletIdentityTurn()) -> WalletSeedWriter {
+        WalletSeedWriter(
+            turn: turn,
+            allowsWork: { self.allowsWork },
+            hasSeed: { _ in
+                if self.seedIsUnreadable {
+                    throw KeychainError.failedToLoad
+                }
+                return self.seed != nil
+            },
+            stopOnchainWallet: {
+                try self.step("stop")
+                await self.pause()
+            },
+            replaceOnchainWallet: { _ in
+                try self.step("replace")
+                await self.pause()
+            },
+            deletePassphrase: { _ in try self.step("delete passphrase") { $0._passphrase = nil } },
+            savePassphrase: { _, passphrase in
+                try self.step("save passphrase") {
+                    // As the keychain: a value that is there is never written over
+                    XCTAssertNil($0._passphrase)
+                    $0._passphrase = passphrase
+                }
+            },
+            saveSeed: { _, seed in try self.step("save seed") { $0._seed = seed } }
+        )
+    }
+}
+
+final class WalletSeedWriterTests: XCTestCase {
+    func testCreateSavesTheSeedLast() async throws {
+        let phone = RecordingPhone(passphrase: "left behind")
+        try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: "mine") { try? phone.step("saved") }
+        XCTAssertEqual(phone.steps, ["stop", "delete passphrase", "save passphrase", "save seed", "saved"])
+        XCTAssertEqual(phone.seed, "words")
+        XCTAssertEqual(phone.passphrase, "mine")
+    }
+
+    func testRestoreReplacesTheOnchainWalletBeforeItSavesAnything() async throws {
+        let phone = RecordingPhone(passphrase: "left behind")
+        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: "mine") { try? phone.step("saved") }
+        XCTAssertEqual(phone.steps, ["replace", "delete passphrase", "save passphrase", "save seed", "saved"])
+        XCTAssertEqual(phone.passphrase, "mine")
+    }
+
+    func testAPassphraseLeftBehindNeverJoinsAWalletWithoutOne() async throws {
+        for passphrase in [nil, ""] {
+            let created = RecordingPhone(passphrase: "left behind")
+            try await created.writer().create(walletIndex: 0, mnemonic: "words", passphrase: passphrase) {}
+            XCTAssertNil(created.passphrase)
+            let restored = RecordingPhone(passphrase: "left behind")
+            try await restored.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: passphrase) {}
+            XCTAssertNil(restored.passphrase)
+        }
+    }
+
+    func testAPhoneWithAWalletIsLeftAsItIs() async throws {
+        let phone = RecordingPhone(seed: "first", passphrase: "mine")
+        await expectError(.walletExists) { try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") } }
+        await expectError(.walletExists) { try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") }
+        }
+
+        phone.allowsWork = false
+        await expectError(.refused) { try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") } }
+        await expectError(.refused) { try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") } }
+
+        // A keychain that cannot be read may hold a wallet
+        phone.allowsWork = true
+        phone.seedIsUnreadable = true
+        do {
+            try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") }
+            XCTFail("Created over a seed that may be there")
+        } catch {
+            XCTAssertTrue(error is KeychainError)
+        }
+
+        XCTAssertEqual(phone.steps, [])
+        XCTAssertEqual(phone.seed, "first")
+        XCTAssertEqual(phone.passphrase, "mine")
+    }
+
+    func testAnAppThatDiesOnTheWayHasNoWalletAndCanStartAnyFlowAgain() async throws {
+        for step in ["stop", "delete passphrase", "save passphrase", "save seed"] {
+            let phone = RecordingPhone()
+            phone.diesBefore = step
+            try? await phone.writer().create(walletIndex: 0, mnemonic: "first", passphrase: "first") { XCTFail("saved") }
+            XCTAssertNil(phone.seed, step)
+            phone.diesBefore = nil
+            try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil) {}
+            XCTAssertEqual(phone.seed, "second")
+            XCTAssertNil(phone.passphrase, step)
+        }
+        for step in ["replace", "delete passphrase", "save passphrase", "save seed"] {
+            let phone = RecordingPhone()
+            phone.diesBefore = step
+            try? await phone.writer().restore(walletIndex: 0, mnemonic: "first", passphrase: "first") { XCTFail("saved") }
+            XCTAssertNil(phone.seed, step)
+            phone.diesBefore = nil
+            try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) {}
+            XCTAssertEqual(phone.seed, "second")
+            XCTAssertNil(phone.passphrase, step)
+        }
+    }
+
+    /// Create, restore, import (which is a restore here) and a wipe that start together.
+    func testFlowsStartedTogetherRunOneAfterTheOther() async {
+        for _ in 0 ..< 20 {
+            let phone = RecordingPhone()
+            phone.pause = { for _ in 0 ..< 5 {
+                await Task.yield()
+            } }
+            let turn = WalletIdentityTurn()
+            let writer = phone.writer(turn: turn)
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { try? await writer.create(walletIndex: 0, mnemonic: "create", passphrase: "create") {} }
+                group.addTask { try? await writer.restore(walletIndex: 0, mnemonic: "restore", passphrase: nil) {} }
+                group.addTask { try? await writer.restore(walletIndex: 0, mnemonic: "import", passphrase: "import") {} }
+                group.addTask { try? await turn.withTurn { try phone.wipe() } }
+            }
+            // Each seed has its own passphrase, and a flow that was refused left no step
+            if let seed = phone.seed {
+                XCTAssertEqual(phone.passphrase, seed == "restore" ? nil : seed)
+            }
+            var rest = phone.steps[...]
+            while let first = rest.first {
+                let run = switch first {
+                case "wipe": 1
+                case "stop": 4
+                default: rest.dropFirst(2).first == "save passphrase" ? 4 : 3
+                }
+                XCTAssertEqual(run == 1 ? "save seed" : rest.prefix(run).last, "save seed", "\(phone.steps)")
+                rest = rest.dropFirst(run)
+            }
+        }
+    }
+
+    func testTheSavedNumbersAndAddressesOfAnEarlierWalletAreForgotten() {
+        let defaults = MemoryDefaults()
+        let shown = OnchainShownAddresses(defaults: defaults)
+        defaults.set(5000, forKey: "totalOnchainSats")
+        defaults.set("bc1qold", forKey: "onchainAddress")
+        defaults.set("bitcoin:bc1qold", forKey: "bip21")
+        defaults.set(7, forKey: "totalLightningSats")
+        shown.setLastShown("bc1qold")
+        XCTAssertFalse(shown.shown().addresses.isEmpty)
+
+        SavedOnchainDisplay.clear(defaults: defaults)
+
+        XCTAssertEqual(shown.shown().addresses, [])
+        XCTAssertEqual(defaults.object(forKey: "totalOnchainSats") as? Int, 0)
+        XCTAssertEqual(defaults.string(forKey: "bip21"), "")
+        XCTAssertEqual(defaults.object(forKey: "totalLightningSats") as? Int, 7)
+    }
+
+    private func expectError(_ expected: WalletSeedError, _ work: () async throws -> Void) async {
+        do {
+            try await work()
+            XCTFail("No error")
+        } catch {
+            XCTAssertEqual(error as? WalletSeedError, expected)
+        }
+    }
+}

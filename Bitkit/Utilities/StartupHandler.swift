@@ -4,56 +4,55 @@ import SwiftUI
 class StartupHandler {
     private init() {}
 
-    /// Creates a new mnemonic and saves it to the keychain
+    /// Creates a new mnemonic and saves it to the keychain. Throws `WalletSeedError.walletExists` when there is one.
     /// - Parameters:
     ///  - bip39Passphrase: optional bip39 passphrase
     ///  - walletIndex: wallet index, defaults to zero for first entry
     ///  - Returns: The generated mnemonic
-    static func createNewWallet(bip39Passphrase: String?, walletIndex: Int = 0) async throws -> String {
+    static func createNewWallet(
+        bip39Passphrase: String?, walletIndex: Int = 0, writer: WalletSeedWriter = WalletSeedWriter()
+    ) async throws -> String {
         let mnemonic = try generateMnemonic(wordCount: .words12)
 
-        try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
+        try await writer.create(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase) {
+            SavedOnchainDisplay.clear()
 
-        // Normalize empty strings to nil - empty passphrase should be treated as no passphrase
-        if let bip39Passphrase, !bip39Passphrase.isEmpty {
-            try Keychain.saveString(key: .bip39Passphrase(index: walletIndex), str: bip39Passphrase)
+            // Set default address type settings for new wallets
+            UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+            UserDefaults.standard.set("nativeSegwit", forKey: "addressTypesToMonitor")
+
+            // A wallet created here has no stored routing data, so its first start skips the one-time cleanup.
+            UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: walletIndex))
+
+            await forgetVssClient()
         }
-
-        // Set default address type settings for new wallets
-        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
-        UserDefaults.standard.set("nativeSegwit", forKey: "addressTypesToMonitor")
-
-        // A wallet created here has no stored routing data, so its first start skips the one-time cleanup.
-        UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: walletIndex))
-
-        // A read between the two saves above cached the id of the mnemonic without its passphrase, and a client set up
-        // from it is signed in to that store.
-        VssStoreIdProvider.shared.clearCache()
-        await VssBackupClient.shared.reset()
 
         return mnemonic
     }
 
-    /// Restores a wallet from a mnemonic and saves it to the keychain
+    /// Restores a wallet from a mnemonic and saves it to the keychain. Throws `WalletSeedError.walletExists` when there
+    /// is one.
     /// - Parameters:
     ///   - mnemonic: 12 or 24 word mnemonic
     ///   - bip39Passphrase: optional bip39 passphrase
     ///   - walletIndex: wallet index, defaults to zero for first
-    static func restoreWallet(mnemonic: String, bip39Passphrase: String?, walletIndex: Int = 0) async throws {
+    static func restoreWallet(
+        mnemonic: String, bip39Passphrase: String?, walletIndex: Int = 0, writer: WalletSeedWriter = WalletSeedWriter()
+    ) async throws {
         let words = mnemonic.split(separator: " ")
         guard words.count == 12 || words.count == 24 else {
             throw AppError(message: "Mnemonic must be either 12 or 24 words", debugMessage: nil)
         }
 
-        try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
-
-        // Normalize empty strings to nil - empty passphrase should be treated as no passphrase
-        if let bip39Passphrase, !bip39Passphrase.isEmpty {
-            try Keychain.saveString(key: .bip39Passphrase(index: walletIndex), str: bip39Passphrase)
+        try await writer.restore(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase) {
+            SavedOnchainDisplay.clear()
+            await forgetVssClient()
         }
+    }
 
-        // A read between the two saves above cached the id of the mnemonic without its passphrase, and a client set up
-        // from it is signed in to that store.
+    /// A read between the two saves cached the id of one of them alone, and a client set up from it is signed in to that
+    /// store.
+    private static func forgetVssClient() async {
         VssStoreIdProvider.shared.clearCache()
         await VssBackupClient.shared.reset()
     }

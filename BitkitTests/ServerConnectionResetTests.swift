@@ -119,6 +119,24 @@ final class ServerConnectionResetTests: XCTestCase {
         XCTAssertFalse(settings.electrumIsLoading)
     }
 
+    func testConnectingToTheServerInUseReportsNoUpdate() async {
+        setOldElectrumForm()
+        let changed = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { true })
+        XCTAssertEqual(changed?.wasInUse, false)
+
+        setOldElectrumForm()
+        let again = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { true })
+        XCTAssertEqual(again?.success, true)
+        XCTAssertEqual(again?.wasInUse, true)
+        XCTAssertTrue(settings.electrumIsConnected)
+
+        // A failure is told whatever the server
+        setOldElectrumForm()
+        let failed = await settings.connectToElectrumServer(restartNode: { _, _ in }, waitForConnection: {}, isNodeRunning: { false })
+        XCTAssertEqual(failed?.success, false)
+        XCTAssertNotNil(failed?.errorMessage)
+    }
+
     func testInvalidSettingsStillReturnFailureInsteadOfCancellation() async {
         settings.electrumHost = ""
         let electrum = await settings.connectToElectrumServer(restartNode: { _, _ in

@@ -1102,6 +1102,7 @@
 "migration__title" = "Migrace peněženky";
 "migration__headline" = "MIGRACE\n<accent>PENĚŽENKY</accent>";
 "migration__description" = "Počkejte prosím, zatímco se vaše stará data peněženky migrují do této nové verze Bitkitu...";
+"migration__passphrase_unreadable" = "Vaše bitcoiny jsou v bezpečí, ale Bitkit nemohl přečíst passphrase vaší staré peněženky. Obnovte peněženku pomocí fráze pro obnovení a passphrase.";
 "migration__network_required_title" = "Zjištěny problémy se sítí";
 "migration__network_required_msg" = "Zajistěte prosím stabilní připojení k internetu. Během pokusu o připojení se data mohou zobrazovat nesprávně.";
 "settings__adv__suggestions_reset" = "Resetovat návrhy";

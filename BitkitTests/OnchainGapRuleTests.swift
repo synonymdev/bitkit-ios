@@ -388,7 +388,12 @@ final class OnchainGapRuleTests: XCTestCase {
 
     func testAnEmptyRecordWithoutAMarkOwesTheScanAndIsNoUpdate() async throws {
         // What a restore leaves before it saves the seed. ldk-node's files say nothing about a restored seed.
-        try floorStore.update(walletIndex: 0) { _ in OnchainWalletFloors() }
+        try settings.markCreated()
+        core.storeExists = true
+        try await service.wipeForUsedSeed(walletIndex: 0)
+        XCTAssertFalse(core.storeExists)
+        XCTAssertFalse(markExists)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: floorsUrl.path))
         settings.ldkNodeRan = true
         try await assertOpensAsUsed()
         XCTAssertFalse(try record().nodeIndexCurrent)

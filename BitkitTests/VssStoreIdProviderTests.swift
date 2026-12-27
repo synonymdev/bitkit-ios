@@ -243,41 +243,4 @@ final class VssStoreIdProviderTests: XCTestCase {
         XCTAssertNotEqual(createdId, staleId)
         XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore, "A client set up between the two saves must not serve the wallet")
     }
-
-    func testMigratingAReactNativePassphraseForgetsTheIdAndTheClientOfTheMnemonicAlone() async throws {
-        // Replaces and removes the React Native wallet's own passphrase entry, which a wallet awaiting migration needs.
-        try skipUnlessDestructiveTestsEnabled()
-        // `MigrationsService` is also compiled into the test bundle, where it uses the bundle's own provider and client.
-        let provider = VssStoreIdProvider.shared
-        let rnPassphraseService = RNKeychainKey.passphrase(walletName: "wallet0").service
-        let rnPassphraseQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: rnPassphraseService,
-            kSecAttrAccount as String: rnPassphraseService,
-        ]
-        addTeardownBlock {
-            SecItemDelete(rnPassphraseQuery as CFDictionary)
-            for key in [KeychainEntryType.bip39Mnemonic(index: 0), .bip39Passphrase(index: 0)] {
-                try? Keychain.delete(key: key)
-            }
-            provider.clearCache()
-        }
-        try? Keychain.delete(key: .bip39Passphrase(index: 0))
-        try Keychain.upsert(key: .bip39Mnemonic(index: 0), data: Data(Self.testMnemonic.utf8))
-        provider.clearCache()
-        SecItemDelete(rnPassphraseQuery as CFDictionary)
-        let added = SecItemAdd(rnPassphraseQuery.merging([kSecValueData as String: Data("passphrase".utf8)]) { $1 } as CFDictionary, nil)
-        XCTAssertEqual(added, errSecSuccess)
-        // Read after the mnemonic was migrated and before its passphrase was.
-        let idOfMnemonicAlone = try await provider.getVssStoreId(walletIndex: 0)
-        let clientResetsBefore = await VssBackupClient.shared.setupGeneration
-
-        try await MigrationsService.shared.migratePassphrase(walletIndex: 0)
-        let migratedId = try await provider.getVssStoreId(walletIndex: 0)
-        let clientResetsAfter = await VssBackupClient.shared.setupGeneration
-
-        XCTAssertEqual(idOfMnemonicAlone, "\(Env.vssStoreIdPrefix)_936d91b212c1dc5c56c6202ad4e884823c8f")
-        XCTAssertNotEqual(migratedId, idOfMnemonicAlone)
-        XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore)
-    }
 }

@@ -1113,6 +1113,7 @@
 "migration__title" = "Migração da Carteira";
 "migration__headline" = "MIGRANDO\n<accent>CARTEIRA</accent>";
 "migration__description" = "Por favor, aguarde enquanto os dados da sua carteira antiga são migrados para esta nova versão do Bitkit...";
+"migration__passphrase_unreadable" = "Seus bitcoins estão seguros, mas o Bitkit não conseguiu ler a frase de acesso da sua carteira antiga. Recupere sua carteira com sua frase de recuperação e sua frase de acesso.";
 "migration__network_required_title" = "Problemas de Rede Detectados";
 "migration__network_required_msg" = "Verifique se você tem uma conexão estável com a internet. Os dados podem ser exibidos incorretamente enquanto tentamos conectar.";
 "settings__adv__suggestions_reset" = "Resetar Sugestões";

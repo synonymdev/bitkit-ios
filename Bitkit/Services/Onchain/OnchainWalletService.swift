@@ -157,24 +157,36 @@ actor OnchainWalletService: OnchainBackend {
     /// Stops the wallet of `walletIndex` if it is open, then deletes its created mark, its store and its floor record.
     /// A wipe that failed part of the way can be called again.
     func wipe(walletIndex: Int) async throws {
-        try await storeTurn.withTurn {
-            if opened?.walletIndex == walletIndex {
-                try await stopLocked()
-            }
-            // A wallet whose stop failed may still hold the store, which then could never be deleted
-            await stopUnstopped()
-            try createdMark.delete(walletIndex: walletIndex)
-            let storePath = environment.storeUrl(walletIndex).path
-            try await core.deleteStore(storePath)
-            try core.deleteMovedStore(storePath)
-            // The events went with the store, and a new store counts its events from the start again. Before the
-            // floor record, whose removal can fail
-            await pump.forgetFailures(walletIndex: walletIndex)
-            // Whatever the record holds, also one that cannot be read. When this fails the record is one whose
-            // store is gone: the same seed then owes the recovery scan, and the next wipe removes it.
-            try floorStore.remove(walletIndex: walletIndex)
-        }
+        try await storeTurn.withTurn { try await wipeLocked(walletIndex: walletIndex) }
         Logger.info("Wiped on-chain wallet \(walletIndex)", context: Self.context)
+    }
+
+    /// Before a seed is saved that was used before: a wipe, and an empty record. The wallet then owes the scan and the
+    /// import, and ldk-node's files, which say nothing about this seed, never make it pass for one updated in place.
+    func wipeForUsedSeed(walletIndex: Int) async throws {
+        try await storeTurn.withTurn {
+            try await wipeLocked(walletIndex: walletIndex)
+            try floorStore.update(walletIndex: walletIndex) { _ in OnchainWalletFloors() }
+        }
+        Logger.info("Wiped on-chain wallet \(walletIndex) for a restored seed", context: Self.context)
+    }
+
+    private func wipeLocked(walletIndex: Int) async throws {
+        if opened?.walletIndex == walletIndex {
+            try await stopLocked()
+        }
+        // A wallet whose stop failed may still hold the store, which then could never be deleted
+        await stopUnstopped()
+        try createdMark.delete(walletIndex: walletIndex)
+        let storePath = environment.storeUrl(walletIndex).path
+        try await core.deleteStore(storePath)
+        try core.deleteMovedStore(storePath)
+        // The events went with the store, and a new store counts its events from the start again. Before the
+        // floor record, whose removal can fail
+        await pump.forgetFailures(walletIndex: walletIndex)
+        // Whatever the record holds, also one that cannot be read. When this fails the record is one whose
+        // store is gone: the same seed then owes the recovery scan, and the next wipe removes it.
+        try floorStore.remove(walletIndex: walletIndex)
     }
 
     // MARK: - Sync
@@ -342,15 +354,17 @@ actor OnchainWalletService: OnchainBackend {
     /// The wallet is not reopened with the new server: only this call makes it forget what the old server missed.
     ///
     /// A scan that runs is ended by bitkit-core at its next request and stays owed. The server the wallet has already
-    /// ends no scan and is not given to bitkit-core again, whose sync would wait for the scan.
-    func setElectrumServer(_ url: String) async throws {
+    /// ends no scan and is not given to bitkit-core again, whose sync would wait for the scan. That server was not asked
+    /// then, and this returns false: the caller must not report a success.
+    @discardableResult
+    func setElectrumServer(_ url: String) async throws -> Bool {
         try await serverChange.withTurn {
             let open = try requireOpen()
             open.work.serverChanges += 1
             defer { open.work.serverChanges -= 1 }
             let wallet = open.wallet
             let previousUrl = try await wallet.status().electrumUrl
-            guard url != previousUrl else { return }
+            guard url != previousUrl else { return false }
             try await wallet.setElectrumServer(electrumUrl: url)
             do {
                 // A cancelled caller never saves the new server, so the wallet must not stay on it. bitkit-core
@@ -369,6 +383,7 @@ actor OnchainWalletService: OnchainBackend {
                 }
                 throw error
             }
+            return true
         }
     }
 

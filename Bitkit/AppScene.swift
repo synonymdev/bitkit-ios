@@ -1405,7 +1405,13 @@ struct AppScene: View {
         Logger.info("RN wallet data found, starting migration...", context: "AppScene")
 
         do {
-            try await migrations.migrateFromReactNative()
+            try await migrations.migrateFromReactNative { mnemonic, passphrase in
+                try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase)
+            }
+        } catch WalletSeedError.refused {
+            // A wipe is asked for: nothing was imported, and the next launch looks again
+            Logger.warn("RN migration refused", context: "AppScene")
+            await MainActor.run { migrations.isShowingMigrationLoading = false }
         } catch {
             Logger.error("RN migration failed: \(error)", context: "AppScene")
             migrations.markMigrationChecked()
@@ -1413,9 +1419,16 @@ struct AppScene: View {
             app.toast(
                 type: .error,
                 title: "Migration Failed",
-                description: "Please restore your wallet manually using your recovery phrase"
+                description: Self.migrationFailureText(error)
             )
         }
+    }
+
+    static func migrationFailureText(_ error: Error) -> String {
+        if case RNMigrationError.passphraseUnreadable = error {
+            return t("migration__passphrase_unreadable")
+        }
+        return "Please restore your wallet manually using your recovery phrase"
     }
 
     private func restoreWalletBackupAndStart() async {

@@ -1895,7 +1895,7 @@ extension ScannerManagerTests {
 
     func testElectrumScanKeepsTheLockUntilItFinishes() async throws {
         let started = expectation(description: "Electrum connection suspended")
-        var continuation: CheckedContinuation<ScannerManager.ElectrumScanResult?, Never>?
+        var continuation: CheckedContinuation<ElectrumConnectionResult?, Never>?
         var connections: [String] = []
         let scanner = ScannerManager {}
         scanner.electrumScan = { _, uri in

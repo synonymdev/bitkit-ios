@@ -582,6 +582,11 @@ extension MigrationsService {
 
 // MARK: - RN Migration Detection & Execution
 
+enum RNMigrationError: Error {
+    /// Nothing was imported.
+    case passphraseUnreadable
+}
+
 extension MigrationsService {
     var isMigrationChecked: Bool {
         userDefaults.bool(forKey: Self.rnMigrationCheckedKey)
@@ -656,11 +661,16 @@ extension MigrationsService {
         return isOrphaned
     }
 
-    func migrateFromReactNative(walletIndex: Int = 0) async throws {
+    /// Reads the React Native seed and its passphrase, both checked, before anything is written. `saveSeed` puts them
+    /// into the keychain; this file is also part of the notification extension, which cannot.
+    func migrateFromReactNative(
+        saveSeed: (_ mnemonic: String, _ passphrase: String?) async throws -> Void
+    ) async throws {
         Logger.info("Starting RN migration", context: "Migration")
 
-        try migrateMnemonic(walletIndex: walletIndex)
-        try await migratePassphrase(walletIndex: walletIndex)
+        let mnemonic = try readRNMnemonic()
+        let passphrase = try Self.rnPassphrase { try loadFromRNKeychain(key: .passphrase(walletName: rnWalletName)) }
+        try await saveSeed(mnemonic, passphrase)
         try migratePin()
 
         if hasRNLdkData() {
@@ -683,7 +693,7 @@ extension MigrationsService {
         Logger.info("RN migration completed", context: "Migration")
     }
 
-    private func migrateMnemonic(walletIndex: Int) throws {
+    private func readRNMnemonic() throws -> String {
         guard let mnemonic = try loadStringFromRNKeychain(key: .mnemonic(walletName: rnWalletName)) else {
             throw AppError(message: "No RN mnemonic found", debugMessage: nil)
         }
@@ -698,21 +708,21 @@ extension MigrationsService {
         } catch {
             throw AppError(message: "Invalid BIP39 mnemonic", debugMessage: nil)
         }
-
-        try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
+        return mnemonic
     }
 
-    func migratePassphrase(walletIndex: Int) async throws {
-        guard let passphrase = try loadStringFromRNKeychain(key: .passphrase(walletName: rnWalletName)),
-              !passphrase.isEmpty
-        else {
-            return
+    /// Nil only when the wallet has none. A passphrase that is there and cannot be read is an error: without it the
+    /// words are those of another wallet, which would open empty.
+    static func rnPassphrase(load: () throws -> Data?) throws -> String? {
+        let data: Data?
+        do {
+            data = try load()
+        } catch {
+            throw RNMigrationError.passphraseUnreadable
         }
-        try Keychain.saveString(key: .bip39Passphrase(index: walletIndex), str: passphrase)
-        // A read since the mnemonic was saved cached the id of the mnemonic without this passphrase, and a client set up
-        // from it is signed in to that store.
-        VssStoreIdProvider.shared.clearCache()
-        await VssBackupClient.shared.reset()
+        guard let data else { return nil }
+        guard let passphrase = String(data: data, encoding: .utf8) else { throw RNMigrationError.passphraseUnreadable }
+        return passphrase.isEmpty ? nil : passphrase
     }
 
     private func migratePin() throws {

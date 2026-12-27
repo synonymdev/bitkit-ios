@@ -1100,6 +1100,7 @@
 "migration__title" = "Wallet-Migration";
 "migration__headline" = "WALLET\n<accent>MIGRATION</accent>";
 "migration__description" = "Bitte warten Sie, während Ihre alten Wallet-Daten in diese neue Bitkit-Version migriert werden...";
+"migration__passphrase_unreadable" = "Deine Bitcoin sind sicher, aber Bitkit konnte das Passwort (die Passphrase) deiner alten Wallet nicht lesen. Stelle deine Wallet mit deiner Wiederherstellungsphrase und deinem Passwort wieder her.";
 "migration__network_required_title" = "Netzwerkprobleme erkannt";
 "migration__network_required_msg" = "Bitte stelle sicher, dass du eine stabile Internetverbindung hast. Während des Verbindungsversuchs werden Daten möglicherweise falsch angezeigt.";
 "settings__adv__suggestions_reset" = "Vorschläge zurücksetzen";

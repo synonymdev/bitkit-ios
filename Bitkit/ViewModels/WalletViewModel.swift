@@ -157,6 +157,7 @@ class WalletViewModel: ObservableObject {
     private let onchainBackend: any OnchainBackend
     private let onchainReader: any OnchainReader
     private let onchainAttemptService: OnchainSendAttemptService
+    private let wipeOnchainWallet: @Sendable (Int) async throws -> Void
     /// When the on-chain wallet last synced, taken with `nodeStatus`.
     private var onchainLastSyncTime: UInt64?
     private let receiveAddressReservations: PrivatePaykitAddressReservationStore
@@ -234,8 +235,10 @@ class WalletViewModel: ObservableObject {
         usdtWallet: UsdtWalletManager? = nil,
         nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
         receiveAddressReservations: PrivatePaykitAddressReservationStore = .shared,
-        receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: true)
+        receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool> = OSAllocatedUnfairLock(initialState: true),
+        wipeOnchainWallet: @escaping @Sendable (Int) async throws -> Void = { try await OnchainWalletService.shared.wipe(walletIndex: $0) }
     ) {
+        self.wipeOnchainWallet = wipeOnchainWallet
         self.nodeLifecycleWipeTimeout = nodeLifecycleWipeTimeout
         self.usdtWallet = usdtWallet ?? UsdtWalletManager()
         self.lightningService = lightningService
@@ -2733,6 +2736,9 @@ class WalletViewModel: ObservableObject {
     func wipe() async throws {
         Logger.warn("Starting wallet wipe", context: "WalletViewModel")
         try await withNodeLifecycleLockForWipe {
+            // Before the activities, which a drain still running would write into again, and before ldk-node's files:
+            // without its record the next wallet would pass for one updated in place while they are there
+            try await wipeOnchainWallet(0)
             try await nodeLifecycle.wipeStorage(walletIndex: 0)
         }
 

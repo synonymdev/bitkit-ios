@@ -14,6 +14,14 @@ final class MemoryDefaults: UserDefaults {
         lock.withLock { values[key] = value }
     }
 
+    override func set(_ value: Int, forKey key: String) {
+        lock.withLock { values[key] = value }
+    }
+
+    override func removeObject(forKey key: String) {
+        lock.withLock { values[key] = nil }
+    }
+
     override func string(forKey key: String) -> String? {
         object(forKey: key) as? String
     }

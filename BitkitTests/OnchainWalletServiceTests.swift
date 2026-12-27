@@ -584,7 +584,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         let hold = Hold()
         wallet.setServerHold = hold
         let service = try XCTUnwrap(service)
-        let change = Task { try await service.setElectrumServer("ssl://new.example:50002") }
+        let change = Task { _ = try await service.setElectrumServer("ssl://new.example:50002") }
         await hold.waitUntilReached()
         let during = try await service.runOwedScan()
         XCTAssertFalse(during)
@@ -605,10 +605,12 @@ final class OnchainWalletServiceTests: XCTestCase {
         let scan = Task { try await service.runOwedScan() }
         await hold.waitUntilReached()
 
-        try await service.setElectrumServer(settings.electrumUrl)
+        let askedServerInUse = try await service.setElectrumServer(settings.electrumUrl)
+        XCTAssertFalse(askedServerInUse)
         XCTAssertFalse(wallet.calls.contains { $0.hasPrefix("setServer") || $0 == "sync" })
 
-        try await service.setElectrumServer("ssl://new.example:50002")
+        let askedNewServer = try await service.setElectrumServer("ssl://new.example:50002")
+        XCTAssertTrue(askedNewServer)
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("setServer") || $0 == "sync" }.suffix(2), ["setServer ssl://new.example:50002", "sync"])
 
         // bitkit-core ends the scan, which stays owed and can start again
@@ -2306,7 +2308,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.setServerHold = hold
         let service = try XCTUnwrap(service)
 
-        let change = Task { try await service.setElectrumServer("ssl://new.example:50002") }
+        let change = Task { _ = try await service.setElectrumServer("ssl://new.example:50002") }
         await hold.waitUntilReached()
         change.cancel()
         hold.release()
@@ -2328,7 +2330,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         wallet.syncHold = hold
         let service = try XCTUnwrap(service)
 
-        let change = Task { try await service.setElectrumServer("ssl://new.example:50002") }
+        let change = Task { _ = try await service.setElectrumServer("ssl://new.example:50002") }
         await hold.waitUntilReached()
         change.cancel()
         hold.release()

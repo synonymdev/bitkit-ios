@@ -632,7 +632,7 @@ final class OnchainWalletStarter: ObservableObject {
 
 struct OnchainWalletStarterEnvironment: Sendable {
     /// False from the moment a wipe is asked for until it ended.
-    var allowsWork: @Sendable () -> Bool
+    var allowsWork: @MainActor @Sendable () -> Bool
     var addressTypes: @Sendable () -> (selected: AddressType, monitored: [AddressType])
     var watchOnlyAccounts: @Sendable (_ walletIndex: Int) throws -> [WatchOnlyAccountRecord]
     var now: @Sendable () -> Date = { Date() }
