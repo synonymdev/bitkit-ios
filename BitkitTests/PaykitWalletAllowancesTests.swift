@@ -90,6 +90,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             heldReads.removeFirst().resume()
         }
 
+        /// For a test that ends before its read was held: none is held from now on.
+        func stopHoldingReads() {
+            holdsNextRead = false
+            heldReads.forEach { $0.resume() }
+            heldReads = []
+        }
+
         func allowances() async throws -> AllowanceList {
             reads += 1
             if let failure, reads > failure.afterReads {
@@ -778,7 +785,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     ) async throws {
         var last = try rendered(window)
         await eventually("\(name) shows \(shown): \(last.text)", pollEvery: .milliseconds(50), line: line) {
-            last = (try? rendered(window)) ?? last
+            guard let next = try? rendered(window) else { return false }
+            last = next
             return shown.allSatisfy(last.text.contains) && !hidden.contains(where: last.text.contains)
         }
         let attachment = XCTAttachment(image: last.image)
@@ -1395,7 +1403,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     @MainActor
     func testAContactGetsNoSecondAllowanceBeforeTheFirstIsListed() async throws {
         let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
-        await wallet.set(proposalDelay: .milliseconds(200))
+        let (answer, giveAnswer) = AsyncStream<Void>.makeStream()
+        await wallet.set(whileProposing: { for await _ in answer {} })
         let host = host()
         func assertNoSecond(_ name: String) async throws {
             do {
@@ -1412,7 +1421,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
         await eventually("the first is proposed") { await !wallet.proposals.isEmpty }
         try await assertNoSecond("under way")
+        giveAnswer.finish()
         try await first.value
+        await wallet.set(whileProposing: nil)
         try await assertNoSecond("kept")
 
         // The wallet has it by now, and the list behind the sheet can still lack it.
@@ -3600,6 +3611,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let first = Task { await model.load() }
         await eventually("the first load reads") { await wallet.reads > 0 }
+        let isReading = await wallet.reads > 0
+        if !isReading {
+            await wallet.stopHoldingReads()
+        }
+        _ = try XCTUnwrap(isReading ? true : nil, "The first load didn't read")
         try await wallet.set(views: [view(2)])
         await model.load()
         await wallet.releaseRead()

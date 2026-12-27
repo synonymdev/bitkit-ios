@@ -2128,6 +2128,8 @@ final class ContactsManagerTests: XCTestCase {
         await manager.deleteAllContactsBestEffort(limit: .milliseconds(1500))
         answers.cancel()
 
+        let held = await host.heldRemovals
+        XCTAssertEqual(held, 1, "The last removal is not answered")
         let saved = await host.savedKeys
         // The third answer is after the end of the limit that the first one renewed.
         XCTAssertEqual(saved, [dianaKey], "Each removal renews the limit")
