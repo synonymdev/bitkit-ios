@@ -1374,8 +1374,8 @@ class ContactsManager: ObservableObject {
     /// only compete with the removals, and a contact can be added back with a newer profile before one returns. Removes
     /// every contact it can and throws the first failure, leaving listed only the contacts still saved. Throws
     /// `CancellationError` when a reset overtook it, leaving the next session's state as it is, or once its task is cancelled.
-    /// `contactRemoved` is called after each removal.
-    func deleteAllContacts(contactRemoved: () -> Void = {}) async throws {
+    /// `walletGave` gets the contacts the wallet lists, before any is removed, and `contactRemoved` is called after each removal.
+    func deleteAllContacts(walletGave: ([String]) -> Void = { _ in }, contactRemoved: () -> Void = {}) async throws {
         let isCurrent = removalCheck()
         guard isCurrent() else { throw CancellationError() }
         stopProfileRefresh()
@@ -1391,6 +1391,7 @@ class ContactsManager: ObservableObject {
         guard isCurrent() else { throw CancellationError() }
 
         let keys = saved.map { Self.contactKey(for: $0.publicKey) }
+        walletGave(keys)
         var deletedKeys = Set<String>()
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
@@ -1434,18 +1435,23 @@ class ContactsManager: ObservableObject {
     }
 
     /// For a profile that is gone already, so it ends once `limit` passes without a contact removed, whatever the service
-    /// does. Those it couldn't remove are noted as deleted all the same, so no import brings them back to a new profile of
-    /// this pubky.
+    /// does. Those it couldn't remove, or didn't get to, are noted as deleted all the same, so no import brings them back to a
+    /// new profile of this pubky.
     func deleteAllContactsBestEffort(limit: Duration = PaykitWalletService.deletionLimit) async {
         let isCurrent = removalCheck()
         let lastRemoval = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let walletKeys = OSAllocatedUnfairLock(initialState: [String]())
         let result: Result<Void, Error>? = await withDeadline(until: {
             while case let end = lastRemoval.withLock({ $0 }).advanced(by: limit), end > .now {
                 try await Task.sleep(until: end, clock: .continuous)
             }
         }) {
             do {
-                try await self.deleteAllContacts { lastRemoval.withLock { $0 = .now } }
+                guard isCurrent() else { throw CancellationError() }
+                try await self.deleteAllContacts(
+                    walletGave: { keys in walletKeys.withLock { $0 = keys } },
+                    contactRemoved: { lastRemoval.withLock { $0 = .now } }
+                )
                 return .success(())
             } catch {
                 return .failure(error)
@@ -1463,19 +1469,20 @@ class ContactsManager: ObservableObject {
         let owner = await currentIdentity()
         guard isCurrent() else { return }
         if let owner {
-            noteAllDeleted(of: owner)
+            noteAllDeleted(walletKeys.withLock { $0 }, of: owner)
             contactEdits.removeAll(of: owner)
         }
         contacts.removeAll()
     }
 
-    /// Notes every contact listed or edited here as deleted, also while a removal of it is still under way.
-    private func noteAllDeleted(of owner: String) {
+    /// Notes `walletKeys` and every contact listed or edited here as deleted, also while a removal of one is still under way.
+    private func noteAllDeleted(_ walletKeys: [String], of owner: String) {
+        let keys = walletKeys + contacts.map(\.publicKey) + contactEdits.edits(of: owner).keys
+        for key in keys {
+            walletRemovals[[owner, key]]?.staysNoted = true
+        }
         do {
-            for key in contacts.map(\.publicKey) + contactEdits.edits(of: owner).keys {
-                walletRemovals[[owner, key]]?.staysNoted = true
-                try deletedContacts.add(key, of: owner)
-            }
+            try deletedContacts.add(keys, of: owner)
         } catch {
             Logger.warn("Failed to note the deleted contacts: \(error)", context: "ContactsManager")
         }
