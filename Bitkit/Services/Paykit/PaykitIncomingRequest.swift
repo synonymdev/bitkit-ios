@@ -51,6 +51,8 @@ struct PaykitIncomingRequest: Identifiable {
     let usdtUnits: UInt64?
     /// The payee's note; empty for none.
     let note: String
+    /// The request's own reference as Paykit has it, which Paykit names when the request is paid.
+    let paymentReference: String
     /// When it can't be paid any more, by its expiry or its payment deadline.
     let expiresAt: Date?
     private(set) var status: Status
@@ -199,6 +201,7 @@ struct PaykitIncomingRequest: Identifiable {
         sats = PaykitBitcoin.sats(request.amount)
         usdtUnits = PaykitUsdt.units(request.amount)
         note = request.note
+        paymentReference = request.paymentReference
         expiresAt = request.payableUntilMs.map { Date(paykitMs: $0) }
         isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
@@ -219,6 +222,7 @@ struct PaykitIncomingRequest: Identifiable {
         sats = PaykitBitcoin.sats(request.amount)
         usdtUnits = PaykitUsdt.units(request.amount)
         note = request.note
+        paymentReference = request.paymentReference
         expiresAt = request.periodDeadlineS.map { period.startDate.addingTimeInterval(TimeInterval($0)) }
         isMerchantRequest = request.label != nil
         manualOnly = true

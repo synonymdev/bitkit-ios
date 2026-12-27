@@ -60,6 +60,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// How many whole reads there were when Paykit couldn't tell of a payment, until it is asked after the next one.
     private var uncertainSince: Int?
     private var callsRunning = 0
+    /// The attempts these calls pay. Each call tells how its own ended.
+    private var attemptsRunning: Set<String> = []
     private var callsMade = 0
     /// Whether a call that made a payment ended since the payments were last looked at.
     private var isPaymentNew = false
@@ -94,9 +96,16 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         lock.withLock { callsRunning += 1 }
     }
 
-    func callEnded(_ end: CallEnd) {
+    func callBegan(attemptId: String) {
+        lock.withLock { _ = attemptsRunning.insert(attemptId) }
+    }
+
+    func callEnded(_ end: CallEnd, attemptId: String? = nil) {
         news {
             $0.callsRunning -= 1
+            if let attemptId {
+                $0.attemptsRunning.remove(attemptId)
+            }
             guard end != .notMade else { return }
             $0.callsMade += 1
             $0.isSettled = false
@@ -226,14 +235,19 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         }
     }
 
-    /// Why Paykit has to ask now, nil when nothing can have ended without it. While it is being told to pay that waits, as it then
-    /// takes no other call.
+    /// Why Paykit has to ask now, nil when nothing can have ended without it. While it makes a payment, which can take long, only what
+    /// tells how another one ended has it ask.
     private func due(open: Set<String>?, _ payments: () async throws -> [PaymentEntry]) async -> Reason? {
-        let news: (reason: Reason?, isPaymentNew: Bool, reports: [String: PaykitMethodAttempt.State]) = lock.withLock {
-            guard callsRunning == 0 else { return (nil, false, [:]) }
-            defer { (reason, isPaymentNew, reports) = (nil, false, [:]) }
+        let news: (reason: Reason?, isPaymentNew: Bool, isPaying: Bool, reports: [String: PaykitMethodAttempt.State]) = lock.withLock {
+            let isPaying = callsRunning > 0
+            let ended = reports.filter { !attemptsRunning.contains($0.key) }
+            guard !isPaying || reason == .undecided || !ended.isEmpty else { return (nil, false, isPaying, [:]) }
+            defer {
+                (reason, isPaymentNew) = (nil, isPaymentNew && isPaying)
+                reports = reports.filter { ended[$0.key] == nil }
+            }
             let isReadSince = uncertainSince.map { readHandled > $0 } ?? false
-            return (reason ?? (isReadSince ? .read : nil), isPaymentNew, reports)
+            return (reason ?? (isReadSince ? .read : nil), isPaymentNew, isPaying, ended)
         }
         switch news.reason {
         case .opened, .undecided, .ended, .read:
@@ -250,9 +264,9 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         }
         guard news.reason == .stillOpen || news.isPaymentNew || !news.reports.isEmpty else { return nil }
         guard let entries = try? await payments() else { return news.reason ?? .ended }
-        // Paykit can also have begun a payment without asking the payment method about it.
+        // Paykit can also have begun a payment without asking the payment method about it. One it makes now is open as well.
         let hasEnded = entries.contains {
-            news.reports[$0.attemptId].map($0.isBehind) == true || $0.isOpen && open?.contains($0.attemptId) != true
+            news.reports[$0.attemptId].map($0.isBehind) == true || !news.isPaying && $0.isOpen && open?.contains($0.attemptId) != true
         }
         if hasEnded {
             return .ended
