@@ -10401,6 +10401,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(found.running.subscriptions.count, held.count)
             XCTAssertFalse(found.canEnd, "Its server records nothing any more")
         }
+
+        // Nor does a cancel that Paykit kept go out there.
+        await wallet.set(recurring: [])
+        var cancelled = try createdSubscription(5, .cancelled)
+        cancelled.isCancelKept = true
+        try orders.save([cancelled])
+        try await Self.requireDeletable(host(), flush: { XCTFail("Nothing is on its way") })
     }
 
     // MARK: Ending the subscriptions of a profile

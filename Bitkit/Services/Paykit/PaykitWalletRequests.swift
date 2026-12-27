@@ -979,8 +979,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case .more, .deferred, .stopped, .incomplete:
             throw PaykitRequestsError.walletUnavailable
         }
+        // An account that is gone records no end any more, nor does a cancel go out there.
+        let isUpToDate = end == .complete
         return try await PaykitBeforeProfileDeletion(
-            running: runningSubscriptions(), canEnd: canEnd && end == .complete, isCancelOnItsWay: isCancelOnItsWay()
+            running: runningSubscriptions(), canEnd: canEnd && isUpToDate, isCancelOnItsWay: isUpToDate ? isCancelOnItsWay() : false
         )
     }
 
