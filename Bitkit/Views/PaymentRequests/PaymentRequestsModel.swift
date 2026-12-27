@@ -244,9 +244,10 @@ final class PaymentRequestsModel {
         }
     }
 
-    /// Why the review of `request`, which is over, closes. One the wallet no longer lists expired when its expiry passed.
+    /// Why the review of `request`, which is over, closes. One the wallet no longer lists, or can't read, expired when its expiry passed.
     func obstacleClosingReview(of request: PaykitIncomingRequest) -> PaymentRequestObstacle {
-        if !incoming.contains(where: { $0.id == request.id }), request.isExpired(at: now()) {
+        let listed = incoming.first { $0.id == request.id }
+        if listed?.isPastExpiry ?? request.isExpired(at: now()) {
             noteReportedExpiry(of: request.id)
             return .expired
         }
@@ -324,10 +325,11 @@ final class PaymentRequestsModel {
     }
 
     /// Whether the request can't be paid any more, so its review closes: also once the wallet doesn't list it, as when its
-    /// subscription turned unavailable, and once another payment may have paid it. The review's own payment ends the review itself.
+    /// subscription turned unavailable, once another payment may have paid it, and past its expiry while its record can't be read. The
+    /// review's own payment ends the review itself.
     func isOver(_ id: PaykitIncomingRequest.ID) -> Bool {
         guard let request = incoming.first(where: { $0.id == id }) else { return lists.readAt.value != .distantPast }
-        return request.isOver || request.status == .mayBePaid && !host.requestsBeingPaid.contains(id)
+        return request.isOver || request.isPastExpiry || request.status == .mayBePaid && !host.requestsBeingPaid.contains(id)
     }
 
     /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load
@@ -578,7 +580,7 @@ final class PaymentRequestsModel {
     private func scheduleNextExpiration() {
         nextExpiration?.cancel()
         nextExpiration = nil
-        guard let next = pending.compactMap(\.actionable).filter({ !$0.mayBeBehind }).compactMap(\.expiresAt).min() else { return }
+        guard let next = pending.compactMap(\.actionable).filter({ !$0.isPastExpiry }).compactMap(\.expiresAt).min() else { return }
         let delay = max(0, next.timeIntervalSince(now()))
         nextExpiration = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))

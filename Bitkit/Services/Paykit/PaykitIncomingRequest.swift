@@ -73,8 +73,9 @@ struct PaykitIncomingRequest: Identifiable {
     var awaitsAutomaticPayment = false
     /// An Allowance is paying it, so no list shows it, while a screen that was already open says so.
     private(set) var isBeingPaidAutomatically = false
-    /// The wallet hasn't listed all it holds, so its record can be behind and nothing says that it expired.
+    /// The wallet hasn't listed all it holds, or can't read its record now, so that can be behind and nothing says that it expired.
     private(set) var mayBeBehind = false
+    private var hasExpiryPassed = false
     /// It was paid under an Allowance, as the proof its record holds says, so also after a restore.
     let isAutoPaid: Bool
 
@@ -99,6 +100,11 @@ struct PaykitIncomingRequest: Identifiable {
 
     var isPayable: Bool {
         status == .payable || status == .held
+    }
+
+    /// Whether its expiry passed while it `mayBeBehind`: nobody can pay it any more, though its record may say that it was paid.
+    var isPastExpiry: Bool {
+        isPayable && hasExpiryPassed
     }
 
     /// Whether it can't be paid any more, or not by this wallet.
@@ -129,6 +135,8 @@ struct PaykitIncomingRequest: Identifiable {
             request.status = .beingPaid
         } else if request.isPayable, isExpired(at: date) {
             request.status = .expired
+        } else if request.isPayable {
+            request.hasExpiryPassed = expiresAt.map { $0 <= date } ?? false
         }
         return request
     }

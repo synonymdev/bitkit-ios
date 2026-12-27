@@ -513,7 +513,7 @@ final class PaymentRequestsModelTests: XCTestCase {
 
             XCTAssertEqual(model.incoming.map(\.status), [.payable, .payable], "\(end)")
             XCTAssertEqual(model.pending.count, 2, "The bell still tells of them: \(end)")
-            XCTAssertFalse(model.isOver(id), "Its open review stays: \(end)")
+            XCTAssertTrue(model.isOver(id), "Its open review closes, as nobody can pay it any more: \(end)")
             XCTAssertNil(model.obstacle(toPaying: id), "Paykit answers the tap: \(end)")
             XCTAssertEqual(model.expirations, 0, "\(end)")
 
@@ -885,6 +885,60 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(model.isOver(request.id))
     }
 
+    /// Its record can't be read now and may say that it was paid, so the list doesn't call it expired.
+    func testTheReviewOfAnUnreadRequestClosesAsExpiredAtItsDeadline() async {
+        let request = received(1, expiresIn: 0.2)
+        host.incoming = [request.notExpiring()]
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id))
+
+        date = start.addingTimeInterval(1)
+        await eventually("nobody can pay it any more") { model.isOver(request.id) }
+
+        XCTAssertEqual(model.obstacleClosingReview(of: request), .expired)
+        XCTAssertEqual(model.active.map(\.id), [.incoming(request.id)], "The list waits for its record")
+        XCTAssertEqual(model.expirations, 0)
+    }
+
+    func testAReviewWhosePaymentIsUnderWayAtTheDeadlineStaysUntilItsAnswer() async {
+        func closes(isSubmitting: Bool) -> Bool {
+            SendSheet.shouldDismissUnavailableRequest(
+                root: .confirm, path: [], isSubmittingPayment: isSubmitting, isAvailable: !model.isOver(received(1).id)
+            )
+        }
+        host.incoming = [received(1, expiresIn: 60).notExpiring()]
+        await model.load()
+        date = start.addingTimeInterval(61)
+        await model.load()
+        XCTAssertFalse(closes(isSubmitting: true), "Swiped, and Paykit doesn't have it yet")
+
+        host.beingPaid = [received(1).id]
+        await model.load()
+        XCTAssertFalse(closes(isSubmitting: false), "Paykit is paying it")
+
+        host.beingPaid = []
+        host.paymentsNeverMade = [received(1).id]
+        await model.loadForRetry(of: received(1).id)
+        XCTAssertTrue(closes(isSubmitting: false), "Nothing was paid")
+    }
+
+    func testTheReviewOfASubscriptionsPaymentClosesByItsOwnDeadlineAlone() async throws {
+        for deadlineS in [60, nil] as [UInt64?] {
+            date = start.addingTimeInterval(1)
+            let renewing = subscription(periodDeadlineS: deadlineS, proposalExpiresAt: start)
+            let due = try XCTUnwrap(
+                PaykitIncomingRequest.requests(renewing, payee: "pubkypayee", payments: [], now: date).first(where: \.isPayable)
+            )
+            host.incoming = [due.notExpiring()]
+            await model.load()
+            XCTAssertFalse(model.isOver(due.id), "The proposal's deadline says nothing of it: \(String(describing: deadlineS))")
+
+            date = start.addingTimeInterval(61)
+            await model.load()
+            XCTAssertEqual(model.isOver(due.id), deadlineS != nil, "\(String(describing: deadlineS))")
+        }
+    }
+
     func testARequestThatLeftTheListIsOver() async {
         let request = received(1)
         XCTAssertFalse(model.isOver(request.id), "Nothing was read yet")
@@ -909,12 +963,12 @@ final class PaymentRequestsModelTests: XCTestCase {
     private lazy var renewing = subscription()
 
     /// `renewing`, whose periods can be paid for `periodDeadlineS` from their start.
-    private func subscription(periodDeadlineS: UInt64? = nil) -> RecurringRequest {
+    private func subscription(periodDeadlineS: UInt64? = nil, proposalExpiresAt: Date? = nil) -> RecurringRequest {
         let startsAt = start.addingTimeInterval(0.2).paykitMs - 86_400_000
         return RecurringRequest(
             id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 9, count: 32)), record: Data([9]),
-            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: nil, acceptanceCreatedAtMs: startsAt,
-            periodDeadlineS: periodDeadlineS, status: .subscribed,
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: proposalExpiresAt?.paykitMs,
+            acceptanceCreatedAtMs: startsAt, periodDeadlineS: periodDeadlineS, status: .subscribed,
             recurrence: Recurrence(every: 1, unit: .day, anchor: startsAt, startsAt: startsAt, endsAt: nil),
             periods: [PeriodView(
                 record: Data([1]), billingPeriod: BillingPeriod(startsAt: startsAt, endsAt: startsAt + 86_400_000), details: [], paid: true,
