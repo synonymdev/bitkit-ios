@@ -2274,6 +2274,43 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testAContactWhoseRemovalCouldntBeWrittenDownIsPaidOnlyForWhatCameSinceTheirReturn() async throws {
+        let contact = try peer()
+        for isWrittenAtOnce in [true, false] {
+            startAfresh()
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString)")
+            file = PaykitStateFile(url: folder.appendingPathComponent("state.json"))
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let service = try await service(paying: [allowance()])
+            canPay.withLock { $0 = false }
+            let waiting = try request(1)
+            await read([waiting], by: service)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+            do {
+                defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+                try await delete(contact, by: service)
+                await wallet.addBack(peer: contact.bytes)
+                if !isWrittenAtOnce {
+                    _ = try await contacts(service).contacts()
+                }
+            }
+            canPay.withLock { $0 = true }
+            pass(minutes: 1)
+            feedReads.withLock { $0 = 0 }
+            _ = try await contacts(service).contacts()
+            await eventually("a read the Allowance starts after") { [feedReads] in feedReads.withLock { $0 } == 1 }
+            // The start comes after the time that was written down.
+            pass(minutes: 1)
+            await read([waiting], by: service)
+            pass(minutes: 1)
+            let since = try request(2)
+            await read([waiting, since], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.request), [since.id], "written at once: \(isWrittenAtOnce)")
+        }
+    }
+
     /// They can still answer what was sent to them.
     func testAContactWhoseRemovalGoesOutWithALaterCallIsntPaid() async throws {
         let contact = try peer()

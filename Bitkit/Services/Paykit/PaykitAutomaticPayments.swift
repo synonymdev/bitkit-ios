@@ -221,6 +221,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var isKept: [Data: Bool] = [:]
     /// Those who are gone though the wallet can have them still, as Paykit may have to send the removal again.
     private var unsentRemovals: Set<Data> = []
+    /// Those who are gone though that couldn't be written down, so their Allowances wouldn't start anew once they are back.
+    private var unnotedRemovals: Set<Data> = []
     /// Whose deletion is under way here, and how many of them are. The wallet has them until it ends.
     private var leaving: [Data: Int] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
@@ -365,6 +367,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             heldBeforeRead = [:]
             isKept.removeAll()
             unsentRemovals.removeAll()
+            unnotedRemovals.removeAll()
         }
     }
 
@@ -699,15 +702,22 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// `isUnsent` when the wallet may have them until Paykit has sent the removal again.
     func noteGone(_ peer: Data, isUnsent: Bool = false) throws {
         let nowMs = now().paykitMs
-        lock.withLock {
+        // No Allowance holds back what they ask for any more.
+        defer { Self.notifyRequestsChanged() }
+        try lock.withLock {
             isKept[peer] = false
             if isUnsent {
                 unsentRemovals.insert(peer)
             }
+            try writeGone([peer], at: nowMs)
         }
-        // No Allowance holds back what they ask for any more.
-        defer { Self.notifyRequestsChanged() }
-        try mutateState { $0.goneAtMs = ($0.goneAtMs ?? [:]).merging([peer.hex: nowMs]) { $1 } }
+    }
+
+    /// Called with the lock held.
+    private func writeGone(_ peers: Set<Data>, at nowMs: UInt64) throws {
+        unnotedRemovals.formUnion(peers)
+        try file.mutate { $0.goneAtMs = ($0.goneAtMs ?? [:]).merging(peers.map { ($0.hex, nowMs) }) { $1 } }
+        unnotedRemovals.subtract(peers)
     }
 
     /// The wallet saved them as a contact.
@@ -721,9 +731,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The wallet listed its contacts anew, and has `peers`. Whoever was gone and is there again was added back by another app of the
     /// identity, so the wallet is asked about them once more.
     func noteContacts(_ peers: Set<Data>) {
+        let nowMs = now().paykitMs
         let areAnyBack = lock.withLock {
             unsentRemovals.formIntersection(peers)
-            let back = peers.subtracting(unsentRemovals).filter { isKept[$0] == false }
+            var back = peers.subtracting(unsentRemovals).filter { isKept[$0] == false }
+            // Nobody is back before it is written down that their Allowances start anew.
+            let unnoted = back.intersection(unnotedRemovals)
+            if !unnoted.isEmpty, (try? writeGone(unnoted, at: nowMs)) == nil {
+                back.subtract(unnoted)
+            }
             for peer in back {
                 isKept[peer] = nil
             }

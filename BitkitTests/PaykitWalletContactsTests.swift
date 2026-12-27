@@ -702,12 +702,18 @@ final class PaykitWalletContactsTests: XCTestCase {
             deny: [denied.bytes]
         )
 
-        let entries = try await contacts(wallet).contacts()
+        let told = OSAllocatedUnfairLock(initialState: [Set<Data>]())
+        let contacts = PaykitWalletContacts(
+            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactsRead: { peers in told.withLock { $0.append(peers) } }
+        )
+
+        let entries = try await contacts.contacts()
 
         XCTAssertEqual(entries, [
             PaykitContactEntry(publicKey: first.publicKey, hasReplyGrant: false),
             PaykitContactEntry(publicKey: last.publicKey, hasReplyGrant: true),
         ])
+        XCTAssertEqual(told.withLock { $0 }, [[first.bytes, last.bytes]], "The automatic payments are told of the same")
         XCTAssertTrue(first.publicKey.hasPrefix("pubky"))
     }
 
