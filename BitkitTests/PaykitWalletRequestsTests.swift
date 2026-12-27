@@ -6813,6 +6813,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     // MARK: Paid without a proof
 
+    func testARecordLeftOutCountsAsReadNoLaterThanTheListThatLeavesItOut() {
+        var listed = PaykitLastListed<Int, Int>(id: { $0 })
+        let (wallet, start) = (NSObject(), Date(timeIntervalSince1970: 1_800_000_000))
+        _ = listed.records([1, 2], isWhole: true, of: wallet, at: start.addingTimeInterval(100))
+
+        // The clock was set back.
+        _ = listed.records([2], isWhole: false, of: wallet, at: start)
+        XCTAssertEqual(listed.readAt, [1: start, 2: start])
+
+        _ = listed.records([2], isWhole: false, of: wallet, at: start.addingTimeInterval(50))
+        XCTAssertEqual(listed.readAt[1], start, "It was not read since")
+    }
+
     private let paidAt = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func sentOrder(
