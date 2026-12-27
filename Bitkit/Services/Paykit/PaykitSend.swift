@@ -91,7 +91,7 @@ struct PaykitSend {
     func result(of plan: PaykitPaymentPlan, isShown: @escaping @MainActor () -> Bool) async throws -> PaykitPayment {
         let payment: PaykitPayment
         do {
-            payment = try await PaykitDispatchWait.$isShown.withValue(isShown) {
+            payment = try await PaykitDispatchWait.$isShown.withValue({ isShown() }) {
                 if let request = context.incomingPaymentRequest {
                     try await host.pay(request, plan: plan)
                 } else {
