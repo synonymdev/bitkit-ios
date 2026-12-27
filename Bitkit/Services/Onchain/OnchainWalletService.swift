@@ -132,6 +132,8 @@ actor OnchainWalletService: OnchainBackend {
             await stopUnstopped()
             guard opened?.walletIndex != walletIndex, unstopped.isEmpty else { throw OnchainWalletOpenError.storeInUse }
             try core.moveStoreAside(environment.storeUrl(walletIndex).path)
+            // The store that follows numbers its events from the start
+            await pump.forgetFailures(walletIndex: walletIndex)
         }
         Logger.warn("Moved the store of on-chain wallet \(walletIndex) aside: it is of another wallet", context: Self.context)
     }
@@ -341,6 +343,8 @@ actor OnchainWalletService: OnchainBackend {
                 await drainEventsLogged()
                 try Task.checkCancellation()
             } catch {
+                // A sync that fails half way stored what it found until then
+                await drainEventsLogged()
                 do {
                     try await wallet.setElectrumServer(electrumUrl: previousUrl)
                 } catch {
@@ -381,9 +385,17 @@ actor OnchainWalletService: OnchainBackend {
             try await storeTurn.withTurn {
                 guard let current = opened, current.wallet === open.wallet else { return }
                 let floors = try floors(open)
-                guard floors.requiredGap != nil, !floors.unlistedHidden,
-                      try await !Self.loadedAccounts(open.wallet).contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) })
-                else {
+                guard floors.requiredGap != nil, !floors.unlistedHidden else { return }
+                let loaded = try await Self.loadedAccounts(open.wallet)
+                guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) }) else { return }
+                // The payments of a watch-only account that did not load are activities of this wallet, and it does not
+                // list them. Accounts that cannot be read are not known to be loaded.
+                let tracked = try environment.watchOnlyAccounts(open.walletIndex)
+                guard tracked.allSatisfy({ record in
+                    AddressType.from(string: record.addressType).map {
+                        loaded.contains(OnchainAccount(addressType: $0, accountIndex: record.accountIndex))
+                    } ?? false
+                }) else {
                     return
                 }
                 try await pump.hideUnlisted(open.wallet)
@@ -536,10 +548,20 @@ actor OnchainWalletService: OnchainBackend {
         // Before the wallet has the addresses, so that a death in between costs a scan and not an address. A scan
         // that runs now does not count for the account either, see `scan`.
         opened?.reveals[account, default: 0] += 1
+        let wasScanned = try floors(open).scanned.contains(account.floorKey)
         try updateFloors(open) { $0.unscanned(account) }
         if isLoaded {
-            // The wallet before the floor: a floor of a loaded account is only ever an index the wallet accepted
-            try await Self.reveal(open.wallet, account, to: index)
+            do {
+                // The wallet before the floor: a floor of a loaded account is only ever an index the wallet accepted
+                try await Self.reveal(open.wallet, account, to: index)
+            } catch {
+                // Nothing of it is handed out and the floor stays, so the scan the account had stands. A reveal that
+                // fails at every try would otherwise cost a scan each time.
+                if wasScanned {
+                    try updateFloors(open) { $0.scannedStill(account) }
+                }
+                throw error
+            }
         }
         try updateFloors(open) { then($0.raise(account, to: index)) }
     }
@@ -900,7 +922,8 @@ actor OnchainWalletService: OnchainBackend {
     /// One address per cancelled attempt, so that building a cancel again reveals no further address. Kept while the
     /// wallet is open; a new one after a restart costs one address.
     ///
-    /// While the primary account hands out no address, the cancel pays to the address of one of the coins it spends.
+    /// While the primary account hands out no address, for a scan or for reservations that cannot be read, it pays to the address of one of the coins
+    /// it spends.
     private func cancelAddress(for attempt: OnchainSendAttempt, of wallet: any OnchainWalletHandle) async throws -> String {
         let attemptId = attempt.id
         if let known = cancelAddresses[attemptId] {
@@ -909,8 +932,9 @@ actor OnchainWalletService: OnchainBackend {
         let address: String
         do {
             address = try await newAddress(account: nil).address
-        } catch let error as OnchainWalletScanOwed {
-            guard let own = try await Self.addressOfOwnCoin(of: attempt, in: wallet) else { throw error }
+        } catch where error is OnchainWalletScanOwed || error is OnchainReservedIndexesUnreadable {
+            // A coin the wallet does not list cannot be spent by the cancel either
+            guard let own = try await Self.addressOfOwnCoin(of: attempt, in: wallet) else { throw OnchainWalletError.UtxoNotSpendable }
             address = own
         }
         guard isOpen(wallet) else { throw OnchainWalletNotOpen() }
@@ -1201,6 +1225,8 @@ actor OnchainWalletService: OnchainBackend {
         Logger.error("Deleting corrupt on-chain store of wallet \(request.walletIndex)", context: Self.context)
         deleteStrayMovedJournal(request)
         try await core.deleteStore(request.storePath)
+        // The store that follows numbers its events from the start
+        await pump.forgetFailures(walletIndex: request.walletIndex)
     }
 
     /// See `OnchainStoreFiles`. The open does not depend on it: only a store that is moved aside later does.

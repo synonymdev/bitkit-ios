@@ -120,6 +120,13 @@ struct OnchainWalletFloors: Codable, Equatable {
         return copy
     }
 
+    /// Takes back `unscanned`: nothing about `account` changed after all.
+    func scannedStill(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.scanned.insert(account.floorKey)
+        return copy
+    }
+
     /// A new store knows nothing of what a scan of the lost one found, and the lost one may have known payments any
     /// distance above a floor.
     func withLostStore() -> OnchainWalletFloors {

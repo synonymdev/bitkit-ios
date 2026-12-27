@@ -37,6 +37,46 @@ final class PublicPaykitAddressReservationTests: XCTestCase {
         XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
     }
 
+    /// A reservation of this phone is an address the wallet gave out, so its floor is there already.
+    func testAnOrdinaryReservationOwesNoScanAndRevealsNothing() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("onchain-reserve-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = CallLog()
+        let core = FakeOnchainCore(log: log)
+        var environment = FakeSettings(directory: directory, log: log).seam
+        environment.reservedIndexes = { try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults) }
+        let service = OnchainWalletService(
+            core: core.seam, environment: environment,
+            floorStore: OnchainRevealFloorStore(fileUrl: { directory.appendingPathComponent("floors\($0)") }),
+            createdMark: OnchainCreatedMark(fileUrl: { directory.appendingPathComponent("mark\($0)") })
+        )
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        try await service.syncAndScan()
+
+        var operations = AddressWallet().operations
+        operations.next = { type, isCurrent in
+            try await service.newAddress(account: OnchainAccount(addressType: type), isCurrent: isCurrent)
+        }
+        operations.reveal = { type, index, isCurrent in
+            try await service.revealReceiveAddresses(account: OnchainAccount(addressType: type), toIndex: index, isCurrent: isCurrent)
+        }
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: operations)
+        _ = try await store.currentOrRotatedPublicAddress(for: alice)
+        let reserved = try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults)
+        XCTAssertEqual(reserved[.nativeSegwit], 0)
+        await store.reconcileReservedIndexesWithLdk()
+
+        let next = try await service.newAddress(account: nil)
+        XCTAssertEqual(next.index, 1)
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.scanOwed)
+        XCTAssertEqual(wallet.calls.filter { $0.hasPrefix("fullScan") }.count, 1)
+        // The wallet reveals up to its floor before each address, never beyond it
+        XCTAssertFalse(wallet.calls.contains("reveal nativeSegwit/0 to 1"))
+    }
+
     func testTheStoredReservedIndexesAreTheHighestAndAnUnreadableLedgerIsNoneOfThem() async throws {
         let defaults = try makeIsolatedDefaults()
         XCTAssertEqual(try PrivatePaykitAddressReservationStore.storedReservedIndexes(defaults: defaults), [:])

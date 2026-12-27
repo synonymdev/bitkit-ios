@@ -382,6 +382,7 @@ final class OnchainWalletFactsTests: XCTestCase {
     /// While the record is kept no index is handed out twice; none at or below the last paid or imported one ever; and
     /// none at all before an import or a scan told the wallet what was handed out.
     func testNoSequenceHandsOutAnIndexTwice() async throws {
+        var addresses = 0
         for seed in 1 ... 60 {
             var random = SplitMix(state: UInt64(seed) &* 7919)
             var history: [String] = []
@@ -410,7 +411,13 @@ final class OnchainWalletFactsTests: XCTestCase {
                 case 0, 1, 2:
                     let imported = try !record().isImportOwed(nativeSegwit)
                     let scanned = try !record().isScanOwed(nativeSegwit)
-                    guard let address = try? await service.newAddress(account: nil) else { continue }
+                    let address: Bitkit.OnchainAddress
+                    do {
+                        address = try await service.newAddress(account: nil)
+                    } catch is OnchainWalletScanOwed {
+                        continue
+                    }
+                    addresses += 1
                     let context = "\(seed): \(history) -> \(address.index)"
                     XCTAssertTrue(isCreated || imported || scanned, context)
                     if !recordWasLost {
@@ -464,5 +471,6 @@ final class OnchainWalletFactsTests: XCTestCase {
             }
             try await service.wipe(walletIndex: 0)
         }
+        XCTAssertGreaterThan(addresses, 60, "the sequences hand out too little to say anything")
     }
 }

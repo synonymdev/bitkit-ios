@@ -1096,9 +1096,24 @@ final class OnchainWalletServiceSendTests: XCTestCase {
             _ = try await service.prepareCancel(attemptOfTwoCoins())
             XCTFail("paid to an address that is none of the attempt's coins")
         } catch {
-            XCTAssertTrue(error is OnchainWalletScanOwed, "\(error)")
+            XCTAssertEqual(OnchainError.of(error)?.kind, .coinsChanged, "\(error)")
         }
         XCTAssertTrue(wallet.prepares.isEmpty)
+    }
+
+    func testACancelWithAnUnreadableReservationLedgerPaysToAnOwnCoinsAddress() async throws {
+        settings.reservedError = FakeFailure()
+        let wallet = try await openCompleteButUnscanned()
+        try await service.runOwedScan()
+        do {
+            _ = try await service.newAddress(account: nil)
+            XCTFail("an address was handed out")
+        } catch {
+            XCTAssertEqual(OnchainError.of(error)?.kind, .notReady, "\(error)")
+        }
+        wallet.spendableCoins = [ownCoin(0, .external, address: "bcrt1qreceive")]
+        _ = try await service.prepareCancel(attemptOfTwoCoins())
+        XCTAssertEqual(wallet.prepares.last?.split(separator: " ")[1], "bcrt1qreceive")
     }
 
     func testACancelAfterTheScanPaysToANewAddress() async throws {

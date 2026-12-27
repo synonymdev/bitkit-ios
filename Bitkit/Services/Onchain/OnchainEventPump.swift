@@ -47,10 +47,6 @@ enum OnchainEventRules {
             let sats = UInt64(max(0, amountSats))
             return sats - min(sats, alreadyTold)
         }
-
-        var wasTold: Bool {
-            alreadyTold > 0 && untoldSats == 0
-        }
     }
 
     struct ActivityFacts: Equatable {
@@ -479,8 +475,9 @@ actor OnchainEventPump {
                 replacesAnnounced: replacesAnnounced, paysShownAddress: paysShown, alreadyTold: alreadyTold
             )
             guard OnchainEventRules.announces(receive, now: environment.now()) else {
-                if replacesAnnounced || receive.wasTold {
-                    // The user was told about this payment, under its first txid or by the receive screen
+                if replacesAnnounced || alreadyTold > 0 {
+                    // The user was told about this payment, under its first txid or by the receive
+                    // screen, if only of a part of it
                     try await environment.markSeen([activity])
                 } else if blockTime != nil {
                     batch.neverNews[activity.id] = activity

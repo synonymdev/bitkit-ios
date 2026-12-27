@@ -1210,6 +1210,14 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertEqual(activities.notices, [received(1, sats: 20000)])
     }
 
+    func testAPaymentToldInPartThatStaysSilentCountsAsSeen() async throws {
+        activities.shown.setTold(address: Self.address(1), sats: 30000)
+        wallet.addEvents([Self.received(1, own: true)])
+        try await drain()
+        XCTAssertTrue(activities.notices.isEmpty)
+        XCTAssertNotNil(activities.activity(1)?.seenAt)
+    }
+
     func testAnEventThatIsReadAgainAfterADeathIsNotAnnouncedAfterItWasTold() async throws {
         activities.shown.setTold(address: Self.address(1), sats: 50000)
         wallet.addEvents([Self.received(1, history: true)])
@@ -1547,6 +1555,61 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         try await service.syncAndScan()
         XCTAssertEqual(activities.activity(3)?.doesExist, true)
         XCTAssertFalse(reopened.eventCalls.contains("transactions"))
+    }
+
+    func testNothingIsHiddenWhileAWatchOnlyAccountIsNotLoaded() async throws {
+        let account = settings.addAccount(index: 5)
+        settings.accountsError = FakeFailure()
+        let wallet = try await openUsedSeed()
+        // The records cannot be read: whether an account is missing is not known
+        try await service.syncAndScan()
+        XCTAssertEqual(activities.activity(2)?.doesExist, true)
+
+        // They can, and the account is not loaded
+        settings.accountsError = nil
+        try await service.syncAndScan()
+        XCTAssertEqual(activities.activity(2)?.doesExist, true)
+        XCTAssertEqual(try floorRecord().unlistedHidden, false)
+        XCTAssertFalse(wallet.eventCalls.contains("transactions"))
+
+        try await service.addAccount(OnchainAccount(addressType: .nativeSegwit, accountIndex: 5), xpub: account.xpub)
+        try await service.importLdkIndexes()
+        try await service.syncAndScan()
+        XCTAssertEqual(activities.activity(2)?.doesExist, false)
+    }
+
+    func testAReplacedOrMovedStoreStartsWithoutTheFailuresOfTheOldOne() async throws {
+        for isMoved in [false, true] {
+            try setUpWithError()
+            let wallet = core.willOpen()
+            _ = try await service.open(walletIndex: 0)
+            wallet.addEvents([Events.received(1)])
+            activities.poison = [Events.txid(1)]
+            _ = try? await service.drainEvents()
+            XCTAssertEqual(activities.failures[0]?.failing?.attempts, 1)
+            try await service.stop()
+            if isMoved {
+                try await service.moveStoreAside(walletIndex: 0)
+            } else {
+                core.willFail(.StoreCorrupt(reason: "bad"))
+                core.willOpen()
+                _ = try await service.open(walletIndex: 0)
+            }
+            XCTAssertNil(activities.failures[0]?.failing, "\(isMoved)")
+        }
+    }
+
+    func testAServerChangeThatFailsAppliesWhatItsSyncStored() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        wallet.syncEvents = [Events.received(1)]
+        wallet.syncError = OnchainWalletError.Timeout
+        do {
+            try await service.setElectrumServer("ssl://other.example:50002")
+            XCTFail("the change did not fail")
+        } catch OnchainWalletError.Timeout {}
+        XCTAssertNotNil(activities.activity(1))
+        XCTAssertEqual(wallet.electrumUrl, settings.electrumUrl)
     }
 
     func testNothingIsHiddenWhileAScanOrTheImportIsOwed() async throws {

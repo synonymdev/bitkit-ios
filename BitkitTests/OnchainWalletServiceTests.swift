@@ -980,6 +980,25 @@ final class OnchainWalletServiceTests: XCTestCase {
         XCTAssertEqual(address.index, 9)
     }
 
+    func testARevealThatKeepsFailingTakesNoScanBack() async throws {
+        try floorStore.seed(requiredGap: 50, scanned: [nativeSegwit])
+        core.storeExists = true
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        wallet.revealError = OnchainWalletError.Persistence(reason: "disk full")
+        for _ in 0 ..< 2 {
+            do {
+                try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 7)
+                XCTFail("no error")
+            } catch OnchainWalletError.Persistence {}
+            XCTAssertEqual(try record().scanned, [nativeSegwit.floorKey])
+            XCTAssertNil(try record().floors[nativeSegwit.floorKey])
+        }
+        wallet.revealError = nil
+        try await service.revealReceiveAddresses(account: nativeSegwit, toIndex: 7)
+        await assertScanOwed()
+    }
+
     func testAnAccountLoadedWithAHighFloorIsRevealedToItAndBlocksNoOtherAccount() async throws {
         try floorStore.seed(floors: [nativeSegwit: 5, taproot: 20000])
         core.storeExists = true
