@@ -254,6 +254,16 @@ private struct Unloadable {
     let count: UInt64
 }
 
+/// What was over when `wallet` last read the records of it.
+private struct Expired<ID: Hashable> {
+    weak var wallet: AnyObject?
+    let ids: Set<ID>
+
+    func ids(in wallet: AnyObject) -> Set<ID> {
+        self.wallet === wallet ? ids : []
+    }
+}
+
 /// `PaykitRequestsHost` on the open Paykit wallet.
 final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let shared = PaykitWalletRequests()
@@ -396,8 +406,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private var lastRequests = PaykitLastListed<RequestId, OneTimeRequest>(id: \.id)
     private var lastSubscriptions = PaykitLastListed<RequestId, RecurringRequest>(id: \.id)
-    /// The subscriptions that were over by the last complete list.
-    private var expiredSubscriptions: Set<PaykitSubscription.ID> = []
+    private var expiredSubscriptions = Expired<PaykitSubscription.ID>(wallet: nil, ids: [])
+    private var expiredOrders = Expired<UUID>(wallet: nil, ids: [])
     private var lastPayments: [PaymentEntry] = []
     /// The requests and periods that Paykit said may be paid only since the server lost the account, until something changes: news can
     /// show that another app of the user's paid one, or that the server lost the account once more.
@@ -537,20 +547,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         async let coverage = automaticPayments().coverage()
         async let recurring = recurringRequests(wallet)
         let askedAt = reads.changes
-        let list: OneTimeRequestList
+        let (list, began): (OneTimeRequestList, Date)
         do {
-            list = try await reads.shownRequests(of: wallet)
+            (list, began) = try await reads.shownRequests(of: wallet, now: now())
         } catch {
             // The payments of the subscriptions don't need what failed.
             let subscriptions = try await recurring
             let periods = try await listed(shownPeriods(of: subscriptions, wallet), hiding: hiddenPeers)
-            await partRead(.periods, PaykitShownList(entries: addingPaidEndpoints(periods), refusal: subscriptions.refusal))
+            await partRead(.periods, PaykitShownList(entries: addingPaidEndpoints(periods), refusal: subscriptions.list.refusal))
             throw error
         }
-        let requests = lock.withLock {
+        let (requests, lacked, readAt) = lock.withLock {
             let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
-            return lastRequests.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject)
+            let requests = lastRequests
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
                 .map { ended.contains($0.id) ? $0.ended : $0 }
+            return (requests, lastRequests.lacked, lastRequests.readAt)
         }
         let isHidden = try await hiddenPeers
         let covered = await coverage(requests)
@@ -559,8 +571,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // Paykit marks a blocked payee's open request from its own last read of the deny list.
             guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee)
             else { return nil }
-            let received = PaykitIncomingRequest(request, payee: payee)
-            var shown = (list.complete ? received : received.shownBehind()).shown(beingPaid: beingPaid)
+            var received = PaykitIncomingRequest(request, payee: payee)
+            if !list.complete {
+                received = received.shownBehind()
+            } else if lacked.contains(request.id) {
+                received = received.unread(since: readAt[request.id])
+            }
+            var shown = received.shown(beingPaid: beingPaid, at: now())
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         })
@@ -568,10 +585,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let subscriptions = try await recurring
         let all = try await listed(shownPeriods(of: subscriptions, wallet) + oneTime, hiding: isHidden)
         // With a subscription the periods have just read them.
-        if subscriptions.entries.isEmpty, all.contains(where: { $0.status == .paid }) {
+        if subscriptions.list.entries.isEmpty, all.contains(where: { $0.status == .paid }) {
             await readPayments(wallet)
         }
-        return PaykitShownList(entries: addingPaidEndpoints(all), refusal: list.refusal ?? subscriptions.refusal)
+        return PaykitShownList(entries: addingPaidEndpoints(all), refusal: list.refusal ?? subscriptions.list.refusal)
     }
 
     /// As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore holds as
@@ -580,12 +597,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         requests.compactMap { isHidden($0.requestId.payee) ? $0.shownWhileBlocked() : $0 }
     }
 
-    private func shownPeriods(
-        of recurring: PaykitShownList<RecurringRequest>, _ wallet: PaykitRequestsWallet
-    ) async throws -> [PaykitIncomingRequest] {
-        let periods = try await periods(of: recurring, wallet)
+    private func shownPeriods(of recurring: RecurringRead, _ wallet: PaykitRequestsWallet) async throws -> [PaykitIncomingRequest] {
+        let periods = try await periods(of: recurring.list, wallet).map {
+            recurring.behind.contains($0.requestId) ? $0.unread(since: recurring.readAt[$0.requestId]) : $0
+        }
         let beingPaid = requestsBeingPaid
-        return await offeringBeforeLoss(periods.map { $0.shown(beingPaid: beingPaid) })
+        return await offeringBeforeLoss(periods.map { $0.shown(beingPaid: beingPaid, at: now()) })
     }
 
     /// The `requests` with those as payable that may be paid only since the server lost the account, which Paykit tells without
@@ -616,7 +633,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         let beingPaid = requestsBeingPaid
-        return requests.map { offered.contains($0.id) ? $0.shownFromBeforeLoss().shown(beingPaid: beingPaid) : $0 }
+        return requests.map { offered.contains($0.id) ? $0.shownFromBeforeLoss().shown(beingPaid: beingPaid, at: now()) : $0 }
     }
 
     private func isOnlyBeforeLoss(_ request: PaykitIncomingRequest, _ payer: PaykitDestinationWallet) async -> Bool {
@@ -693,16 +710,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// The subscriptions the user pays or is offered, as the screens show them.
-    private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> PaykitShownList<RecurringRequest> {
+    /// Subscriptions as last listed, those of them whose records can say more than was read, and as of when each was read.
+    private typealias RecurringRead = (list: PaykitShownList<RecurringRequest>, behind: Set<RequestId>, readAt: [RequestId: Date])
+
+    /// The subscriptions the user pays or is offered, as the screens show them. A proposal whose deadline passed is as listed since.
+    private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> RecurringRead {
         let askedAt = reads.changes
-        let list = try await reads.shownRecurringRequests(of: wallet)
-        let requests = lock.withLock {
-            let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
-            return lastSubscriptions.records(list.entries, isWhole: list.isWhole, of: wallet as AnyObject)
-                .map { ended.contains($0.id) ? $0.ended : $0 }
+        var (list, began) = try await reads.shownRecurringRequests(of: wallet, now: now())
+        let date = now()
+        let deadlines = list.entries.filter { $0.subscriptionState == .proposed }.compactMap(\.proposalExpiresAtMs).map(Date.init(paykitMs:))
+        if let deadline = deadlines.filter({ $0 <= date }).max() {
+            (list, began) = try await reads.shownRecurringRequests(of: wallet, since: deadline, now: now())
         }
-        return PaykitShownList(entries: requests, refusal: list.refusal)
+        return lock.withLock {
+            let ended = shownEnded(listed: list.complete ? list.entries.map(\.id) : [], askedAt: askedAt)
+            let requests = lastSubscriptions
+                .records(list.entries, isWhole: list.isWhole, isComplete: list.complete, of: wallet as AnyObject, at: began)
+                .map { ended.contains($0.id) ? $0.ended : $0 }
+            let behind = list.complete ? lastSubscriptions.lacked : Set(requests.map(\.id))
+            return (PaykitShownList(entries: requests, refusal: list.refusal), behind, lastSubscriptions.readAt)
+        }
     }
 
     /// The requests that show as ended whatever is known of their records: Paykit still keeps the end, or can't read the record since
@@ -750,40 +777,41 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
         // One whose deadline passes meanwhile is left to the next read.
         let asked = now()
-        let paid = try await paidSubscriptions()
-        var (entries, refusal) = (paid.entries, paid.refusal)
+        let wallet = try await openWallet()
+        let (list, behind) = try await paidSubscriptions(wallet)
+        let expired = lock.withLock {
+            // One whose record can say more than was read stays as it was.
+            let before = expiredSubscriptions.ids(in: wallet as AnyObject)
+            let ids = Set(list.entries.filter { behind.contains($0.id) ? before.contains($0.id) : $0.isExpired(at: asked) }.map(\.id))
+            expiredSubscriptions = Expired(wallet: wallet as AnyObject, ids: ids)
+            return ids
+        }
+        var (entries, refusal) = (list.entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, list.refusal)
         do {
-            entries += try await sentRequests().compactMap(PaykitSubscription.init)
+            entries += try await sentRequests().compactMap { order in
+                PaykitSubscription(order).map { order.isRecordUnloaded != true && $0.isExpired(at: asked) ? $0 : $0.notExpiring() }
+            }
         } catch let error as Swift.DecodingError {
             // The file of the sent ones is damaged, so waiting for them would hide the others for good.
             refusal = refusal ?? error
         }
-        let expired = lock.withLock {
-            if paid.refusal == nil {
-                // One whose record the wallet can't read now stays as it was.
-                let lacked = lastSubscriptions.lacked
-                expiredSubscriptions = Set(entries.filter {
-                    $0.incomingRequest.map(lacked.contains) == true ? expiredSubscriptions.contains($0.id) : $0.isExpired(at: asked)
-                }.map(\.id))
-            }
-            return expiredSubscriptions
-        }
-        return PaykitShownList(entries: entries.map { expired.contains($0.id) ? $0 : $0.notExpiring() }, refusal: refusal)
+        return PaykitShownList(entries: entries, refusal: refusal)
     }
 
     func incomingSubscriptions() async throws -> [PaykitSubscription] {
-        try await paidSubscriptions().listed()
+        try await paidSubscriptions(openWallet()).list.listed()
     }
 
-    private func paidSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
-        let wallet = try await openWallet()
+    private func paidSubscriptions(
+        _ wallet: PaykitRequestsWallet
+    ) async throws -> (list: PaykitShownList<PaykitSubscription>, behind: Set<PaykitSubscription.ID>) {
         async let blockedPeers = reads.blockedCounterparties(of: wallet)
         let recurring = try await recurringRequests(wallet)
         let blocked = try await blockedPeers
-        let subscriptions = recurring.entries.filter { !blocked.contains($0.id.payee) }.compactMap { request in
+        let subscriptions = recurring.list.entries.filter { !blocked.contains($0.id.payee) }.compactMap { request in
             (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
         }
-        return PaykitShownList(entries: subscriptions, refusal: recurring.refusal)
+        return (PaykitShownList(entries: subscriptions, refusal: recurring.list.refusal), Set(recurring.behind.map { .incoming($0) }))
     }
 
     /// A subscription a contact proposed whose review didn't open by itself yet.
@@ -809,10 +837,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// once a new app's first read is noted.
     func activeSubscriptionEnds(with publicKey: String? = nil) async throws -> [Date?] {
         let peer = try publicKey.map(Self.peer)
-        let paid = try await paidSubscriptions().listed()
+        let paid = try await incomingSubscriptions()
         let blocked = try await reads.blockedCounterparties(of: openWallet())
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
-        let sent = try sentRequests { blocked.contains($0) }.compactMap(PaykitSubscription.init)
+        let sent = try Self.orders(savedOrders()) { blocked.contains($0) }.compactMap(PaykitSubscription.init)
         let running = (paid + sent).filter {
             $0.lifecycleState == .activeRecurring && (peer == nil || (try? Self.peer($0.counterparty)) == peer)
         }
@@ -2134,29 +2162,51 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func sentRequests() async throws -> [PaykitSentRequest] {
         let wallet = try await openWallet()
-        let shown = try await sentRequests(hiding: hiddenPeers(wallet))
+        let isHidden = try await hiddenPeers(wallet)
+        let saved = try savedOrders()
+        let shown = Self.orders(saved, hiding: isHidden)
         let date = now()
         func isOverdue(_ order: PaykitSentRequest) -> Bool {
-            order.requestHash != nil && order.frequency == nil && order.shownStatus(at: date) == .expired
+            guard order.requestHash != nil, let expiresAt = order.expiresAt, expiresAt <= date else { return false }
+            // The payer may have a subscription whose delivery failed, so that is still a proposal.
+            return order.shownStatus(at: date) == .expired || order.status == .failed && order.frequency != nil
         }
-        guard shown.contains(where: isOverdue) else { return shown }
-        let activity = try await reads.shownActivity(of: wallet)
-        guard !activity.complete || activity.notLoaded > 0 else { return shown }
-        // One from an older backup is as it was then, and its record, still to load or behind, may say that it was paid since.
-        let recorded = activity.complete ? Set(activity.entries.compactMap(\.requestHash)) : []
+        let overdue = shown.filter(isOverdue)
+        guard let deadline = overdue.compactMap(\.expiresAt).max() else { return shown }
+        let list = try await reads.shownActivity(of: wallet, since: deadline, now: now())
+        let activity = Activity(records: list.complete ? list.entries : [], isWhole: list.isWhole, isLoading: list.notLoaded > 0)
+        let records = Dictionary(activity.records.map { ($0.requestHash, $0) }) { first, _ in first }
+        let expired = lock.withLock {
+            let before = expiredOrders.ids(in: wallet as AnyObject)
+            let shownIds = Set(shown.map(\.id))
+            let ids = Set(saved.filter(isOverdue).filter { order in
+                // The order follows an answer or a payment only later.
+                let isOpen = records[order.requestHash].map { Self.status($0, current: .requested) == .requested }
+                // One that had expired before stays so, also while its contact is blocked.
+                if before.contains(order.id) {
+                    return isOpen ?? true
+                }
+                // Its record can be still to load, behind or not readable now, and an order from an older backup is as it was then.
+                return shownIds.contains(order.id) && (isOpen ?? activity.lacks(order, at: date))
+            }.map(\.id))
+            expiredOrders = Expired(wallet: wallet as AnyObject, ids: ids)
+            return ids
+        }
         return shown.map { order in
+            guard isOverdue(order), !expired.contains(order.id) else { return order }
             var order = order
-            if isOverdue(order), order.requestHash.map(recorded.contains) == false {
-                order.isRecordUnloaded = true
-            }
+            order.isRecordUnloaded = true
             return order
         }
     }
 
-    private func sentRequests(hiding isHidden: (Data) -> Bool) throws -> [PaykitSentRequest] {
-        try lock.withLock { try orders.load() }
-            .filter { (try? PaykitWalletContacts.peer($0.payer)).map { !isHidden($0) } ?? true }
-            .sorted { $0.createdAt > $1.createdAt }
+    /// The last one first.
+    private func savedOrders() throws -> [PaykitSentRequest] {
+        try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    private static func orders(_ orders: [PaykitSentRequest], hiding isHidden: (Data) -> Bool) -> [PaykitSentRequest] {
+        orders.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !isHidden($0) } ?? true }
     }
 
     func isHistoryLoading() async throws -> Bool {
