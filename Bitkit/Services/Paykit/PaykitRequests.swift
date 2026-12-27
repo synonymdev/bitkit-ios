@@ -28,6 +28,16 @@ enum PaykitPayResult: Equatable {
         return PaykitOutcomeRank.attemptId(outcome)
     }
 
+    /// For the log.
+    var kind: String {
+        switch self {
+        case let .outcome(outcome): "\(PaykitOutcomeRank(outcome))"
+        case .mayBePaid: "may be paid"
+        case let .refused(code): "refused: \(code)"
+        case .unknown: "unknown"
+        }
+    }
+
     /// Whether Paykit wrote how the payment ended, or made none. Otherwise it still has to ask the payment method, also about an
     /// earlier payment of the same request.
     var isDecided: Bool {

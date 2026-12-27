@@ -1487,6 +1487,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let onScreen = isShown ? 1 : 0
         lock.withLock { paymentsOnScreen += onScreen }
         defer { lock.withLock { paymentsOnScreen -= onScreen } }
+        Logger.info("Paykit is asked to pay: \(plan.rail.rawValue)", context: Self.context)
+        var answer = "error"
+        defer { Logger.info("Paykit answered a payment: \(answer)", context: Self.context) }
         var attemptId: String?
         var result: PaykitPayResult
         do {
@@ -1512,6 +1515,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             Logger.warn("A Paykit payment ended without an answer: \(PaykitWalletService.describe(error))", context: Self.context)
             result = .unknown
         }
+        answer = result.kind
         if result == .unknown {
             await keepUnanswered(attemptId, for: id)
         }
