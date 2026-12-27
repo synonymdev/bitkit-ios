@@ -598,17 +598,35 @@ final class PaymentRequestsModelTests: XCTestCase {
                 id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start, expiresAt: deadline, invoice: nil,
                 address: "bcrt1qrequest", status: .requested
             )]
+            // Where the deadline passes during the read, the next read follows at once, and `load` ends with it. It is held until
+            // the list was looked at.
+            let gate = AsyncStream<Void>.makeStream()
+            defer { gate.continuation.finish() }
+            var isNextReadHeld = false
             host.whileReading = { [unowned self] in
                 host.whileReading = nil
                 date = ended
+                if ended == deadline {
+                    host.whileReading = {
+                        isNextReadHeld = true
+                        for await _ in gate.stream {}
+                    }
+                }
             }
             func shown() -> [PaykitSentRequest.Status] {
                 model.sent.map { $0.shownStatus(at: deadline) }
             }
 
-            await model.load()
+            let loading = Task { await model.load() }
+            if ended < deadline {
+                _ = await loading.value
+            } else {
+                try await waits { isNextReadHeld }
+            }
             date = deadline
             XCTAssertEqual(shown(), [.requested], "\(began) to \(ended)")
+            gate.continuation.finish()
+            _ = await loading.value
             try await waits { shown() == [.expired] }
 
             let reads = host.reads
