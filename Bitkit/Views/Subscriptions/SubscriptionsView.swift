@@ -54,6 +54,8 @@ final class SubscriptionsModel {
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
     @ObservationIgnored private var nextLoad: Task<Void, Never>?
+    /// Whose subscriptions the list has.
+    @ObservationIgnored private var listedIdentity: Data?
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared, retryDelay: TimeInterval = 30, underWay: PaykitActionsUnderWay? = nil,
@@ -76,6 +78,13 @@ final class SubscriptionsModel {
         let load = loads
         let started = Date()
         listRead.loadStarts()
+        if let identity = host.identity {
+            if let listedIdentity, listedIdentity != identity {
+                // None of what was read for one shows for the next.
+                (subscriptions, listRead) = ([], .unread)
+            }
+            listedIdentity = identity
+        }
         var listRead = PaykitListRead.read
         var isRepeated = false
         do {
