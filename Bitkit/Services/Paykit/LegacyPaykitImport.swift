@@ -114,6 +114,7 @@ final class LegacyPaykitImport {
     private var retryAt: [String: Date] = [:]
     /// What the last try that left the payments out says of the next one.
     private var afterFailure: [String: Progress] = [:]
+    private var endOfWait: Task<Void, Never>?
     /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
     private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
 
@@ -145,13 +146,15 @@ final class LegacyPaykitImport {
         finished = []
         retryAt = [:]
         afterFailure = [:]
+        endOfWait?.cancel()
         dueNotice = nil
         // Also one on screen, which would tell the next identity.
         ToastWindowManager.shared.removeToast(Self.noticeIdentifier)
     }
 
-    /// An empty list of payments says that there were none only once this is `over`.
+    /// An empty list of payments says that there were none only once this is `over`. It is told to ask again when the wait ends.
     func progress() -> Progress {
+        endOfWait?.cancel()
         guard let publicKey = openIdentity().flatMap(PubkyPublicKeyFormat.normalized), !blocksIn.contains(publicKey), !finished.contains(publicKey),
               let identity = try? PaykitWalletContacts.peer(publicKey)
         else { return .over }
@@ -166,7 +169,21 @@ final class LegacyPaykitImport {
             blocksIn.insert(publicKey)
             return .over
         }
-        return isWaitOver(for: identity, in: backup) ? .over : afterFailure[publicKey] ?? .due
+        guard !isWaitOver(for: identity, in: backup) else { return .over }
+        if let since = backup.legacyImportWaitingSince(of: identity) {
+            tellEnd(ofWaitSince: since)
+        }
+        return afterFailure[publicKey] ?? .due
+    }
+
+    /// Without a connection no later try tells a list that is open by then.
+    private func tellEnd(ofWaitSince since: Date) {
+        let left = Self.waitLimit - currentDate().timeIntervalSince(since)
+        endOfWait = Task {
+            try? await Task.sleep(for: .seconds(left))
+            guard !Task.isCancelled else { return }
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        }
     }
 
     /// The user asked to try again, so what `start` runs doesn't wait.
