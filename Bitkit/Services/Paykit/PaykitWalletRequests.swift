@@ -879,12 +879,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         let paid = listed.compactMap { request -> PaykitRunningSubscription? in
             guard let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
+            // The lists show neither as active: one whose cancel isn't recorded yet, and one the user accepted from a blocked payee.
+            let isHidden = request.isCancelUnrecorded || request.status == .blocked && request.isSubscribed
             var open = request
-            if request.isCancelUnrecorded {
+            if isHidden {
                 open.status = .subscribed
             }
             return running(
-                PaykitSubscription(open, payee: payee), isShown: !request.isCancelUnrecorded && !blocked.contains(request.id.payee),
+                PaykitSubscription(open, payee: payee), isShown: !isHidden && !blocked.contains(request.id.payee),
                 mayBePaid: beingPaid.contains(request.id) || request.periods.contains { $0.mayBePaid || $0.beingPaidHere }
             )
         }

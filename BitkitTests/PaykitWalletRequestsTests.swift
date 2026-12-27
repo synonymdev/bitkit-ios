@@ -10469,6 +10469,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (changed { $0.recurrence.endsAt = end.paykitMs }, PaykitRunningSubscription(id: runs.id, endsAt: end)),
             (changed { $0.periods = recurring(status: .subscribed, unpaidPeriods: [day(0)]).periods },
              PaykitRunningSubscription(id: runs.id, mayBePaid: true)),
+            // It goes on while its payee is blocked, which Paykit says of a proposal too.
+            (changed { $0.status = .blocked }, hidden),
+            (changed { ($0.status, $0.recurrence.endsAt) = (.blocked, end.paykitMs) },
+             PaykitRunningSubscription(id: runs.id, endsAt: end, isShown: false)),
+            (changed { ($0.status, $0.periods) = (.blocked, recurring(status: .subscribed, unpaidPeriods: [day(0)]).periods) },
+             PaykitRunningSubscription(id: runs.id, isShown: false, mayBePaid: true)),
+            (changed { ($0.status, $0.acceptanceCreatedAtMs) = (.blocked, nil) }, nil),
+            (changed { ($0.status, $0.recurrence.endsAt) = (.blocked, 1) }, nil),
             // Until it is recorded, another app of the user can still pay it.
             (cancelled, hidden),
             (changed { ($0.status, $0.stoppedBy) = (.cancelled, .payer) }, nil), (changed { ($0.status, $0.stoppedBy) = (.cancelled, .payee) }, nil),
@@ -10535,7 +10543,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testDeletingAProfileEndsTheSubscriptionsOfBothSidesAlsoThoseWithABlockedContact() async throws {
         await recordCancels()
         let wallet = try XCTUnwrap(wallet)
-        let (paid, created) = try ([paidSubscription(3), paidSubscription(4)], [createdSubscription(5), createdSubscription(6)])
+        let (paid, created) = try ([paidSubscription(3), paidSubscription(4, .blocked)], [createdSubscription(5), createdSubscription(6)])
         await wallet.set(recurring: paid)
         try orders.save(created)
         try await wallet.set(blocked: [key(4).bytes, key(6).bytes])
