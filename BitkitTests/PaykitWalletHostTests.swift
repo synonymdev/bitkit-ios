@@ -5763,9 +5763,10 @@ final class PaykitWalletServiceTests: XCTestCase {
         try await whileTheFeedRuns(wallet, passes: PaykitSendPasses(screenReads: screenReads)) {
             try await waitUntil { wallet.flushCount == 1 }
             try await Task.sleep(for: .milliseconds(100))
-            wallet.calls.withLock { $0 = [] }
             wallet.holdsFlushes = true
-            wallet.holdsReads = true
+            let (news, newsEnds) = AsyncStream<Void>.makeStream()
+            wallet.receiveEnds = news
+            wallet.calls.withLock { $0 = [] }
 
             let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
             wallet.arrives(OneTimeRequest(
@@ -5773,6 +5774,11 @@ final class PaykitWalletServiceTests: XCTestCase {
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
                 held: nil, manualOnly: true, divergent: false, receipt: nil
             ))
+            // The look before the read can need the list too, so only what follows the read counts.
+            try await waitUntil { wallet.count(of: "receive") == 1 }
+            wallet.calls.withLock { $0 = [] }
+            wallet.holdsReads = true
+            newsEnds.finish()
             // Once for the screens and the automatic payments.
             try await waitUntil { wallet.count(of: "requests") == 1 }
             let bell = Task { try? await requests.incomingRequests() }
