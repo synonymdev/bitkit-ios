@@ -168,6 +168,13 @@ final class SubscriptionsModel {
         return .sent(PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil))
     }
 
+    /// Whether the accepted subscription `id` still runs, as read now: the payee can have canceled it since. True where that
+    /// can't be read, as the acceptance did go out.
+    func isStillRunning(_ id: PaykitSubscription.ID) async -> Bool {
+        guard let subscriptions = try? await host.incomingSubscriptions() else { return true }
+        return subscriptions.contains { $0.id == id && $0.isActive(at: now()) }
+    }
+
     /// Ends a subscription the user pays, or deletes one the user created. The other side is told and no later period is due.
     /// The list shows it as ended from then on, also while Paykit keeps that, which `onKept` hears as for `accept`.
     func cancel(_ subscription: PaykitSubscription, onKept: () -> Void = {}) async throws {
@@ -1063,12 +1070,17 @@ struct SubscriptionSheet: View {
         }
         // The payment opens only while the app is in front.
         await PushNotificationManager.shared.decidePermission()
-        guard let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen }) else {
-            route = .success
+        if let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen }) {
+            // The payment took its place, or the user let go of a sheet they were swiping down.
+            close(reason: "Subscription accepted")
             return
         }
-        // The payment took its place, or the user let go of a sheet they were swiping down.
-        close(reason: "Subscription accepted")
+        // The system's question can have been open for minutes, and the payee can have canceled meanwhile.
+        guard await model.isStillRunning(subscription.id) else {
+            close(reason: "Subscription no longer runs")
+            return
+        }
+        route = .success
     }
 
     /// A proposal that is gone, as one the contact canceled, leaves nothing to review.

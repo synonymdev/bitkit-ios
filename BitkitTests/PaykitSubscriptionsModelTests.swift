@@ -535,6 +535,42 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         guard case .sent = try await accepting.value else { return XCTFail("It runs") }
     }
 
+    /// The system's question about notifications can stay open for minutes between the acceptance and what the sheet shows.
+    func testAnAcceptedSubscriptionThatWasCanceledSinceNoLongerRuns() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)], [subscription(1, status: .cancelled)]], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+
+        let isStillRunning = await model.isStillRunning(proposal.id)
+
+        XCTAssertFalse(isStillRunning)
+    }
+
+    func testAnAcceptedSubscriptionWithoutADuePaymentStillRuns() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)]], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+
+        let isStillRunning = await model.isStillRunning(proposal.id)
+
+        XCTAssertTrue(isStillRunning)
+    }
+
+    /// The acceptance did go out, so what can't be read doesn't take that back.
+    func testAnAcceptedSubscriptionThatCannotBeReadCountsAsRunning() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)]], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+        await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
+
+        let isStillRunning = await model.isStillRunning(proposal.id)
+
+        XCTAssertTrue(isStillRunning)
+    }
+
     func testARefusedAcceptanceCanBeMadeAgain() async throws {
         let host = try FakeHost(
             subscriptions: [[subscription(1)]], acceptError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))
