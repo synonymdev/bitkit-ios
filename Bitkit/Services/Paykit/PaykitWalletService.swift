@@ -275,17 +275,28 @@ final class PaykitWalletService: Sendable {
     @discardableResult
     private func checkSession() async -> Error? {
         await lifecycle.check {
-            // Pubky Ring granted the session of the others, which open with that one. The session of an identity signed in since
-            // says nothing about this wallet, which that one's start closes.
-            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), state.ringSession == nil, !Self.isOfAnother(),
+            // The session of an identity signed in since says nothing about this wallet, which that one's start closes.
+            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), !Self.isOfAnother(),
                   let secretKeyHex = Self.heldSecretKeyHex(),
-                  try await Self.hasSession({ try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }),
+                  try await Self.hasSessionOfOpenWallet(state, {
+                      try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex)
+                  }),
                   Self.feedReads.takeMissingSession()
             else { return }
             // Whatever failed without the session is tried again, as when the wallet opens.
             Self.feedWaker.wake()
             NotificationCenter.default.post(name: Self.walletOpenedNotification, object: nil)
         }
+    }
+
+    /// `hasSession` for the open wallet of `state`, false where it writes with the session Pubky Ring granted: a pubky linked from Ring
+    /// does. One made in Bitkit writes with its own, also after Ring's approval.
+    static func hasSessionOfOpenWallet(
+        _ state: PaykitEnrollmentState, isLinkedFromRing: Bool = AdoptedPubkyReference.current != nil,
+        _ ensure: () async throws -> Void
+    ) async throws -> Bool {
+        guard state.ringSession == nil || !isLinkedFromRing else { return false }
+        return try await hasSession(ensure)
     }
 
     /// Opens the wallet at launch if this phone enrolled it for the identity it holds, without waiting for the session.
@@ -319,6 +330,8 @@ final class PaykitWalletService: Sendable {
             throw PubkyServiceError.identityChanged
         } catch let removed as PaykitRingRemoval.RemovedByRing {
             throw removed
+        } catch let refused as PaykitSessionRefusal.Refused {
+            throw refused
         } catch let error as PubkyError {
             switch error {
             case .Identity, .AuthFailed, .Refused, .InvalidCapabilities: throw error
@@ -1218,7 +1231,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Ends, on the server, the session Ring granted an app of Bitkit's own pubky that another one replaces.
-    private static func endGivenUpSession(_ session: String?) {
+    static func endGivenUpSession(_ session: String?) {
         guard let session else { return }
         let revoke = revokeRingSession
         Task.detached { await endOnServer(session, revoke) }

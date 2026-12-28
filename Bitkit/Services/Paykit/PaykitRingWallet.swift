@@ -193,6 +193,7 @@ extension PaykitRingSignInCalls {
             deleteState: { try Keychain.delete(key: .paykitRingSignIn) },
             saveEnrollment: { next in
                 let marker = KeychainPaykitEnrollmentStateStore()
+                var givenUpSession: String?
                 try marker.changing {
                     let old = try marker.load()
                     let isNextIdentity = !PubkyPublicKeyFormat.matches(old?.identity, next.identity)
@@ -224,7 +225,12 @@ extension PaykitRingSignInCalls {
                     if isNextIdentity {
                         PaykitAutomaticPayments.shared.forgetRemovals()
                     }
+                    // The marker no longer carries it, so nothing else would end it.
+                    if old?.reference != next.reference, old?.ringSession != next.ringSession {
+                        givenUpSession = old?.ringSession
+                    }
                 }
+                PaykitWalletService.endGivenUpSession(givenUpSession)
             }
         )
     }

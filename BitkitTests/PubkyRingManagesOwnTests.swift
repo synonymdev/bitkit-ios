@@ -1,6 +1,7 @@
 @testable import Bitkit
 import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
+import os
 import Paykit
 import Security
 import XCTest
@@ -171,6 +172,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         var revokeFailure: PubkyError?
         /// The sessions that still stand.
         var standing: Set<String> = []
+        var capabilities = ""
     }
 
     private func service(_ server: Homeserver) -> PubkySessionService {
@@ -182,7 +184,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             },
             signIn: { _ in
                 server.signIns += 1
-                return PubkyGrantSession(sessionSecret: "new", publicKey: publicKey, clientId: "", capabilities: "")
+                return PubkyGrantSession(sessionSecret: "new", publicKey: publicKey, clientId: "", capabilities: server.capabilities)
             },
             revoke: {
                 if let failure = server.revokeFailure {
@@ -271,6 +273,36 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(result, .awaitingRing(publicKey: pubky))
         XCTAssertEqual(server.signIns, 0)
         XCTAssertEqual(server.revoked, ["old", "ring"])
+    }
+
+    /// After Ring's approval the marker carries Ring's session, and the wallet of a pubky made in Bitkit still writes with its own.
+    func testTheOpenWalletOfAPubkyMadeInBitkitHasItsOwnSessionCheckedAfterRingsApproval() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        _ = try await service(server).restorePersistedSession()
+        func check() async throws -> Bool {
+            let state = try XCTUnwrap(KeychainPaykitEnrollmentStateStore().load())
+            let sessions = service(server)
+            return try await PaykitWalletService.hasSessionOfOpenWallet(state) {
+                try await sessions.ensureSessionOfOpenWallet(secretKeyHex: Self.secretKeyHex)
+            }
+        }
+        try installRingsApproval()
+        try PaykitSessionRefusal.note()
+
+        do {
+            _ = try await check()
+            XCTFail("A noted refusal closes the wallet")
+        } catch is PaykitSessionRefusal.Refused {}
+        XCTAssertEqual(server.signIns, 0)
+
+        try installRingsApproval()
+        server.standing = ["ring"]
+        let hasSession = try await check()
+
+        XCTAssertTrue(hasSession)
+        XCTAssertEqual(server.signIns, 1)
     }
 
     @MainActor
@@ -508,6 +540,26 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             XCTAssertEqual(try Keychain.loadString(key: .pubkySecretKey), Self.secretKeyHex)
         }
         XCTAssertEqual(starts, 2)
+    }
+
+    func testAnApprovalThatReplacesAnotherEndsTheSessionRingGrantedWithThatOne() async throws {
+        let revoke = PaykitWalletService.revokeRingSession
+        defer { PaykitWalletService.revokeRingSession = revoke }
+        let ended = OSAllocatedUnfairLock(initialState: [String]())
+        let first = expectation(description: "Ended")
+        PaykitWalletService.revokeRingSession = { session in
+            ended.withLock { $0.append(session) }
+            first.fulfill()
+        }
+        try installRingsApproval(session: "first")
+
+        try installRingsApproval(session: "second")
+        // The same session on a newer marker stays.
+        try installRingsApproval(session: "second")
+
+        await fulfillment(of: [first], timeout: 5)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(ended.withLock { $0 }, ["first"])
     }
 
     @MainActor
