@@ -77,6 +77,8 @@ enum PaykitRingWallet {
         hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
         // A no ends a saved sign-in, so records of Ring's that can't be read throw rather than count as not shared.
         isSharedByRing: (String) throws -> Bool = { pubky in
+            // As does what Bitkit noted of who signs, which `isSharedByRing` takes for no when it can't be read.
+            _ = try PaykitSessionRefusal.knownRefusal(of: pubky)
             var failure: Error?
             let isShared = PubkyProfileManager.isSharedByRing(publicKey: pubky, ringPubkys: {
                 do {

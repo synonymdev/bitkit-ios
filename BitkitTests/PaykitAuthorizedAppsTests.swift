@@ -406,6 +406,24 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(grants.ended, [])
     }
 
+    /// Ring can end Bitkit's session while the wallet answers.
+    func testFinishingDisconnectsEndsWithTheUseOfTheOwnKey() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId, .removed), summary(otherAppId, .removed)]
+        let isHeldBack = OSAllocatedUnfairLock(initialState: false)
+        let grants = Grants()
+        grants.onEnd = { isHeldBack.withLock { $0 = true } }
+        var apps = authorizedApps(host, grants)
+        apps.approval.isOwnKeyHeldBack = { isHeldBack.withLock { $0 } }
+
+        await apps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+
+        isHeldBack.withLock { $0 = false }
+        await apps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId), path(of: otherAppId)])
+    }
+
     /// As after a sign-out or wipe. The next open wallet of the pubky goes on.
     func testDisconnectEndsNothingMoreOnceThePaykitWalletCloses() async throws {
         let host = FakeAppHost()

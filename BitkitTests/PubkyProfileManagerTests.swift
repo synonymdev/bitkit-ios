@@ -3877,13 +3877,16 @@ final class PubkyProfileManagerTests: XCTestCase {
         defer { PubkyProfileManager.allowsWalletWork = allowsWalletWork }
         PubkyProfileManager.allowsWalletWork = { false }
         try await withRestoredProfileDefaults {
+            UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+            let manager = PubkyProfileManager()
             do {
-                try await PubkyProfileManager().createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: {
+                try await manager.createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: {
                     XCTFail("The wipe comes first")
                     return "key"
                 }, signIn: { _, _ in ringKeyA })
                 XCTFail("The wipe ended it")
             } catch is CancellationError {}
+            XCTAssertFalse(manager.isProfileSetupPending)
         }
     }
 

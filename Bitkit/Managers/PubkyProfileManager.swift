@@ -746,13 +746,13 @@ class PubkyProfileManager: ObservableObject {
             return
         }
 
-        // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
-        setProfileSetupPending(true)
         var isSignedIn = false
         do {
             // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
             let epoch = try await PubkyService.admitSignIn()
             guard Self.holdsSession(since: began) else { throw CancellationError() }
+            // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
+            setProfileSetupPending(true)
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
                 signIn: { try await signIn($0, epoch) },
