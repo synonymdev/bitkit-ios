@@ -451,6 +451,11 @@ struct AppScene: View {
                     presentIfReady()
                 }
             }
+            .onChange(of: sheets.isProfileDeletionOpen) { _, isOpen in
+                if !isOpen {
+                    presentIfReady()
+                }
+            }
             .onChange(of: pubkyProfile.automaticPaykitSession, initial: true) {
                 presentIfReady()
                 PaykitAutomaticPayments.profile = pubkyProfile
@@ -1568,10 +1573,9 @@ struct AppScene: View {
         PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && isMainViewShown
     }
 
-    /// As master's check: no sheet up or sliding out, and the drawer closed.
+    /// As master's check: no sheet up or sliding out, and the drawer closed. Nor does Delete Profile ask anything.
     private var canPresentPaymentRequest: Bool {
-        isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet && !isSheetSlidingOut
-            && !app.showDrawer
+        isReadyForPaymentRequest && sheets.canPresentPaymentRequest && !isSheetSlidingOut && !app.showDrawer
     }
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene

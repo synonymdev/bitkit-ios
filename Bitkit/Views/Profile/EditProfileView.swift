@@ -6,6 +6,7 @@ struct EditProfileView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var sheets: SheetViewModel
 
     @State private var username: String = ""
     @State private var bio: String = ""
@@ -70,6 +71,15 @@ struct EditProfileView: View {
         .task {
             loadProfileData()
         }
+        .task(id: isDeletionOpen) {
+            if !isDeletionOpen {
+                // The alert slides out first, and what its button starts has begun by then.
+                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+                guard !Task.isCancelled else { return }
+            }
+            sheets.isProfileDeletionOpen = isDeletionOpen
+        }
+        .onDisappear { sheets.isProfileDeletionOpen = false }
         .onChange(of: username) { _, value in
             if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
                 username = capped
@@ -189,6 +199,11 @@ struct EditProfileView: View {
     }
 
     // MARK: - Delete Profile
+
+    /// From the tap on Delete until the deletion ended and its last question is answered.
+    private var isDeletionOpen: Bool {
+        isAskingBeforeDelete || isDeleting || showDeleteConfirmation || showActiveSubscriptions || showDeleteFailureOptions
+    }
 
     private var activeSubscriptionsDescription: String {
         let expires = subscriptionsEndAt.map {
@@ -357,6 +372,7 @@ private struct RemovalCopy {
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ContactsManager())
+            .environmentObject(SheetViewModel())
             .environment(KeyboardManager())
     }
     .preferredColorScheme(.dark)
