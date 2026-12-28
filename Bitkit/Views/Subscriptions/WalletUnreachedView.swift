@@ -36,9 +36,10 @@ struct PaykitEmptyList<Empty: View>: View {
 
     @EnvironmentObject private var app: AppViewModel
 
-    /// Only Ring's approval opens the wallet, as after it removed Bitkit from a pubky made here.
+    /// Only Ring's approval opens the wallet, as after it removed Bitkit from a pubky made here, or brings the open one a session again,
+    /// as after it ended Bitkit's: that one reads only what it holds.
     private var needsRingApproval: Bool {
-        lacksWallet && PubkyProfileManager.needsRingApproval(publicKey: pubkyProfile.publicKey)
+        PubkyProfileManager.needsRingApproval(publicKey: pubkyProfile.publicKey)
     }
 
     /// While the profile can't be signed in, nothing is imported, and nothing opens a wallet that isn't set up on this phone yet. One
