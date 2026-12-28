@@ -915,6 +915,33 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(PaykitRingNote.load().flatMap { $0.isSignedElsewhere ? $0.pubky : nil })
     }
 
+    /// A restore's detached end can ask with the old signer ID after "Manage this pubky in Bitkit" got another.
+    func testARefusalOfAnOldSignerIdSaysNothingOnceBitkitHasTakenOver() async throws {
+        try isolateKeychain(.paykitRingNote)
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+        let (steps, stateStore) = (FakeSteps(), MemoryStateStore())
+        var state = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        state.restoredSignerId = steps.account.signerId
+        stateStore.state = state
+
+        var signsHere = try await flow(steps, stateStore).signsHere(identitySecret: Data([9])) { _ in
+            stateStore.state?.restoredSignerId = Data([7])
+            throw WalletError.NotSigner
+        }
+
+        XCTAssertFalse(signsHere)
+        XCTAssertNil(stateStore.state?.isSignedElsewhere)
+        XCTAssertNil(PaykitRingNote.load())
+
+        signsHere = try await flow(steps, stateStore).signsHere(identitySecret: Data([9])) { _ in throw WalletError.NotSigner }
+
+        XCTAssertFalse(signsHere)
+        XCTAssertEqual(stateStore.state?.isSignedElsewhere, true)
+        XCTAssertEqual(PaykitRingNote.load()?.isSignedElsewhere, true)
+    }
+
     private func flow(
         _ steps: FakeSteps, _ stateStore: PaykitEnrollmentStateStore, _ backup: Backup = Backup(), identity: String = pubkyA
     ) -> PaykitEnrollmentFlow<FakeSteps> {

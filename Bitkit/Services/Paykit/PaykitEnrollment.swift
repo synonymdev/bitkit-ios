@@ -495,11 +495,19 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func signsHere(
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Bool {
+        let asked = try savedState()?.restoredSignerId
         do {
             return try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner)
         } catch WalletError.NotSigner {
             Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
-            try stateStore.noteSigner(isElsewhere: true)
+            try stateStore.changing {
+                // Not once Bitkit has taken over meanwhile, which the old ID tells nothing about.
+                guard try savedState()?.restoredSignerId == asked else { return }
+                if AdoptedPubkyReference.current == nil {
+                    PaykitRingNote.update(identity) { $0.isSignedElsewhere = true }
+                }
+                try stateStore.noteSigner(isElsewhere: true)
+            }
             return false
         }
     }
