@@ -29,6 +29,9 @@ final class LegacyPaykitImportTests: XCTestCase {
         private var denied: [Data] = []
         private(set) var writes: [Write] = []
         private var failing: Set<String> = []
+        private var failure: Error = Dropped()
+        private var listFailures: [Error] = []
+        private(set) var reads = 0
         private var beforeNextBlock: (@Sendable () async -> Void)?
         private var duringNextKeep: (@Sendable () async -> Void)?
 
@@ -36,8 +39,12 @@ final class LegacyPaykitImportTests: XCTestCase {
             [Set(kept.filter { !denied.contains($0) }.map(key)), Set(denied.map(key))]
         }
 
-        func fail(_ keys: Set<String>) {
-            failing = keys
+        func fail(_ keys: Set<String>, with error: Error = Dropped()) {
+            (failing, failure) = (keys, error)
+        }
+
+        func failNextList(with error: Error) {
+            listFailures = [error]
         }
 
         func beforeNextBlock(_ run: @escaping @Sendable () async -> Void) {
@@ -57,12 +64,16 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
 
         private func write(_ write: Write, of peer: Data) throws {
-            guard !failing.contains(key(peer)) else { throw Dropped() }
+            guard !failing.contains(key(peer)) else { throw failure }
             writes.append(write)
         }
 
         func allowList() async throws -> AllowList {
-            AllowList(peers: kept.map { AllowedPeer(pubky: $0, kept: true, reply: nil) }, deny: denied, flagged: [], inviteCodes: [])
+            reads += 1
+            if let error = listFailures.popLast() {
+                throw error
+            }
+            return AllowList(peers: kept.map { AllowedPeer(pubky: $0, kept: true, reply: nil) }, deny: denied, flagged: [], inviteCodes: [])
         }
 
         func keepPeer(peer: Data) async throws {
@@ -1730,6 +1741,39 @@ final class LegacyPaykitImportTests: XCTestCase {
         await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
         XCTAssertEqual(try names, [Self.alex: "Alex"], "Robin, saved before the failure, is the user's own")
         XCTAssertTrue(try isDone)
+    }
+
+    func testAContactWhoseSaveMayStillGoThroughStaysTheUsersOwn() async throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+        let kept = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1])))
+        let ends: [(save: Error?, read: Error?, names: [String: String], reads: Int)] = [
+            (noAnswer, nil, [:], 1),
+            (kept, nil, [:], 1),
+            // Nothing was sent yet, so the wallet's next answer tells that they aren't saved.
+            (nil, noAnswer, [Self.robin: "Robin"], 2),
+        ]
+        for (save, read, names, reads) in ends {
+            let name = "save: \(String(describing: save)), read: \(String(describing: read))"
+            wallet = FakeWallet()
+            saved.withLock { $0 = nil }
+            try store.update { $0.addLegacyContacts(["pubky\(Self.robin)": "Robin"], except: [], of: identity) }
+            if let save {
+                await wallet.fail([Self.robin], with: save)
+            }
+            if let read {
+                await wallet.failNextList(with: read)
+            }
+
+            do {
+                try await manager().addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
+                XCTFail("\(name): the failure is reported")
+            } catch {}
+
+            XCTAssertEqual(try self.names, names, name)
+            let asked = await wallet.reads
+            XCTAssertEqual(asked, reads, name)
+        }
     }
 
     func testAContactThatFailsAsAWipeBeginsIsNotedNowhere() async throws {

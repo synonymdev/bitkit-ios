@@ -1075,15 +1075,16 @@ class ContactsManager: ObservableObject {
     }
 
     /// Saves a contact the user picked, who then is none of those taken over from Bitkit 3.2 any more. That is noted first, so
-    /// nothing that ends in between leaves them as one, and taken back for one the wallet surely doesn't have. Once a reset
-    /// overtook the save nothing is noted, as a wipe leaves nothing behind.
+    /// nothing that ends in between leaves them as one, and taken back for one the wallet surely doesn't have: not while the
+    /// save may still go through, which no look at the wallet tells. Once a reset overtook the save nothing is noted, as a wipe
+    /// leaves nothing behind.
     private func savePicked(_ publicKey: String, of owner: String?, while isCurrent: @escaping @MainActor () -> Bool) async throws {
         if let owner {
             try legacyPaykitImport.forget(publicKey, of: owner)
         }
         do {
             try await contactsHost.saveContact(publicKey: publicKey) { await isCurrent() }
-        } catch {
+        } catch where !PaykitWalletService.mayTakeEffect(error) {
             if let owner, isCurrent(), let saved = try? await contactsHost.contacts(), isCurrent(),
                !saved.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })
             {
