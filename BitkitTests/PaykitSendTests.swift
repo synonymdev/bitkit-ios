@@ -1158,6 +1158,8 @@ final class PaykitSendTests: XCTestCase {
                 ],
                 "wallet__payment_request_waiting_for_details", "wallet__payment_request_waiting_for_details"
             ),
+            // This phone's to set right, so it isn't told that details are awaited.
+            (["waiting_for_list_clock_behind"], "wallet__contact_pay_clock_behind", "wallet__contact_pay_clock_behind"),
             (
                 ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended", "transport_no_answer"],
                 "wallet__payment_request_identity_unconfirmed", "wallet__payment_request_identity_unconfirmed"
