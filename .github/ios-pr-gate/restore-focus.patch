@@ -1,0 +1,30 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -1031,11 +1031,12 @@ async function typeRecoveryWords(seed: string) {
+     await elementById(id).waitForDisplayed();
+     for (let attempt = 0; attempt < 2; attempt++) {
+       const field = elementById(id);
+-      await field.click();
++      if (index === 0 || attempt > 0) await field.click();
+       await field.setValue(word);
+       if ((await elementById(id).getAttribute('value')) === word) break;
+       if (attempt === 1) throw new Error(`Recovery input did not match at ${id}`);
+     }
++    if (index < words.length - 1) await elementById(id).addValue('\n');
+   }
+   if (await driver.isKeyboardShown()) {
+     const done = $(
+@@ -1048,6 +1049,12 @@ async function typeRecoveryWords(seed: string) {
+       timeoutMsg: 'Recovery keyboard did not close',
+     });
+   }
++  for (const [index, word] of words.entries()) {
++    const id = `Word-${index}`;
++    if ((await elementById(id).getAttribute('value')) !== word) {
++      throw new Error(`Recovery input changed after entry at ${id}`);
++    }
++  }
+ }
+
+ export async function restoreWallet(

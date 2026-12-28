@@ -1,0 +1,83 @@
+diff --git a/ci_run_ios.sh b/ci_run_ios.sh
+index 0302424..fe8441c 100755
+--- a/ci_run_ios.sh
++++ b/ci_run_ios.sh
+@@ -61,11 +61,11 @@ ensure_booted_simulator() {
+   exit 1
+ }
+
+-SIMULATOR_UDID="$(ensure_booted_simulator)"
++SIMULATOR_UDID="${SIMULATOR_UDID:-$(ensure_booted_simulator)}"
+ export SIMULATOR_UDID
+ echo "[ci_run_ios] Using iOS Simulator UDID: ${SIMULATOR_UDID}" >&2
+ echo "[ci_run_ios] Booted device info:" >&2
+-xcrun simctl list devices available | awk -v id="$SIMULATOR_UDID" 'index($0, id) { print; exit }' >&2
++python3 .ci/.github/ios-pr-gate/bounded-probe.py 60 xcrun simctl bootstatus "$SIMULATOR_UDID" >&2
+
+ # The restore case records its own non-sensitive stage markers.
+ source ./scripts/migration-diagnostics.sh
+@@ -79,7 +79,8 @@ cleanup() {
+   if [[ $status -ne 0 ]] && ! compgen -G "$ARTIFACTS_DIR/*/failure/simulator.log" >/dev/null; then
+     failure_flag=--failure
+   fi
+-  python3 scripts/collect-ios-diagnostics.py --output "$ARTIFACTS_DIR/attempt-end" \
++  echo "[ci_run_ios] Collecting attempt-end diagnostics (status=$status)" >&2
++  python3 .ci/.github/ios-pr-gate/bounded-probe.py 90 python3 scripts/collect-ios-diagnostics.py --output "$ARTIFACTS_DIR/attempt-end" \
+     --udid "$SIMULATOR_UDID" --app-id "${APP_ID_IOS:-to.bitkit}" ${failure_flag:+"$failure_flag"} || true
+   return "$status"
+ }
+diff --git a/test/helpers/navigation.ts b/test/helpers/navigation.ts
+index a7f3f57..726693b 100644
+--- a/test/helpers/navigation.ts
++++ b/test/helpers/navigation.ts
+@@ -6,6 +6,7 @@ import {
+   withMoveToSparkIntroRecovery,
+ } from './actions';
+ import { CONTACTS_SCREEN_IDS, isContactsScreenOpen } from './pubky-screen';
++import { tapAndExpect } from './outcome';
+
+ export type SettingsTab = 'general' | 'security' | 'advanced';
+
+@@ -102,8 +103,14 @@ export async function openHomeWidgets() {
+  * Closes the drawer and navigates back to the Wallet home screen.
+  */
+ export async function doNavigationClose() {
+-  await sleep(500);
+-  await tap('HeaderMenu');
++  await withMoveToSparkIntroRecovery(() =>
++    waitForWalletHomeCondition(() => elementById('HeaderMenu').isDisplayed())
++  );
++  await tapAndExpect(
++    { id: 'HeaderMenu' },
++    { anyVisible: [{ id: 'DrawerWallet' }] },
++    { stationary: true }
++  );
+   await tap('DrawerWallet');
+   await sleep(500);
+ }
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 42ae61d..61ab34c 100644
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -453,7 +453,7 @@ export async function tapAndExpect(target: VisibleTarget, outcome: Outcome, { st
+             if (rect.width <= 0 || rect.height <= 0) return false;
+             previous = JSON.stringify(rect);
+             if (previous !== last) return false;
+-            if (target.id === 'ReceiveTagsSubmit' || target.id === 'HardwareWalletPairedFinish') {
++            if (['HeaderMenu', 'ReceiveTagsSubmit', 'HardwareWalletPairedFinish'].includes(target.id)) {
+               center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+             }
+             ready = button;
+diff --git a/wdio.conf.ts b/wdio.conf.ts
+index abb3b13..b872583 100644
+--- a/wdio.conf.ts
++++ b/wdio.conf.ts
+@@ -210,7 +210,7 @@ export const config: WebdriverIO.Config = {
+   connectionRetryTimeout: isIosCI ? 600_000 : 360_000,
+   //
+   // Default request retries count
+-  connectionRetryCount: 3,
++  connectionRetryCount: 0,
+   //
+   // Test runner services
+   // Services take over a specific job you don't want to take care of. They enhance

@@ -1,0 +1,134 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+index f6d4456..f5d62c6 100644
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -855,19 +855,29 @@ export async function completeOnboarding({ enableUsdt = false }: { enableUsdt?:
+   await waitForWalletHome({ enableUsdt, timeout: 210_000 });
+ }
+
++async function gateVisible(...ids: string[]): Promise<boolean> {
++  if (!driver.isIOS) {
++    for (const id of ids) if (await elementById(id).isDisplayed()) return true;
++    return false;
++  }
++  const names = ids.map(id => JSON.stringify(id)).join(', ');
++  const matches = await driver.findElements(
++    '-ios predicate string', `name IN {${names}} AND visible == 1`
++  );
++  return matches.length > 0;
++}
++
+ export async function waitForWalletHome({
+   enableUsdt = false,
+   timeout = 60_000,
+ }: { enableUsdt?: boolean; timeout?: number } = {}) {
+   // A timed introduction can hide the wallet from the accessibility tree.
+   await browser.waitUntil(
+-    async () =>
+-      (await elementById('UsdtIntroDecline').isDisplayed()) ||
+-      (await elementById('TotalBalance-primary').isDisplayed()),
+-    { timeout, interval: 250, timeoutMsg: 'Wallet home or USDT introduction did not appear' }
++    () => gateVisible('UsdtIntroDecline', 'TotalBalance-primary'),
++    { timeout, interval: 500, timeoutMsg: 'Wallet home or USDT introduction did not appear' }
+   );
+   const introHandled = await handleUsdtIntro({ enable: enableUsdt });
+-  await waitForWalletHomeCondition(() => elementById('TotalBalance-primary').isDisplayed(), {
++  await waitForWalletHomeCondition(() => gateVisible('TotalBalance-primary'), {
+     enableUsdt,
+     introHandled,
+     timeout,
+@@ -907,7 +917,7 @@ export async function waitForWalletHomeCondition(
+     let backupVisible = false;
+     await browser.waitUntil(
+       async () => {
+-        introVisible = await elementById('UsdtIntroDecline').isDisplayed();
++        introVisible = await gateVisible('UsdtIntroDecline');
+         backupVisible =
+           deferBackup && !introVisible && (await elementById(backupLaterId).isDisplayed());
+         if (introVisible || backupVisible) return true;
+@@ -958,9 +968,9 @@ export async function handleUsdtIntro({
+   };
+   const buttonId = enable ? 'UsdtIntroEnable' : 'UsdtIntroDecline';
+   const visible = await browser
+-    .waitUntil(() => elementById(buttonId).isDisplayed(), {
++    .waitUntil(() => gateVisible(buttonId), {
+       timeout: remaining(enable ? 15_000 : 5_000),
+-      interval: 200,
++      interval: 500,
+       timeoutMsg: `USDT introduction ${buttonId} did not appear`,
+     })
+     .then(() => true)
+@@ -1114,8 +1124,9 @@ export async function restoreWallet(
+   await waitForSetupWalletScreenFinish();
+
+   // Wait for Get Started
+-  const getStarted = await elementById('GetStartedButton');
+-  await getStarted.waitForDisplayed({ timeout: 180000 });
++  await browser.waitUntil(() => gateVisible('GetStartedButton'), {
++    timeout: 180_000, interval: 1000, timeoutMsg: 'GetStartedButton did not appear after restore',
++  });
+   await tap('GetStartedButton');
+   await sleep(1000);
+
+@@ -1774,7 +1785,9 @@ export async function waitForToastBestEffort(
+  */
+ export async function acknowledgeReceivedPayment({ timeout = 30_000 }: { timeout?: number } = {}) {
+   await withMoveToSparkIntroRecovery(() =>
+-    elementById('ReceivedTransaction').waitForDisplayed({ timeout })
++    browser.waitUntil(() => gateVisible('ReceivedTransaction'), {
++      timeout, interval: 500, timeoutMsg: `element ("~ReceivedTransaction") still not displayed after ${timeout}ms`,
++    })
+   );
+   await sleep(500);
+   await tap('ReceivedTransactionButton');
+diff --git a/test/helpers/lnd.ts b/test/helpers/lnd.ts
+index 9f07ffa..a965419 100644
+--- a/test/helpers/lnd.ts
++++ b/test/helpers/lnd.ts
+@@ -11,6 +11,7 @@ import {
+ } from './actions';
+ import { LndConfig, lndHost } from './constants';
+ import { openSettings } from './navigation';
++import { tapAndExpect } from './outcome';
+ import createLndRpc, { LnRpc, WalletUnlockerRpc } from '@radar/lnrpc';
+
+ export async function setupLND(
+@@ -143,8 +144,11 @@ export async function getLDKNodeID(): Promise<string> {
+   await elementById('LDKNodeID').waitForDisplayed({ timeout: 60_000 });
+   const ldkNodeId = (await elementById('LDKNodeID').getText()).trim();
+   console.info({ ldkNodeId });
+-  await sleep(500);
+-  await tap('NavigationBack');
++  await tapAndExpect(
++    { id: 'NavigationBack' },
++    { all: [{ visible: { id: 'LightningNodeInfo' } }, { hidden: { id: 'LDKNodeID' } }] },
++    { stationary: true }
++  );
+   return ldkNodeId;
+ }
+
+diff --git a/test/helpers/setup.ts b/test/helpers/setup.ts
+index d04867b..fac87dc 100644
+--- a/test/helpers/setup.ts
++++ b/test/helpers/setup.ts
+@@ -79,9 +79,18 @@ export async function reinstallApp({ localBoostFees = false } = {}) {
+   await installAppGrantingPermissions(appPath);
+   grantIOSCameraPermission(appId);
+   if (driver.isIOS) {
+-    await browser.waitUntil(async () => (await driver.execute<number>('mobile: queryAppState', { bundleId: appId })) > 0, {
++    let registeredAt: number | undefined;
++    await browser.waitUntil(async () => {
++      const state = await driver.execute<number>('mobile: queryAppState', { bundleId: appId });
++      if (state !== 1) {
++        registeredAt = undefined;
++        return false;
++      }
++      registeredAt ??= performance.now();
++      return performance.now() - registeredAt >= 3000;
++    }, {
+       timeout: 30_000,
+-      interval: 500,
++      interval: 1000,
+       timeoutMsg: 'Simulator did not register the installed Bitkit app',
+     });
+   }

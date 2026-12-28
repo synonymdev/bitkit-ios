@@ -1,0 +1,36 @@
+diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
+--- a/test/specs/boost.e2e.ts
++++ b/test/specs/boost.e2e.ts
+@@ -135,15 +135,18 @@
+     // check activity item after mine
+     await elementById('ActivityShort-0').waitForDisplayed();
+     await elementById('ActivityShort-1').waitForDisplayed();
++    await elementById('BoostingIcon').waitForDisplayed({ reverse: true, timeout: 150_000 });
+     await tapAndExpect(
+       { id: 'ActivityShort-0' },
+-      { all: [{ visible: { id: 'StatusConfirmed' } }] }
++      { all: [{ visible: { id: 'StatusConfirmed' } }] },
++      { stationary: true }
+     );
+     await elementById('StatusConfirmed').waitForDisplayed();
+     await doNavigationClose();
+     await tapAndExpect(
+       { id: 'ActivityShort-1' },
+-      { all: [{ visible: { id: 'StatusConfirmed' } }] }
++      { all: [{ visible: { id: 'StatusConfirmed' } }] },
++      { stationary: true }
+     );
+     await elementById('StatusConfirmed').waitForDisplayed();
+   });
+@@ -264,8 +267,10 @@
+     // check activity item after mine
+     await elementById('ActivityShort-0').waitForDisplayed();
++    await elementById('BoostingIcon').waitForDisplayed({ reverse: true, timeout: 150_000 });
+     await tapAndExpect(
+       { id: 'ActivityShort-0' },
+-      { all: [{ visible: { id: 'StatusConfirmed' } }] }
++      { all: [{ visible: { id: 'StatusConfirmed' } }] },
++      { stationary: true }
+     );
+     await elementById('StatusConfirmed').waitForDisplayed();
+     await doNavigationClose();

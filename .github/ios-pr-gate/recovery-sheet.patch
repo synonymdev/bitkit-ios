@@ -1,0 +1,13 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -826,7 +826,7 @@ export async function getSeed({
+   if (!seed) throw new Error('Could not read seed from "SeedContainer"');
+
+-  // close the modal
+-  await swipeFullScreen('down');
++  await dragOnElement('SeedContainer', 'down', 0.75, 0.5, 0.05, 250);
++  await elementById('SeedContainer').waitForDisplayed({ reverse: true, timeout: 30_000 });
+
+   await doNavigationClose();
+   return seed;

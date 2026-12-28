@@ -1,0 +1,43 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -423,11 +423,11 @@
+-export async function tapAndExpect(target: VisibleTarget, outcome: Outcome) {
++export async function tapAndExpect(target: VisibleTarget, outcome: Outcome, { stationary = false } = {}) {
+   await actAndExpect(
+     `tap ${label(target)}`,
+     async () => {
+-      if (driver.isIOS && 'id' in target && [
++      if (driver.isIOS && 'id' in target && (stationary || [
+         'AddressContinue', 'DialogConfirm', 'HardwareWalletFoundConnect', 'HardwareWalletPairedFinish',
+         'SendTagsSubmit', 'UsdtRecipientContinue',
+-      ].includes(target.id)) {
++      ].includes(target.id))) {
+-        const canDismissKeyboard = !['HardwareWalletFoundConnect', 'SendTagsSubmit'].includes(target.id);
++        const canDismissKeyboard = !stationary && !['HardwareWalletFoundConnect', 'SendTagsSubmit'].includes(target.id);
+         let triedDismissal = false;
+         let previous = '';
+diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
+--- a/test/specs/boost.e2e.ts
++++ b/test/specs/boost.e2e.ts
+@@ -233,5 +233,18 @@
+     // check activity after restore
+-    await (await elementByIdWithin('ActivityShort-0', 'BoostingIcon')).waitForDisplayed();
+-    await tapAndExpect({ id: 'ActivityShort-0' }, { all: [{ visible: { id: 'BoostedButton' } }] });
++    for (let attempt = 0; attempt < 2; attempt++) {
++      await (await elementByIdWithin('ActivityShort-0', 'BoostingIcon')).waitForDisplayed();
++      if (attempt) console.info('[navigation-retry] RestoredBoost');
++      try {
++        await tapAndExpect(
++          { id: 'ActivityShort-0' }, { all: [{ visible: { id: 'BoostedButton' } }] }, { stationary: true }
++        );
++        break;
++      } catch (error) {
++        if (attempt || await elementById('BoostedButton').isDisplayed() ||
++            await elementById('ActivityAmount').isDisplayed() ||
++            !(await elementById('HomeScrollView').isDisplayed()) ||
++            !(await elementById('ActivityShort-0').isDisplayed())) throw error;
++      }
++    }
+     await elementById('BoostedButton').waitForDisplayed();
+     await elementById('StatusBoosting').waitForDisplayed();

@@ -1,0 +1,26 @@
+diff --git a/test/helpers/ios-diagnostics.ts b/test/helpers/ios-diagnostics.ts
+--- a/test/helpers/ios-diagnostics.ts
++++ b/test/helpers/ios-diagnostics.ts
+@@ -262,3 +262,3 @@
+     body: body === undefined ? undefined : JSON.stringify(body),
+-    signal: AbortSignal.timeout(endpoint.includes('recording') ? 30_000 : 10_000),
++    signal: AbortSignal.timeout(endpoint.includes('recording') || ['source', 'screenshot'].includes(endpoint) ? 30_000 : 10_000),
+   });
+diff --git a/wdio.conf.ts b/wdio.conf.ts
+index a168bcc..cc9dc22 100644
+--- a/wdio.conf.ts
++++ b/wdio.conf.ts
+@@ -155,5 +155,5 @@ export const config: WebdriverIO.Config = {
+           // 🩹 Stability improvements
+           'appium:newCommandTimeout': 300,
+-          'appium:wdaLaunchTimeout': 300000,
++          'appium:wdaLaunchTimeout': 600_000,
+           'appium:wdaConnectionTimeout': 300000,
+           'appium:wdaStartupRetries': 3,
+@@ -201,5 +201,5 @@ export const config: WebdriverIO.Config = {
+   //
+   // On iOS CI, allow time for simulator setup and app installation before the WDA launch wait.
+-  connectionRetryTimeout: isIosCI || process.env.GITHUB_ACTIONS === 'true' ? 600_000 : 360_000,
++  connectionRetryTimeout: isIosCI || process.env.GITHUB_ACTIONS === 'true' ? 900_000 : 360_000,
+   //
+   // Default request retries count

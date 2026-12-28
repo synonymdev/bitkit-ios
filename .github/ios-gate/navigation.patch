@@ -1,0 +1,73 @@
+diff --git a/test/helpers/navigation.ts b/test/helpers/navigation.ts
+index 5a686f9..a7f3f57 100644
+--- a/test/helpers/navigation.ts
++++ b/test/helpers/navigation.ts
+@@ -19,7 +19,23 @@ export async function openSettings(tab: SettingsTab = 'general') {
+   );
+   await sleep(500);
+   await tap('HeaderMenu');
+-  await elementById('DrawerSettings').waitForDisplayed();
++  const deadline = Date.now() + 30_000;
++  const retryAfter = Date.now() + 2_000;
++  let retried = false;
++  await browser.waitUntil(
++    async () => {
++      if (await elementById('DrawerSettings').isDisplayed()) return true;
++      if (!retried && Date.now() >= retryAfter && (await elementById('HeaderMenu').isDisplayed())) {
++        retried = true;
++        if (!(await elementById('DrawerSettings').isDisplayed()) && Date.now() < deadline) {
++          console.info('[navigation-retry] HeaderMenu');
++          await elementById('HeaderMenu').click();
++        }
++      }
++      return false;
++    },
++    { timeout: 30_000, timeoutMsg: 'DrawerSettings did not appear after opening HeaderMenu' }
++  );
+   await tap('DrawerSettings');
+   await sleep(500);
+   if (tab !== 'general') {
+diff --git a/test/specs/transfer.e2e.ts b/test/specs/transfer.e2e.ts
+index 754d792..9eaf2e4 100644
+--- a/test/specs/transfer.e2e.ts
++++ b/test/specs/transfer.e2e.ts
+@@ -11,7 +11,8 @@ import {
+   expectTextWithin,
+   swipeFullScreen,
+   elementByIdWithin,
+-  dismissQuickPayIntro,
++  dismissChannelPaymentIntros,
++  tryDismissQuickPayIntroIfVisible,
+   waitForToast,
+   acknowledgeExternalSuccess,
+   dismissBackgroundPaymentsTimedSheet,
+@@ -86,7 +87,14 @@ describe('@transfer - Transfer', () => {
+     await expect(totalBalance).not.toHaveText('100 000');
+
+     // check activity
+-    await elementById('ActivityShort-0').waitForDisplayed();
++    let dismissedQuickPay = false;
++    await browser.waitUntil(
++      async () => {
++        if (!dismissedQuickPay) dismissedQuickPay = await tryDismissQuickPayIntroIfVisible();
++        return elementById('ActivityShort-0').isDisplayed();
++      },
++      { timeout: 30_000, timeoutMsg: 'ActivityShort-0 missing after channel opening' }
++    );
+     await expectTextWithin('ActivityShort-0', 'Transfer');
+     await elementById('ActivityShort-1').waitForDisplayed();
+     await expectTextWithin('ActivityShort-1', 'Received');
+@@ -97,8 +105,11 @@ describe('@transfer - Transfer', () => {
+     await electrum?.waitForSync();
+     await waitForToast('SpendingBalanceReadyToast');
+
+-    await dismissBackgroundPaymentsTimedSheet({ triggerTimedSheet: true });
+-    await dismissQuickPayIntro({ triggerTimedSheet: true });
++    if (dismissedQuickPay) {
++      await dismissBackgroundPaymentsTimedSheet({ triggerTimedSheet: true });
++    } else {
++      await dismissChannelPaymentIntros();
++    }
+
+     await expectNoTextWithin('ActivitySpending', '0');
+     await waitForActiveChannel(lnd, ldkNodeId);

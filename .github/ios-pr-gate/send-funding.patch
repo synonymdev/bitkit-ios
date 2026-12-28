@@ -1,0 +1,48 @@
+diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
+index 6adeb24..a484fe5 100644
+--- a/test/specs/send.e2e.ts
++++ b/test/specs/send.e2e.ts
+@@ -43,4 +43,5 @@ import {
+   waitForActiveChannel,
+   openLNDAndSync,
++  payDirectInvoice,
+   checkChannelStatus,
+ } from '../helpers/lnd';
+@@ -115,8 +116,5 @@ describe('@send - Send', () => {
+     await closeReceiveBeforePayment();
+
+-    // const dec = await lnd.decodePayReq({ payReq: receive });
+-    // console.info(JSON.stringify(dec, null, 2));
+-    const response = await lnd.sendPaymentSync({ paymentRequest: receive, amt: String(spending) });
+-    if (response.paymentError) throw new Error(`Lightning funding failed: ${response.paymentError}`);
++    await payDirectInvoice(lnd, ldkNodeId, receive, spending, true);
+     await acknowledgeReceivedPayment();
+
+@@ -137,5 +135,5 @@ describe('@send - Send', () => {
+     }
+
+-    return { lnd, totalBalance };
++    return { lnd, ldkNodeId, totalBalance };
+   }
+
+@@ -266,5 +264,5 @@ describe('@send - Send', () => {
+
+   ciIt('@send_quickpay_2 @ios_gate - Amountless unified invoices and QuickPay limits', async () => {
+-    const { lnd, totalBalance } = await prepareSendWallet(7_000);
++    const { lnd, ldkNodeId, totalBalance } = await prepareSendWallet(7_000);
+     const { address: onchainAddress } = await lnd.newAddress();
+
+@@ -378,6 +376,5 @@ describe('@send - Send', () => {
+       const receive2 = await getReceiveAddress('lightning');
+       await closeReceiveBeforePayment();
+-      const funding = await lnd.sendPaymentSync({ paymentRequest: receive2, amt: '10000' });
+-      if (funding.paymentError) throw new Error(`Lightning top-up failed: ${funding.paymentError}`);
++      await payDirectInvoice(lnd, ldkNodeId, receive2, 10_000, true);
+       await acknowledgeReceivedPayment();
+       spendingSats += 10_000;
+@@ -428,4 +425,4 @@ describe('@send - Send', () => {
+     const receive = await getReceiveAddress('lightning');
+     await closeReceiveBeforePayment();
+-    await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
++    await payDirectInvoice(lnd, ldkNodeId, receive, 10_000, true);
+     await acknowledgeReceivedPayment();
