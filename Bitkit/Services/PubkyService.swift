@@ -617,6 +617,27 @@ actor PubkySessionService {
         }
     }
 
+    /// The user's tap to have Bitkit manage its own pubky: the one sign-in with the own key that a refused session of a pubky Ring
+    /// manages doesn't keep away. Its new session ends the note of the refusal. A session that serves is kept.
+    func signInToManage(secretKeyHex: String) async throws {
+        let epoch = try admit()
+        try await oneAtATime {
+            try self.check(epoch)
+            guard AdoptedPubkyReference.current == nil else { throw PubkyServiceError.identityChanged }
+            let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            if let session = self.session {
+                guard PubkyPublicKeyFormat.matches(session.publicKey, identity) else { throw PubkyServiceError.identityChanged }
+                if !PaykitSessionRefusal.isNoted(for: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
+                    return
+                }
+            } else {
+                guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
+            }
+            self.askedForEnd = nil
+            _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false, despiteRefusal: true)
+        }
+    }
+
     func reauthenticate(
         expectedIdentity: String,
         secretKeyHex: () -> String? = { PubkyProfileManager.activeSecretKeyHex() }
@@ -953,13 +974,17 @@ actor PubkySessionService {
         return try await step.value
     }
 
-    private func signInNow(secretKeyHex: String, epoch: Int, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
+    private func signInNow(
+        secretKeyHex: String, epoch: Int, startsPaykitWallet: Bool = true, despiteRefusal: Bool = false
+    ) async throws -> PubkyGrantSession {
         // A grant issued now could never activate, and nothing would revoke it.
         try check(epoch)
         // Before the first wait, in which a failed Ring sign-in can take its reference back.
         let adopted = AdoptedPubkyReference.current?.pubky
         guard try !PaykitRingRemoval.stands(for: adopted) else { throw PaykitRingRemoval.RemovedByRing() }
-        if adopted == nil, await PaykitSessionRefusal.stands(for: try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)) {
+        if adopted == nil, !despiteRefusal,
+           await PaykitSessionRefusal.stands(for: try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex))
+        {
             throw PaykitSessionRefusal.Refused()
         }
         try await configureClient()

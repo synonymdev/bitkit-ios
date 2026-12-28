@@ -254,6 +254,40 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(server.signIns, 0)
     }
 
+    func testTheTapToManageThePubkyHereSignsInDespiteARefusalAndEndsItsNote() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try Keychain.delete(key: .paykitSession)
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        do {
+            _ = try await sessions.signIn(secretKeyHex: Self.secretKeyHex)
+            XCTFail("Only Ring brings a session")
+        } catch is PaykitSessionRefusal.Refused {}
+
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(server.signIns, 1)
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+        XCTAssertEqual(try storedSession(), "new")
+        // A session that serves is kept.
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
+    }
+
+    func testTheTapNeverSignsInWithTheKeyOfAPubkyLinkedFromRing() async throws {
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        let server = Homeserver()
+
+        do {
+            try await service(server).signInToManage(secretKeyHex: Self.secretKeyHex)
+            XCTFail("expected a refusal")
+        } catch PubkyServiceError.identityChanged {}
+
+        XCTAssertEqual(server.signIns, 0)
+    }
+
     func testRingsRecordsThatCantBeReadDontCountAsRingGone() async throws {
         struct Unreadable: Error {}
         try saveMarker(isSignedElsewhere: true)

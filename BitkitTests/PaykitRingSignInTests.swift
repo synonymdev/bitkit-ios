@@ -37,6 +37,7 @@ final class PaykitRingSignInTests: XCTestCase {
         /// Whether the pubky asked about is one made in Bitkit, whose key the phone has.
         var isOwnPubky = false
         var isRingsPubky = false
+        var isTakingOver = false
         var marker: PaykitEnrollmentState?
         var openedLinks: [URL] = []
         var steps: [Step] = []
@@ -313,6 +314,7 @@ final class PaykitRingSignInTests: XCTestCase {
             )
             calls.isOwnPubky = { _ in self.lock.withLock { self.isOwnPubky } }
             calls.isRingsPubky = { _ in self.lock.withLock { self.isRingsPubky } }
+            calls.isTakingOver = { self.lock.withLock { self.isTakingOver } }
             calls.loadMarker = { self.lock.withLock { self.marker ?? self.enrollment } }
             return calls
         }
@@ -1073,6 +1075,24 @@ final class PaykitRingSignInTests: XCTestCase {
 
         XCTAssertNil(resumed)
         XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+        XCTAssertEqual(world.installs, 0)
+    }
+
+    /// Until the takeover is over the marker has no app of Bitkit's, which alone would let an approval from before replace the store.
+    func testRingsApprovalIsNotTakenWhileBitkitTakesSigningOver() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        await fulfillment(of: [left], timeout: 10)
+        try world.approve(XCTUnwrap(world.openedLinks.first))
+        world.isTakingOver = true
+
+        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+        XCTAssertNil(resumed)
         XCTAssertNil(world.enrollment)
         XCTAssertEqual(world.installs, 0)
     }

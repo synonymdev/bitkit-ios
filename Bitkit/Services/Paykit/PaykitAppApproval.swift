@@ -40,6 +40,8 @@ final class PaykitSigningWallet: Sendable {
         var noteSigner: @Sendable (_ isElsewhere: Bool) throws -> Void
         /// Whether an answer says that another installation signs, see `PaykitWalletService.saysSignedElsewhere`.
         var saysElsewhere: @Sendable (Error) -> Bool = { PaykitWalletService.isManagedElsewhere($0) }
+        /// Signs from here on in the place of another installation, see `PaykitManageHere`.
+        var takeOverSigning: @Sendable (_ identitySecret: Data) async throws -> Void = { _ in throw WalletError.NotSigner }
     }
 
     /// Without a connection a call can take minutes.
@@ -110,6 +112,14 @@ final class PaykitSigningWallet: Sendable {
     func startAccountAgain(identitySecret: Data, _ loss: AccountLoss?, isFinishing: Bool = false) async throws {
         guard let signerCare else { throw WalletError.NotSigner }
         try await run { _ in try await signerCare.startAccountAgain(identitySecret, loss, isFinishing) }
+    }
+
+    /// Only the user's tap calls it.
+    func takeOverSigning(identitySecret: Data) async throws {
+        guard let signerCare else { throw WalletError.NotSigner }
+        try await run { _ in try await signerCare.takeOverSigning(identitySecret) }
+        // It may have apps left to take off the identity.
+        progress.resumeSoon()
     }
 
     func keepSignerId(_ signerId: Data) async {
@@ -453,7 +463,9 @@ struct PaykitAppApproval: Sendable {
             if case WalletError.UpdateRequired? = failure {
                 throw WalletError.UpdateRequired
             }
-            throw PaykitWalletService.isManagedElsewhere(failure) ? WalletError.NotSigner : PaykitAppApprovalError.walletUnavailable
+            // A takeover that was cut short is finished by the same button, which another signer's screen has.
+            let isElsewhere = PaykitWalletService.isManagedElsewhere(failure) || failure.map(PaykitWalletService.isStartUnfinished) == true
+            throw isElsewhere ? WalletError.NotSigner : PaykitAppApprovalError.walletUnavailable
         }
         return signer
     }
