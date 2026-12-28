@@ -179,7 +179,7 @@ final class LdkOnchainBackendTests: XCTestCase {
             ("selectUtxos", { _ = try await backend.selectUtxos(targetSats: 1000, satsPerVByte: 2, algorithm: .branchAndBound, from: nil) }),
             ("totalFee", { _ = try await backend.totalFee(address: address, amountSats: 1000, satsPerVByte: 2, utxos: nil) }),
             ("quoteSendAll", { _ = try await backend.quoteSendAll(address: address, satsPerVByte: 2, utxos: nil) }),
-            ("cpfpFeeRate", { _ = try await backend.cpfpFeeRate(parentTxid: self.txid) }),
+            ("cpfpFeeRate", { _ = try await backend.cpfpFeeRate(parentTxid: self.txid, ownSatsPerVByte: nil) }),
             ("sync", { try await backend.sync() }),
         ]
         for (name, call) in calls {

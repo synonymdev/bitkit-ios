@@ -1201,8 +1201,17 @@ actor OnchainWalletService: OnchainBackend {
         )
     }
 
-    func cpfpFeeRate(parentTxid: String) async throws -> UInt64 {
-        try await Self.satsPerVByteCeil(wallet().calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true, destinationAddress: nil))
+    func cpfpFeeRate(parentTxid: String, ownSatsPerVByte: UInt64?) async throws -> UInt64 {
+        let open = try wallet()
+        do {
+            return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true, destinationAddress: nil))
+        } catch OnchainWalletError.FeeEstimateUnavailable {
+            guard let ownSatsPerVByte, ownSatsPerVByte > 0 else { throw OnchainWalletError.FeeEstimateUnavailable }
+            Logger.info("The server has no fee estimate, using the app's rate for the boost", context: Self.context)
+            return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRateForTarget(
+                parentTxid: parentTxid, targetFeeRate: Self.feeRate(satsPerVByte: ownSatsPerVByte), destinationAddress: nil
+            ))
+        }
     }
 
     // MARK: - Fee rates
@@ -1914,6 +1923,9 @@ protocol OnchainWalletHandle: AnyObject, Sendable {
     func calculateTotalFee(address: String, amountSats: UInt64, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> UInt64
     func quoteSendAll(address: String, feeRate: OnchainFeeRate, utxosToSpend: [OnchainOutPoint]?) async throws -> BitkitCore.OnchainSendAllQuote
     func calculateCpfpFeeRate(parentTxid: String, urgent: Bool, destinationAddress: String?) async throws -> OnchainFeeRate
+    func calculateCpfpFeeRateForTarget(
+        parentTxid: String, targetFeeRate: OnchainFeeRate, destinationAddress: String?
+    ) async throws -> OnchainFeeRate
 
     func listPendingBroadcasts() async throws -> [OnchainPendingBroadcast]
     func preparedSend(

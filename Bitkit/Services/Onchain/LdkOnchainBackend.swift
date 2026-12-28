@@ -97,7 +97,8 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         return OnchainSendAllQuote(feeSats: fee, recipientAmountSats: spendable > fee ? spendable - fee : 0, leftOutInputs: 0, leftOutSats: 0)
     }
 
-    func cpfpFeeRate(parentTxid: String) async throws -> UInt64 {
+    /// ldk-node has rates of its own for a server without an estimate.
+    func cpfpFeeRate(parentTxid: String, ownSatsPerVByte _: UInt64?) async throws -> UInt64 {
         try await lightning.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true).toSatPerVbCeil()
     }
 
