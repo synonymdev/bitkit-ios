@@ -7171,6 +7171,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaykitPaymentReference.make(note: "bitkit-lunch", orderId: UUID()), "bitkit-lunch")
     }
 
+    /// The request and its invoice carry the note as the field has it, and an invoice prints a control character as "\u{FFFD}".
+    func testLineBreaksAndOtherControlCharactersInANoteBecomeSpaces() {
+        XCTAssertEqual(
+            PaykitPaymentReference.oneLine("Dinner\r\nfor\ntwo\tat\u{2028}eight\u{7}!"), "Dinner for two at eight !"
+        )
+    }
+
+    /// "\r\n" counts as one space, which leaves room for what follows it.
+    func testANoteIsPutOnOneLineBeforeItIsCut() {
+        let letters = String(repeating: "a", count: 254)
+
+        XCTAssertEqual(PaykitPaymentReference.entered(letters + "\r\nX"), letters + " X")
+    }
+
+    func testAPlainNoteStaysAsTyped() {
+        for note in ["", "Dinner for two", "  spaced  ", "Café 👨‍👩‍👧 🇨🇭"] {
+            XCTAssertEqual(PaykitPaymentReference.oneLine(note), note)
+        }
+    }
+
     func testANoteTravelsWithoutControlCharactersAndIsRefusedOnlyWhenPaykitCantTakeIt() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))

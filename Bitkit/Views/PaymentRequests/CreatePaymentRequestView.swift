@@ -96,7 +96,8 @@ enum PaymentRequestEndpoints {
         var endpoints: [ListEndpoint] = []
         if rails.contains(.spending) {
             let lifetime = max(60, expiresAt.timeIntervalSince(now).rounded(.up))
-            let description = note.utf8.count <= maxInvoiceDescriptionBytes ? note : ""
+            let text = invoiceText(note)
+            let description = text.utf8.count <= maxInvoiceDescriptionBytes ? text : ""
             let bolt11 = try await made { try await invoice(sats, description, UInt32(min(lifetime, Double(UInt32.max)))) }
             endpoints.append(ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: bolt11))
         }
@@ -112,6 +113,28 @@ enum PaymentRequestEndpoints {
             try await endpoints.append(ListEndpoint(identifier: PaykitUsdt.identifier, payload: made(usdtAddress)))
         }
         return endpoints
+    }
+
+    /// `note` as the request's invoice describes it: some invoice services refuse a text with characters that don't print. Each
+    /// control character, line break and space of any kind becomes an ordinary space; invisible ones are left out, so an emoji
+    /// joined from several shows as those.
+    static func invoiceText(_ note: String) -> String {
+        var text = String.UnicodeScalarView()
+        for scalar in note.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .spaceSeparator, .lineSeparator, .paragraphSeparator: text.append(" ")
+            case .format, .privateUse, .unassigned: continue
+            default: text.append(scalar)
+            }
+        }
+        return String(text)
+    }
+
+    /// Whether an invoice's `description` says something else than its request's `note`, as typed or as the invoice carries it.
+    static func saysSomethingElse(_ description: String, than note: String?) -> Bool {
+        let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let note else { return true }
+        return text != note && text != invoiceText(note).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func made(_ payload: () async throws -> String) async throws -> String {
@@ -787,8 +810,11 @@ struct PaymentRequestDetailsView: View {
         }
         .onChange(of: offeredOptions.contains(.savings)) { prepareAddress() }
         .onChange(of: note) { _, value in
-            if !PaykitPaymentReference.fits(value) {
-                note = PaykitPaymentReference.capped(value)
+            // A return at the end closes the keyboard, which drops it.
+            guard value.last != "\n" || !isNoteFocused else { return }
+            let kept = PaykitPaymentReference.entered(value)
+            if !kept.unicodeScalars.elementsEqual(value.unicodeScalars) {
+                note = kept
             }
         }
     }

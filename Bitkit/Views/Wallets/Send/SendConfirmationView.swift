@@ -1056,7 +1056,7 @@ struct SendConfirmationView: View {
             }
 
             if let description = app.scannedLightningInvoice?.description, !description.isEmpty,
-               description.trimmingCharacters(in: .whitespacesAndNewlines) != oneOffPaymentRequestNote
+               PaymentRequestEndpoints.saysSomethingElse(description, than: oneOffPaymentRequestNote)
             {
                 SendSectionView(t("wallet__note")) {
                     ScrollView(.horizontal, showsIndicators: false) {

@@ -440,6 +440,20 @@ enum PaykitPaymentReference {
         })
     }
 
+    /// `note` on one line, as a request and its invoice carry it: each line break and other control character becomes a space.
+    static func oneLine(_ note: String) -> String {
+        withoutControls(
+            note.replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\u{2028}", with: " ")
+                .replacingOccurrences(of: "\u{2029}", with: " ")
+        )
+    }
+
+    /// `note` as the field keeps it: on one line, and no longer than a note.
+    static func entered(_ note: String) -> String {
+        capped(oneLine(note))
+    }
+
     static func make(note: String, orderId: UUID) -> String {
         guard note.isEmpty else { return carried(note) }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
