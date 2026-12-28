@@ -1336,13 +1336,13 @@ class ContactsManager: ObservableObject {
     /// same. Once it and every other one under way failed, a contact the wallet still has is no longer noted, unless Paykit may
     /// remove them later.
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
+        // Before the list has them: with the wallet having them still, they would count as saved again.
+        contactLeaving(key, true)
+        defer { contactLeaving(key, false) }
         guard let owner else { return try await contactsHost.removeContact(publicKey: key) { await isCurrent() } }
         let id = [owner, key]
         walletRemovals[id, default: (0, deletedContacts.contains(key, of: owner))].running += 1
-        // Before the list has them: with the wallet having them still, they would count as saved again.
-        contactLeaving(key, true)
         defer {
-            contactLeaving(key, false)
             walletRemovals[id]?.running -= 1
             if walletRemovals[id]?.running == 0 {
                 walletRemovals[id] = nil
@@ -1353,12 +1353,13 @@ class ContactsManager: ObservableObject {
             try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
             walletRemovals[id]?.staysNoted = true
         } catch {
-            // A paused wallet removes nobody, and lists nobody either. After a sign-out or switch the wallet open is another
-            // one, which tells nothing.
-            let isKept = if PaykitWalletPause.isRefusal(error) {
-                true
-            } else {
-                await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
+            let isKept = switch error {
+            // A paused wallet removes nobody, and lists nobody either.
+            case _ where PaykitWalletPause.isRefusal(error): true
+            // The check of the subscriptions, which comes before anything is removed.
+            case PaykitContactsError.activeSubscription, is PaykitRequestsError: true
+            // After a sign-out or switch the wallet open is another one, which tells nothing.
+            default: await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
             }
             if !isKept || PaykitWalletService.mayTakeEffect(error) {
                 walletRemovals[id]?.staysNoted = true

@@ -1842,6 +1842,18 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
     }
 
+    /// The wallet can be open before the identity is known.
+    func testADeletionIsToldAlsoWithoutAKnownOwner() async throws {
+        var leaving: [Bool] = []
+        let manager = makeManager(
+            host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in nil }, identity: nil, contactLeaving: { leaving.append($1) }
+        )
+
+        try await manager.removeContact(publicKey: aliceKey)
+
+        XCTAssertEqual(leaving, [true, false])
+    }
+
     func testADeletionIsNotedBeforeTheWalletRemovesTheContactAndNoLongerOnceThatFails() async throws {
         let deleted = DeletedContacts()
         // Another phone deleted Carol; this wallet still has her.
@@ -1939,6 +1951,26 @@ final class ContactsManagerTests: XCTestCase {
         } catch {}
 
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]])
+    }
+
+    /// Also while the user's acceptance of one has no answer.
+    func testAContactWhoStaysForASubscriptionIsNotNotedThoughTheWalletCantTellIfItHasThem() async throws {
+        let refusals: [Error] = [PaykitContactsError.activeSubscription(endsAt: nil), PaykitRequestsError.walletUnavailable]
+        for refusal in refusals {
+            let host = FakeContactsHost(saved: [aliceKey])
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            try await manager.loadContacts(for: ownerKey)
+            await host.failRemovals(of: [aliceKey], with: refusal)
+            await host.failReads(with: PaykitContactsError.walletUnavailable)
+
+            do {
+                try await manager.removeContact(publicKey: aliceKey)
+                XCTFail("The contact stays: \(refusal)")
+            } catch {}
+
+            XCTAssertFalse(DeletedContacts().contains(aliceKey, of: ownerKey), "\(refusal)")
+            UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        }
     }
 
     func testARemovalPaykitMaySendAgainStaysNotedThoughTheWalletHasTheContact() async throws {
@@ -2597,7 +2629,7 @@ final class ContactsManagerTests: XCTestCase {
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         clock: TestClock = TestClock(),
-        identity: String = ownerKey,
+        identity: String? = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
         openWalletIdentity: @escaping () -> String? = { nil },
         signIn: TestSignIn? = nil,

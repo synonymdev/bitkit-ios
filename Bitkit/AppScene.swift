@@ -451,6 +451,11 @@ struct AppScene: View {
                     presentIfReady()
                 }
             }
+            .onChange(of: sheets.isProfileDeletionOpen) { _, isOpen in
+                if !isOpen {
+                    presentIfReady()
+                }
+            }
             .onChange(of: pubkyProfile.automaticPaykitSession, initial: true) {
                 presentIfReady()
                 PaykitAutomaticPayments.profile = pubkyProfile
@@ -459,6 +464,10 @@ struct AppScene: View {
             .onChange(of: paymentRequests.opening?.id) {
                 guard let opening = paymentRequests.opening, !openPaymentRequest(opening.request, opening: opening) else { return }
                 paymentRequests.endOpening(opening.id)
+                if sheets.isProfileDeletionOpen, let start = opening.request.id.periodStart {
+                    // A tapped reminder waits for the end of Delete Profile's question.
+                    PaykitSubscriptionReminders.Tap.shared.due = .init(requestHash: opening.request.requestId.requestHash, periodStart: start)
+                }
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
                 guard isInvalid, let paymentRequestPreparation else { return }
@@ -1568,10 +1577,9 @@ struct AppScene: View {
         PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && isMainViewShown
     }
 
-    /// As master's check: no sheet up or sliding out, and the drawer closed.
+    /// As master's check: no sheet up or sliding out, and the drawer closed. Nor does Delete Profile ask anything.
     private var canPresentPaymentRequest: Bool {
-        isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet && !isSheetSlidingOut
-            && !app.showDrawer
+        isReadyForPaymentRequest && sheets.canPresentPaymentRequest && !isSheetSlidingOut && !app.showDrawer
     }
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
@@ -1686,7 +1694,7 @@ struct AppScene: View {
     private func openPaymentRequest(
         _ request: PaykitIncomingRequest, opening: PaymentRequestsModel.Opening? = nil, destinations: [PaykitDestination] = []
     ) -> Bool {
-        guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return false }
+        guard sheets.canPresentPaymentRequest else { return false }
         if let obstacle = paymentRequests.obstacle(toPaying: request.id, opensByItself: opening == nil) {
             if opening != nil {
                 obstacle.toast(in: app)

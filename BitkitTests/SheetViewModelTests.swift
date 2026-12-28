@@ -91,6 +91,25 @@ final class SheetViewModelTests: XCTestCase {
         }
     }
 
+    func testPaymentRequestsAndReceivedPaymentsWaitWhileDeleteProfileAsks() {
+        let sheets = SheetViewModel()
+        XCTAssertTrue(sheets.canPresentPaymentRequest)
+
+        sheets.isProfileDeletionOpen = true
+
+        XCTAssertFalse(sheets.canPresentPaymentRequest)
+        XCTAssertFalse(sheets.canPresentReceivedTx)
+        sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: 1000))
+        XCTAssertNil(sheets.activeSheetConfiguration)
+
+        sheets.isProfileDeletionOpen = false
+
+        XCTAssertTrue(sheets.canPresentPaymentRequest)
+        XCTAssertTrue(sheets.canPresentReceivedTx)
+        sheets.showSheet(.receive)
+        XCTAssertFalse(sheets.canPresentPaymentRequest)
+    }
+
     func testLateDismissOfPreviousSheetKeepsNextSheetOpen() {
         let sheets = SheetViewModel()
 

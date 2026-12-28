@@ -81,6 +81,8 @@ class SheetViewModel: ObservableObject {
 
     var onSendRequested: ((SendPresentationState, UUID) -> Void)?
 
+    /// Whether Delete Profile checks, asks or deletes. No payment request, proposal or received payment opens beside its questions.
+    @Published var isProfileDeletionOpen = false
     @Published var hardwareConnectHandlesPairing = false
     @Published private(set) var isReplacingSheet = false
     @Published private var pendingSheet: SheetConfiguration?
@@ -130,8 +132,8 @@ class SheetViewModel: ObservableObject {
     /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it) and no wallet wipe
     /// started meanwhile, whichever scan, deep link or screen asked for it.
     func showSheet(_ id: SheetID, data: Any? = nil, isCurrent: @escaping () -> Bool = { true }) {
-        if activeSheetConfiguration?.id == .send, id == .receivedTx {
-            Logger.debug("Skipping received-transaction sheet while send is active", context: "SheetViewModel")
+        if activeSheetConfiguration?.id == .send || isProfileDeletionOpen, id == .receivedTx {
+            Logger.debug("Skipping received-transaction sheet while send or a profile deletion is active", context: "SheetViewModel")
             return
         }
         let configuration = SheetConfiguration(id: id, data: data)
@@ -297,8 +299,13 @@ class SheetViewModel: ObservableObject {
         return activeSheetConfiguration != nil
     }
 
+    /// Whether a payment request or proposal can open by itself.
+    var canPresentPaymentRequest: Bool {
+        activeSheetConfiguration == nil && !isReplacingSheet && !isProfileDeletionOpen
+    }
+
     var canPresentReceivedTx: Bool {
-        !isReplacingSheet && (activeSheetConfiguration == nil || activeSheetConfiguration?.id == .receive)
+        !isReplacingSheet && !isProfileDeletionOpen && (activeSheetConfiguration == nil || activeSheetConfiguration?.id == .receive)
     }
 
     private func playHaptics(for sheetId: SheetID) {
