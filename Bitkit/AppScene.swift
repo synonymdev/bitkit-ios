@@ -1746,9 +1746,6 @@ struct AppScene: View {
     }
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
-        if isPaykitSceneActive, newPhase != .active, isPinVerified || !settings.pinEnabled {
-            app.noteSheetsSeen()
-        }
         isPaykitSceneActive = newPhase == .active
         if newPhase != .inactive {
             isContactRefreshForeground = newPhase == .active
