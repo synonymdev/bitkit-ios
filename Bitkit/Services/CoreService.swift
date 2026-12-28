@@ -497,11 +497,6 @@ class ActivityService {
             return false
         }
 
-        // Don't show sheet for a transaction that was dropped or replaced
-        if let onchainActivity, !onchainActivity.doesExist {
-            return false
-        }
-
         // If this is a replacement transaction with same value as original, skip the sheet
         if let boostTxIds = onchainActivity?.boostTxIds, !boostTxIds.isEmpty {
             for replacedTxid in boostTxIds {

@@ -402,8 +402,11 @@ class AppViewModel: ObservableObject {
     /// The received and confirmed LDK events for the same tx each call the presenter, so this
     /// reserves the txid synchronously on the MainActor (before any await) to guarantee the sheet
     /// is presented at most once and avoid a double-notification race. See issue #455.
-    /// One that is dropped or replaced leaves again, so a sheet that isn't open yet doesn't open for it.
+    /// One that is dropped for good leaves again, so a sheet that isn't open yet doesn't open for it.
     private var receivedSheetInFlightTxids: Set<String> = []
+    /// Transactions that another one replaced, until they are reported as evicted too, which comes after that. Their sheet still
+    /// opens, as a replacement of the same amount gets none.
+    private var replacedTxids: Set<String> = []
 
     /// On-chain receives that arrived while the restore sweep ran, in arrival order, to present once
     /// the hold lifts. Whatever the first restore sync emitted is dropped instead: it cannot tell a
@@ -2399,7 +2402,7 @@ extension AppViewModel {
             }
 
             let shouldShow = await CoreService.shared.activity.shouldShowReceivedSheet(txid: txid, value: sats)
-            guard shouldShow else { return }
+            guard shouldShow, isCurrent() else { return }
 
             await CoreService.shared.activity.markOnchainActivityAsSeen(txid: txid)
 
@@ -2568,7 +2571,7 @@ extension AppViewModel {
             }
         case let .onchainTransactionReplaced(txid, conflicts):
             Logger.info("Transaction replaced: \(txid) by \(conflicts.count) conflict(s)")
-            receivedSheetInFlightTxids.remove(txid)
+            replacedTxids.insert(txid)
             Task {
                 if await CoreService.shared.activity.isReceivedTransaction(txid: txid) {
                     await MainActor.run {
@@ -2599,7 +2602,9 @@ extension AppViewModel {
                 accessibilityIdentifier: "TransactionUnconfirmedToast"
             )
         case let .onchainTransactionEvicted(txid):
-            receivedSheetInFlightTxids.remove(txid)
+            if replacedTxids.remove(txid) == nil {
+                receivedSheetInFlightTxids.remove(txid)
+            }
             Task {
                 let wasReplaced = await CoreService.shared.activity.wasTransactionReplaced(txid: txid)
 

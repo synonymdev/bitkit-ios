@@ -129,36 +129,30 @@ final class SheetViewModelTests: XCTestCase {
     }
 
     func testAPaymentThatIsGoneBeforeItsSheetOpensDoesNotShow() async {
-        let events: [(name: String, of: (_ txid: String) -> Event)] = [
-            ("evicted", { .onchainTransactionEvicted(txid: $0) }),
-            ("replaced", { .onchainTransactionReplaced(txid: $0, conflicts: ["cc"]) }),
-        ]
-        for event in events {
-            for (isAsking, isReady) in [(false, false), (true, false), (true, true), (false, true)] {
-                let name = "\(event.name), Delete Profile asks: \(isAsking), the sheet was ready: \(isReady)"
-                let sheets = SheetViewModel()
-                let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
-                sheets.isProfileDeletionOpen = isAsking
-                let (gone, other) = (UUID().uuidString, UUID().uuidString)
-                let showing = app.presentReceivedSheetForOnchainTransaction(txid: gone, amountSats: 1000)
-                if isReady {
-                    await showing?.value
-                }
-
-                app.handleLdkNodeEvent(event.of(gone))
+        for (isAsking, isReady) in [(false, false), (true, false), (true, true), (false, true)] {
+            let name = "Delete Profile asks: \(isAsking), the sheet was ready: \(isReady)"
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.isProfileDeletionOpen = isAsking
+            let (gone, other) = (UUID().uuidString, UUID().uuidString)
+            let showing = app.presentReceivedSheetForOnchainTransaction(txid: gone, amountSats: 1000)
+            if isReady {
                 await showing?.value
-                sheets.isProfileDeletionOpen = false
-
-                let shown = isReady && !isAsking ? gone : nil
-                XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, shown, "\(name): only one that shows already stays")
-                sheets.hideSheet()
-                sheets.isProfileDeletionOpen = isAsking
-                let showingOther = app.presentReceivedSheetForOnchainTransaction(txid: other, amountSats: 1000)
-                app.handleLdkNodeEvent(event.of(gone))
-                await showingOther?.value
-                sheets.isProfileDeletionOpen = false
-                XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, other, name)
             }
+
+            app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: gone))
+            await showing?.value
+            sheets.isProfileDeletionOpen = false
+
+            let shown = isReady && !isAsking ? gone : nil
+            XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, shown, "\(name): only one that shows already stays")
+            sheets.hideSheet()
+            sheets.isProfileDeletionOpen = isAsking
+            let showingOther = app.presentReceivedSheetForOnchainTransaction(txid: other, amountSats: 1000)
+            app.handleLdkNodeEvent(.onchainTransactionEvicted(txid: gone))
+            await showingOther?.value
+            sheets.isProfileDeletionOpen = false
+            XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, other, name)
         }
     }
 
