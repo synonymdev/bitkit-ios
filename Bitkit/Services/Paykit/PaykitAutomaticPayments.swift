@@ -95,7 +95,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
         "floor_unreadable", "stopped", "alarm", "chain", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
         "dispatch_not_found", "dispatch_stale_generation", "identity_unavailable", "dispatch_unavailable", "dispatch_not_current",
-        "gone", "transport", "homeserver",
+        "gone", "transport", "homeserver", "scope_keys_awaited",
         // Refused or thrown, it came before the payment began. One that may have gone out is `unknown` instead.
         "transport_no_answer",
     ]

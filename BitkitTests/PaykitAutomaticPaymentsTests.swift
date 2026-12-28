@@ -4125,7 +4125,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(afterwards, .init())
     }
 
-    /// Before a read finds the loss, and while the account that started again lists its records.
+    /// Before a read finds the loss, and while the account that started again lists its records or awaits the keys to them.
     func testARequestWaitsWhileTheAccountIsLostOrItsRecordsAreNotListedYet() async throws {
         let handedBack = OSAllocatedUnfairLock(initialState: 0)
         let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
@@ -4133,11 +4133,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         var refusals: [(name: String, answer: Result<PaykitPayResult?, Error>)] = [
             "records_unlisted", "records_not_listed", "floor_unreadable", "stopped", "alarm", "chain", "recovery_required",
             "own_recovery_required", "dispatch_recovery_required", "dispatch_not_found", "dispatch_stale_generation",
-            "dispatch_not_current", "gone",
+            "dispatch_not_current", "gone", "scope_keys_awaited",
         ].map { ($0, .success(.refused(code: $0))) }
         for code in ["recovery_required", "dispatch_not_current", "gone"] {
             refusals.append(("\(code), thrown", .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: code)))))
         }
+        refusals.append((
+            "scope_keys_awaited, thrown", .failure(WalletError.RetryLater(failure: PaykitFakeFailure(code: "scope_keys_awaited")))
+        ))
         for (name, answer) in refusals {
             startOver()
             payer.answer(answer)
