@@ -1479,6 +1479,9 @@
 "profile__edit_public_note" = "Este es tu perfil de pubky.app. Es público, y los cambios que hagas aquí también se ven en pubky.app.";
 "profile__edit_tags_error" = "Bitkit no pudo guardar tus etiquetas. Tus otros cambios se guardaron, así que vuelve a intentar con las etiquetas.";
 "profile__delete_active_subscription" = "Las suscripciones activas impiden eliminar este perfil.";
+"profile__delete_subscriptions_confirm" = "Confirmar";
+"profile__delete_subscriptions_description" = "Esto cancelará todas sus suscripciones activas y eliminará su perfil.";
+"profile__manage_subscriptions" = "Administrar suscripciones";
 "profile__edit_link_error" = "Corrige el enlace {label} para guardar tu perfil.";
 "profile__link_error_label_length" = "La etiqueta debe tener 100 caracteres o menos.";
 "profile__link_error_label_stored" = "No se puede guardar la etiqueta de este enlace. Elimina el enlace y vuelve a agregarlo.";

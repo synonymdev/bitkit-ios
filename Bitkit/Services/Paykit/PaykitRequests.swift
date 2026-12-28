@@ -148,6 +148,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// decides once nothing waits any more.
     var isCancelKept: Bool?
 
+    /// The message that tells the payer of this wallet's cancel; nil for one that Paykit kept or that never was.
+    var cancelMsgId: String?
+
+    /// When that message was sent, in Unix milliseconds; nil for one from before this was saved.
+    var cancelSentAtMs: UInt64?
+
     /// Whether its record may still have to be loaded from the homeserver, or can't be read now, so `status` may be out of date. Only
     /// shown, never stored.
     var isRecordUnloaded: Bool?
