@@ -105,6 +105,7 @@ final class WipeCoordinator: ObservableObject {
     private(set) var didHoldLaunch = false
     /// Whether the wipe goes on from one asked for before this launch, or before its request could be read.
     private(set) var isResumed = false
+    private var mayTakePaykitBack = false
 
     private let store: PinLockoutStore
     private let makeExecutor: () -> WipeStepExecutor?
@@ -217,6 +218,13 @@ final class WipeCoordinator: ObservableObject {
 
     func waitForCurrentAttempt() async {
         await attempt?.value
+    }
+
+    /// Whether the attempt that closes the Paykit wallet now takes back what that shares. True once in a wipe, for the first attempt that
+    /// gets there, and never in one that goes on after a relaunch.
+    func claimPaykitWithdrawal() -> Bool {
+        defer { mayTakePaykitBack = false }
+        return mayTakePaykitBack
     }
 
     // MARK: - Intent
@@ -332,6 +340,7 @@ final class WipeCoordinator: ObservableObject {
     private func enterWipe(reason: WipeReason?, isResumed: Bool = false) {
         self.reason = reason
         self.isResumed = isResumed
+        mayTakePaykitBack = !isResumed
         isIntentDurable = false
         scheduledRetryCount = 0
         gate = .wiping

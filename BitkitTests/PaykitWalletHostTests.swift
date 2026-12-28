@@ -6359,6 +6359,92 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(wallet.flushCount, 1)
     }
 
+    func testAWipeTakesBackTheEndpointsAndThenTheListsOnceItsServerAnswers() async throws {
+        try isolatePaykitStorage()
+        let refused = WalletError.NotSent(failure: PaykitFakeFailure(code: "list_delivery_unknown"))
+        for failure in [nil, refused] {
+            let calls = try await callsOfAWipe(ResetWallet(withdrawalError: failure))
+
+            XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw", "withdraw", "flush"])
+        }
+    }
+
+    /// Such a call holds up the close for 40 seconds, and each more by as much again.
+    func testAWipeAsksNothingOfAServerThatDoesntAnswer() async throws {
+        try isolatePaykitStorage()
+        for wallet in [ResetWallet(isSilent: true), ResetWallet(waitError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))] {
+            let calls = try await callsOfAWipe(wallet)
+            XCTAssertEqual(calls, ["paused", "wait"])
+        }
+        // The public endpoints get their time after the answer, and the lists theirs after the endpoints.
+        let lastCall = PaykitWalletService.answerLimit + PaykitWalletService.endpointWithdrawalLimit + PaykitWalletService.listWithdrawalLimit
+        XCTAssertGreaterThan(AppReset.walletTimeout, lastCall + .seconds(40), "The wipe waits for one such call")
+    }
+
+    func testAWipeAsksNoMoreOfAServerThatStopsAnswering() async throws {
+        try isolatePaykitStorage()
+        for code in ["transport", "transport_no_answer"] {
+            let calls = try await callsOfAWipe(ResetWallet(withdrawalError: WalletError.RetryLater(failure: PaykitFakeFailure(code: code))))
+            XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw"], code)
+        }
+        var calls = try await callsOfAWipe(ResetWallet(holdsWithdrawals: true))
+        XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw"])
+        calls = try await callsOfAWipe(ResetWallet(holdsEndpoints: true))
+        XCTAssertEqual(calls, ["paused", "wait", "endpoints"])
+    }
+
+    /// The update waits for something else than Paykit, and the lists' time ends with it.
+    func testAWipeDuringAnUpdateOfTheListsStillTakesBackTheEndpoints() async throws {
+        try isolatePaykitStorage()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        var sources = PaykitContactLists.Sources.live
+        sources.isReady = {
+            for await _ in held {}
+            return false
+        }
+        let lists = PaykitContactLists(sources: sources)
+        let wallet = ResetWallet()
+        await lists.afterReceive(wallet)
+
+        let calls = try await callsOfAWipe(wallet, lists: lists)
+
+        XCTAssertEqual(calls, ["paused", "wait", "endpoints"])
+    }
+
+    func testAWipeTakesNothingBackOnceAnotherPhoneTookOver() async throws {
+        try isolatePaykitStorage()
+        defer { PaykitWalletPause.shared.set(false) }
+        var calls = try await callsOfAWipe(ResetWallet(pause: WalletPause(n: 2, seenAtMs: 1)))
+        XCTAssertEqual(calls, ["paused"], "What is shared is the other phone's")
+
+        calls = try await callsOfAWipe(ResetWallet(withdrawalError: WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))))
+        XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw"], "The first withdrawal tells of it")
+    }
+
+    /// The lists of these contacts can't all be taken back in the time there is for them.
+    func testAWipeOfAWalletWithManyContactsSendsWhatItTookBackInTime() async throws {
+        try isolatePaykitStorage()
+        let calls = try await callsOfAWipe(ResetWallet(callTime: .milliseconds(1100)), contacts: 6)
+        XCTAssertEqual(calls, ["paused", "wait", "endpoints", "withdraw", "withdraw", "flush"])
+    }
+
+    /// What a wipe calls in `wallet`, which so many contacts have a payment list of.
+    private func callsOfAWipe(
+        _ wallet: ResetWallet, lists: PaykitContactLists = .shared, contacts count: Int = 2
+    ) async throws -> [String] {
+        let records = try PaykitContactListFile.live.load()
+        addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
+        let contacts = try (1 ... count).map {
+            try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "0\($0)", count: 32)))
+        }
+        try PaykitContactListFile.live.update { $0.withdrawing = Set(contacts) }
+        await PaykitWalletService.takeBackOnce(from: wallet, lists: lists, answersWithin: .milliseconds(200)) { await wallet.withdrawEndpoints() }
+        let calls = wallet.calls
+        wallet.release()
+        return calls
+    }
+
     func testAReceiptAPassDeliversNoLongerShowsAsBeingSent() async throws {
         try isolatePaykitStorage()
         let orders = PaykitSentRequestFile.live
@@ -8319,6 +8405,96 @@ final class PaykitWalletServiceTests: XCTestCase {
         guard case .Unavailable = PaykitHomeserver.readError(PubkyError.Transport(reason: "")) else { return XCTFail("Transport read") }
         let overLimit = PubkyError.InvalidInput(reason: "fetch Pubky file: response exceeds 5242880 bytes")
         guard case .TooLarge = PaykitHomeserver.readError(overLimit) else { return XCTFail("over-limit read") }
+    }
+}
+
+/// A wallet with no Rust object behind it, for what a wipe asks of it before it closes.
+private final class ResetWallet: NativeWallet, @unchecked Sendable {
+    private let made = OSAllocatedUnfairLock(initialState: [String]())
+    private let released = AsyncStream<Void>.makeStream()
+    private let pause: WalletPause?
+    private let isSilent: Bool
+    private let waitError: Error?
+    private let holdsWithdrawals: Bool
+    private let holdsEndpoints: Bool
+    private let withdrawalError: Error?
+    /// How long a withdrawal and the sending of all take.
+    private let callTime: Duration
+
+    var calls: [String] {
+        made.withLock { $0 }
+    }
+
+    init(
+        pause: WalletPause? = nil, isSilent: Bool = false, waitError: Error? = nil, holdsWithdrawals: Bool = false,
+        holdsEndpoints: Bool = false, withdrawalError: Error? = nil, callTime: Duration = .zero
+    ) {
+        self.pause = pause
+        self.isSilent = isSilent
+        self.waitError = waitError
+        self.holdsWithdrawals = holdsWithdrawals
+        self.holdsEndpoints = holdsEndpoints
+        self.withdrawalError = withdrawalError
+        self.callTime = callTime
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+
+    private func note(_ call: String) {
+        made.withLock { $0.append(call) }
+    }
+
+    func withdrawEndpoints() async {
+        note("endpoints")
+        if holdsEndpoints {
+            try? await waitForRelease()
+        }
+    }
+
+    /// The calls without an answer fail.
+    func release() {
+        released.continuation.finish()
+    }
+
+    /// Paykit's calls go on for a caller that was cancelled.
+    private func waitForRelease() async throws {
+        await Task { [released] in for await _ in released.stream {} }.value
+        throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_no_answer"))
+    }
+
+    override func paused() async throws -> WalletPause? {
+        note("paused")
+        return pause
+    }
+
+    override func feedWait(seconds _: UInt32) async throws -> FeedWake {
+        note("wait")
+        if isSilent {
+            try await waitForRelease()
+        }
+        if let waitError {
+            throw waitError
+        }
+        return .quiet
+    }
+
+    override func withdrawListFrom(recipient _: Data) async throws {
+        note("withdraw")
+        try await Task.sleep(for: callTime)
+        if holdsWithdrawals {
+            try await waitForRelease()
+        }
+        if let withdrawalError {
+            throw withdrawalError
+        }
+    }
+
+    override func flush() async throws {
+        note("flush")
+        try await Task.sleep(for: callTime)
     }
 }
 

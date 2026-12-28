@@ -1345,6 +1345,69 @@ final class PaykitRingSignInTests: XCTestCase {
         }
     }
 
+    /// Each call its server doesn't answer holds up the close for long.
+    func testOnlyTheFirstAttemptOfAWipeTakesBackWhatTheWalletSharesOrOpensOneForIt() async {
+        for (isOpen, takesBack, expected) in [
+            (true, true, ["take back wallet", "close wallet"]), (true, false, ["close wallet"]),
+            (false, true, ["open installed", "take back installed", "close installed"]), (false, false, []),
+        ] {
+            let steps = OSAllocatedUnfairLock(initialState: [String]())
+            let note = { @Sendable (step: String) in steps.withLock { $0.append(step) } }
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { _ in "wallet" }, close: { note("close \($0)") }, identityLeaves: { note("lists \($0)") }, feed: { _, _ in },
+                removeStore: {}
+            ))
+            if isOpen {
+                await lifecycle.start()
+            }
+
+            await PaykitWalletService.shutDownForWipe(
+                PaykitRingSignIn(calls: world.calls()), FakeRing().approval(), lifecycle, takesBack: takesBack,
+                takeBack: { note("take back \($0)") }, installed: {
+                    note("open installed")
+                    return "installed"
+                }
+            )
+
+            XCTAssertEqual(steps.withLock { $0 }, expected, "open \(isOpen), takes back \(takesBack)")
+        }
+    }
+
+    /// As after a start of the app that the wipe follows at once.
+    func testAWipeTakesBackOnceWhatAWalletSharesThatStillOpens() async {
+        for (takesBack, expected) in [
+            (true, ["opening", "close wallet", "open installed", "take back installed", "close installed"]), (false, ["opening", "close wallet"]),
+        ] {
+            let steps = OSAllocatedUnfairLock(initialState: [String]())
+            let note = { @Sendable (step: String) in steps.withLock { $0.append(step) } }
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { attempt in
+                    note("opening")
+                    while attempt.isCurrent {
+                        await Task.yield()
+                    }
+                    return "wallet"
+                },
+                close: { note("close \($0)") }, identityLeaves: { note("lists \($0)") }, feed: { _, _ in }, removeStore: {}
+            ))
+            let start = Task { await lifecycle.start() }
+            while steps.withLock({ $0.isEmpty }) {
+                await Task.yield()
+            }
+
+            await PaykitWalletService.shutDownForWipe(
+                PaykitRingSignIn(calls: world.calls()), FakeRing().approval(), lifecycle, takesBack: takesBack,
+                takeBack: { note("take back \($0)") }, installed: {
+                    note("open installed")
+                    return "installed"
+                }
+            )
+            _ = await start.value
+
+            XCTAssertEqual(steps.withLock { $0 }, expected, "takes back \(takesBack)")
+        }
+    }
+
     /// A wipe stops the wallet long before it deletes the store, and one can have opened since.
     func testAWipeTakesBackTheListsOfAWalletThatIsStillOpen() async throws {
         let steps = OSAllocatedUnfairLock(initialState: [String]())

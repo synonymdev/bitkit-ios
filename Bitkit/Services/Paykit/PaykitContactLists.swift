@@ -463,8 +463,11 @@ actor PaykitContactLists {
 
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires. The feed
     /// that has them sent ended, so that is done here, with what a payment, a request or a removed contact left to send. `partSent`
-    /// runs meanwhile, as some of it can be out long before the rest.
-    func withdrawAll(_ wallet: PaykitListsWallet, partSent: @escaping @Sendable () async -> Void = {}) async {
+    /// runs meanwhile, as some of it can be out long before the rest. With `end`, as in a wipe, it starts no withdrawal after that, and
+    /// asks nothing more once one found no connection to the wallet's server.
+    func withdrawAll(
+        _ wallet: PaykitListsWallet, startsUntil end: ContinuousClock.Instant? = nil, partSent: @escaping @Sendable () async -> Void = {}
+    ) async {
         walletClosed()
         let enrollment = try? sources.enrollment()
         try? file.update {
@@ -479,8 +482,11 @@ actor PaykitContactLists {
         }
         let contacts = (try? file.load().withdrawing.sorted()) ?? []
         await passEnded()
-        for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands {
-            await withdrawList(of: contact, wallet)
+        for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands && (end.map { ContinuousClock.now < $0 } ?? true) {
+            let failure = await withdrawList(of: contact, wallet)
+            if end != nil, let failure, PaykitWalletService.lacksConnection(failure) {
+                return
+            }
         }
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         hasQueued = false
@@ -505,9 +511,9 @@ actor PaykitContactLists {
         try? file.update { $0.lists = [:] }
     }
 
-    /// Forgets the withdrawal once Paykit kept it and delivers it by itself. False while it has to be tried again.
+    /// Forgets the withdrawal once Paykit kept it and delivers it by itself. Answers with why it has to be tried again.
     @discardableResult
-    private func withdrawList(of contact: String, _ wallet: PaykitContactsWallet) async -> Bool {
+    private func withdrawList(of contact: String, _ wallet: PaykitContactsWallet) async -> Error? {
         let version = PaykitWalletPause.shared.version
         do {
             try await wallet.withdrawListFrom(recipient: PaykitWalletContacts.peer(contact))
@@ -515,11 +521,11 @@ actor PaykitContactLists {
             PaykitWalletPause.shared.isTold(by: error, at: version)
             Logger.warn("Private payment list not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
             // Kept before, and Paykit can't tell whether the contact got it.
-            guard Self.refusalCode(error) == "list_delivery_unknown" else { return false }
+            guard Self.refusalCode(error) == "list_delivery_unknown" else { return error }
         }
         hasQueued = true
         try? file.update { $0.withdrawing.remove(contact) }
-        return true
+        return nil
     }
 
     /// Tries again to take back the lists of removed contacts, who could pay them until they expire.
@@ -528,7 +534,7 @@ actor PaykitContactLists {
             // Removed or being saved meanwhile, or tried a moment ago.
             guard try file.load().withdrawing.contains(contact), added[contact] == nil, !removed.contains(contact), canTry(contact)
             else { continue }
-            let isKept = await withdrawList(of: contact, wallet)
+            let isKept = await withdrawList(of: contact, wallet) == nil
             try attempt.check()
             retries[contact] = isKept ? nil : Retry(after: retries[contact], now: sources.now())
         }
