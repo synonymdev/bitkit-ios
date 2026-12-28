@@ -834,7 +834,17 @@ extension AppViewModel {
         return true
     }
 
-    /// As above, before the call: whether another phone goes on with the Paykit wallet as far as this one knows.
+    /// Says that a change of a contact may still go through when that is all that is known of it, and returns whether it was.
+    func showContactUnconfirmed(_ error: Error) -> Bool {
+        guard error as? PaykitContactsError == .unconfirmed else { return false }
+        toast(
+            type: .info, title: t("contacts__nav_title"), description: t("subscriptions__unanswered_description"),
+            accessibilityIdentifier: "ContactUnconfirmedToast"
+        )
+        return true
+    }
+
+    /// As `showWalletPaused(_:)`, before the call: whether another phone goes on with the Paykit wallet as far as this one knows.
     func showWalletPaused() -> Bool {
         guard PaykitWalletPause.shared.stands else { return false }
         toastWalletPaused()

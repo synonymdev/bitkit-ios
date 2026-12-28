@@ -1960,7 +1960,7 @@ final class ContactsManagerTests: XCTestCase {
             let host = FakeContactsHost(saved: [aliceKey])
             let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
             try await manager.loadContacts(for: ownerKey)
-            await host.failRemovals(of: [aliceKey], with: refusal)
+            await host.failRemovals(of: [aliceKey], with: refusal, beforeRemoval: true)
             await host.failReads(with: PaykitContactsError.walletUnavailable)
 
             do {
@@ -2752,6 +2752,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private var failingSaves: Set<String> = []
     private var failingRemovals: Set<String> = []
     private var removalError: Error = TransportError()
+    private var failsBeforeRemoval = false
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
     private var staleRead: [String]?
@@ -2802,9 +2803,11 @@ private actor FakeContactsHost: PaykitContactsHost {
         failingSaves = keys
     }
 
-    func failRemovals(of keys: Set<String>, with error: Error = TransportError()) {
+    /// `beforeRemoval` is before the wallet would be asked to remove them.
+    func failRemovals(of keys: Set<String>, with error: Error = TransportError(), beforeRemoval: Bool = false) {
         failingRemovals = keys
         removalError = error
+        failsBeforeRemoval = beforeRemoval
     }
 
     func holdSaves() {
@@ -2873,7 +2876,13 @@ private actor FakeContactsHost: PaykitContactsHost {
         return true
     }
 
-    func removeContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
+    func removeContact(
+        publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool, willRemove: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        if failsBeforeRemoval, failingRemovals.contains(publicKey) {
+            throw removalError
+        }
+        try await willRemove()
         if isHoldingRemovals {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }

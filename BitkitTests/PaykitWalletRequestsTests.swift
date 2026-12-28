@@ -9100,7 +9100,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return true
         }
 
-        func removeContact(publicKey _: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {}
+        func removeContact(
+            publicKey _: String, isStillCurrent _: @escaping @Sendable () async -> Bool, willRemove _: @escaping @Sendable () async throws -> Void
+        ) async throws {}
     }
 
     @MainActor
