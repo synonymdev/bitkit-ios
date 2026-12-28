@@ -387,6 +387,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// What each of those attempts paid: Paykit's list may no longer have an attempt by the time it is told as failed.
     private var paidByAttempt: [String: PaykitIncomingRequest.ID] = [:]
     private var neverMade: Set<PaykitIncomingRequest.ID> = []
+    /// How many subscriptions the user accepted that Paykit didn't answer for yet.
+    private var acceptancesUnderWay = 0
     /// The payment without a request that has no answer yet, or whose warning isn't kept yet, by the contact's identity. Paykit takes each
     /// one for a new payment.
     private var contactsBeingPaid: [Data: UUID] = [:]
@@ -901,8 +903,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The subscriptions still running, whichever side pays them, for the deletion of the profile, which has to end each. Unlike
     /// `activeSubscriptionEnds` it has those with a blocked contact too, as they go on, and one whose cancel isn't recorded yet:
-    /// until then another app of the user pays it.
+    /// until then another app of the user pays it. Throws while the user's acceptance of one is under way, as that can begin to run
+    /// at any time.
     func runningSubscriptions() async throws -> PaykitRunningSubscriptions {
+        guard lock.withLock({ acceptancesUnderWay == 0 }) else { throw PaykitRequestsError.walletUnavailable }
         let wallet = try await openWallet()
         let blocked = try await reads.blockedCounterparties(of: wallet)
         let listed = try await recurringRequests(wallet).list.listed()
@@ -1041,6 +1045,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     @discardableResult
     func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
+        lock.withLock { acceptancesUnderWay += 1 }
+        defer { lock.withLock { acceptancesUnderWay -= 1 } }
+        // Only once it counts: a deletion of the profile that begins later finds it under way.
+        guard await !PubkyProfileManager.isProfileDeletionInFlight else { throw PaykitRequestsError.walletUnavailable }
         let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = try await orderWork {
             let wallet = try await openWallet()
             let proposal = try? await wallet.recurringRequestNow(id)

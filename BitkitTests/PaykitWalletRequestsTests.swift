@@ -10952,6 +10952,66 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(cancelled, [], "The user wasn't told of it")
     }
 
+    /// Its sheet closes before a slow server answers, and Paykit calls it open until then.
+    func testASubscriptionTheUserIsAcceptingKeepsTheProfile() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(3).bytes
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        let start = Date().paykitMs - 1000
+        await wallet.set(activity: [[]])
+        await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: start)])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let (isAsked, isAnswered) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
+        await destinations.set(beforePeriod: {
+            isAsked.withLock { $0 = true }
+            for _ in 0 ..< 1000 where !isAnswered.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        })
+        let host = host(destinations: destinations)
+        let acceptance = Task { try await host.acceptSubscription(id, isHoldShown: false) }
+        await eventually("the first payment is looked up") { isAsked.withLock { $0 } }
+
+        let refusal = try await refusedDeletion(host)
+
+        XCTAssertEqual(refusal as? PaykitRequestsError, .walletUnavailable)
+        isAnswered.withLock { $0 = true }
+        guard case .sent = try await acceptance.value else { return XCTFail("It went out") }
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: start)])
+        let later = try await refusedDeletion(host)
+        XCTAssertEqual(later as? PaykitContactsError, .subscriptionsToEnd, "It runs, so the user is told of it")
+        let cancelled = await wallet.cancelledRequests
+        XCTAssertEqual(cancelled, [])
+    }
+
+    @MainActor
+    func testNoSubscriptionIsAcceptedWhileTheProfileIsDeleted() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(3).bytes
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: Date().paykitMs + dayMs)])
+        let host = host()
+        // The user left the profile's screen and subscribes elsewhere.
+        let manager = PubkyProfileManager(
+            profileDeleter: { _ in throw CancellationError() },
+            requireDeletable: { _ in try await host.acceptSubscription(id, isHoldShown: false) }
+        )
+        manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+        manager.authState = .authenticated
+
+        do {
+            try await manager.deleteProfile()
+            XCTFail("The profile stays")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
+        }
+        var accepted = await wallet.accepted.count
+        XCTAssertEqual(accepted, 0)
+        guard case .sent = try await host.acceptSubscription(id, isHoldShown: false) else { return XCTFail("It went out") }
+        accepted = await wallet.accepted.count
+        XCTAssertEqual(accepted, 1, "The profile is still there")
+    }
+
     func testASubscriptionAContactJustAcceptedKeepsTheProfile() async throws {
         let contact = try key(3)
         var order = sentOrder(to: contact.publicKey)

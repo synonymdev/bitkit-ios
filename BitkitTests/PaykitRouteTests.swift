@@ -275,6 +275,7 @@ final class PaykitRouteTests: XCTestCase {
         app.selectedWalletToPayFrom = .lightning
         let lightning = lightning
         let data = lnurlData(minSendableMsats: 1000)
+        let start = ContinuousClock.now
 
         let outcome = await app.routeContactPayment(
             PaykitRouteUi(endpoints: [lightning, onchain], offersSparkLeg: true),
@@ -294,6 +295,7 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertEqual(outcome, .refused)
         XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("wallet__send_paykit_no_route__title"))
         XCTAssertNil(app.lnurlPayData, "Nothing is there to pay")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
         ToastWindowManager.shared.hideToast()
     }
 
