@@ -563,15 +563,14 @@ actor PubkySessionService {
     }
 
     /// Returns the `pubky`-prefixed public key of the imported session.
-    @discardableResult
-    private func importSession(secret: String, secretKeyHex: String?, epoch: Int, startsPaykitWallet: Bool = true) async throws -> String {
+    private func importSession(secret: String, secretKeyHex: String?, epoch: Int) async throws -> String {
         try check(epoch)
         if let session, session.sessionSecret == secret {
             return try Self.normalizedPublicKey(session.publicKey)
         }
         let restored = try await backend.importSession(secret, secretKeyHex)
         let publicKey = try Self.normalizedPublicKey(restored.publicKey)
-        try await activate(restored, epoch: epoch, startsPaykitWallet: startsPaykitWallet)
+        try await activate(restored, epoch: epoch)
         return publicKey
     }
 
@@ -651,8 +650,10 @@ actor PubkySessionService {
                 if !PaykitSessionRefusal.isNoted(for: identity), let stored = try Keychain.loadString(key: .paykitSession), !stored.isEmpty {
                     do {
                         try await self.configureClient()
-                        try await self.importSession(secret: stored, secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false)
-                        if let session = self.session, Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
+                        let restored = try await self.backend.importSession(stored, secretKeyHex)
+                        guard PubkyPublicKeyFormat.matches(restored.publicKey, identity) else { throw PubkyServiceError.identityChanged }
+                        try await self.activate(restored, epoch: epoch, startsPaykitWallet: false)
+                        if Self.holdsEach(of: Self.dispatchCapabilities, in: restored.capabilities) {
                             return
                         }
                     } catch let refusal as PubkyError where Self.isUnauthorized(refusal) {
