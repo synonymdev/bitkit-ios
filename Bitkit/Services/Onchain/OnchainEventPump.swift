@@ -35,7 +35,7 @@ enum OnchainEventRules {
         var blockTime: UInt64?
         /// The activity as it is after the events were applied. None when core made none.
         var activity: ActivityFacts?
-        /// The payment replaces one of the same value that was announced.
+        /// The payment replaces one of the same value to the same address that was announced, or is never news.
         var replacesAnnounced = false
         /// It pays an address the app has saved or showed last. The app leaves an address once it was paid, so of the
         /// payments a scan finds only one that is news to the user does.
@@ -43,6 +43,9 @@ enum OnchainEventRules {
         /// It was in a block before a restored wallet first knew all of its payments. Also when it pays the shown address:
         /// that address can have been paid before the restore.
         var isBeforeRestoreEnded = false
+        /// It is in no block, and a restored wallet still owes the look of its restore, see
+        /// `OnchainWalletFloors.owesRestoreLook`: it can be from before the restore, and nothing tells.
+        var isInRestoreLook = false
         /// What the receive screen told the user of this payment before its first event, in sats.
         var alreadyTold: UInt64 = 0
 
@@ -50,6 +53,11 @@ enum OnchainEventRules {
         var untoldSats: UInt64 {
             let sats = UInt64(max(0, amountSats))
             return sats - min(sats, alreadyTold)
+        }
+
+        /// It counts as one the user knows from before, unless it pays the address they were shown.
+        var isHistory: Bool {
+            (history || isInRestoreLook) && !paysShownAddress
         }
     }
 
@@ -63,7 +71,7 @@ enum OnchainEventRules {
     /// announced, so the answer for an announced payment is no, whoever announced it. Every input is the same when an
     /// event is read a second time.
     static func announces(_ receive: Receive, now: Date) -> Bool {
-        guard receive.untoldSats > 0, !receive.own, !receive.isBeforeRestoreEnded, !receive.history || receive.paysShownAddress,
+        guard receive.untoldSats > 0, !receive.own, !receive.isBeforeRestoreEnded, !receive.isHistory,
               let activity = receive.activity, activity.doesExist,
               !activity.isTransfer, !activity.hasChannel, !receive.replacesAnnounced else { return false }
         if let blockTime = receive.blockTime {
@@ -330,13 +338,14 @@ actor OnchainEventPump {
     /// The turn is taken per read, so whoever waits for it waits for one batch. `isOpen` is asked before each read
     /// and ends the drain when the wallet was stopped or replaced meanwhile.
     ///
-    /// `historyHeight`: see `OnchainWalletFloors.historyHeight`.
+    /// `historyHeight`, `owesRestoreLook`: see `OnchainWalletFloors`.
     ///
     /// Throws when the wallet cannot be read or acknowledged, and when an event cannot be applied yet. What was
     /// acknowledged before stays done, and the next drain goes on from there.
     @discardableResult
     func drain(
-        _ wallet: any OnchainWalletHandle, walletIndex: Int, historyHeight: UInt32? = nil, isOpen: @Sendable () async -> Bool = { true }
+        _ wallet: any OnchainWalletHandle, walletIndex: Int, historyHeight: UInt32? = nil, owesRestoreLook: Bool = false,
+        isOpen: @Sendable () async -> Bool = { true }
     ) async throws -> OnchainEventDrainResult {
         var result = OnchainEventDrainResult()
         // Kept for the whole drain: `listed` lets the app leave an address at its first payment, and a second one can
@@ -356,11 +365,12 @@ actor OnchainEventPump {
                         context: Self.context
                     )
                     try await applyOneByOne(
-                        events, wallet, walletIndex: walletIndex, shown: shown, historyHeight: historyHeight, result: &result
+                        events, wallet, walletIndex: walletIndex, shown: shown, historyHeight: historyHeight,
+                        owesRestoreLook: owesRestoreLook, result: &result
                     )
                     return true
                 }
-                await afterApply(events, read: events, shown: shown, historyHeight: historyHeight)
+                await afterApply(events, read: events, shown: shown, historyHeight: historyHeight, owesRestoreLook: owesRestoreLook)
                 do {
                     try await wallet.acknowledgeEvents(upToId: last.id)
                 } catch {
@@ -386,7 +396,7 @@ actor OnchainEventPump {
     /// applied before it. After `maxAttempts` drains it is written down, logged and acknowledged unapplied.
     private func applyOneByOne(
         _ events: [OnchainWalletEvent], _ wallet: any OnchainWalletHandle, walletIndex: Int, shown: Set<String>, historyHeight: UInt32?,
-        result: inout OnchainEventDrainResult
+        owesRestoreLook: Bool, result: inout OnchainEventDrainResult
     ) async throws {
         // The notices come after all of them, in the order they have when the events are applied together
         var applied: [OnchainWalletEvent] = []
@@ -396,7 +406,7 @@ actor OnchainEventPump {
             for event in events {
                 do {
                     try await environment.apply(walletId, [event])
-                    await afterApply([event], read: events, shown: shown, historyHeight: historyHeight)
+                    await afterApply([event], read: events, shown: shown, historyHeight: historyHeight, owesRestoreLook: owesRestoreLook)
                 } catch {
                     guard await giveUp(event, error, walletIndex: walletIndex) else { throw error }
                     try await wallet.acknowledgeEvents(upToId: event.id)
@@ -484,8 +494,10 @@ actor OnchainEventPump {
     ///
     /// `read` is everything read with `events`. It differs when the events are applied one by one: a replacement is
     /// told before the event that links it to what it replaced, and the link is taken from there.
-    private func afterApply(_ events: [OnchainWalletEvent], read: [OnchainWalletEvent], shown: Set<String>, historyHeight: UInt32?) async {
-        var batch = Batch(shown: shown, historyHeight: historyHeight)
+    private func afterApply(
+        _ events: [OnchainWalletEvent], read: [OnchainWalletEvent], shown: Set<String>, historyHeight: UInt32?, owesRestoreLook: Bool
+    ) async {
+        var batch = Batch(shown: shown, historyHeight: historyHeight, owesRestoreLook: owesRestoreLook)
         for event in read {
             if case let .replaced(conflicts) = event.kind {
                 for conflict in conflicts {
@@ -508,25 +520,31 @@ actor OnchainEventPump {
             try await environment.markSeen(Array(batch.neverNews.values))
         } catch {
             Logger.error(
-                "Failed to mark \(batch.neverNews.count) confirmed payments as seen: \(OnchainWalletService.redacted(error))",
+                "Failed to mark \(batch.neverNews.count) payments as seen: \(OnchainWalletService.redacted(error))",
                 context: Self.context
             )
         }
     }
 
+    /// What an activity has for an address when none was found, the second one in a released version.
+    private static let unknownAddresses: Set<String> = ["", "Loading..."]
+
     /// What one read of events shares between its events.
     private struct Batch {
         let shown: Set<String>
         let historyHeight: UInt32?
+        let owesRestoreLook: Bool
         /// The transactions each transaction replaced, by the `Replaced` events of the read.
         var replaces: [String: [String]] = [:]
         /// Read once per read, when the first incoming payment needs them.
         var sweeps: [String: String]?
         var closedChannels: [OnchainOutpoint: String]?
         var sparkWithdrawals: Set<String>?
-        /// Incoming payments that are in a block and were not announced, by activity id. A payment in a block was
-        /// either announced or is never news: without this a later block of the same payment would announce it.
+        /// Incoming payments that were not announced and are in a block, or count as history in a restored wallet, by
+        /// activity id. Such a payment is never news: without this a later block of it would announce it.
         var neverNews: [String: OnchainActivity] = [:]
+        /// Those of `neverNews` that are in no block. They count as seen at once: the same read can hold their block.
+        var quiet: Set<String> = []
     }
 
     private func found(
@@ -592,18 +610,21 @@ actor OnchainEventPump {
                 paid[address] = OnchainPaidActivity(txid: txid, sats: sats, isSeen: activity.seenAt != nil)
             }
             let alreadyTold = paid.isEmpty ? 0 : environment.takeTold(paid)
-            guard activity.seenAt == nil else { return }
+            guard activity.seenAt == nil, !batch.quiet.contains(activity.id) else { return }
             var replacesAnnounced = false
             for replacedTxid in activity.boostTxIds + (batch.replaces[txid] ?? []) where !replacesAnnounced {
                 if let replaced = try await environment.activity(walletId, replacedTxid) {
-                    replacesAnnounced = replaced.seenAt != nil && replaced.value == activity.value
+                    // To another address it is news: that can be the one the user shows now
+                    replacesAnnounced = (replaced.seenAt != nil || batch.quiet.contains(replaced.id)) && replaced.value == activity.value
+                        && (Self.unknownAddresses.contains(replaced.address) || outputAddresses.contains(replaced.address))
                 }
             }
             let receive = OnchainEventRules.Receive(
                 amountSats: transaction.amountSats, own: event.own, history: event.history, blockTime: blockTime,
                 activity: .init(isTransfer: activity.isTransfer, hasChannel: activity.channelId != nil, doesExist: activity.doesExist),
                 replacesAnnounced: replacesAnnounced, paysShownAddress: !paid.isEmpty,
-                isBeforeRestoreEnded: height.map { height in batch.historyHeight.map { height <= $0 } ?? false } ?? false, alreadyTold: alreadyTold
+                isBeforeRestoreEnded: height.map { height in batch.historyHeight.map { height <= $0 } ?? false } ?? false,
+                isInRestoreLook: blockTime == nil && batch.owesRestoreLook, alreadyTold: alreadyTold
             )
             guard OnchainEventRules.announces(receive, now: environment.now()) else {
                 if replacesAnnounced || receive.untoldSats == 0 {
@@ -611,6 +632,10 @@ actor OnchainEventPump {
                     try await environment.markSeen([activity])
                 } else if blockTime != nil {
                     batch.neverNews[activity.id] = activity
+                } else if receive.isHistory, batch.historyHeight != nil {
+                    // A restored wallet only: any other one announces the payment when it confirms in a new block
+                    batch.neverNews[activity.id] = activity
+                    batch.quiet.insert(activity.id)
                 }
                 return
             }

@@ -373,6 +373,8 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     private func scan(_ open: OpenedWallet, stopGap: UInt32) async throws {
+        // Asked before the scan pays for it: an event that an earlier drain could not apply is from before its end
+        let owedRestoreLook = await (try? owesRestoreLook(open)) ?? false
         do {
             // Cleared once the result is on record and before the events are applied, which syncs need not wait for
             defer { open.work.isScanning = false }
@@ -382,7 +384,7 @@ actor OnchainWalletService: OnchainBackend {
             await drainEventsLogged()
             throw error
         }
-        await drainEventsLogged()
+        await drainEventsLogged(owedRestoreLook: owedRestoreLook)
     }
 
     private func scanAndRecord(_ open: OpenedWallet, stopGap: UInt32) async throws {
@@ -493,10 +495,25 @@ actor OnchainWalletService: OnchainBackend {
     /// `sync`, `runOwedScan` and `setElectrumServer` do this themselves and only log a failure; this call reports it.
     @discardableResult
     func drainEvents() async throws -> OnchainEventDrainResult {
+        try await drainEvents(owedRestoreLook: false)
+    }
+
+    /// `owedRestoreLook`: the look of the restore was owed when the scan began whose events these are.
+    private func drainEvents(owedRestoreLook: Bool) async throws -> OnchainEventDrainResult {
         let open = try requireOpen()
-        return try await pump.drain(open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight) { [weak self] in
+        let owesLook = try await owesRestoreLook(open)
+        return try await pump.drain(
+            open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight, owesRestoreLook: owedRestoreLook || owesLook
+        ) { [weak self] in
             await self?.isOpen(open.wallet) == true
         }
+    }
+
+    private func owesRestoreLook(_ open: OpenedWallet) async throws -> Bool {
+        let floors = try floors(open)
+        // Nothing more is asked of any other wallet
+        guard floors.isRestored, !floors.unlistedHidden else { return false }
+        return try await floors.owesRestoreLook(of: Self.loadedAccounts(open.wallet))
     }
 
     private func isOpen(_ wallet: any OnchainWalletHandle) -> Bool {
@@ -562,10 +579,10 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// As `drainEvents`, for whoever does not depend on it: a failure is logged, and the next sync applies what is left.
-    func drainEventsLogged() async {
+    func drainEventsLogged(owedRestoreLook: Bool = false) async {
         guard opened != nil else { return }
         do {
-            let skipped = try await drainEvents().skippedTxids
+            let skipped = try await drainEvents(owedRestoreLook: owedRestoreLook).skippedTxids
             if !skipped.isEmpty {
                 Logger.warn("Gave up \(skipped.count) on-chain events", context: Self.context)
             }

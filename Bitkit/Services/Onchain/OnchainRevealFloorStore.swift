@@ -177,6 +177,15 @@ struct OnchainWalletFloors: Codable, Equatable {
         isRestored ? restoreTip ?? .max : nil
     }
 
+    /// True from a restore until a full scan with the required gap has covered every main account that is loaded, also one
+    /// that was loaded during the first scan. Until then a payment without a block can be from before the restore, whichever
+    /// sync finds it. `unlistedHidden` is set after that and stays, so a scan owed later does not make this true again. It is
+    /// not set while a used address type is switched off: switching that type on makes this true until its scan ends.
+    /// A watch-only account does not count, it owes a scan again whenever it is revealed further.
+    func owesRestoreLook(of accounts: [OnchainAccount]) -> Bool {
+        isRestored && !unlistedHidden && accounts.contains { $0.accountIndex == 0 && isScanOwed($0) }
+    }
+
     /// A sync or a scan ended with the chain at `tip`. The first one counts, also of a wallet that is not complete: whichever
     /// look finds a payment from before the restore, its block is not above that.
     func withRestoreTip(_ tip: UInt32) -> OnchainWalletFloors {
