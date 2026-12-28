@@ -839,6 +839,7 @@
 "authorized_apps__load_error_title" = "تعذر تحميل التطبيقات";
 "authorized_apps__try_again" = "يرجى المحاولة مرة أخرى.";
 "authorized_apps__other_signer" = "يدير تطبيق أو جهاز آخر هذا الـ pubky. تطبيقاته مدرجة هناك.";
+"authorized_apps__manage_here" = "إدارة هذا الـ pubky في Bitkit";
 "authorized_apps__cannot_spend" = "لا يمكنه إنفاق أموالك.";
 "authorized_apps__wallet_permissions" = "طلب المدفوعات والدفع من محفظته الخاصة وإدارة جهات اتصالك.";
 "authorized_apps__permissions_unavailable" = "الأذونات غير متاحة";

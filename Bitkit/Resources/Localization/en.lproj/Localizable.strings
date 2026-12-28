@@ -970,6 +970,7 @@
 "authorized_apps__load_error_title" = "Could Not Load Apps";
 "authorized_apps__try_again" = "Please try again.";
 "authorized_apps__other_signer" = "Another app or device manages this pubky. Its apps are listed there.";
+"authorized_apps__manage_here" = "Manage this pubky in Bitkit";
 "authorized_apps__cannot_spend" = "It cannot spend your funds.";
 "authorized_apps__wallet_permissions" = "Request payments, pay from its own wallet and manage your contacts.";
 "authorized_apps__permissions_unavailable" = "Permissions unavailable";

@@ -276,6 +276,9 @@ struct EditProfileView: View {
     }
 
     private func disconnectAfterFailedDelete() async {
+        guard !isDeleting else { return }
+        isDeleting = true
+        defer { isDeleting = false }
         do {
             try await pubkyProfile.signOut()
             navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]

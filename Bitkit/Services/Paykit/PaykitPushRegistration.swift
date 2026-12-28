@@ -25,10 +25,13 @@ final class PaykitPushRegistration {
     func refresh(inputs: WakeRegistrationInputs, signedIn: String?, contacts: ContactsManager, contactsChanged: Bool = false) async {
         guard let origin = Env.paykitPushRelayOrigin else { return }
         let paykitEnabled = PaykitFeatureFlags.isUIEnabled
-        applyPreferences(inputs, paykitEnabled: paykitEnabled)
+        let disabled = applyPreferences(inputs, paykitEnabled: paykitEnabled)
         let current = UUID()
         selection = current
-        guard paykitEnabled,
+        if disabled {
+            await PaykitPushWake.clearDelivered()
+        }
+        guard selection == current, paykitEnabled,
               let signedIn, let identity = PubkyPublicKeyFormat.normalized(signedIn),
               PubkyPublicKeyFormat.matches(identity, PaykitWalletService.lastFeedReadIdentity),
               let (wallet, attempt) = await PaykitWalletService.shared.lifecycle.openWallet(),
@@ -93,10 +96,12 @@ final class PaykitPushRegistration {
     }
 
     /// Stop the extension immediately, even if there is no open wallet to unregister with.
-    func applyPreferences(_ inputs: WakeRegistrationInputs, paykitEnabled: Bool) {
+    func applyPreferences(_ inputs: WakeRegistrationInputs, paykitEnabled: Bool) -> Bool {
         if !paykitEnabled || !inputs.notificationsEnabled || inputs.authorizationStatus == .denied {
             suspend()
+            return true
         }
+        return false
     }
 
     func suspend() {

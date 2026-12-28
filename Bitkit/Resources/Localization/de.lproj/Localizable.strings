@@ -980,6 +980,7 @@
 "authorized_apps__load_error_title" = "Apps konnten nicht geladen werden";
 "authorized_apps__try_again" = "Bitte versuche es erneut.";
 "authorized_apps__other_signer" = "Eine andere App oder ein anderes Gerät verwaltet diesen pubky. Seine Apps sind dort aufgeführt.";
+"authorized_apps__manage_here" = "Diesen pubky in Bitkit verwalten";
 "authorized_apps__cannot_spend" = "Dein Guthaben kann damit nicht ausgegeben werden.";
 "authorized_apps__wallet_permissions" = "Zahlungen anfordern, aus dem eigenen Wallet bezahlen und deine Kontakte verwalten.";
 "authorized_apps__permissions_unavailable" = "Berechtigungen nicht verfügbar";

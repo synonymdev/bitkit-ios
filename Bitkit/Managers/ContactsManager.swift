@@ -1093,15 +1093,16 @@ class ContactsManager: ObservableObject {
     }
 
     /// Saves a contact the user picked, who then is none of those taken over from Bitkit 3.2 any more. That is noted first, so
-    /// nothing that ends in between leaves them as one, and taken back for one the wallet surely doesn't have. Once a reset
-    /// overtook the save nothing is noted, as a wipe leaves nothing behind.
+    /// nothing that ends in between leaves them as one, and taken back for one the wallet surely doesn't have: not while the
+    /// save may still go through, which no look at the wallet tells. Once a reset overtook the save nothing is noted, as a wipe
+    /// leaves nothing behind.
     private func savePicked(_ publicKey: String, of owner: String?, while isCurrent: @escaping @MainActor () -> Bool) async throws {
         if let owner {
             try legacyPaykitImport.forget(publicKey, of: owner)
         }
         do {
             try await contactsHost.saveContact(publicKey: publicKey) { await isCurrent() }
-        } catch {
+        } catch where !PaykitWalletService.mayTakeEffect(error) {
             if let owner, isCurrent(), let saved = try? await contactsHost.contacts(), isCurrent(),
                !saved.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })
             {
@@ -1433,10 +1434,7 @@ class ContactsManager: ObservableObject {
     /// unless Paykit may remove them later, which throws `PaykitContactsError.unconfirmed`. The caller has them leaving before:
     /// noted and with the wallet having them still, they would count as saved again.
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
-        guard let owner else {
-            return try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: {})
-        }
-        let (removal, id) = (UUID(), [owner, key])
+        let (removal, id) = (UUID(), [owner ?? "", key])
         defer {
             walletRemovals[id]?.running.remove(removal)
             if walletRemovals[id]?.running.isEmpty == true {
@@ -1447,8 +1445,10 @@ class ContactsManager: ObservableObject {
             try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: { [self] in
                 try await MainActor.run {
                     guard isCurrent() else { throw CancellationError() }
-                    let wasNoted = deletedContacts.contains(key, of: owner)
-                    try deletedContacts.add(key, of: owner)
+                    let wasNoted = owner.map { deletedContacts.contains(key, of: $0) } ?? false
+                    if let owner {
+                        try deletedContacts.add(key, of: owner)
+                    }
                     walletRemovals[id, default: ([], wasNoted)].running.insert(removal)
                 }
             })
@@ -1457,7 +1457,7 @@ class ContactsManager: ObservableObject {
             let mayArrive = PaykitWalletService.mayTakeEffect(error)
             let isPaused = PaykitWalletPause.isRefusal(error)
             // After a sign-out or switch the wallet open is another one, and a paused one, which removes nobody, lists nobody either.
-            let stays = if mayArrive || !isCurrent() {
+            let stays = if owner == nil || mayArrive || !isCurrent() {
                 false
             } else if isPaused {
                 true
@@ -1467,7 +1467,7 @@ class ContactsManager: ObservableObject {
             if !stays {
                 walletRemovals[id]?.staysNoted = true
             }
-            if let removals = walletRemovals[id], removals.running == [removal], !removals.staysNoted, isCurrent() {
+            if let owner, let removals = walletRemovals[id], removals.running == [removal], !removals.staysNoted, isCurrent() {
                 deletedContacts.remove(key, of: owner)
             }
             guard mayArrive, !isPaused else { throw error }

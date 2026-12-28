@@ -25,11 +25,12 @@ struct PaykitPushWake: Sendable {
     func matches(_ state: PaykitEnrollmentState, localIdentity: () -> String?) -> Bool {
         guard state.appId == context.appId, PubkyPublicKeyFormat.matches(state.identity, context.identity),
               !state.isRemoved, state.isRestoring != true, state.awaitsStore != true,
-              state.awaitsFirstRead != true, state.awaitsReconciliation != true
-        else { return false }
-        if state.isManagedByRing {
-            return state.ringSessionEnded != true && state.ringSession?.isEmpty == false
+              state.awaitsFirstRead != true, state.awaitsReconciliation != true,
+              !state.waitsForRingAfterRefusal else { return false }
+        if let session = state.ringSession {
+            return state.ringSessionEnded != true && !session.isEmpty
         }
+        // After signing in again with its own key the app can have a Ring-managed enrollment but no Ring session.
         return PubkyPublicKeyFormat.matches(localIdentity(), context.identity)
     }
 
@@ -78,6 +79,28 @@ struct PaykitPushWake: Sendable {
             }
         }
         throw CancellationError()
+    }
+
+    /// A sign-out clears all request shortcuts. A block removes only that peer's alerts for the same identity.
+    static func shouldClear(_ info: [AnyHashable: Any], identity: String?, blocked: Set<Data>) -> Bool {
+        guard let text = info[PaykitPushContext.requestKey] as? String,
+              let owner = info[PaykitPushContext.identityKey] as? String else { return false }
+        guard let identity else { return true }
+        guard PubkyPublicKeyFormat.matches(owner, identity), let id = PaykitShownRequests.requestId(text) else { return false }
+        return blocked.contains(id.request.payee)
+    }
+
+    static func clearDelivered(for identity: String? = nil, blocked: Set<Data> = []) async {
+        guard Env.paykitPushRelayOrigin != nil, identity == nil || !blocked.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let ids = delivered.compactMap { notification -> String? in
+            let request = notification.request
+            return shouldClear(request.content.userInfo, identity: identity, blocked: blocked) ? request.identifier : nil
+        }
+        if !ids.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
     }
 
     private func clearSettled(_ requests: [PaykitIncomingRequest]) async {

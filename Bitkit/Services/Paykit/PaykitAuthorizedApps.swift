@@ -112,7 +112,13 @@ struct PaykitAuthorizedApps {
     func load(now: Date = Date()) async throws -> [PaykitAuthorizedApp] {
         let signer = try await approval.open()
         let ownAppId = try await ownAppId()
-        let apps = try await summaries(signer)
+        let summaries: [AppSummaryView]
+        do {
+            summaries = try await self.summaries(signer)
+        } catch where signer.wallet.saysElsewhere(error) || PaykitWalletService.isStartUnfinished(error) || error is UnfinishedStep {
+            throw WalletError.NotSigner
+        }
+        let apps = summaries
             .filter { !hasEnded($0, identity: signer.wallet.publicKey) }
             .map { app in
                 let expiresAt = app.expiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
@@ -199,9 +205,20 @@ struct PaykitAuthorizedApps {
     }
 
     private func summaries(_ signer: PaykitAppSigner) async throws -> [AppSummaryView] {
-        try await approval.callSigner(signer) { try await $0.apps(identitySecret: $1) }
+        try await approval.callSigner(signer) { host, identitySecret in
+            do {
+                return try await host.apps(identitySecret: identitySecret)
+            } catch let WalletError.RetryLater(failure) where failure.code() == "dispatch_unavailable" && AdoptedPubkyReference.current == nil {
+                // Of `apps` itself, which sends nothing, so it is no server that didn't answer.
+                throw UnfinishedStep()
+            }
+        }
     }
 }
+
+/// The signer has a step of its own left, such as a takeover cut short, which only the call that began it finishes. Only for a key of
+/// Bitkit's own, whose screen has the button for that call.
+private struct UnfinishedStep: Error {}
 
 private extension AppSummaryView {
     /// Only what the user disconnected: an expired app can be renewed under the same App ID, and needs its grants for that.

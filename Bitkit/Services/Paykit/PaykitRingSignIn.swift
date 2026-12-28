@@ -88,6 +88,9 @@ struct PaykitRingSignInCalls {
     var isRingsPubky: (String) -> Bool = { pubky in
         SharedPubkyKeychain.listRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
     }
+
+    /// Whether the user's tap to have Bitkit manage its pubky is under way.
+    var isTakingOver: () -> Bool = { PaykitManageHere.current != nil }
 }
 
 /// Signs in with a pubky Pubky Ring manages: Ring approves Bitkit's enrollment and grants its homeserver session, and Bitkit
@@ -401,7 +404,8 @@ actor PaykitRingSignIn {
     /// that one may take the wallet while its key is here and Ring still shares it.
     private static func mayTakeWallet(_ state: PaykitRingSignInState, _ calls: PaykitRingSignInCalls) throws -> Bool {
         if state.isOfOwnPubky == true {
-            guard calls.isOwnPubky(state.pubky) else { return false }
+            // None while the user has Bitkit sign for the pubky, whose app isn't in the marker until that is over.
+            guard calls.isOwnPubky(state.pubky), !calls.isTakingOver() else { return false }
             // An app Bitkit signs for itself by now stays.
             if let marker = try calls.loadMarker(), PubkyPublicKeyFormat.matches(marker.identity, state.pubky),
                let appId = marker.appId, appId != state.appId, marker.isSignedElsewhere != true

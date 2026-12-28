@@ -82,6 +82,17 @@ final class PaykitPushWakeTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    func testLeavingClearsOnlyRequestAlertsAndBlockingChecksBothOwnerAndPeer() {
+        let id = request().id
+        let info = [PaykitPushContext.identityKey: identity, PaykitPushContext.requestKey: PaykitShownRequests.text(id)]
+        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: nil, blocked: []))
+        XCTAssertFalse(PaykitPushWake.shouldClear(["wake": "encrypted"], identity: nil, blocked: []))
+        XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: payee, blocked: [id.request.payee]))
+        XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: identity, blocked: [Data(repeating: 4, count: 32)]))
+        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: identity, blocked: [id.request.payee]))
+        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: String(identity.dropFirst(5)), blocked: [id.request.payee]))
+    }
+
     func testOnlyTheExactRelayEnvelopeTriggersAWalletRead() {
         let alert = ["title": "New notification", "body": "Open the app to view."]
         let aps: [String: Any] = ["mutable-content": 1, "alert": alert]
@@ -115,6 +126,25 @@ final class PaykitPushWakeTests: XCTestCase {
         XCTAssertFalse(wake.matches(state) { nil })
         state.appId = Data([5])
         XCTAssertFalse(wake.matches(state) { nil })
+    }
+
+    func testRingManagedWithoutASessionNeedsTheMatchingLocalIdentityAndNoRefusal() {
+        let wake = wake()
+        var state = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: identity
+        )
+        state.isSignedElsewhere = true
+        XCTAssertFalse(wake.matches(state) { nil })
+        XCTAssertTrue(wake.matches(state) { self.identity })
+        state.ringSessionEnded = true
+        XCTAssertFalse(wake.matches(state) { self.payee })
+        XCTAssertTrue(wake.matches(state) { self.identity })
+        state.isSessionRefused = true
+        XCTAssertFalse(wake.matches(state) { self.identity })
+        state.isApprovedSinceRefusal = true
+        XCTAssertTrue(wake.matches(state) { self.identity })
+        state.removedAppId = state.appId
+        XCTAssertFalse(wake.matches(state) { self.identity })
     }
 
     func testNeverClaimsBlockedPaidUncertainStaleOrShownRequests() {

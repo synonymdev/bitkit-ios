@@ -112,7 +112,7 @@ struct PaykitWalletWake {
                 // As in the app: a receive under a host that doesn't publish signs the public endpoints away.
                 config: WalletConfig(publishesRecord: true)
             )
-            return try await PaykitWakeNativeWallet(wallet: host.load(appId: appId), forNotification: notificationStore != nil)
+            return try await PaykitWakeNativeWallet(wallet: host.load(appId: appId), notificationAppId: notificationStore == nil ? nil : appId)
         }
     }
 
@@ -242,7 +242,7 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     private static let lookUpLimit: Duration = .seconds(10)
 
     let wallet: NativeWallet
-    let forNotification: Bool
+    let notificationAppId: Data?
 
     func receive() async throws -> PaykitWakeRead {
         let report = try await wallet.receive()
@@ -274,10 +274,13 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     func requests() async throws -> [OneTimeRequest] {
         let list = try await wallet.requests()
         guard list.complete else { throw NotListed() }
-        guard forNotification else { return list.entries }
+        guard let notificationAppId else { return list.entries }
         guard list.leftOut == 0, try await wallet.paused() == nil else { throw NotListed() }
         // A restored request may not itself carry the blocked status.
         let blocked = try await Set(wallet.blockedCounterparties())
+        if !blocked.isEmpty, let context = PaykitPushContext.load(), context.appId == notificationAppId {
+            await PaykitPushWake.clearDelivered(for: context.identity, blocked: blocked)
+        }
         let visible = list.entries.filter { !blocked.contains($0.id.payee) }
         guard visible.contains(where: { $0.status == .open && !$0.manualOnly }) else { return visible }
         return try await PaykitWalletWake.notificationRequests(visible, allowances: wallet.allowances())

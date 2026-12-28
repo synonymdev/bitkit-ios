@@ -636,9 +636,9 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
 
         private(set) var startedLosses: [AccountLoss?] = []
-        private(set) var startedSignerIds: [Data] = []
+        private(set) var startedSignerIds: [Data?] = []
 
-        func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
+        func startAccountAgain(identitySecret: Data, signerId: Data?, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
             XCTAssertEqual(identitySecret, Data([9]))
             XCTAssertEqual(dispatchOrigin, "https://dispatch.example")
             startedLosses.append(loss)
@@ -647,7 +647,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             guard stoppedBy == nil || loss == stoppedBy else {
                 throw WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))
             }
-            guard signerId == account.signerId || isStartUnfinished else { throw WalletError.NotSigner }
+            // Without an ID it takes signing over from whoever has it.
+            guard signerId == nil || signerId == account.signerId || isStartUnfinished else { throw WalletError.NotSigner }
             isStartUnfinished = false
             account.signer = installation
             account.signerId = Data([account.signerId[0] + 1])
@@ -794,6 +795,108 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         PaykitWalletPause.shared.set(true)
         let paused = await answered(signerId: nil)
         XCTAssertNil(paused)
+    }
+
+    /// The marker of a pubky made in Bitkit that Ring manages, after it removed Bitkit.
+    private func removedByRing() throws -> PaykitEnrollmentState {
+        var state = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        state.removedAppId = Data([0xA0])
+        state.isSignedElsewhere = true
+        state.ringSessionEnded = true
+        return state
+    }
+
+    private func takeOver(mayStart: Bool = true) -> PaykitSigningTakeOver {
+        PaykitSigningTakeOver(identity: pubkyA) { mayStart }
+    }
+
+    private func signedByAnother() -> Account {
+        let account = Account()
+        account.signer = UUID()
+        return account
+    }
+
+    func testAnEnrollmentUnderTheUsersTapTakesSigningOverRightBeforeItsOwnApproval() async throws {
+        let steps = FakeSteps(account: signedByAnother())
+        let stateStore = MemoryStateStore()
+        stateStore.state = try removedByRing()
+        let backup = Backup()
+        var enrolling = flow(steps, stateStore, backup)
+        enrolling.takeOver = takeOver()
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = pubkyA }
+        defer { PaykitWalletService.signedElsewherePubky.withLock { $0 = nil } }
+
+        _ = try await open(enrolling)
+
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .startAgain, .approve, .accept, .complete])
+        XCTAssertEqual(steps.startedSignerIds, [nil])
+        XCTAssertEqual(backup.signerId, steps.account.signerId)
+        XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
+        XCTAssertNil(stateStore.state?.isSignedElsewhere)
+        XCTAssertEqual(stateStore.state?.isRingApproved, false, "The app is Bitkit's own")
+        XCTAssertNil(PaykitWalletService.signedElsewherePubky.withLock { $0 })
+    }
+
+    func testATakeoverThatFailsApprovesNothingAndIsNotMadeAgainForTheSameTap() async throws {
+        let steps = FakeSteps(account: signedByAnother())
+        steps.killAt = .startAgain
+        let stateStore = MemoryStateStore()
+        stateStore.state = try removedByRing()
+        let backup = Backup()
+        var enrolling = flow(steps, stateStore, backup)
+        enrolling.takeOver = takeOver()
+
+        for _ in 0 ..< 2 {
+            do {
+                _ = try await open(enrolling)
+                XCTFail("expected the failure")
+            } catch is Killed {}
+        }
+
+        XCTAssertEqual(steps.calls.filter { $0 == .startAgain }.count, 1)
+        XCTAssertFalse(steps.calls.contains(.approve))
+        XCTAssertNil(backup.signerId)
+        XCTAssertEqual(stateStore.state?.isSignedElsewhere, true)
+        XCTAssertEqual(stateStore.state?.ringSessionEnded, true)
+    }
+
+    func testATakeoverWaitsForABusySigner() async throws {
+        let steps = FakeSteps(account: signedByAnother())
+        steps.killAt = .startAgain
+        steps.killWith = WalletError.Storage(failure: .InUse)
+        var enrolling = flow(steps, MemoryStateStore())
+        enrolling.takeOver = takeOver()
+
+        _ = try await open(enrolling)
+
+        XCTAssertEqual(steps.startedSignerIds, [nil, nil])
+        XCTAssertEqual(enrolling.takeOver?.isDone, true)
+    }
+
+    func testNothingIsTakenOverOnceItIsNoLongerWanted() async throws {
+        let steps = FakeSteps(account: signedByAnother())
+        var enrolling = flow(steps, MemoryStateStore())
+        enrolling.takeOver = takeOver(mayStart: false)
+
+        do {
+            _ = try await open(enrolling)
+            XCTFail("expected a refusal")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(steps.calls, [.begin, .prepare])
+    }
+
+    func testNothingIsTakenOverWhileAnotherPhoneUsesTheWallet() async throws {
+        let steps = FakeSteps(account: signedByAnother())
+        PaykitWalletPause.shared.set(true)
+        defer { PaykitWalletPause.shared.set(false) }
+
+        do {
+            try await flow(steps, MemoryStateStore()).takeOverSigning(identitySecret: Data([9]))
+            XCTFail("expected a refusal")
+        } catch WalletError.NotSigner {}
+
+        XCTAssertEqual(steps.calls, [])
     }
 
     func testASignerBroughtBackHereEndsTheAnswerThatAnotherInstallationSigns() async throws {

@@ -978,6 +978,7 @@
 "authorized_apps__load_error_title" = "Не удалось загрузить приложения";
 "authorized_apps__try_again" = "Пожалуйста, попробуйте снова.";
 "authorized_apps__other_signer" = "Этим pubky управляет другое приложение или устройство. Список приложений находится там.";
+"authorized_apps__manage_here" = "Управлять этим pubky в Bitkit";
 "authorized_apps__cannot_spend" = "Оно не может тратить ваши средства.";
 "authorized_apps__wallet_permissions" = "Запрашивать платежи, платить из собственного кошелька и управлять вашими контактами.";
 "authorized_apps__permissions_unavailable" = "Разрешения недоступны";

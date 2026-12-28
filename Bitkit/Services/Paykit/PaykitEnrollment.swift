@@ -20,8 +20,9 @@ protocol PaykitEnrollmentSteps {
     func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner
     /// Finds, without changing anything, the loss by which the account starts again where the signer on this phone can't go on.
     func surveyAccountStart(identitySecret: Data, signerId: Data, dispatchOrigin: String) async throws -> AccountStart
-    /// Starts the identity's account again at the server that lost it, and carries on as the signer `signerId` names.
-    func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner
+    /// Starts the identity's account again at the server that lost it, and carries on as the signer `signerId` names. Without one it
+    /// takes signing over from whoever has it, which only the user asks for.
+    func startAccountAgain(identitySecret: Data, signerId: Data?, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
     func load(appId: Data) async throws -> Wallet
@@ -91,7 +92,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         try await host.surveyAccountStart(identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin)
     }
 
-    func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
+    func startAccountAgain(identitySecret: Data, signerId: Data?, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
         try await host.startAccountAgain(identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss)
     }
 
@@ -168,6 +169,8 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     var checkStillWanted: () throws -> Void = {}
     /// Told of a backup whose app this phone goes on with.
     var onRestored: (PaykitStoreBackup.Store) -> Void = { _ in }
+    /// Set while the user's tap has Bitkit sign for the identity again: an enrollment takes over right before its own approval.
+    var takeOver: PaykitSigningTakeOver?
 
     /// Opens the app this device enrolled before, or enrolls it. Only an enrollment can take over signing, so of two
     /// devices with the same identity the one set up last signs, and the other never takes that back when it opens.
@@ -188,7 +191,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     private func enroll(
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
-        let state = try stateStore.changing {
+        var state = try stateStore.changing {
             var current: PaykitEnrollmentState
             if let saved = try savedState() {
                 current = saved
@@ -211,6 +214,11 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         } catch WalletError.EnrollmentUnavailable {
             // The app joined, but its opening ended before the marker said so. Completing it once more opens the same app.
             return try await complete(state, appId: info.appId)
+        }
+        if let takeOver {
+            try await takeOver.once { try await takeOverSigning(identitySecret: identitySecret) }
+            // What it changed in the marker stays.
+            state = try savedState() ?? state
         }
         let approveOnce = {
             try await steps.approveOwn(
@@ -263,6 +271,28 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             throw error
         }
         return wallet
+    }
+
+    /// Has this installation sign for the identity in the place of the one that does, and keeps the ID it signs by from then on.
+    /// Where the account is gone for good, it starts again with that. Only the user's tap leads here, see `PaykitManageHere`.
+    func takeOverSigning(identitySecret: Data) async throws {
+        // Where another phone uses the wallet, that one signs.
+        guard !PaykitWalletPause.shared.stands else { throw WalletError.NotSigner }
+        try checkStillWanted()
+        let signer = try await steps.startAccountAgain(
+            identitySecret: identitySecret, signerId: nil, dispatchOrigin: dispatchOrigin, loss: nil
+        )
+        Self.logLosses(of: signer)
+        try signerIds.save(signer.signerId)
+        try stateStore.changing {
+            guard var state = try savedState() else { return }
+            if state.restoredSignerId != nil {
+                state.restoredSignerId = signer.signerId
+            }
+            state.signsHere()
+            try stateStore.save(state)
+        }
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
     }
 
     /// Keeps the ID it signs by from now on, and answers with it.

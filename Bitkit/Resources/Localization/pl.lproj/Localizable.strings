@@ -982,6 +982,7 @@
 "authorized_apps__load_error_title" = "Nie udało się wczytać aplikacji";
 "authorized_apps__try_again" = "Spróbuj ponownie.";
 "authorized_apps__other_signer" = "Tym pubky zarządza inna aplikacja lub inne urządzenie. Tam znajduje się lista jego aplikacji.";
+"authorized_apps__manage_here" = "Zarządzaj tym pubky w Bitkit";
 "authorized_apps__cannot_spend" = "Nie może wydawać Twoich środków.";
 "authorized_apps__wallet_permissions" = "Żądanie płatności, płacenie z własnego portfela i zarządzanie Twoimi kontaktami.";
 "authorized_apps__permissions_unavailable" = "Uprawnienia niedostępne";

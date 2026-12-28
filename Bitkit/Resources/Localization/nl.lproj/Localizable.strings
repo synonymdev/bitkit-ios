@@ -980,6 +980,7 @@
 "authorized_apps__load_error_title" = "Kon apps niet laden";
 "authorized_apps__try_again" = "Probeer het opnieuw.";
 "authorized_apps__other_signer" = "Een andere app of een ander apparaat beheert deze pubky. De apps staan daar vermeld.";
+"authorized_apps__manage_here" = "Deze pubky in Bitkit beheren";
 "authorized_apps__cannot_spend" = "Het kan uw geld niet uitgeven.";
 "authorized_apps__wallet_permissions" = "Betalingen aanvragen, betalen vanuit de eigen wallet en uw contacten beheren.";
 "authorized_apps__permissions_unavailable" = "Machtigingen niet beschikbaar";

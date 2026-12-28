@@ -21,6 +21,16 @@ final class PaykitPushRegistrationTests: XCTestCase {
         )
     }
 
+    func testUnreadableContextIsNeitherUsedNorOverwritten() throws {
+        let url = store.directory.appendingPathComponent("push.json")
+        let unreadable = Data("{".utf8)
+        try unreadable.write(to: url)
+
+        XCTAssertNil(store.load())
+        XCTAssertThrowsError(try store.save(context()))
+        XCTAssertEqual(try Data(contentsOf: url), unreadable)
+    }
+
     func testRefreshesContextButRegistersOncePerTokenAndInstallationEachLaunch() async throws {
         let first = PaykitPushRegistration(store: store)
         let attempt = PaykitOpenAttempt()
@@ -101,7 +111,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
             isNodeReady: false, pushToken: nil, authorizationStatus: status,
             notificationsEnabled: notificationsEnabled, pubkyPublicKey: nil
         )
-        registration.applyPreferences(inputs, paykitEnabled: paykitEnabled)
+        XCTAssertTrue(registration.applyPreferences(inputs, paykitEnabled: paykitEnabled))
         XCTAssertNil(store.load())
         XCTAssertNil(store.notified(PaykitShownRequests.text(id), identity: context().identity))
         let restarted = PaykitPushRegistration(store: .init(directory: store.directory))

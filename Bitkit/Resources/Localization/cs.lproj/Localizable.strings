@@ -982,6 +982,7 @@
 "authorized_apps__load_error_title" = "Aplikace se nepodařilo načíst";
 "authorized_apps__try_again" = "Zkuste to prosím znovu.";
 "authorized_apps__other_signer" = "Tento pubky spravuje jiná aplikace nebo zařízení. Jeho aplikace jsou uvedeny tam.";
+"authorized_apps__manage_here" = "Spravovat tento pubky v Bitkitu";
 "authorized_apps__cannot_spend" = "Nemůže utrácet vaše prostředky.";
 "authorized_apps__wallet_permissions" = "Požadovat platby, platit z vlastní peněženky a spravovat vaše kontakty.";
 "authorized_apps__permissions_unavailable" = "Oprávnění nejsou k dispozici";

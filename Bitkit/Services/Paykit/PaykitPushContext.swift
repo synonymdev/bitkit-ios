@@ -135,9 +135,14 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         }
 
         private func update<T>(wait: Bool = true, _ body: (inout Snapshot) throws -> T) throws -> T {
-            let lock = open(directory.appendingPathComponent("push.lock").path, O_CREAT | O_RDWR, 0o600)
+            let time = BackgroundTime(name: "paykit push context")
+            defer { time.end() }
+            let path = directory.appendingPathComponent("push.lock").path
+            let lock = open(path, O_CREAT | O_RDWR, 0o600)
             guard lock >= 0 else { throw POSIXError(.EIO) }
             defer { close(lock) }
+            // Failure to set the lock file’s protection must not prevent an opt-out.
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
             guard flock(lock, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == 0 else { throw POSIXError(.EIO) }
             defer { flock(lock, LOCK_UN) }
 
