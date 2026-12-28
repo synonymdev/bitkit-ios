@@ -269,13 +269,23 @@ struct EditProfileView: View {
     /// The contacts go once the profile is, while the session is current and the Paykit wallet open, so the same identity
     /// created again starts with none, and a failed profile delete keeps them. A failed contact delete doesn't stop the sign-out.
     private func performDeleteProfile(session: PubkyProfileManager.SignedInSession) async throws {
+        // Sign-out removes the enrollment. Keep only the ID needed to check this deletion.
+        let appId = pubkyProfile.isRingAdoptedIdentity ? nil : PaykitWalletService.enrollment(of: session.publicKey)?.appId
         try await pubkyProfile.deleteProfile(expectedSession: session, endsSubscriptions: endsSubscriptions) {
             await contactsManager.deleteAllContactsBestEffort()
         }
         navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]
+        guard let appId else { return }
+        let confirmed = await PaykitPublicEndpoints.shared.isTakenDown(identity: session.publicKey, appId: appId)
+        if !confirmed, pubkyProfile.publicKey == nil {
+            app.toast(type: .warning, title: t("profile__delete_addresses_unconfirmed"))
+        }
     }
 
     private func disconnectAfterFailedDelete() async {
+        guard !isDeleting else { return }
+        isDeleting = true
+        defer { isDeleting = false }
         do {
             try await pubkyProfile.signOut()
             navigation.path = [app.hasSeenProfileIntro ? .pubkyChoice : .profileIntro]

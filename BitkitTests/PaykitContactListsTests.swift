@@ -1624,6 +1624,28 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(reads, 2)
     }
 
+    func testTheWalletIsNotAskedForAContactNobodyWaitsForAnyMore() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        let lookup = Task {
+            // As when the wallet opened only after that.
+            while !Task.isCancelled {
+                await Task.yield()
+            }
+            return try await lists.isContact(alice.publicKey, in: wallet)
+        }
+        lookup.cancel()
+
+        do {
+            let isContact = try await lookup.value
+            XCTFail("Nobody waits for it: \(isContact)")
+        } catch is CancellationError {}
+
+        let reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 0)
+    }
+
     func testAReadFromBeforeAContactWasSavedDoesNotHideThem() async throws {
         let (alice, bob) = try (key(1), key(2))
         let wallet = try makeWallet([alice])

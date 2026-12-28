@@ -1491,6 +1491,7 @@
 "profile__delete_subscriptions_confirm" = "Confirmer";
 "profile__delete_subscriptions_description" = "Cette action annulera tous vos abonnements actifs et supprimera votre profil.";
 "profile__manage_subscriptions" = "Gérer les abonnements";
+"profile__delete_addresses_unconfirmed" = "Profil supprimé. Vos adresses de paiement sont peut-être encore publiques.";
 "profile__edit_link_error" = "Corrigez le lien {label} pour enregistrer votre profil.";
 "profile__link_error_label_length" = "Le libellé doit contenir 100 caractères au maximum.";
 "profile__link_error_label_stored" = "Le libellé de ce lien ne peut pas être enregistré. Supprimez le lien et ajoutez-le à nouveau.";

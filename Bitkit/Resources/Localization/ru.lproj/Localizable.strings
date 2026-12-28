@@ -1477,6 +1477,7 @@
 "profile__delete_subscriptions_confirm" = "Подтвердить";
 "profile__delete_subscriptions_description" = "Это отменит все ваши активные подписки и удалит ваш профиль.";
 "profile__manage_subscriptions" = "Управлять Подписками";
+"profile__delete_addresses_unconfirmed" = "Профиль удалён. Ваши платёжные адреса всё ещё могут быть общедоступны.";
 "profile__edit_link_error" = "Исправьте ссылку {label}, чтобы сохранить профиль.";
 "profile__link_error_label_length" = "Метка должна содержать не более 100 символов.";
 "profile__link_error_label_stored" = "Не удаётся сохранить метку этой ссылки. Удалите ссылку и добавьте её снова.";

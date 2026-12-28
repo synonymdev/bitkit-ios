@@ -901,11 +901,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The subscriptions still running, whichever side pays them, for the deletion of the profile, which has to end each. Unlike
     /// `activeSubscriptionEnds` it has those with a blocked contact too, as they go on, and one whose cancel isn't recorded yet:
     /// until then another app of the user pays it. Throws while the user's acceptance of one is under way, as that can begin to run
-    /// at any time, and until Paykit answered each payment of a one-time request or without a request.
+    /// at any time, and until Paykit answered each payment made here, also one of a subscription that no longer runs.
     func runningSubscriptions() async throws -> PaykitRunningSubscriptions {
-        let isBusy = lock.withLock {
-            !acceptancesUnderWay.isEmpty || !contactsBeingPaid.isEmpty || paymentsInFlight.keys.contains { $0.periodStart == nil }
-        }
+        let isBusy = lock.withLock { !acceptancesUnderWay.isEmpty || !contactsBeingPaid.isEmpty || !paymentsInFlight.isEmpty }
         guard !isBusy else { throw PaykitRequestsError.walletUnavailable }
         let wallet = try await openWallet()
         let blocked = try await reads.blockedCounterparties(of: wallet)
@@ -1592,8 +1590,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         do {
             plan = try await invoiced(plan, to: destination)
         } catch where !(error is PaykitSendRefused || error is CancellationError) {
-            // Its server can be gone because the contact replaced the LNURL, and then the review shows what it lists now.
-            guard await isUnlisted(destination, ofContact: publicKey) else { throw error }
+            // Its server can be gone because the contact replaced the LNURL, and then the review shows what it lists now. One that
+            // gave no answer in time would be asked once more for that.
+            let isSilent = ((error as? AppError)?.underlyingError as? URLError)?.code == .timedOut
+            guard !isSilent, await isUnlisted(destination, ofContact: publicKey) else { throw error }
             return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
         }
         return try await paying(plan, for: nil, wallet: wallet, hasBegun: hasBegun, isUnanswered: isUnanswered) {
@@ -1602,10 +1602,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func isContact(_ publicKey: String) async throws -> Bool {
+        let call = Task { [isSavedContact] in try await isSavedContact(publicKey) }
+        defer { call.cancel() }
         // The wallet can be busy for long, and no answer doesn't say that it isn't one.
-        guard let answer = try await answerWait.endUnlessSilent(Task { [isSavedContact] in try await isSavedContact(publicKey) }) else {
-            throw PaykitSendRefused.noAnswer
-        }
+        guard let answer = try await answerWait.endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
         return try answer.get()
     }
 
@@ -1686,7 +1686,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard !(error is PaykitSendRefused) else { throw error }
             try Task.checkCancellation()
             Logger.warn("No invoice from an LNURL: \(error)", context: Self.context)
-            throw AppError(paymentFailureReason: nil)
+            throw AppError(paymentFailureReason: nil, underlyingError: error)
         }
         return plan
     }

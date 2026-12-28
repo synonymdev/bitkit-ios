@@ -121,8 +121,8 @@ struct AppError: LocalizedError {
         self.paymentFailureReason = paymentFailureReason
     }
 
-    init(paymentFailureReason reason: PaymentFailureReason?) {
-        underlyingError = nil
+    init(paymentFailureReason reason: PaymentFailureReason?, underlyingError: Error? = nil) {
+        self.underlyingError = underlyingError
         debugMessage = reason.map { String(describing: $0) } ?? "Unknown payment failure reason"
         message = PaymentFailureReason.userMessageKey(for: reason)
         paymentFailureReason = reason

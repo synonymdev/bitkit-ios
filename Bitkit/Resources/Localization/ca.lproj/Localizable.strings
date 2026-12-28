@@ -1376,6 +1376,7 @@
 "profile__delete_subscriptions_confirm" = "Confirmar";
 "profile__delete_subscriptions_description" = "Això cancel·larà totes les teves subscripcions actives i eliminarà el teu perfil.";
 "profile__manage_subscriptions" = "Gestionar subscripcions";
+"profile__delete_addresses_unconfirmed" = "S’ha suprimit el perfil. Pot ser que les teves adreces de pagament encara siguin públiques.";
 "profile__edit_link_error" = "Corregeix l'enllaç {label} per desar el teu perfil.";
 "profile__link_error_label_length" = "L'etiqueta ha de tenir 100 caràcters o menys.";
 "profile__link_error_label_stored" = "No es pot desar l'etiqueta d'aquest enllaç. Elimina l'enllaç i torna'l a afegir.";
