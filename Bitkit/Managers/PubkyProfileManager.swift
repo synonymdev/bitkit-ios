@@ -820,13 +820,13 @@ class PubkyProfileManager: ObservableObject {
     func signInWithRingIdentity(
         pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
-        check: @escaping () throws -> Void = {},
+        check: @escaping @MainActor @Sendable () throws -> Void = {},
         isRequestOpen: ((String) async -> Bool)? = nil,
         needsApproval: (String) throws -> Bool = { try PaykitRingRemoval.needsApproval(for: $0) },
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         adopt: ((String) async throws -> PubkyProfile?)? = nil,
         ownSecretKey: (String) throws -> String? = { try PubkyProfileManager.ownSecretKey($0) },
-        askAsOwn: ((_ mayAsk: @escaping () -> Bool) async throws -> Void)? = nil
+        askAsOwn: ((_ mayAsk: @escaping @MainActor @Sendable () -> Bool) async throws -> Void)? = nil
     ) async throws -> PubkyProfile? {
         let isRequestOpen = isRequestOpen ?? { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
         let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
@@ -837,7 +837,9 @@ class PubkyProfileManager: ObservableObject {
             let askAsOwn = askAsOwn ?? { try await self.retryPaykitWallet(mayAsk: $0) }
             let (signedIn, taps) = (Self.sessionState, retryTaps)
             // Only for this sign-in, and the user's own tap goes first.
-            let mayAsk = { Self.holdsSession(since: signedIn) && self.retryTaps == taps && (try? check()) != nil }
+            let mayAsk: @MainActor @Sendable () -> Bool = {
+                Self.holdsSession(since: signedIn) && self.retryTaps == taps && (try? check()) != nil
+            }
             // The screen goes on meanwhile, and the user stays signed in whatever Ring answers. A user who left it isn't taken to Ring.
             if visit.isCurrent, mayAsk() {
                 ownRingAsk = Task { try? await askAsOwn(mayAsk) }
@@ -874,22 +876,26 @@ class PubkyProfileManager: ObservableObject {
     /// nobody tapped, and says right before Ring opens whether it still may.
     func retryPaykitWallet(
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
-        mayAsk: (() -> Bool)? = nil,
+        mayAsk: (@MainActor @Sendable () -> Bool)? = nil,
         start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
         isRequestOpen: ((String) async -> Bool)? = nil,
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         isManagedByRing: @MainActor (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) },
         isSessionRefused: () async -> Bool = { Env.isUnitTest ? false : await PubkySessionService.shared.isSessionRefused() }
     ) async throws {
-        if mayAsk == nil {
+        if let mayAsk {
+            guard mayAsk() else { throw CancellationError() }
+        } else {
             retryTaps += 1
         }
         let session = currentSession
         let isOwn = !isRingAdoptedIdentity
-        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit, isOfOwnPubky: isOwn) }
+        let askRing = askRing ?? {
+            await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit, isOfOwnPubky: isOwn, mayAsk: mayAsk)
+        }
         // A sign-out or another sign-in ends the retry, and so does leaving the screen: there is nothing to say then.
-        func check() throws {
-            guard isCurrent(session) else { throw CancellationError() }
+        let check: @MainActor @Sendable () throws -> Void = {
+            guard self.isCurrent(session) else { throw CancellationError() }
         }
         guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
             // Asked before the start, so the screens that follow it know already. An open wallet starts fine with a refused session.

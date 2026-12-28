@@ -57,7 +57,7 @@ struct PubkyChoiceView: View {
     static func adoptRingIdentity(
         _ pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
-        isShown: @escaping () -> Bool = { true },
+        isShown: @escaping @MainActor @Sendable () -> Bool = { true },
         pubkyProfile: PubkyProfileManager,
         shops: PaykitRingShopApproval? = nil,
         reloadRows: () -> Void
