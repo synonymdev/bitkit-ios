@@ -11223,14 +11223,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// Also once its subscription no longer runs, or runs where only Pubky Ring could end it.
     func testAPaymentOfABillingPeriodThatPaykitHasntAnsweredKeepsTheProfile() async throws {
         let contact = try key(3)
-        let cases: [(name: String, isOfRing: Bool, change: (inout RecurringRequest) -> Void)] = [
-            ("running", false, { _ in }),
-            ("canceled by its payee", false, { ($0.status, $0.stoppedBy) = (.cancelled, .payee) }),
-            ("past its end date", false, { $0.recurrence.endsAt = Date().paykitMs - 1 }),
-            ("with a blocked contact", true, { $0.status = .blocked }),
-            ("whose cancel isn't recorded", true, { $0.status = .cancelled }),
+        let unclear = PaykitContactsError.activeSubscription(endsAt: nil)
+        let cases: [(name: String, isOfRing: Bool, later: PaykitContactsError?, change: (inout RecurringRequest) -> Void)] = [
+            ("running", false, unclear, { _ in }),
+            ("canceled by its payee", false, nil, { ($0.status, $0.stoppedBy) = (.cancelled, .payee) }),
+            ("past its end date", false, nil, { $0.recurrence.endsAt = Date().paykitMs - 1 }),
+            ("with a blocked contact", true, nil, { $0.status = .blocked }),
+            ("whose cancel isn't recorded", true, nil, { $0.status = .cancelled }),
         ]
-        for (name, isOfRing, change) in cases {
+        for (name, isOfRing, expected, change) in cases {
             wallet = FakeWallet(plans: plans, orders: orders)
             let wallet = try XCTUnwrap(wallet)
             await wallet.set(activity: [[]])
@@ -11260,6 +11261,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             answer.finish()
             let result = try await payment.value.result
             XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")), name)
+            let later = await refusal { try await Self.requireDeletable(host, endsSubscriptions: true, isOfRing: isOfRing) }
+            XCTAssertEqual(later.map { "\($0)" }, expected.map { "\($0)" }, "The deletion goes on once it is answered: \(name)")
         }
     }
 
