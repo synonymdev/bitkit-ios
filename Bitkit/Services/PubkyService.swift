@@ -765,7 +765,7 @@ actor PubkySessionService {
         let store = KeychainPaykitEnrollmentStateStore()
         guard let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
               let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex),
-              let known = try? PaykitRingKnowledge.of(pubky, store: store),
+              let known = try await PaykitSessionRefusal.knowledge(of: pubky, store: store, ringPubkys: backend.ringPubkys),
               // Without either Ring manages nothing here, and its records, which may not be readable, aren't asked for.
               known.isSignedElsewhere || known.isSessionRefused
         else { return }
@@ -773,7 +773,7 @@ actor PubkySessionService {
         let records = known.isSessionRefused ? Result { try backend.ringPubkys() } : nil
         // The key read above stands for the whole check too: a later read that fails would count as not Bitkit's own.
         let storedKey: @Sendable () -> String? = { secretKeyHex }
-        if await PaykitSessionRefusal.stands(for: pubky, storedKey: storedKey, ringPubkys: { try records?.get() ?? backend.ringPubkys() }) {
+        if try await PaykitSessionRefusal.stands(for: pubky, storedKey: storedKey, ringPubkys: { try records?.get() ?? backend.ringPubkys() }) {
             throw PaykitSessionRefusal.Refused()
         }
         // A read that fails stops the check, as in `stands`: it doesn't say that Ring is gone.
@@ -998,7 +998,12 @@ actor PubkySessionService {
         let adopted = AdoptedPubkyReference.current?.pubky
         guard try !PaykitRingRemoval.stands(for: adopted) else { throw PaykitRingRemoval.RemovedByRing() }
         if adopted == nil, !despiteRefusal,
-           await PaykitSessionRefusal.stands(for: try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex))
+           try await PaykitSessionRefusal.stands(
+               for: try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex),
+               // By the key at hand, as a second read could fail too.
+               storedKey: { secretKeyHex },
+               ringPubkys: backend.ringPubkys
+           )
         {
             throw PaykitSessionRefusal.Refused()
         }

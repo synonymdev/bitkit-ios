@@ -8,14 +8,40 @@ enum PaykitSessionRefusal {
     /// What keeps the own key from signing in while it stands.
     struct Refused: Error {}
 
+    /// What keeps the own key waiting while the note or the marker can't be read and Ring may manage the pubky. It passes, so the next
+    /// start or retry asks again.
+    struct Unread: Error {}
+
+    /// What is known of who manages `pubky`, made in Bitkit. Where the note or the marker can't be read, throws `Unread` while Ring has
+    /// the pubky, and is nil otherwise, so nobody without Ring is locked out.
+    static func knowledge(
+        of pubky: String,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
+    ) async throws -> PaykitRingKnowledge? {
+        do {
+            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept())
+        } catch {
+            Logger.warn("Who manages the pubky can't be read: \(error)", context: "PaykitSessionRefusal")
+        }
+        // What Ring shared stays after it is deleted.
+        guard await PaykitRingLink.isInstalled() else { return nil }
+        // Records that can't be read don't say that Ring lacks the pubky.
+        if let listed = try? ringPubkys(), !listed.contains(where: { PubkyPublicKeyFormat.matches($0, pubky) }) {
+            return nil
+        }
+        throw Unread()
+    }
+
     /// Whether only Ring's approval brings a session for `pubky` now.
     static func stands(
         for pubky: String?,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
         storedKey: @escaping @Sendable () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
         ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
-    ) async -> Bool {
-        guard let pubky, let known = try? PaykitRingKnowledge.of(pubky, store: store), known.isSessionRefused else { return false }
+    ) async throws -> Bool {
+        guard let pubky, let known = try await knowledge(of: pubky, store: store, ringPubkys: ringPubkys), known.isSessionRefused
+        else { return false }
         let listed: [String]
         do {
             listed = try ringPubkys()
