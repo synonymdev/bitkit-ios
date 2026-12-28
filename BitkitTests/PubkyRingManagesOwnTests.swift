@@ -397,6 +397,16 @@ final class PubkyRingManagesOwnTests: XCTestCase {
 
         XCTAssertEqual(server.signIns, 1)
         XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+        let stillNeedsRing = await PubkyProfileManager.needsRingApproval(publicKey: pubky)
+        XCTAssertFalse(stillNeedsRing)
+    }
+
+    /// The Subscriptions and Payment requests lists, after Ring removed Bitkit.
+    func testAListThatOnlyRingOpensIsNeverShownAsEmpty() {
+        XCTAssertEqual(PaykitEmptyListContent.of(isUnreached: false, needsRingApproval: true, isLoaded: true), .unreached)
+        XCTAssertEqual(PaykitEmptyListContent.of(isUnreached: false, needsRingApproval: true, isLoaded: false), .unreached)
+        XCTAssertEqual(PaykitEmptyListContent.of(isUnreached: false, needsRingApproval: false, isLoaded: true), .empty)
+        XCTAssertEqual(PaykitEmptyListContent.of(isUnreached: false, needsRingApproval: false, isLoaded: false), .loading)
     }
 
     func testWithoutRingTheOwnKeyCountsAgain() async throws {
