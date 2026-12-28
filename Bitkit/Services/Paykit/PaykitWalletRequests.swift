@@ -2554,10 +2554,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async rethrows -> WalletReceiveReport {
         let id = ObjectIdentifier(wallet as AnyObject)
         let start = ContinuousClock.now
-        let (ended, cancelled, returns) = lock.withLock {
+        let (ended, cancelled, returnsBefore) = lock.withLock {
             readsUnderWay[id, default: 0] += 1
             readsBegun += 1
-            return (keptEnds, keptCancels, returns)
+            return (keptEnds, keptCancels, self.returns)
         }
         defer {
             lock.withLock {
@@ -2565,7 +2565,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 readsUnderWay[id] = others > 0 ? others : nil
             }
         }
-        let report = try await read { noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returns) }
+        let report = try await read { noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returnsBefore) }
         if report.showsWhatWasDone {
             lock.withLock {
                 // Not what a read meanwhile found sent already, as its record may have been read since.
