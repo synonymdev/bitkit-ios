@@ -811,8 +811,13 @@ class PubkyProfileManager: ObservableObject {
         if AdoptedPubkyReference.current == nil, try ownSecretKey(pubky) != nil {
             let profile = try await adopt(pubky)
             let askAsOwn = askAsOwn ?? { try await self.retryPaykitWallet() }
-            // The screen goes on meanwhile, and the user stays signed in whatever Ring answers.
-            ownRingAsk = Task { try? await askAsOwn() }
+            // The screen goes on meanwhile, and the user stays signed in whatever Ring answers. A user who left it isn't taken to Ring.
+            if visit.isCurrent, (try? check()) != nil {
+                ownRingAsk = Task { try? await askAsOwn() }
+            } else {
+                // The sign-in started no wallet.
+                Self.startPaykitWallet()
+            }
             return profile
         }
         // Where only a new approval signs in, the shared key isn't tried first: Paykit's answer could come too late to undo it.
@@ -2588,7 +2593,7 @@ class PubkyProfileManager: ObservableObject {
         do {
             let known = try PaykitRingKnowledge.of(publicKey, store: store)
             guard let marker = known.marker else { return true }
-            return marker.appId == nil || known.waitsForRing
+            return marker.appId == nil || marker.isRemoved || known.waitsForRing
         } catch {
             return false
         }

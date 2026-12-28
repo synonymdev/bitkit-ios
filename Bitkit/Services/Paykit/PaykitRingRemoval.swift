@@ -145,6 +145,21 @@ enum PaykitSessionRefusal {
         }
     }
 
+    /// As `forget`, for what is kept of `pubky` alone. It throws where that can't be read or saved; a damaged entry keeps nothing.
+    static func forgetLeftover(of pubky: String, store: PaykitEnrollmentStateStore) throws {
+        try store.changing {
+            if let note = try PaykitRingNote.kept(), PubkyPublicKeyFormat.matches(note.pubky, pubky), note.isSessionRefused {
+                try PaykitRingNote.save(pubky) { $0.isSessionRefused = false }
+            }
+            guard var marker = try store.loadUndamaged(), PubkyPublicKeyFormat.matches(marker.identity, pubky),
+                  marker.isSessionRefused != nil
+            else { return }
+            marker.isSessionRefused = nil
+            marker.isApprovedSinceRefusal = nil
+            try store.save(marker)
+        }
+    }
+
     /// The own key counts again: a new session is there, the pubky left this phone, or Bitkit manages it again.
     static func forget(store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) {
         do {

@@ -1504,6 +1504,33 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testRingIsNotAskedOverAnotherScreenOnceTheRowsWasLeft() async throws {
+        try await withRowOfTheOwnPubky { manager, pubky, _, seed, _ in
+            let visit = PaykitOpenAttempt()
+            var asked = 0
+            var walletStarts = 0
+            let savedStart = PubkyProfileManager.startPaykitWallet
+            PubkyProfileManager.startPaykitWallet = { walletStarts += 1 }
+            defer { PubkyProfileManager.startPaykitWallet = savedStart }
+
+            _ = try await manager.signInWithRingIdentity(
+                pubky: pubky,
+                visit: visit,
+                adopt: { _ in
+                    visit.end()
+                    return nil
+                },
+                ownSecretKey: seed,
+                askAsOwn: { asked += 1 }
+            )
+            await manager.ownRingAsk?.value
+
+            XCTAssertEqual(asked, 0)
+            XCTAssertEqual(walletStarts, 1)
+        }
+    }
+
+    @MainActor
     func testTheRingRowOfAPubkyTheSeedDoesNotGiveLinksItFromRing() async throws {
         try await withRowOfTheOwnPubky { manager, _, _, seed, _ in
             let other = String(repeating: "02", count: 32)

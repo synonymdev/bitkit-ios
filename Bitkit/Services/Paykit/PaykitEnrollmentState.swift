@@ -182,6 +182,17 @@ extension PaykitEnrollmentStateStore {
         }
     }
 
+    /// Pubky Ring signs for what it approved of `identity`, until Paykit answers that this phone does.
+    func noteRingApproved(of identity: String) throws {
+        try changing {
+            guard var state = try loadUndamaged(), PubkyPublicKeyFormat.matches(state.identity, identity),
+                  state.isRingApproved, state.isSignedElsewhere != true
+            else { return }
+            state.isSignedElsewhere = true
+            try save(state)
+        }
+    }
+
     /// Keeps who signs for the identity, as Paykit answered last.
     func noteSigner(isElsewhere: Bool) throws {
         try changing {
