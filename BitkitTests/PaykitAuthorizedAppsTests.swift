@@ -185,6 +185,36 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         }
     }
 
+    /// Paykit refuses to remove this phone's earlier app, whose records its store has.
+    func testThisPhonesRemovedAppLeavesTheListOnceItsGrantsEnded() async throws {
+        let cases: [(String, AppStandingView, Bool, Bool)] = [
+            ("its own, removed", .removed, true, true), ("still being removed", .revoking(atDispatch: true), true, false),
+            ("another app's", .removed, false, false),
+        ]
+        for (name, standing, isNoted, leaves) in cases {
+            let host = FakeAppHost()
+            host.apps = [summary(ownAppId), summary(shopAppId, standing)]
+            host.revokeErrors = [WalletError.ApprovalRefused, WalletError.ApprovalRefused]
+            // Refused before anything is done.
+            host.standingAfterRevoke = nil
+            let grants = Grants()
+            grants.errors = [PubkyServiceError.identityChanged]
+            var apps = authorizedApps(host, grants)
+            apps.approval.accountLoss = PaykitAccountLoss()
+            apps.removedAppId = { _ in isNoted ? self.shopAppId : nil }
+            defaults.removePersistentDomain(forName: suiteName)
+
+            await apps.finishDisconnects()
+            let unfinished = try await apps.load()
+            XCTAssertEqual(unfinished.map(\.appId), [ownAppId, shopAppId], "\(name): its grants haven't ended")
+
+            await apps.finishDisconnects()
+            let listed = try await apps.load()
+
+            XCTAssertEqual(listed.map(\.appId), leaves ? [ownAppId] : [ownAppId, shopAppId], name)
+        }
+    }
+
     func testDisconnectRemovesTheAppAndThenEndsItsGrants() async throws {
         let host = FakeAppHost()
         host.apps = [summary(ownAppId), summary(shopAppId)]

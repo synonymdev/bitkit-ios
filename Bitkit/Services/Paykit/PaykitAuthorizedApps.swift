@@ -103,6 +103,13 @@ struct PaykitAuthorizedApps {
         return try await wallet.appId()
     }
 
+    /// The App ID that the enrollment of `identity` noted as removed: one this phone had before.
+    var removedAppId: (_ identity: String) -> Data? = { identity in
+        guard let marker = try? KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(marker.identity, identity)
+        else { return nil }
+        return marker.removedAppId
+    }
+
     var endGrants: (_ secretKeyHex: String, _ path: String) async throws -> Void = { secretKeyHex, path in
         try await PubkyService.configureClient()
         _ = try await pubkyRevokeGrantsForPath(secretKeyHex: secretKeyHex, path: path)
@@ -187,7 +194,13 @@ struct PaykitAuthorizedApps {
         } catch {
             // Paykit can keep the revocation and still fail.
             guard let app = try? await summaries(signer).first(where: { $0.appId == appId }), app.isRevoked else { throw error }
-            Logger.warn("App removal is not finished: \(PaykitWalletService.describe(error))", context: Self.context)
+            // Paykit refuses to remove an app whose records this wallet's store has. One that was this phone's own and is removed
+            // already has nothing left to remove.
+            if case WalletError.ApprovalRefused = error, app.standing == .removed, appId == removedAppId(signer.wallet.publicKey) {
+                isRemoved = true
+            } else {
+                Logger.warn("App removal is not finished: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
             path = app.appRecordPath
         }
         defer { NotificationCenter.default.post(name: Self.changedNotification, object: nil) }
