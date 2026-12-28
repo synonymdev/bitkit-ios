@@ -923,6 +923,7 @@
 "authorized_apps__load_error_title" = "No s'han pogut carregar les aplicacions";
 "authorized_apps__try_again" = "Torna-ho a provar.";
 "authorized_apps__other_signer" = "Una altra aplicació o dispositiu gestiona aquest pubky. Les seves aplicacions hi apareixen.";
+"authorized_apps__manage_here" = "Gestiona aquest pubky a Bitkit";
 "authorized_apps__cannot_spend" = "No pot gastar els teus fons.";
 "authorized_apps__wallet_permissions" = "Sol·licitar pagaments, pagar des de la seva pròpia cartera i gestionar els teus contactes.";
 "authorized_apps__permissions_unavailable" = "Permisos no disponibles";

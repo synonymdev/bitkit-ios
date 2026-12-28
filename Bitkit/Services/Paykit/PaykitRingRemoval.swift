@@ -12,6 +12,7 @@ enum PaykitSessionRefusal {
     static func stands(
         for pubky: String?,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        storedKey: @escaping @Sendable () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
         ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
     ) async -> Bool {
         guard let pubky, let marker = try? store.load(), marker.isSessionRefused == true,
@@ -27,7 +28,7 @@ enum PaykitSessionRefusal {
         }
         guard marker.waitsForRingAfterRefusal else { return false }
         // By the records just read: a second read that fails would count as Ring gone.
-        return await PubkyProfileManager.isManagedByRing(publicKey: pubky, ringPubkys: { listed })
+        return await PubkyProfileManager.isManagedByRing(publicKey: pubky, storedKey: storedKey, ringPubkys: { listed })
     }
 
     /// The pubky made in Bitkit that is signed in without a session: it was refused and none took its place yet. Nil otherwise.

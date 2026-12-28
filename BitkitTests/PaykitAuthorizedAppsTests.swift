@@ -125,6 +125,66 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
     // MARK: - Disconnect
 
+    /// So the screen with the button that finishes a takeover shows, not a list that fails for good.
+    func testASignerThatCantGoOnWithoutATakeoverShowsAsOneElsewhere() async {
+        let unfinished = WalletError.Recovery(failure: PaykitFakeFailure(code: "account_start_unfinished"))
+        for failures in [[unfinished, unfinished], [WalletError.SignerRestoreRequired, .SignerRestoreRequired]] {
+            let host = FakeAppHost()
+            host.appsErrors = failures
+            host.startErrors = [WalletError.SignerRestoreRequired]
+            host.signerRestore = .failure(WalletError.SignerRestoreRequired)
+
+            do {
+                _ = try await authorizedApps(host).load()
+                XCTFail("expected a failure")
+            } catch WalletError.NotSigner {} catch {
+                XCTFail("Unexpected error \(error)")
+            }
+        }
+    }
+
+    /// The list sends nothing, so the code is an unfinished step, such as a takeover cut short, which only the button's call finishes.
+    func testAListThatAnUnfinishedStepRefusesShowsAsOneElsewhereForAKeyOfBitkitsOwn() async {
+        let unavailable = WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_unavailable"))
+        let saved = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = saved }
+        for isLinked in [false, true] {
+            AdoptedPubkyReference.current = isLinked ? (SharedPubkyKeychain.ringSourceApp, "pubky") : nil
+            let host = FakeAppHost()
+            host.appsErrors = [unavailable]
+
+            do {
+                _ = try await authorizedApps(host).load()
+                XCTFail("expected a failure")
+            } catch WalletError.NotSigner {
+                XCTAssertFalse(isLinked, "A pubky linked from Ring has no button")
+            } catch {
+                XCTAssertTrue(isLinked, "Unexpected error \(error)")
+            }
+        }
+    }
+
+    /// The same code of the repairs before the list, which go over the network, only says that a server didn't answer.
+    func testARepairWithoutAnAnswerIsNotTakenForAnUnfinishedStep() async {
+        let unavailable = WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_unavailable"))
+        let restore = FakeAppHost()
+        restore.appsErrors = [WalletError.SignerRestoreRequired]
+        restore.signerRestore = .failure(unavailable)
+        let start = FakeAppHost()
+        start.appsErrors = [WalletError.Recovery(failure: PaykitFakeFailure(code: "account_start_unfinished"))]
+        start.startErrors = [unavailable]
+
+        for host in [restore, start] {
+            do {
+                _ = try await authorizedApps(host).load()
+                XCTFail("expected a failure")
+            } catch WalletError.RetryLater {} catch {
+                XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertNotEqual(host.isSignedElsewhere, true)
+        }
+    }
+
     func testDisconnectRemovesTheAppAndThenEndsItsGrants() async throws {
         let host = FakeAppHost()
         host.apps = [summary(ownAppId), summary(shopAppId)]

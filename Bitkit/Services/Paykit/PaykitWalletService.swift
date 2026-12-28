@@ -1626,7 +1626,13 @@ final class PaykitWalletService: Sendable {
                 let method = paymentMethod(isWalletOpen: { attempt.isCurrent })
                 let host = try walletHost(store: store, homeserver: .app(of: attempt), method: method)
                 opensWith = (host, store, method)
-                return enrollmentFlow(host, store: store, attempt: attempt, identity: identity, peer: peer, dispatchOrigin: dispatchOrigin)
+                var flow = enrollmentFlow(
+                    host, store: store, attempt: attempt, identity: identity, peer: peer, dispatchOrigin: dispatchOrigin
+                )
+                if adopted == nil, let takeOver = PaykitManageHere.takeOverUnderWay, PubkyPublicKeyFormat.matches(takeOver.identity, identity) {
+                    flow.takeOver = takeOver
+                }
+                return flow
             },
             backup: {
                 guard restoresBackup else { return nil }
@@ -1677,7 +1683,13 @@ final class PaykitWalletService: Sendable {
                     try await flow.startAccountAgain(identitySecret: identitySecret, loss: loss, isFinishing: isFinishing)
                 },
                 noteSigner: { try noteSigner(isElsewhere: $0, of: identity, attempt: attempt, store: flow.stateStore) },
-                saysElsewhere: { saysSignedElsewhere($0, flow.signerIds, adopted: adopted) }
+                saysElsewhere: { saysSignedElsewhere($0, flow.signerIds, adopted: adopted) },
+                takeOverSigning: { identitySecret in
+                    guard adopted == nil else { throw WalletError.NotSigner }
+                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted, identity: identity) {
+                        try await flow.takeOverSigning(identitySecret: identitySecret)
+                    }
+                }
             )
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store

@@ -108,6 +108,15 @@ struct PaykitEnrollmentState: Codable, Equatable {
         PubkyPublicKeyFormat.matches(self.identity, identity) && self.scopes == scopes
     }
 
+    /// Bitkit signs for the identity with its own key again, so the app is its own, whoever approved it.
+    mutating func signsHere() {
+        ringSession = nil
+        ringSessionEnded = nil
+        isSignedElsewhere = nil
+        isSessionRefused = nil
+        isApprovedSinceRefusal = nil
+    }
+
     mutating func forgetRingSession() {
         guard ringSession != nil else { return }
         ringSession = nil

@@ -93,6 +93,11 @@ struct AuthorizedAppsView: View {
             self == .otherSigner && isManagedByRing(publicKey())
         }
 
+        /// Whether the button to have Bitkit manage the pubky is offered below the sentence: its key is Bitkit's own.
+        func offersManageHere(canManage: () -> Bool = { PaykitManageHere.canManage() }) -> Bool {
+            self == .otherSigner && canManage()
+        }
+
         /// What the screen says instead of the apps, without a way to try again.
         var refusal: String? {
             switch self {
@@ -106,11 +111,16 @@ struct AuthorizedAppsView: View {
     private static let context = "AuthorizedAppsView"
 
     @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var settings: SettingsViewModel
 
     var authorizedApps = PaykitAuthorizedApps()
 
     @State private var content = Content.loading
     @State private var offersRing = false
+    @State private var offersManageHere = false
+    @State private var isManaging = false
+    @State private var isCheckingPin = false
+    @State private var isShown = false
     @State private var selectedApp: PaykitAuthorizedApp?
     @State private var disconnecting: Set<Data> = []
 
@@ -142,15 +152,27 @@ struct AuthorizedAppsView: View {
         .navigationBarHidden(true)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             // Back from Ring, which may have changed who signs.
-            guard content == .otherSigner else { return }
+            guard content == .otherSigner, !isManaging else { return }
             Task { await load() }
         }
         .task {
             let changes = NotificationCenter.default.notifications(named: PaykitAuthorizedApps.changedNotification)
+            await waitForManaging()
             await load()
             for await _ in changes {
                 await load(keepsList: true)
             }
+        }
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
+        .fullScreenCover(isPresented: $isCheckingPin) {
+            AuthCheck(
+                onCancel: { isCheckingPin = false },
+                onPinVerified: {
+                    isCheckingPin = false
+                    Task { await manageHere() }
+                }
+            )
         }
         .sheet(item: $selectedApp) { selected in
             AuthorizedAppDetailsSheet(app: selected, isDisconnecting: disconnecting.contains(selected.id)) {
@@ -197,6 +219,12 @@ struct AuthorizedAppsView: View {
                 }
                 .accessibilityIdentifier("AuthorizedAppsOpenRing")
             }
+            if offersManageHere {
+                CustomButton(title: t("authorized_apps__manage_here"), variant: .secondary, isLoading: isManaging) {
+                    await onManageHere()
+                }
+                .accessibilityIdentifier("AuthorizedAppsManageHere")
+            }
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -207,6 +235,56 @@ struct AuthorizedAppsView: View {
             app.toast(type: .error, title: t("common__error"), description: t("other__try_again"))
             return
         }
+    }
+
+    /// The app's own check comes first, where one is on.
+    private func onManageHere() async {
+        guard !isManaging, !isCheckingPin else { return }
+        switch resolvePubkyApprovalLocalAuthMode(
+            isPinEnabled: settings.pinEnabled, isBiometricEnabled: settings.useBiometrics, isBiometrySupported: BiometricAuth.isAvailable
+        ) {
+        case .authCheck:
+            isCheckingPin = true
+        case .biometrics:
+            switch await BiometricAuth.authenticate() {
+            case .success: await manageHere()
+            case .cancelled: return
+            case let .failed(message): app.toast(type: .error, title: t("pubky_auth__biometric_failed"), description: message)
+            }
+        case .none:
+            await manageHere()
+        }
+    }
+
+    /// Goes on when the user leaves the screen: they already confirmed it.
+    private func manageHere() async {
+        guard !isManaging else { return }
+        isManaging = true
+        do {
+            try await PaykitManageHere.follow(PaykitManageHere.start()) {
+                guard isShown else { return }
+                app.toast(type: .info, title: t("subscriptions__pending"), description: t("subscriptions__unanswered_description"))
+            }
+        } catch {
+            Logger.warn("Bitkit doesn't manage the pubky: \(PaykitWalletService.describe(error))", context: Self.context)
+            let description = if case WalletError.UpdateRequired = error {
+                t("profile__update_required")
+            } else {
+                t("other__try_again")
+            }
+            app.toast(type: .error, title: t("common__error"), description: description)
+        }
+        isManaging = false
+        // Also after a failure, as signing can have come here before it.
+        await load()
+    }
+
+    /// A screen that comes back while the takeover runs loads nothing until it is over.
+    private func waitForManaging() async {
+        guard let running = PaykitManageHere.current else { return }
+        (content, offersManageHere, isManaging) = (.otherSigner, true, true)
+        _ = await running.result
+        isManaging = false
     }
 
     private var failure: some View {
@@ -228,6 +306,7 @@ struct AuthorizedAppsView: View {
 
     /// - Parameter keepsList: For a list the user already sees, which stays when it can't be read again.
     private func load(keepsList: Bool = false) async {
+        guard PaykitManageHere.current == nil else { return }
         do {
             try await show(.apps(authorizedApps.load()))
         } catch is CancellationError {
@@ -242,6 +321,7 @@ struct AuthorizedAppsView: View {
     private func show(_ newContent: Content) {
         content = newContent
         offersRing = newContent.offersRing()
+        offersManageHere = newContent.offersManageHere()
         guard let selectedApp else { return }
         self.selectedApp = if case let .apps(apps) = newContent {
             apps.first { $0.id == selectedApp.id }

@@ -2504,8 +2504,12 @@ class PubkyProfileManager: ObservableObject {
 
     /// Whether the Pubky Ring on this phone manages `publicKey`, so Bitkit goes to Ring for what needs its signer: `isSharedByRing`, and
     /// for a pubky made in Bitkit, which Bitkit can go on without, also that Ring is still installed.
-    static func isManagedByRing(publicKey: String?, ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities) -> Bool {
-        isSharedByRing(publicKey: publicKey, ringPubkys: ringPubkys)
+    static func isManagedByRing(
+        publicKey: String?,
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
+        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities
+    ) -> Bool {
+        isSharedByRing(publicKey: publicKey, storedKey: storedKey, ringPubkys: ringPubkys)
             && (AdoptedPubkyReference.current != nil || PaykitRingLink.isInstalled())
     }
 

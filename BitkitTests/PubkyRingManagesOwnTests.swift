@@ -186,7 +186,8 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             },
             signIn: { _ in
                 server.signIns += 1
-                return PubkyGrantSession(sessionSecret: "new", publicKey: publicKey, clientId: "", capabilities: server.capabilities)
+                let secret = server.signIns == 1 ? "new" : "new \(server.signIns)"
+                return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: server.capabilities)
             },
             revoke: {
                 if let failure = server.revokeFailure {
@@ -254,6 +255,138 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(server.signIns, 0)
     }
 
+    func testTheTapToManageThePubkyHereSignsInDespiteARefusalAndEndsItsNote() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try Keychain.delete(key: .paykitSession)
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        do {
+            _ = try await sessions.signIn(secretKeyHex: Self.secretKeyHex)
+            XCTFail("Only Ring brings a session")
+        } catch is PaykitSessionRefusal.Refused {}
+
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(server.signIns, 1)
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+        XCTAssertEqual(try storedSession(), "new")
+        // A session that serves is kept.
+        server.standing = ["new"]
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
+    }
+
+    /// Ring can end the session while Bitkit runs, before anything noted it.
+    func testTheTapReplacesASessionThatRingEndedMeanwhile() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try Keychain.delete(key: .paykitSession)
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
+
+        server.importAnswer = .Transport(reason: "offline")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1, "Without an answer the session is kept")
+
+        server.importAnswer = .Identity(reason: "restore Pubky grant session (HTTP 401)")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(server.signIns, 2)
+        XCTAssertEqual(server.revoked.last, "new", "As every grant a new one replaced")
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+        XCTAssertEqual(try storedSession(), "new 2")
+    }
+
+    /// Without Ring on the phone nothing else asks about the session, so the tap does.
+    func testTheTapAsksAboutAHeldSessionAlsoOnceRingIsGone() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try Keychain.delete(key: .paykitSession)
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        removeRingRecord()
+
+        server.importAnswer = .Transport(reason: "offline")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
+        XCTAssertEqual(try storedSession(), "new")
+
+        server.importAnswer = .Identity(reason: "restore Pubky grant session (HTTP 401)")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(server.signIns, 2)
+        XCTAssertEqual(try storedSession(), "new 2")
+    }
+
+    /// The button is on the screen of a pubky that another installation signs for, so the list has to say that.
+    func testAfterANotedRefusalTheAppsShowAsSignedForElsewhere() async throws {
+        try saveRingManaged()
+        let host = FakeAppHost()
+        let approval = host.approval(secretKeyHex: Self.secretKeyHex)
+
+        // A wallet that stays closed because of the refusal, also before anything kept it.
+        for isNoted in [false, true] {
+            if isNoted {
+                try PaykitSessionRefusal.note()
+            }
+            host.isOpen = false
+            host.opensWith = false
+            host.openFailure = PaykitSessionRefusal.Refused()
+            do {
+                _ = try await approval.open()
+                XCTFail("expected a failure")
+            } catch WalletError.NotSigner {} catch {
+                XCTFail("Unexpected error \(error)")
+            }
+        }
+
+        // One that is open.
+        host.isOpen = true
+        do {
+            _ = try await approval.open()
+            XCTFail("expected a failure")
+        } catch WalletError.NotSigner {} catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        PaykitSessionRefusal.forget()
+        _ = try await approval.open()
+    }
+
+    func testTheKeyIsReadOnceForTheWholeCheck() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        // Without a session to ask about, only the noted refusal can say it.
+        try Keychain.delete(key: .paykitSession)
+        let shared = [bare]
+        // Gone after the first read, which comes before Ring's records are read: a second read would find no key of Bitkit's own.
+        let server = Homeserver()
+        let isRefused = await service(server, ringPubkys: {
+            try Keychain.delete(key: .pubkySecretKey)
+            return shared
+        }).isSessionRefused()
+
+        XCTAssertTrue(isRefused)
+    }
+
+    func testTheTapNeverSignsInWithTheKeyOfAPubkyLinkedFromRing() async throws {
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        let server = Homeserver()
+
+        do {
+            try await service(server).signInToManage(secretKeyHex: Self.secretKeyHex)
+            XCTFail("expected a refusal")
+        } catch PubkyServiceError.identityChanged {}
+
+        XCTAssertEqual(server.signIns, 0)
+    }
+
     func testRingsRecordsThatCantBeReadDontCountAsRingGone() async throws {
         struct Unreadable: Error {}
         try saveMarker(isSignedElsewhere: true)
@@ -273,17 +406,30 @@ final class PubkyRingManagesOwnTests: XCTestCase {
     func testWithARefusalNotedOneReadOfRingsRecordsDecides() async throws {
         try saveMarker(isSignedElsewhere: true)
         try PaykitSessionRefusal.note()
-        // The read that works is the only one: the keychain has no record of Ring's, as a lookup that fails would answer.
+        // Only the first read works.
+        struct Unreadable: Error {}
         let shared = [bare]
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let once: @Sendable () throws -> [String] = {
+            let read = reads.withLock { count in
+                count += 1
+                return count
+            }
+            guard read == 1 else { throw Unreadable() }
+            return shared
+        }
 
-        let stands = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: { shared })
+        let stands = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: once)
 
         XCTAssertTrue(stands)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
         try installRingsApproval()
+        reads.withLock { $0 = 0 }
         let server = Homeserver()
-        let result = try await service(server, ringPubkys: { shared }).restorePersistedSession()
+        let result = try await service(server, ringPubkys: once).restorePersistedSession()
         XCTAssertEqual(result, .awaitingRing(publicKey: pubky), "The approval's own session is checked")
         XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
     }
 
     func testAnApprovalWhoseGrantWentCountsNoMore() async throws {
