@@ -1,0 +1,30 @@
+diff --git a/test/helpers/navigation.ts b/test/helpers/navigation.ts
+--- a/test/helpers/navigation.ts
++++ b/test/helpers/navigation.ts
+@@ -1,6 +1,7 @@
+ import {
+   elementById,
+   tap,
+   sleep,
++  swipeFullScreen,
+   waitForWalletHomeCondition,
+   withMoveToSparkIntroRecovery,
+@@ -96,5 +97,18 @@ export async function openHomeWidgets() {
+   await tap('HeaderMenu');
+   await tap('DrawerWidgets');
+   await tapWidgetsIntroViewOrganizeIfShown();
++  if (driver.isIOS) {
++    await elementById('WidgetsEdit').waitForDisplayed({ timeout: 30_000 });
++    if (!(await elementById('SuggestionsWidget').isDisplayed())) {
++      await sleep(500);
++      if (await elementById('WidgetsEdit').isDisplayed() &&
++          !(await elementById('SuggestionsWidget').isDisplayed())) {
++        console.info('[widgets] Scrolling the visible Widgets page to expose the lazy grid');
++        await swipeFullScreen('up', {
++          upStartYPercent: 0.6, upEndYPercent: 0.55, durationMs: 400,
++        });
++      }
++    }
++  }
+   await elementById('SuggestionsWidget').waitForDisplayed({ timeout: 30_000 });
+ }

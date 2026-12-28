@@ -190,6 +190,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/restore-focus.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/confirmed-activity.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/recipient-feedback.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/home-widgets.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
