@@ -2617,10 +2617,13 @@ class WalletViewModel: ObservableObject {
         do {
             let oldPaymentId = await paymentId()
             var tagsToMigrate = draftTags ?? []
-            // The wallet does not list a told payment yet, and will look for these tags by its address
-            let isTold = onchainReadiness.requests.isTold(committedAddress)
-            let toldTags = isTold ? await receiveRequestTags(invoice: cachedInvoice, address: committedAddress) : nil
-            if resetTags, !isTold {
+            // Until the wallet lists a told payment, which takes its tags by the address
+            var keepsToldTags = onchainReadiness.requests.isTold(committedAddress)
+            if keepsToldTags {
+                keepsToldTags = await (try? coreService.utility.isAddressUsed(address: committedAddress)) != true
+            }
+            let toldTags = keepsToldTags ? await receiveRequestTags(invoice: cachedInvoice, address: committedAddress) : nil
+            if resetTags, !keepsToldTags {
                 try Task.checkCancellation()
                 guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
                 await withTaskCancellationHandler {
@@ -2629,7 +2632,7 @@ class WalletViewModel: ObservableObject {
                     metadataCancelled.withLock { $0 = true }
                 }
             }
-            if isTold {
+            if keepsToldTags {
                 tagsToMigrate = draftTags ?? (resetTags ? nil : toldTags) ?? []
             } else if draftTags == nil, let oldPaymentId, !oldPaymentId.isEmpty {
                 if let tags = await receiveInvoiceTags(paymentId: oldPaymentId) {
@@ -2698,10 +2701,16 @@ class WalletViewModel: ObservableObject {
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             // Without an address and an invoice there is nothing the tags could belong to yet
             if hash != nil || !address.isEmpty {
+                var rowHash = hash
                 if let toldTags, address == committedAddress {
+                    // bitkit-core has one row for an address, so the request shares it. When the request adds no tags, a
+                    // Lightning payment must not take the row from the told payment
+                    if Set(tagsToMigrate).isSubset(of: toldTags) {
+                        rowHash = nil
+                    }
                     tagsToMigrate += toldTags.filter { !tagsToMigrate.contains($0) }
                 }
-                let tags = tagsToMigrate
+                let (tags, paymentHash) = (tagsToMigrate, rowHash)
                 do {
                     try await withTaskCancellationHandler {
                         // First, as an invoice that is used again has one row, which moves to the new address
@@ -2712,7 +2721,7 @@ class WalletViewModel: ObservableObject {
                             )
                         }
                         try await persistPreActivityMetadata(
-                            paymentId: hash ?? address, paymentHash: hash, address: address, tags: tags, isCurrent: canPersistMetadata
+                            paymentId: paymentHash ?? address, paymentHash: paymentHash, address: address, tags: tags, isCurrent: canPersistMetadata
                         )
                     } onCancel: {
                         metadataCancelled.withLock { $0 = true }

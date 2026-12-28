@@ -160,6 +160,15 @@ final class OnchainActivitySyncTests: XCTestCase {
             // The wallet's event for the payment
             await wallet.refreshReceiveRequest(ifPaid: [address])
             XCTAssertEqual(wallet.onchainAddress, isTold ? address : "")
+            guard isTold else { continue }
+
+            // The payment has its tags, so this one is the open request's, and the next opening starts without
+            try await wallet.mutateReceiveTags(.add(["food"]))
+            let row = try await Bitkit.CoreService.shared.activity.getPreActivityMetadata(searchKey: address, searchByAddress: true)
+            XCTAssertEqual(row?.tags, ["food"])
+            _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, resetTags: true, allowsLightning: false)
+            let next = try await Bitkit.CoreService.shared.activity.getPreActivityMetadata(searchKey: address, searchByAddress: true)
+            XCTAssertEqual(next?.tags, [])
         }
     }
 
