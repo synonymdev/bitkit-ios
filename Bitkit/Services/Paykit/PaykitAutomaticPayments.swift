@@ -95,7 +95,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
         "floor_unreadable", "stopped", "alarm", "chain", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
         "dispatch_not_found", "dispatch_stale_generation", "identity_unavailable", "dispatch_unavailable", "dispatch_not_current",
-        "gone", "transport", "homeserver",
+        "gone", "transport", "homeserver", "scope_keys_awaited",
         // Refused or thrown, it came before the payment began. One that may have gone out is `unknown` instead.
         "transport_no_answer",
     ]
@@ -697,7 +697,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func reachLimit(_ candidate: Candidate) async {
         // It can be over by now, or the user's own.
         let isOpen = await isOpen(candidate.request.id)
-        // It waits for that one then.
+        // It waits for that one then. Also while records can be missing: Paykit can still tell of the one request, but not of all Allowances.
         let isPaidByAnother = await isPaidByAnother(candidate)
         // Last, as the user can delete the contact, another phone take over and the wallet close while the request is looked at
         // again. Also for one that is over: the contact can be back before the next pass.

@@ -2598,12 +2598,16 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(proposal?.record, Data([4]))
     }
 
-    private actor Requests: PaykitRequestReading {
+    private actor Requests: PaykitFakeRequestReading {
         private(set) var reads = 0
 
         func requests() async throws -> OneTimeRequestList {
             reads += 1
-            return OneTimeRequestList(entries: [], leftOut: 0, notLoaded: 0, complete: true)
+            return answerRequests()
+        }
+
+        func answerRequests() -> OneTimeRequestList {
+            OneTimeRequestList(entries: [], leftOut: 0, notLoaded: 0, complete: true)
         }
     }
 
@@ -3375,7 +3379,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     /// One open request, and no Allowance unless it is given one.
-    private final class OneTimeWallet: PaykitAutomaticPaymentsWallet, @unchecked Sendable {
+    private final class OneTimeWallet: PaykitAutomaticPaymentsWallet, PaykitFakeRequestReading, @unchecked Sendable {
         private let views: [AllowanceView]
         private let payee: Data
         let failsReads = OSAllocatedUnfairLock(initialState: false)
@@ -3406,6 +3410,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         func requests() async throws -> OneTimeRequestList {
+            try await answerRequests()
+        }
+
+        func answerRequests() async throws -> OneTimeRequestList {
             if failsReads.withLock({ $0 }) {
                 throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))
             }

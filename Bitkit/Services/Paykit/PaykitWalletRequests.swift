@@ -11,15 +11,26 @@ protocol PaykitIdentityWallet: Sendable {
     func blockedCounterparties() async throws -> [Data]
 }
 
-/// The wallet call that lists the one-time requests.
+/// The wallet calls that read the one-time requests.
 protocol PaykitRequestReading: Sendable {
     func requests() async throws -> OneTimeRequestList
+    /// One of them as `requests` lists it, without a read of the others.
+    func request(id: RequestId) async throws -> OneTimeRequest
 }
 
 extension PaykitRequestReading {
-    /// The request as the wallet has it now. What a payment goes by is read here, never from an answer kept for the screens.
+    /// The request as the wallet has it now, nil when it doesn't list it. What a payment goes by is read here, never from an answer kept
+    /// for the screens. As by the list, it throws while Paykit hasn't listed all it holds.
     func requestNow(_ id: RequestId) async throws -> OneTimeRequest? {
-        try await requests().listed().entries.first { $0.id == id }
+        do {
+            return try await request(id: id)
+        } catch let WalletError.Permanent(failure) where failure.code() == "not_found" {
+            return nil
+        } catch let WalletError.RetryLater(failure) where ["records_not_listed", "scope_keys_awaited"].contains(failure.code()) {
+            throw PaykitRequestsError.recordsNotListed
+        } catch where PaykitWalletPause.isRefusal(error) {
+            throw PaykitRequestsError.walletPaused
+        }
     }
 }
 
@@ -58,7 +69,7 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
 }
 
 extension PaykitRequestsWallet {
-    /// As `requestNow`, for a subscription.
+    /// The subscription as the wallet has it now. One alone takes Paykit as long as all of them, as it looks for its periods.
     func recurringRequestNow(_ id: RequestId) async throws -> RecurringRequest? {
         try await recurringRequests().listed().entries.first { $0.id == id }
     }
