@@ -1202,11 +1202,11 @@ final class PaykitWalletService: Sendable {
                 }
                 if let next {
                     try store.save(next)
-                    if AdoptedPubkyReference.current == nil {
-                        givenUpSession = marker?.ringSession
-                    }
                 } else if reset.dropMarker {
                     try Keychain.delete(key: .paykitEnrollment)
+                }
+                if AdoptedPubkyReference.current == nil, next != nil || reset.dropMarker {
+                    givenUpSession = marker?.ringSession
                 }
             }
         }

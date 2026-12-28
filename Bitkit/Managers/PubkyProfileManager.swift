@@ -837,7 +837,7 @@ class PubkyProfileManager: ObservableObject {
             try check()
             switch ending {
             case .signedIn:
-                // The approval's enrollment took the stored session along, so Bitkit signs in again with its key.
+                // Bitkit signs in again with its key, which ends the session from before the approval.
                 Self.renewSession(publicKey)
                 _ = await start()
             case .cancelled: throw CancellationError()

@@ -275,6 +275,16 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         )
         await fulfillment(of: [replaced], timeout: 10)
         XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load()?.ringSession)
+
+        // The marker goes without a next one, as where its store is gone.
+        let dropped = expectation(description: "dropped")
+        PaykitWalletService.revokeRingSession = { _ in dropped.fulfill() }
+        try Keychain.delete(key: .paykitEnrollment)
+        try installRingsApproval(session: "dropped")
+        try PaykitWalletService.clear(
+            .init(dropMarker: true), of: KeychainPaykitEnrollmentStateStore().load(), attempt: PaykitOpenAttempt()
+        )
+        await fulfillment(of: [dropped], timeout: 10)
     }
 
     /// A new or restored Bitkit: the refused enrollment leaves no marker, so only the answer itself says who signs.
