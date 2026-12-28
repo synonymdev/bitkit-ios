@@ -265,10 +265,16 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         try saveMarker(isSignedElsewhere: true)
         try addRingRecord()
         try PaykitSessionRefusal.note(of: pubky)
+        try Keychain.delete(key: .pubkySecretKey)
         let saidAtCall = OSAllocatedUnfairLock(initialState: [Bool]())
 
-        _ = try? await offline(saidAtCall, readSecretKey: { throw Bitkit.KeychainError.failedToLoad })
-            .signIn(secretKeyHex: Self.secretKeyHex)
+        do {
+            _ = try await offline(saidAtCall, readSecretKey: { throw Bitkit.KeychainError.failedToLoad })
+                .signIn(secretKeyHex: Self.secretKeyHex)
+            XCTFail("The key can't be read")
+        } catch {
+            XCTAssertEqual(error as? Bitkit.KeychainError, .failedToLoad)
+        }
 
         XCTAssertEqual(saidAtCall.withLock { $0 }, [])
         XCTAssertTrue(PaykitSessionRefusal.isNoted(for: pubky))
@@ -276,7 +282,6 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         let other = "pubky" + String(repeating: "y", count: 52)
         PaykitRingNote.update(other) { $0.isSessionRefused = true }
         try saveMarker(identity: other, isSignedElsewhere: true)
-        try Keychain.delete(key: .pubkySecretKey)
 
         _ = try? await offline(saidAtCall).signIn(secretKeyHex: Self.secretKeyHex)
 
