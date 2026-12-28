@@ -219,9 +219,15 @@ extension PaykitRingSignInCalls {
                         next.keepWhatIsKnown(ofPubkyIn: old)
                         next.isSignedElsewhere = true
                         // This is the new approval.
+                        if let identity = next.identity, PaykitSessionRefusal.isNoted(for: identity, store: marker) {
+                            next.isSessionRefused = true
+                        }
                         next.isApprovedSinceRefusal = next.isSessionRefused
                     }
                     try marker.save(next)
+                    if PubkyProfileManager.isOwnPubky(next.identity) {
+                        PaykitRingNote.forget(\.isSessionRefused)
+                    }
                     if isNextIdentity {
                         PaykitAutomaticPayments.shared.forgetRemovals()
                     }

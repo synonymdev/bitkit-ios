@@ -628,7 +628,6 @@ final class PaykitWalletService: Sendable {
         }
         PaykitAccountLoss.shared.reset()
         leavesLostAccount.withLock { $0 = false }
-        signedElsewherePubky.withLock { $0 = nil }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -1057,7 +1056,10 @@ final class PaykitWalletService: Sendable {
         isOfAnother: { isOfAnother() },
         identity: { heldIdentity() },
         otherLeaves: { _ in await backUpLastChanges(in: RemoteCleanup()) },
-        otherClosed: { await forgetIdentityState() },
+        otherClosed: {
+            PaykitRingNote.forgetOthers(than: heldIdentity())
+            await forgetIdentityState()
+        },
         feed: { wallet, attempt in
             let finishRestore = unfinishedRestore.withLock { finish in
                 defer { finish = nil }
@@ -1335,7 +1337,13 @@ final class PaykitWalletService: Sendable {
     /// store, which an app before it left.
     static func endRefusedEnrollment(_ marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws {
         guard !PaykitRingRemoval.hasOwnFiles() else { return }
-        try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
+        try attempt.write {
+            // Before the drop, so a kill in between loses nothing.
+            if AdoptedPubkyReference.current == nil, let identity = marker.identity {
+                PaykitRingNote.update(identity) { $0.isSignedElsewhere = true }
+            }
+            try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
+        }
     }
 
     /// Before `next`, of the same pubky, takes the place of an app that wasn't removed: its identity still lists that, so what it sent
@@ -1421,10 +1429,6 @@ final class PaykitWalletService: Sendable {
         return heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
     }
 
-    /// The pubky made in Bitkit that another installation signs for, as Paykit answered last in this run of the app. The marker can't
-    /// always say so, as a refused first enrollment drops it.
-    static let signedElsewherePubky = OSAllocatedUnfairLock<String?>(initialState: nil)
-
     /// Where Pubky Ring finds the ID Bitkit signs a pubky's account with, after a call that opens the wallet or signs: shared once
     /// it succeeds, taken back when Paykit answers that another installation signs. Any other answer doesn't say, so the entry stays.
     /// A pubky made in Bitkit keeps none while that answer is noted, as its wallet opens without signing.
@@ -1442,7 +1446,7 @@ final class PaykitWalletService: Sendable {
                     SharedRingEntry.signerId.remove(for: pubky)
                 } else {
                     if adopted == nil {
-                        signedElsewherePubky.withLock { $0 = nil }
+                        PaykitRingNote.forget(\.isSignedElsewhere)
                     }
                     if let signerId = try signerIds.load() {
                         SharedRingEntry.signerId.share(signerId.hex, for: pubky)
@@ -1477,7 +1481,7 @@ final class PaykitWalletService: Sendable {
         try? attempt.write {
             SharedRingEntry.signerId.remove(for: pubky)
             if adopted == nil {
-                signedElsewherePubky.withLock { $0 = pubky }
+                PaykitRingNote.update(pubky) { $0.isSignedElsewhere = true }
             }
         }
     }
@@ -1492,7 +1496,11 @@ final class PaykitWalletService: Sendable {
                 SharedRingEntry.signerId.remove(for: identity)
             }
             if AdoptedPubkyReference.current == nil {
-                signedElsewherePubky.withLock { $0 = isElsewhere ? identity : nil }
+                if isElsewhere {
+                    PaykitRingNote.update(identity) { $0.isSignedElsewhere = true }
+                } else {
+                    PaykitRingNote.forget(\.isSignedElsewhere)
+                }
             }
         }
         try store.noteSigner(isElsewhere: isElsewhere)

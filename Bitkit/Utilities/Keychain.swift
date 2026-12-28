@@ -26,6 +26,7 @@ enum KeychainEntryType {
     case paykitAllowancesPausedAfterRestore
     case pubkySecretKey
     case paykitEnrollment
+    case paykitRingNote
     case paykitRingSignIn
     case paykitRingShop
     case legacyPaykitWalletBackup
@@ -59,6 +60,7 @@ enum KeychainEntryType {
         case .paykitAllowancesPausedAfterRestore: "paykit_allowances_paused_after_restore"
         case .pubkySecretKey: "pubky_secret_key"
         case .paykitEnrollment: "paykit_enrollment"
+        case .paykitRingNote: "paykit_ring_note"
         case .paykitRingSignIn: "paykit_ring_sign_in"
         case .paykitRingShop: "paykit_ring_shop"
         case .legacyPaykitWalletBackup: "legacy_paykit_wallet_backup"
