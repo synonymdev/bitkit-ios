@@ -147,14 +147,17 @@ final class PaykitManageHereTests: XCTestCase {
             for await _ in answer.stream {}
         }
 
+        let other = Run()
         let first = PaykitManageHere.start(slow)
-        let second = PaykitManageHere.start(managing(Run()))
+        let second = PaykitManageHere.start(managing(other))
+        XCTAssertEqual(second, first)
         XCTAssertNotNil(PaykitManageHere.current)
         answer.continuation.finish()
         try await first.value
         try await second.value
 
         XCTAssertEqual(run.steps.filter { $0 == "takeOver" }.count, 1)
+        XCTAssertEqual(other.steps, [])
         XCTAssertNil(PaykitManageHere.current)
     }
 

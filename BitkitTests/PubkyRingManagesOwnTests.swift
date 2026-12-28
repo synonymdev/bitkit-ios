@@ -335,6 +335,20 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         _ = try await approval.open()
     }
 
+    func testTheKeyIsReadOnceForTheWholeCheck() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        let shared = [bare]
+        // Gone after the first read, which comes before Ring's records are read: a second read would find no key of Bitkit's own.
+        let server = Homeserver()
+        let isRefused = await service(server, ringPubkys: {
+            try Keychain.delete(key: .pubkySecretKey)
+            return shared
+        }).isSessionRefused()
+
+        XCTAssertTrue(isRefused)
+    }
+
     func testTheTapNeverSignsInWithTheKeyOfAPubkyLinkedFromRing() async throws {
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
         let server = Homeserver()
