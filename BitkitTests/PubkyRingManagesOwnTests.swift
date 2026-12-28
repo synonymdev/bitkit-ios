@@ -538,6 +538,26 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky())
     }
 
+    func testARefusedEnrollmentThatCannotBeNotedStillKeepsTheOwnKeyFromReplacingARefusedSession() async throws {
+        struct Full: Error {}
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote, .paykitWalletBackup, .paykitSession)
+        try isolatePaykitStorage()
+        let marker = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        try addRingRecord()
+        try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
+        try PaykitRingNote.$write.withValue({ _ in throw Full() }) {
+            XCTAssertThrowsError(try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt()))
+        }
+        let server = Homeserver()
+
+        // Ring removed Bitkit before the enrollment was tried again.
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 0)
+    }
+
     func testAnOpenWalletResumesAndFinishesNothingWhileARefusalIsNoted() async throws {
         try saveRingManaged()
         try PaykitSessionRefusal.note()

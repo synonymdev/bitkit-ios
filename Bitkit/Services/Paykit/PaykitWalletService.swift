@@ -1340,7 +1340,19 @@ final class PaykitWalletService: Sendable {
         try attempt.write {
             // Before the drop, so a kill in between loses nothing. Where it can't be saved, the enrollment stays and the next start asks again.
             if AdoptedPubkyReference.current == nil, let identity = marker.identity {
-                try PaykitRingNote.save(identity) { $0.isSignedElsewhere = true }
+                do {
+                    try PaykitRingNote.save(identity) { $0.isSignedElsewhere = true }
+                } catch {
+                    // The marker that stays says it then: a sign-in asks before the enrollment is tried again.
+                    let store = KeychainPaykitEnrollmentStateStore()
+                    try? store.changing {
+                        guard try store.load() == marker else { return }
+                        var kept = marker
+                        kept.isSignedElsewhere = true
+                        try store.save(kept)
+                    }
+                    throw error
+                }
             }
             try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
         }

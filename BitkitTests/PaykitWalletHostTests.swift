@@ -1149,7 +1149,9 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertThrowsError(try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt()))
         }
 
-        XCTAssertEqual(try store.load(), marker)
+        var kept = marker
+        kept.isSignedElsewhere = true
+        XCTAssertEqual(try store.load(), kept)
     }
 
     /// Without a marker the note is all that says who signs, so a restore doesn't go on as if there were none.
