@@ -140,9 +140,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         /// Whether it listed all it holds, which it hasn't after a restore until it first read all from its server.
         private var isComplete = true
+        private(set) var tellsOfOneWhileIncomplete = false
 
-        func set(isComplete: Bool) {
+        func set(isComplete: Bool, tellsOfOne: Bool = false) {
             self.isComplete = isComplete
+            tellsOfOneWhileIncomplete = tellsOfOne
             PaykitWalletReads.shared.expire()
         }
 
@@ -345,17 +347,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             Data([7])
         }
 
-        private var allowancesError: Error?
-
-        func set(allowancesError: Error?) {
-            self.allowancesError = allowancesError
-        }
-
         func allowances() async throws -> AllowanceList {
-            if let allowancesError {
-                throw allowancesError
-            }
-            return AllowanceList(entries: allowanceViews, leftOut: 0, neverOpen: 0, complete: isComplete)
+            AllowanceList(entries: allowanceViews, leftOut: 0, neverOpen: 0, complete: isComplete)
         }
 
         /// Everyone is a contact until they are set.
@@ -2270,8 +2263,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertNil(gone)
     }
 
-    /// Paykit answers for one request although others can be missing: after a provider loss, and once another phone goes on.
-    func testARequestReadAloneTellsNothingWhileRecordsCanBeMissing() async throws {
+    func testARequestReadAloneFailsAsTheListWhileRecordsCanBeMissing() async throws {
         let wallet = try XCTUnwrap(wallet)
         defer { PaykitWalletPause.shared.set(false) }
         let request = try oneTime(payee: key(1).bytes)
@@ -2294,24 +2286,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 }
             }
         }
-    }
 
-    /// Only that an Allowance waits for its key says nothing of the requests.
-    func testARequestIsReadAloneWhileAnAllowanceWaitsForItsKey() async throws {
-        let wallet = try XCTUnwrap(wallet)
-        let request = try oneTime(payee: key(1).bytes)
-        await wallet.set(requests: [request])
-        await wallet.set(allowancesError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "value_awaits_key")))
-        let alone = try await wallet.requestNow(request.id)
-        XCTAssertEqual(alone?.id, request.id)
-
-        await wallet.set(allowancesError: WalletError.Closed)
+        // While this phone waits for the keys to what its new certificate reads, the list isn't complete either.
+        await wallet.set(requestsError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "scope_keys_awaited")))
         do {
             _ = try await wallet.requestNow(request.id)
-            XCTFail("Nothing told whether records are missing")
-        } catch WalletError.Closed {}
-
-        await wallet.set(allowancesError: nil)
+            XCTFail("The records aren't listed")
+        } catch PaykitRequestsError.recordsNotListed {}
         await wallet.set(requestsError: SendFailed())
         do {
             _ = try await wallet.requestNow(request.id)
@@ -2334,6 +2315,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let calls = await wallet.payCalls
         XCTAssertTrue(calls.isEmpty)
+    }
+
+    /// Paykit still tells of what the wallet held, and refuses to pay it.
+    func testNothingIsPaidByHandInAPausedWalletThoughTheRequestReadsAsOpen() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(isComplete: false, tellsOfOne: true)
+        await wallet.set(payError: WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")))
+        PaykitWalletPause.shared.set(true)
+        let host = host()
+
+        let payment = try await host.pay(PaykitIncomingRequest(request, payee: key(1).publicKey), plan: lightningPlan)
+
+        XCTAssertEqual(payment.result, .refused(code: "paused"))
+        XCTAssertNil(payment.attempt)
+        XCTAssertFalse(payment.result.mayHaveGoneOut)
     }
 
     func testAPaymentThatPaidDoesntWaitForTheWalletToRecordIt() async throws {

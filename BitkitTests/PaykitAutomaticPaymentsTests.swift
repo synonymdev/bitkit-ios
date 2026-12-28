@@ -199,9 +199,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         private var awaitsKey = false
         /// Whether it listed all it holds, which it hasn't after a restore until it first read all from its server.
         private var isComplete = true
+        private(set) var tellsOfOneWhileIncomplete = false
 
-        func set(isComplete: Bool) {
+        func set(isComplete: Bool, tellsOfOne: Bool = false) {
             self.isComplete = isComplete
+            tellsOfOneWhileIncomplete = tellsOfOne
             PaykitWalletReads.shared.expire()
         }
 
@@ -1912,23 +1914,59 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
-    /// As after a provider loss, when Paykit still tells of the one request.
-    func testARequestIsPaidOnlyOnceNoRecordsCanBeMissingAnyMore() async throws {
-        let service = try await service(paying: [allowance()])
-        let requests = try [request(1), request(2)]
-        payer.holdNext()
-        await wallet.set(requests: requests)
-        let pass = service.afterReceive(wallet, isReconciled: true)
-        await payer.waitUntilHeld()
+    /// Paykit tells of a request it held although others can be missing: after a provider loss, and once another phone goes on with the
+    /// wallet, also before Bitkit has heard of that.
+    func testNothingIsPaidWhileRecordsCanBeMissingThoughTheRequestReadsAsOpen() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        for (tellsOfOne, isPaused) in [(false, false), (true, false), (true, true)] {
+            startAfresh()
+            PaykitWalletPause.shared.set(false)
+            let service = try await service(paying: [allowance()])
+            let requests = try [request(1), request(2)]
+            payer.holdNext()
+            await wallet.set(requests: requests)
+            let pass = service.afterReceive(wallet, isReconciled: true)
+            await payer.waitUntilHeld()
 
-        await wallet.set(isComplete: false)
-        await payer.release()
-        await pass.value
-        XCTAssertEqual(payer.payments.map(\.request), [requests[0].id])
+            await wallet.set(isComplete: false, tellsOfOne: tellsOfOne)
+            PaykitWalletPause.shared.set(isPaused)
+            let alone = try? await wallet.requestNow(requests[1].id)
+            XCTAssertEqual(alone?.status, tellsOfOne ? .open : nil)
+            await payer.release()
+            await pass.value
+            XCTAssertEqual(payer.payments.map(\.request), [requests[0].id], "told of one: \(tellsOfOne), paused: \(isPaused)")
+            XCTAssertEqual(told.withLock { $0 }, [])
 
-        await wallet.set(isComplete: true)
-        await read(requests, by: service)
-        XCTAssertEqual(payer.payments.map(\.request), requests.map(\.id))
+            await wallet.set(isComplete: true)
+            PaykitWalletPause.shared.set(false)
+            await read(requests, by: service)
+            XCTAssertEqual(payer.payments.map(\.request), requests.map(\.id))
+        }
+    }
+
+    /// Another Allowance that pays the request can be among what is missing.
+    func testNoLimitIsToldWhileAllowancesCanBeMissingThoughTheRequestReadsAsOpen() async throws {
+        for sats in [6000, 1500] as [UInt64] {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            let service = try await service(paying: [allowance()])
+            let request = try request(sats: sats)
+
+            if sats == 6000 {
+                try await exceedOnePayment(request, by: service) { await wallet.set(isComplete: false, tellsOfOne: true) }
+            } else {
+                await useUpMonth(request, by: service) { await wallet.set(isComplete: false, tellsOfOne: true) }
+            }
+            let alone = try await wallet.requestNow(request.id)
+            XCTAssertEqual(alone?.status, .open)
+            XCTAssertEqual(told.withLock { $0 }, [], "\(sats) sats")
+            XCTAssertFalse(try file.load().manualRequests.contains(request.id.key), "\(sats) sats")
+
+            await wallet.set(isComplete: true)
+            payer.answer(.success(.refused(code: "allowance_limit")))
+            await read([request], by: service)
+            XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: sats)])
+        }
     }
 
     func testTheWholeListIsReadAsOftenForSeveralRequestsAsForOne() async throws {

@@ -357,16 +357,29 @@ extension PaykitAutomaticPayments {
 protocol PaykitFakeRequestReading: PaykitRequestReading {
     /// What it lists as it is asked, for the whole list as for one request.
     func answerRequests() async throws -> OneTimeRequestList
+    /// Whether it tells of one request although its lists aren't complete, as Paykit does after a provider loss until it has listed all
+    /// again, and once another phone goes on with the wallet.
+    var tellsOfOneWhileIncomplete: Bool { get async }
 }
 
 extension PaykitFakeRequestReading {
+    var tellsOfOneWhileIncomplete: Bool {
+        false
+    }
+
     func request(id: RequestId) async throws -> OneTimeRequest {
-        try await answerRequests().request(id)
+        let list = try await answerRequests()
+        let isAnswered = await tellsOfOneWhileIncomplete
+        guard list.complete || isAnswered else {
+            throw PaykitWalletPause.shared.stands
+                ? WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+                : WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_not_listed"))
+        }
+        return try list.request(id)
     }
 }
 
 extension OneTimeRequestList {
-    /// Also of a list that isn't complete, as in Paykit after a provider loss and once another phone goes on with the wallet.
     func request(_ id: RequestId) throws -> OneTimeRequest {
         guard let request = entries.first(where: { $0.id == id }) else {
             throw WalletError.Permanent(failure: PaykitFakeFailure(code: "not_found"))

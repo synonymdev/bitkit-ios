@@ -2609,10 +2609,6 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         func answerRequests() -> OneTimeRequestList {
             OneTimeRequestList(entries: [], leftOut: 0, notLoaded: 0, complete: true)
         }
-
-        func allowances() async throws -> AllowanceList {
-            AllowanceList(entries: [], leftOut: 0, neverOpen: 0, complete: true)
-        }
     }
 
     /// Paykit can have made part of the change before it failed, or have kept its message.
