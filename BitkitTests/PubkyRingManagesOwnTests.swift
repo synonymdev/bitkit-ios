@@ -172,6 +172,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         var revokeFailure: PubkyError?
         /// The sessions that still stand.
         var standing: Set<String> = []
+        var walletStarts = 0
         var capabilities = ""
     }
 
@@ -182,7 +183,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         var backend = PubkySessionService.Backend.stub(
             importSession: { secret, _ in
                 guard server.standing.contains(secret) else { throw server.importAnswer }
-                return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: "")
+                return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: server.capabilities)
             },
             signIn: { _ in
                 server.signIns += 1
@@ -194,7 +195,8 @@ final class PubkyRingManagesOwnTests: XCTestCase {
                     throw failure
                 }
                 server.revoked.append($0)
-            }
+            },
+            startPaykitWallet: { server.walletStarts += 1 }
         )
         if let ringPubkys {
             backend.ringPubkys = ringPubkys
@@ -300,6 +302,34 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(server.revoked.last, "new", "As every grant a new one replaced")
         XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
         XCTAssertEqual(try storedSession(), "new 2")
+    }
+
+    /// After a start without a connection the session is only stored.
+    func testTheTapAsksAboutAStoredSessionThatNoStartRestored() async throws {
+        for (answer, isReplaced) in [("serves", false), ("offline", false), ("ended", true), ("lacks the Dispatch paths", true)] {
+            try saveRingManaged()
+            let server = Homeserver()
+            if answer == "offline" {
+                server.importAnswer = .Transport(reason: "offline")
+            }
+            server.standing = answer == "serves" || answer.hasPrefix("lacks") ? ["old"] : []
+            server.capabilities = answer == "serves" ? PubkySessionService.dispatchCapabilities : PubkySessionService.restoreCapabilities
+            let sessions = service(server)
+
+            let result = await Task { try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex) }.result
+
+            if answer == "offline" {
+                XCTAssertThrowsError(try result.get(), answer)
+            } else {
+                XCTAssertNoThrow(try result.get(), answer)
+            }
+            XCTAssertEqual(server.signIns, isReplaced ? 1 : 0, answer)
+            XCTAssertEqual(server.revoked, isReplaced ? ["old"] : [], answer)
+            XCTAssertEqual(try storedSession(), isReplaced ? "new" : "old", answer)
+            let active = await sessions.session?.sessionSecret
+            XCTAssertEqual(active, answer == "offline" ? nil : isReplaced ? "new" : "old", answer)
+            XCTAssertEqual(server.walletStarts, 0, "\(answer): the takeover opens the wallet itself")
+        }
     }
 
     /// Without Ring on the phone nothing else asks about the session, so the tap does.
