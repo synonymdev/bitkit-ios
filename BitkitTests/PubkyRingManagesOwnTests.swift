@@ -273,17 +273,30 @@ final class PubkyRingManagesOwnTests: XCTestCase {
     func testWithARefusalNotedOneReadOfRingsRecordsDecides() async throws {
         try saveMarker(isSignedElsewhere: true)
         try PaykitSessionRefusal.note()
-        // The read that works is the only one: the keychain has no record of Ring's, as a lookup that fails would answer.
+        // Only the first read works.
+        struct Unreadable: Error {}
         let shared = [bare]
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let once: @Sendable () throws -> [String] = {
+            let read = reads.withLock { count in
+                count += 1
+                return count
+            }
+            guard read == 1 else { throw Unreadable() }
+            return shared
+        }
 
-        let stands = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: { shared })
+        let stands = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: once)
 
         XCTAssertTrue(stands)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
         try installRingsApproval()
+        reads.withLock { $0 = 0 }
         let server = Homeserver()
-        let result = try await service(server, ringPubkys: { shared }).restorePersistedSession()
+        let result = try await service(server, ringPubkys: once).restorePersistedSession()
         XCTAssertEqual(result, .awaitingRing(publicKey: pubky), "The approval's own session is checked")
         XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(reads.withLock { $0 }, 1)
     }
 
     func testAnApprovalWhoseGrantWentCountsNoMore() async throws {

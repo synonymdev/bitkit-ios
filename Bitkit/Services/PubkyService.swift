@@ -729,17 +729,21 @@ actor PubkySessionService {
     /// the homeserver refused waits for Ring. Throws `Refused` then.
     private func checkOwnSession(epoch: Int, refused: (secret: String, error: PubkyError)?) async throws {
         let store = KeychainPaykitEnrollmentStateStore()
-        guard let pubky = PubkyProfileManager.activeSecretKeyHex().flatMap({ try? PubkyProfileManager.publicKeyFromSecretKey($0) }),
+        guard let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
+              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex),
               let marker = try? store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return }
         // Where a refusal is noted, one read of Ring's records decides the whole check: a later one that fails would count as Ring gone.
         let records = marker.isSessionRefused == true ? Result { try backend.ringPubkys() } : nil
-        if await PaykitSessionRefusal.stands(for: pubky, ringPubkys: { try records?.get() ?? backend.ringPubkys() }) {
+        // The key read above stands for the whole check too: a later read that fails would count as not Bitkit's own.
+        let storedKey: @Sendable () -> String? = { secretKeyHex }
+        if await PaykitSessionRefusal.stands(for: pubky, storedKey: storedKey, ringPubkys: { try records?.get() ?? backend.ringPubkys() }) {
             throw PaykitSessionRefusal.Refused()
         }
         let listed = try? records?.get()
-        guard await PubkyProfileManager.isManagedByRing(publicKey: pubky, ringPubkys: { listed ?? SharedPubkyKeychain.listRingIdentities() })
-        else { return }
+        guard await PubkyProfileManager.isManagedByRing(
+            publicKey: pubky, storedKey: storedKey, ringPubkys: { listed ?? SharedPubkyKeychain.listRingIdentities() }
+        ) else { return }
         try check(epoch)
         guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else {
             // Ring approved after a refusal and Bitkit hasn't signed in since. It may have removed that approval again.
