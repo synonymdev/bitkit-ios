@@ -2553,6 +2553,12 @@ class PubkyProfileManager: ObservableObject {
             && (AdoptedPubkyReference.current != nil || PaykitRingLink.isInstalled())
     }
 
+    /// Whether the wallet's lists wait for Ring, so that none of them is empty: it removed Bitkit from a pubky of its own, which is
+    /// signed out then, or as `needsRingApproval`.
+    var listsNeedRing: Bool {
+        isRemovedByRing || Self.needsRingApproval(publicKey: publicKey)
+    }
+
     /// Whether only Ring's approval opens the wallet of `publicKey`, a pubky made in Bitkit that Ring manages: no app of Bitkit's is
     /// enrolled for it, as after Ring removed Bitkit.
     static func needsRingApproval(
