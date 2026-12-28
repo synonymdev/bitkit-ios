@@ -287,6 +287,23 @@ final class ContactChangeWaitTests: XCTestCase {
         }
     }
 
+    func testAnAdditionThatEndsBeforeItsSaveBeganIsToldAsFailed() async throws {
+        let wallet = StepWallet()
+        let (manager, _) = makeManager(wallet, isSilent: false)
+        try await manager.loadContacts(for: owner)
+        await wallet.fail(.list, with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+
+        let told = await toldInTime {
+            try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice"))
+        }
+
+        XCTAssertThrowsError(try XCTUnwrap(told).get()) {
+            XCTAssertNotEqual($0 as? PaykitContactsError, .unconfirmed)
+        }
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains(.keep))
+    }
+
     func testTheLastOfASaveAndADeletionCounts() async throws {
         for isDeletedLast in [true, false] {
             UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
