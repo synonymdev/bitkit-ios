@@ -37,8 +37,13 @@ final class PubkySignUpTests: XCTestCase {
 
     private let noAnswer = PubkyError.Transport(reason: "timeout")
 
-    private func signUp(_ backend: Backend) -> PubkySignUp {
+    private func signUp(_ backend: Backend, isOver: Bool = false) -> PubkySignUp {
         PubkySignUp(
+            checkEpoch: { _ in
+                if isOver {
+                    throw PubkyServiceError.identityChanged
+                }
+            },
             findHomeserver: { await backend.findHomeserver() },
             register: { _, homeserver, _ in try await backend.register(homeserver) },
             signIn: { _, _ in try await backend.signIn() },
@@ -109,6 +114,22 @@ final class PubkySignUpTests: XCTestCase {
         } catch {
             guard case PubkyError.Refused = error else { return XCTFail("\(error)") }
         }
+    }
+
+    func testASignUpThatASignOutEndedAsksForNoCode() async {
+        let backend = Backend([])
+
+        do {
+            try await signUp(backend, isOver: true).signUpOrSignIn(secretKeyHex: "key", epoch: 0)
+            XCTFail("The sign-out ended the sign-up")
+        } catch {
+            guard case PubkyServiceError.identityChanged = error else { return XCTFail("\(error)") }
+        }
+
+        let codes = await backend.codesHandedOut
+        XCTAssertEqual(codes, 0)
+        let signIns = await backend.signIns
+        XCTAssertEqual(signIns, 0)
     }
 
     func testASignOutDuringTheSignUpNeverSignsIn() async {

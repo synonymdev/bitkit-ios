@@ -13,6 +13,7 @@ actor PubkySignUp {
     private static let maxTries = 3
     private static let retryWindow = Duration.seconds(10)
 
+    private let checkEpoch: @Sendable (Int) async throws -> Void
     private let findHomeserver: @Sendable () async throws -> Homeserver
     private let register: @Sendable (String, Homeserver, Int) async throws -> Void
     private let signIn: @Sendable (String, Int) async throws -> Void
@@ -21,6 +22,7 @@ actor PubkySignUp {
     private var unspent: Homeserver?
 
     init(
+        checkEpoch: @escaping @Sendable (Int) async throws -> Void = { try await PubkyService.checkSignIn($0) },
         findHomeserver: @escaping @Sendable () async throws -> Homeserver = { try await PubkySignUp.liveHomeserver() },
         register: @escaping @Sendable (String, Homeserver, Int) async throws -> Void = { secretKeyHex, homeserver, epoch in
             _ = try await PubkyService.signUp(
@@ -30,6 +32,7 @@ actor PubkySignUp {
         signIn: @escaping @Sendable (String, Int) async throws -> Void = { _ = try await PubkyService.signIn(secretKeyHex: $0, epoch: $1) },
         retryDelay: Duration = .seconds(2)
     ) {
+        self.checkEpoch = checkEpoch
         self.findHomeserver = findHomeserver
         self.register = register
         self.signIn = signIn
@@ -56,6 +59,8 @@ actor PubkySignUp {
     /// A sign-up that got no answer is tried again with the same code. The core makes that safe: it finds an account an
     /// earlier try made instead of making another. `epoch` as for `signUpOrSignIn`.
     func signUp(secretKeyHex: String, epoch: Int) async throws {
+        // Homegate gives out few codes, so it isn't asked for a sign-up that is over already.
+        try await checkEpoch(epoch)
         let homeserver = if let unspent {
             unspent
         } else {

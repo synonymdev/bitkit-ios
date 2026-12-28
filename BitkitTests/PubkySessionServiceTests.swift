@@ -2643,6 +2643,7 @@ final class PubkySessionServiceTests: XCTestCase {
             return Self.grantSession(secret: "signup-secret")
         }))
         let signUp = PubkySignUp(
+            checkEpoch: { _ = try await service.admit($0) },
             findHomeserver: {
                 await service.holdForWalletWipe()
                 await service.resetForWalletWipe()
@@ -2671,6 +2672,7 @@ final class PubkySessionServiceTests: XCTestCase {
             return Self.grantSession(secret: "sign-in-secret")
         }))
         let signUp = PubkySignUp(
+            checkEpoch: { _ = try await service.admit($0) },
             findHomeserver: { PubkySignUp.Homeserver(publicKey: Self.rawPublicKey, signupCode: nil) },
             register: { _, _, _ in
                 await service.holdForWalletWipe()
@@ -2696,6 +2698,28 @@ final class PubkySessionServiceTests: XCTestCase {
         let recorded = await calls.entries
         XCTAssertEqual(recorded, ["wipe", "identityChanged"])
         try await assertSignedOut(service)
+    }
+
+    /// The wipe comes and ends once the key is read.
+    func testARegistrationThatAWipeOvertookAsksNoHomeserver() async throws {
+        let calls = CallLog()
+        let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in
+            await calls.record("signUp")
+            return Self.grantSession(secret: "signup-secret")
+        }))
+        let epoch = try await service.admit()
+        await service.holdForWalletWipe()
+        await service.resetForWalletWipe()
+
+        do {
+            _ = try await service.registerIdentity(
+                secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil, epoch: epoch
+            )
+            XCTFail("The wipe ended the sign-up")
+        } catch PubkyServiceError.identityChanged {}
+
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, [])
     }
 
     func testSignOutVoidsRegisteredIdentity() async throws {
