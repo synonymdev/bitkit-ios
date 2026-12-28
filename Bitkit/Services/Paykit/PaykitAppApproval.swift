@@ -421,6 +421,8 @@ struct PaykitAppApproval: Sendable {
     var wallet: @Sendable () async -> PaykitSigningWallet? = { await PaykitWalletService.shared.signingWallet }
     /// Opens the Paykit wallet, which enrolls this identity's own Bitkit the first time, and answers with what kept it closed.
     var openWallet: @Sendable () async -> Error? = { await PaykitWalletService.shared.start() }
+    /// A refusal is noted for Bitkit's own pubky, so nothing goes on by itself until Ring approves again.
+    var isOwnKeyHeldBack: @Sendable () -> Bool = { PaykitSessionRefusal.isNotedForOwnPubky() }
     /// What a grant needs first, done before Paykit asks for one: the grant itself has less than a minute.
     var prepareGrants: @Sendable (_ secretKeyHex: String) async throws -> Void = { secretKeyHex in
         try await PubkyService.configureClient()
@@ -535,8 +537,10 @@ struct PaykitAppApproval: Sendable {
     ///   ends one that stays pending.
     @discardableResult
     func resume(onlyPending: Bool = false) async -> [ResumedAppApproval] {
-        guard let wallet = await wallet() else { return [] }
+        guard !isOwnKeyHeldBack(), let wallet = await wallet() else { return [] }
         return await wallet.takeTurn {
+            // Again: a refusal can have been noted while another call had its turn.
+            guard !isOwnKeyHeldBack() else { return [] }
             let progress = wallet.progress
             // Asked before the key is read: the feed resumes after each of its reads.
             guard progress.beginResume(now: now(), onlyPending: onlyPending) else { return [] }

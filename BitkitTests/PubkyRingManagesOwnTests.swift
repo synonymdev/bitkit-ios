@@ -490,6 +490,34 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(try PaykitRingKnowledge.of(pubky).waitsForRing)
     }
 
+    // MARK: Nothing by the own key while refused
+
+    func testANoteThatCannotBeReadHoldsTheOwnKeyBack() throws {
+        XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky())
+        try Keychain.upsert(key: .paykitRingNote, data: Data("damaged".utf8))
+
+        XCTAssertTrue(PaykitSessionRefusal.isNotedForOwnPubky())
+    }
+
+    func testAnOpenWalletResumesAndFinishesNothingWhileARefusalIsNoted() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        let host = FakeAppHost()
+        host.apps = []
+        let approval = host.approval(secretKeyHex: Self.secretKeyHex)
+        let apps = PaykitAuthorizedApps(approval: approval)
+
+        _ = await approval.resume()
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(host.identitySecrets, [])
+        PaykitSessionRefusal.forget()
+        await apps.finishDisconnects()
+        XCTAssertEqual(host.identitySecrets.count, 1)
+        _ = await approval.resume()
+        XCTAssertTrue(host.calls.contains("resume"))
+    }
+
     /// Before any refusal too, records that can't be read don't say that Ring is gone.
     func testRecordsThatCannotBeReadAtTheFirstCheckSignNothing() async throws {
         struct Unreadable: Error {}

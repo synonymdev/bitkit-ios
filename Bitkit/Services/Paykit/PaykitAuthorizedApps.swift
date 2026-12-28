@@ -146,7 +146,9 @@ struct PaykitAuthorizedApps {
     /// Goes on with the disconnects that were cut short, for the app's start and its return to the front. It asks nothing, and
     /// what fails is tried again the next time. One run at a time: both can come at once.
     func finishDisconnects() async {
-        guard let secretKeyHex = approval.secretKeyHex(), let signer = await approval.openSigner(secretKeyHex) else { return }
+        guard !approval.isOwnKeyHeldBack(), let secretKeyHex = approval.secretKeyHex(),
+              let signer = await approval.openSigner(secretKeyHex)
+        else { return }
         let isFinishing = signer.wallet.isFinishingDisconnects
         guard isFinishing.withLock({ isRunning in
             defer { isRunning = true }
