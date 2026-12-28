@@ -387,8 +387,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// What each of those attempts paid: Paykit's list may no longer have an attempt by the time it is told as failed.
     private var paidByAttempt: [String: PaykitIncomingRequest.ID] = [:]
     private var neverMade: Set<PaykitIncomingRequest.ID> = []
-    /// How many subscriptions the user accepted that Paykit didn't answer for yet.
-    private var acceptancesUnderWay = 0
+    /// How many subscriptions of each payee the user accepted that Paykit didn't answer for yet.
+    private var acceptancesUnderWay: [Data: Int] = [:]
     /// The payment without a request that has no answer yet, or whose warning isn't kept yet, by the contact's identity. Paykit takes each
     /// one for a new payment.
     private var contactsBeingPaid: [Data: UUID] = [:]
@@ -888,8 +888,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// When each subscription that runs with this contact ends, whichever side pays it; nil for one without an end. Only one the
     /// Subscriptions screen shows counts, as the user can end no other, and one it will show once a new app's first read is noted.
+    /// Throws while the user's acceptance of one is under way.
     func activeSubscriptionEnds(with publicKey: String) async throws -> [Date?] {
         let peer = try Self.peer(publicKey)
+        guard lock.withLock({ acceptancesUnderWay[peer] == nil }) else { throw PaykitRequestsError.walletUnavailable }
         let paid = try await incomingSubscriptions()
         let blocked = try await reads.blockedCounterparties(of: openWallet())
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
@@ -907,7 +909,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// at any time, and until Paykit answered each payment of a one-time request or without a request.
     func runningSubscriptions() async throws -> PaykitRunningSubscriptions {
         let isBusy = lock.withLock {
-            acceptancesUnderWay > 0 || !contactsBeingPaid.isEmpty || paymentsInFlight.keys.contains { $0.periodStart == nil }
+            !acceptancesUnderWay.isEmpty || !contactsBeingPaid.isEmpty || paymentsInFlight.keys.contains { $0.periodStart == nil }
         }
         guard !isBusy else { throw PaykitRequestsError.walletUnavailable }
         let wallet = try await openWallet()
@@ -1048,10 +1050,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     @discardableResult
     func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
-        lock.withLock { acceptancesUnderWay += 1 }
-        defer { lock.withLock { acceptancesUnderWay -= 1 } }
-        // Only once it counts: a deletion of the profile that begins later finds it under way.
-        guard await !PubkyProfileManager.isProfileDeletionInFlight else { throw PaykitRequestsError.walletUnavailable }
+        lock.withLock { acceptancesUnderWay[id.payee, default: 0] += 1 }
+        defer {
+            lock.withLock {
+                let others = (acceptancesUnderWay[id.payee] ?? 1) - 1
+                acceptancesUnderWay[id.payee] = others > 0 ? others : nil
+            }
+        }
+        // Only once it counts: a deletion of the profile or the contact that begins later finds it under way.
+        guard await !PubkyProfileManager.isProfileDeletionInFlight, !automaticPayments().isBeingDeleted(id.payee) else {
+            throw PaykitRequestsError.walletUnavailable
+        }
         let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = try await orderWork {
             let wallet = try await openWallet()
             let proposal = try? await wallet.recurringRequestNow(id)

@@ -11014,6 +11014,64 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(accepted, 1, "The profile is still there")
     }
 
+    @MainActor
+    func testASubscriptionTheUserIsAcceptingKeepsItsContact() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (contact, other) = try (key(3), key(4))
+        let id = RequestId(payee: contact.bytes, requestHash: requestId.requestHash)
+        let start = Date().paykitMs - 1000
+        await wallet.set(recurring: [recurring(status: .open, payee: contact.bytes, startsAt: start)])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let isAsked = OSAllocatedUnfairLock(initialState: false)
+        let (unanswered, answer) = AsyncStream<Void>.makeStream()
+        await destinations.set(beforePeriod: {
+            isAsked.withLock { $0 = true }
+            for await _ in unanswered {}
+        })
+        let host = host(destinations: destinations)
+        let acceptance = Task { try await host.acceptSubscription(id, isHoldShown: false) }
+        await eventually("the first payment is looked up") { isAsked.withLock { $0 } }
+
+        do {
+            let ends = try await host.activeSubscriptionEnds(with: contact.publicKey)
+            XCTFail("The contact would go, ends \(ends)")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
+        }
+        let others = try await host.activeSubscriptionEnds(with: other.publicKey)
+        XCTAssertEqual(others, [])
+
+        answer.finish()
+        guard case .sent = try await acceptance.value else { return XCTFail("It went out") }
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: contact.bytes, startsAt: start)])
+        let ends = try await host.activeSubscriptionEnds(with: contact.publicKey)
+        XCTAssertEqual(ends, [nil], "It runs, so the user is told of it")
+    }
+
+    func testNoSubscriptionIsAcceptedWhileItsContactIsDeleted() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(3)
+        let id = RequestId(payee: contact.bytes, requestHash: requestId.requestHash)
+        await wallet.set(recurring: [recurring(status: .open, payee: contact.bytes, startsAt: Date().paykitMs + dayMs)])
+        let automatic = PaykitAutomaticPayments(wallet: { nil }, file: automaticFile)
+        let host = host(automaticPayments: automatic)
+
+        automatic.noteLeaving(contact.bytes, isUnderWay: true)
+        do {
+            _ = try await host.acceptSubscription(id, isHoldShown: false)
+            XCTFail("The contact goes")
+        } catch {
+            XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
+        }
+        var accepted = await wallet.accepted.count
+        XCTAssertEqual(accepted, 0)
+
+        automatic.noteLeaving(contact.bytes, isUnderWay: false)
+        guard case .sent = try await host.acceptSubscription(id, isHoldShown: false) else { return XCTFail("It went out") }
+        accepted = await wallet.accepted.count
+        XCTAssertEqual(accepted, 1, "The contact is still there")
+    }
+
     /// Also one that a payment screen told as sent by then.
     @MainActor
     func testAPaymentThatPaykitHasntAnsweredKeepsTheProfile() async throws {

@@ -789,6 +789,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
+    /// Whether the user's deletion of them is under way here.
+    func isBeingDeleted(_ peer: Data) -> Bool {
+        lock.withLock { leaving[peer] != nil }
+    }
+
     /// Whether the user deletes or deleted them here, without a question to the wallet.
     private func isLeaving(_ peer: Data) -> Bool {
         let isListedDeleted = isListedDeleted(peer)
