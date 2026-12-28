@@ -933,8 +933,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             keptWasRefused: keptWasRefused,
             wholeReadEnded: wholeReadEnded,
             namePayers: namePayers,
-            lastStoreWrite: lastStoreWrite,
-            answerWait: answerWait,
+            answerWait: PaykitAnswerWait(limit: answerWait, lastStoreWrite: lastStoreWrite),
             dispatchWait: dispatchWait,
             warningPause: warningPause,
             now: now
