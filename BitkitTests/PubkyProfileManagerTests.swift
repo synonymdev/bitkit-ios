@@ -1483,6 +1483,10 @@ final class PubkyProfileManagerTests: XCTestCase {
         try await withRowOfTheOwnPubky { manager, pubky, _, seed, _ in
             let visit = PaykitOpenAttempt()
             var asked = 0
+            var walletStarts = 0
+            let savedStart = PubkyProfileManager.startPaykitWallet
+            PubkyProfileManager.startPaykitWallet = { walletStarts += 1 }
+            defer { PubkyProfileManager.startPaykitWallet = savedStart }
 
             _ = try await manager.signInWithRingIdentity(
                 pubky: pubky,
@@ -1497,6 +1501,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             await manager.ownRingAsk?.value
 
             XCTAssertEqual(asked, 0)
+            XCTAssertEqual(walletStarts, 1)
         }
     }
 

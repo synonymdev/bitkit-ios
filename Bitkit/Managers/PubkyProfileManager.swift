@@ -809,6 +809,9 @@ class PubkyProfileManager: ObservableObject {
             // The screen goes on meanwhile, and the user stays signed in whatever Ring answers. A user who left it isn't taken to Ring.
             if visit.isCurrent, (try? check()) != nil {
                 ownRingAsk = Task { try? await askAsOwn() }
+            } else {
+                // The sign-in started no wallet.
+                Self.startPaykitWallet()
             }
             return profile
         }
