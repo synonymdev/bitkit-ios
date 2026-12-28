@@ -200,6 +200,10 @@ class ContactsManager: ObservableObject {
     private let deletedContacts: DeletedContacts
     /// Told as a deletion of the contact begins and once it ended.
     private let contactLeaving: (_ publicKey: String, _ isUnderWay: Bool) -> Void
+    /// Has the open wallet say whether another phone goes on with it.
+    private let askForPause: () async -> Void
+    /// How long a screen waits for a change of a contact.
+    private let answerWait: PaykitAnswerWait
     private let contactEdits = ContactEdits()
     private let rememberedContacts = RememberedContacts()
     /// Those of the open wallet's identity, read once for `shownContact`.
@@ -226,6 +230,8 @@ class ContactsManager: ObservableObject {
             guard let peer = try? PaykitWalletContacts.peer($0) else { return }
             PaykitAutomaticPayments.shared.noteLeaving(peer, isUnderWay: $1)
         },
+        askForPause: @escaping () async -> Void = { await PaykitWalletService.shared.askForPause() },
+        answerWait: PaykitAnswerWait = PaykitAnswerWait(),
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { try await PubkyService.hasDispatchApp(publicKey: $0) },
@@ -247,6 +253,8 @@ class ContactsManager: ObservableObject {
         self.contactPhotos = contactPhotos
         self.deletedContacts = deletedContacts
         self.contactLeaving = contactLeaving
+        self.askForPause = askForPause
+        self.answerWait = answerWait
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
         self.hasDispatchApp = hasDispatchApp
@@ -969,24 +977,101 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact add that a reset overtook", context: "ContactsManager")
             throw CancellationError()
         }
-        try await overtaken(unless: isCurrent) {
-            try await savePicked(prefixedKey, of: owner, while: isCurrent)
-        }
-        guard isCurrent() else {
-            Logger.info("Kept a contact add that a reset overtook out of the list", context: "ContactsManager")
-            throw CancellationError()
-        }
+        try await changeInWallet(prefixedKey, isRemoval: false, while: isCurrent) { [self] in
+            do {
+                try await savePicked(prefixedKey, of: owner, while: isCurrent)
+            } catch where PaykitWalletService.mayTakeEffect(error) && !PaykitWalletPause.isRefusal(error) {
+                Logger.warn("A contact may still be added: \(PaykitWalletService.describe(error))", context: "ContactsManager")
+                throw PaykitContactsError.unconfirmed
+            }
+        } worked: { [self] in
+            Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
+            removedContactKeys.remove(prefixedKey)
+            if let owner {
+                deletedContacts.remove(prefixedKey, of: owner)
+            }
 
-        Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
-        removedContactKeys.remove(prefixedKey)
-        if let owner {
-            deletedContacts.remove(prefixedKey, of: owner)
+            rememberResolvedProfile(profile, for: prefixedKey)
+            let contact = PubkyContact(publicKey: prefixedKey, profile: profile)
+            if let row = contacts.firstIndex(where: { $0.publicKey == prefixedKey }) {
+                // A refresh listed them before. What the user changed of them since is newer.
+                guard !profile.isPlaceholder, owner.flatMap({ contactEdits.edits(of: $0)[prefixedKey] }) == nil else { return }
+                contacts[row] = contact
+            } else {
+                contacts.append(contact)
+            }
+            contacts.sort(by: Self.isOrderedByName)
         }
+    }
 
-        rememberResolvedProfile(profile, for: prefixedKey)
-        guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
-        contacts.append(PubkyContact(publicKey: prefixedKey, profile: profile))
-        contacts.sort(by: Self.isOrderedByName)
+    // MARK: - Changes In The Wallet
+
+    /// The last change of each contact under way in the wallet.
+    private var walletChanges: [String: (change: WalletChange, end: Task<Void, Error>)] = [:]
+
+    private final class WalletChange {
+        let isRemoval: Bool
+        let isCurrent: @MainActor () -> Bool
+        /// Runs once the change worked, for whoever asked for it last.
+        var worked: @MainActor () -> Void
+
+        init(isRemoval: Bool, isCurrent: @escaping @MainActor () -> Bool, worked: @escaping @MainActor () -> Void) {
+            self.isRemoval = isRemoval
+            self.isCurrent = isCurrent
+            self.worked = worked
+        }
+    }
+
+    /// Makes `change` of the contact in the wallet, after an earlier one of them, or waits for the same one under way. Throws
+    /// `PaykitContactsError.unconfirmed` once there was no sign of an answer for too long. The change goes on then, and `worked`
+    /// runs when it worked after all. A session that ended meanwhile gets neither: it ends with `CancellationError`. The contact
+    /// is leaving from the start of a removal to its end, also while it waits for the earlier change.
+    private func changeInWallet(
+        _ key: String, isRemoval: Bool, while isCurrent: @escaping @MainActor () -> Bool,
+        _ change: @escaping @MainActor () async throws -> Void, worked: @escaping @MainActor () -> Void
+    ) async throws {
+        let underWay = walletChanges[key].flatMap { $0.change.isCurrent() ? $0 : nil }
+        let end: Task<Void, Error>
+        if let underWay, underWay.change.isRemoval == isRemoval {
+            underWay.change.worked = worked
+            end = underWay.end
+        } else {
+            let next = WalletChange(isRemoval: isRemoval, isCurrent: isCurrent, worked: worked)
+            if isRemoval {
+                contactLeaving(key, true)
+            }
+            end = Task {
+                defer {
+                    if isRemoval {
+                        contactLeaving(key, false)
+                    }
+                    if walletChanges[key]?.change === next {
+                        walletChanges[key] = nil
+                    }
+                }
+                _ = await underWay?.end.result
+                guard isCurrent() else { throw CancellationError() }
+                try await overtaken(unless: isCurrent, change)
+                guard isCurrent() else {
+                    Logger.info("Left out a contact change that a reset overtook", context: "ContactsManager")
+                    throw CancellationError()
+                }
+                next.worked()
+            }
+            walletChanges[key] = (next, end)
+        }
+        let ended = try await answerWait.endUnlessSilent(end)
+        // The session can end between the change's end and this.
+        guard isCurrent() else { throw CancellationError() }
+        guard let ended else {
+            Task {
+                // No screen tells of a pause that refused it now, but the card that offers to carry on here shows all the same.
+                guard case let .failure(error) = await end.result, PaykitWalletPause.isRefusal(error), isCurrent() else { return }
+                await askForPause()
+            }
+            throw PaykitContactsError.unconfirmed
+        }
+        try ended.get()
     }
 
     /// Saves a contact the user picked, who then is none of those taken over from Bitkit 3.2 any more. That is noted first, so
@@ -1286,7 +1371,7 @@ class ContactsManager: ObservableObject {
 
     /// Removes the contact from the allow list, then drops its edit. Also stops the profile lookups of the contact, the
     /// running refresh's and any a screen started. Throws `CancellationError` when a reset or a sign-in change overtook the
-    /// removal, leaving the next session's state as it is.
+    /// removal, leaving the next session's state as it is, and `PaykitContactsError.unconfirmed` when the contact may still go.
     func removeContact(publicKey: String) async throws {
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
             throw ContactsManagerError.invalidPublicKey
@@ -1304,70 +1389,72 @@ class ContactsManager: ObservableObject {
 
         let owner = await currentIdentity()
         guard isCurrent() else { throw CancellationError() }
-        do {
+        try await changeInWallet(prefixedKey, isRemoval: true, while: isCurrent) { [self] in
             try await removeFromWallet(prefixedKey, of: owner, isCurrent: isCurrent)
-        } catch {
-            // A sign-out or reset that closed the wallet fails the removal with a wallet error; that is its cancellation.
-            guard isCurrent() else { throw CancellationError() }
-            throw error
-        }
-        guard isCurrent() else {
-            Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
-            throw CancellationError()
-        }
-        stopProfileLookups(for: [prefixedKey])
-        removedContactKeys.insert(prefixedKey)
-        contactRemovals[prefixedKey, default: 0] += 1
-        tagChanges[prefixedKey]?.cancel()
-        tagChanges[prefixedKey] = nil
-        if let owner {
-            contactEdits.remove([prefixedKey], of: owner)
-        }
-        contacts.removeAll { $0.publicKey == prefixedKey }
+        } worked: { [self] in
+            stopProfileLookups(for: [prefixedKey])
+            removedContactKeys.insert(prefixedKey)
+            contactRemovals[prefixedKey, default: 0] += 1
+            tagChanges[prefixedKey]?.cancel()
+            tagChanges[prefixedKey] = nil
+            if let owner {
+                contactEdits.remove([prefixedKey], of: owner)
+            }
+            contacts.removeAll { $0.publicKey == prefixedKey }
 
-        Logger.info("Removed contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
+            Logger.info("Removed contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
+        }
     }
 
     /// The wallet's removals of each contact of an identity that run at once, as from two screens, and whether the contact stays
     /// noted as deleted when the last of them fails.
-    private var walletRemovals: [[String]: (running: Int, staysNoted: Bool)] = [:]
+    private var walletRemovals: [[String]: (running: Set<UUID>, staysNoted: Bool)] = [:]
 
-    /// Notes the contact as deleted before the wallet removes it, so a deletion the app doesn't see end is known all the
-    /// same. Once it and every other one under way failed, a contact the wallet still has is no longer noted, unless Paykit may
-    /// remove them later.
+    /// Notes the contact as deleted right before the wallet is asked to remove them, so a deletion the app doesn't see end is
+    /// known all the same. Once it and every other one under way failed, a contact the wallet still has is no longer noted,
+    /// unless Paykit may remove them later, which throws `PaykitContactsError.unconfirmed`. The caller has them leaving before:
+    /// noted and with the wallet having them still, they would count as saved again.
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
-        // Before the list has them: with the wallet having them still, they would count as saved again.
-        contactLeaving(key, true)
-        defer { contactLeaving(key, false) }
-        guard let owner else { return try await contactsHost.removeContact(publicKey: key) { await isCurrent() } }
-        let id = [owner, key]
-        walletRemovals[id, default: (0, deletedContacts.contains(key, of: owner))].running += 1
+        guard let owner else {
+            return try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: {})
+        }
+        let (removal, id) = (UUID(), [owner, key])
         defer {
-            walletRemovals[id]?.running -= 1
-            if walletRemovals[id]?.running == 0 {
+            walletRemovals[id]?.running.remove(removal)
+            if walletRemovals[id]?.running.isEmpty == true {
                 walletRemovals[id] = nil
             }
         }
-        try deletedContacts.add(key, of: owner)
         do {
-            try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
+            try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: { [self] in
+                try await MainActor.run {
+                    guard isCurrent() else { throw CancellationError() }
+                    let wasNoted = deletedContacts.contains(key, of: owner)
+                    try deletedContacts.add(key, of: owner)
+                    walletRemovals[id, default: ([], wasNoted)].running.insert(removal)
+                }
+            })
             walletRemovals[id]?.staysNoted = true
-        } catch {
-            let isKept = switch error {
-            // A paused wallet removes nobody, and lists nobody either.
-            case _ where PaykitWalletPause.isRefusal(error): true
-            // The check of the subscriptions, which comes before anything is removed.
-            case PaykitContactsError.activeSubscription, is PaykitRequestsError: true
-            // After a sign-out or switch the wallet open is another one, which tells nothing.
-            default: await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
+        } catch where walletRemovals[id]?.running.contains(removal) == true {
+            let mayArrive = PaykitWalletService.mayTakeEffect(error)
+            let isPaused = PaykitWalletPause.isRefusal(error)
+            // After a sign-out or switch the wallet open is another one, and a paused one, which removes nobody, lists nobody either.
+            let stays = if mayArrive || !isCurrent() {
+                false
+            } else if isPaused {
+                true
+            } else {
+                await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
             }
-            if !isKept || PaykitWalletService.mayTakeEffect(error) {
+            if !stays {
                 walletRemovals[id]?.staysNoted = true
             }
-            if let removals = walletRemovals[id], removals.running == 1, !removals.staysNoted, isCurrent() {
+            if let removals = walletRemovals[id], removals.running == [removal], !removals.staysNoted, isCurrent() {
                 deletedContacts.remove(key, of: owner)
             }
-            throw error
+            guard mayArrive, !isPaused else { throw error }
+            Logger.warn("A contact may still be removed: \(PaykitWalletService.describe(error))", context: "ContactsManager")
+            throw PaykitContactsError.unconfirmed
         }
     }
 
@@ -1397,6 +1484,8 @@ class ContactsManager: ObservableObject {
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
         for key in keys where isCurrent() && !Task.isCancelled {
+            contactLeaving(key, true)
+            defer { contactLeaving(key, false) }
             do {
                 try await removeFromWallet(key, of: owner, isCurrent: isCurrent)
                 deletedKeys.insert(key)

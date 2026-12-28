@@ -159,7 +159,7 @@ struct EditContactView: View {
             app.toast(type: .error, title: t("contacts__delete_active_subscription"), description: description)
         } catch {
             Logger.error("Failed to delete contact: \(error)", context: "EditContactView")
-            if !app.showWalletPaused(error) {
+            if !app.showWalletPaused(error), !app.showContactUnconfirmed(error) {
                 app.toast(type: .error, title: t("contacts__delete_error"), description: AppViewModel.toastDescription(for: error))
             }
         }

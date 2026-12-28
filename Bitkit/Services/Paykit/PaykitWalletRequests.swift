@@ -364,11 +364,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Tells when a read of the feed began that shows what this wallet did before.
     private let wholeReadEnded: @Sendable (_ start: ContinuousClock.Instant) async -> Void
     private let namePayers: @Sendable () async -> Bool
-    /// When Paykit last wrote, so that one of its calls that takes long is seen to go on.
-    private let lastStoreWrite: @Sendable () -> ContinuousClock.Instant?
-    /// How long the user waits for Paykit's server before a payment while nothing comes from it. Shorter than Paykit itself waits
-    /// for any answer, 10 seconds or more, after which it may write that none came.
-    private let answerWait: Duration
+    /// How long the user waits for Paykit's server before a payment while nothing comes from it.
+    private let answerWait: PaykitAnswerWait
     private let dispatchWait: PaykitDispatchWait
     /// Before a warning that couldn't be written is tried again.
     private let warningPause: @Sendable () async -> Void
@@ -519,8 +516,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await MainActor.run { PaykitActionsUnderWay.shared.feedWasRead(since: start) }
         },
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
-        lastStoreWrite: @escaping @Sendable () -> ContinuousClock.Instant? = { PaykitWalletStore.lastWrite },
-        answerWait: Duration = .seconds(9),
+        answerWait: PaykitAnswerWait = PaykitAnswerWait(),
         dispatchWait: PaykitDispatchWait = PaykitDispatchWait(),
         warningPause: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(5)) },
         now: @escaping @Sendable () -> Date = { Date() }
@@ -540,7 +536,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.keptWasRefused = keptWasRefused
         self.wholeReadEnded = wholeReadEnded
         self.namePayers = namePayers
-        self.lastStoreWrite = lastStoreWrite
         self.answerWait = answerWait
         self.dispatchWait = dispatchWait
         self.warningPause = warningPause
@@ -1014,7 +1009,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // Paykit's calls don't stop once nobody waits, and a retry reads the same wallet.
         let read = Task { try await readWholeFeed(wallet, beforeRead: { try Task.checkCancellation() }) }
         defer { read.cancel() }
-        guard let end = try await endUnlessSilent(read)?.get() else { throw PaykitRequestsError.walletUnavailable }
+        guard let end = try await answerWait.endUnlessSilent(read)?.get() else { throw PaykitRequestsError.walletUnavailable }
         // The read that finds it out still answers.
         try await requireNotPaused()
         switch end {
@@ -1610,7 +1605,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let call = Task { [isSavedContact] in try await isSavedContact(publicKey) }
         defer { call.cancel() }
         // The wallet can be busy for long, and no answer doesn't say that it isn't one.
-        guard let answer = try await endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
+        guard let answer = try await answerWait.endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
         return try answer.get()
     }
 
@@ -1733,32 +1728,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func readForUser(_ wallet: PaykitRequestsWallet) async throws -> Result<PaykitFeedReadEnd, Error>? {
-        try await endUnlessSilent(joinReadToPay(wallet))
-    }
-
-    /// How `call` ends, or nil once it went on for too long without any sign of an answer, which is a write to the store. It goes on then.
-    private func endUnlessSilent<T>(_ call: Task<T, Error>) async throws -> Result<T, Error>? {
-        let (answers, answer) = AsyncStream.makeStream(of: Result<T, Error>?.self)
-        let waiting = Task { await answer.yield(call.result) }
-        let silence = Task {
-            var start = ContinuousClock.now
-            while true {
-                try await Task.sleep(until: start + answerWait, clock: .continuous)
-                if let write = lastStoreWrite(), write > start {
-                    start = write
-                } else {
-                    break
-                }
-            }
-            answer.yield(nil)
-        }
-        defer {
-            waiting.cancel()
-            silence.cancel()
-        }
-        let end = await answers.first { _ in true } ?? nil
-        try Task.checkCancellation()
-        return end
+        try await answerWait.endUnlessSilent(joinReadToPay(wallet))
     }
 
     /// The read goes on when nobody waits for it any more, and the next payment joins it: the wallet makes only one at a time.
@@ -1836,7 +1806,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 try await plans.previewing(preview) { try await ask(options) }
             }
             defer { call.cancel() }
-            guard let end = try await endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
+            guard let end = try await answerWait.endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
             return try end.get()
         }
         var confirmed = held.map { [$0] } ?? []
