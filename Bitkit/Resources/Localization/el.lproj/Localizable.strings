@@ -870,6 +870,7 @@
 "authorized_apps__load_error_title" = "Δεν ήταν δυνατή η φόρτωση των εφαρμογών";
 "authorized_apps__try_again" = "Δοκίμασε ξανά.";
 "authorized_apps__other_signer" = "Μια άλλη εφαρμογή ή συσκευή διαχειρίζεται αυτό το pubky. Οι εφαρμογές του εμφανίζονται εκεί.";
+"authorized_apps__manage_here" = "Διαχείριση αυτού του pubky στο Bitkit";
 "authorized_apps__cannot_spend" = "Δεν μπορεί να ξοδέψει τα χρήματά σου.";
 "authorized_apps__wallet_permissions" = "Αίτηση πληρωμών, πληρωμή από το δικό της πορτοφόλι και διαχείριση των επαφών σου.";
 "authorized_apps__permissions_unavailable" = "Τα δικαιώματα δεν είναι διαθέσιμα";

@@ -983,6 +983,7 @@
 "authorized_apps__load_error_title" = "Impossible de charger les applications";
 "authorized_apps__try_again" = "Veuillez réessayer.";
 "authorized_apps__other_signer" = "Une autre application ou un autre appareil gère ce pubky. Ses applications y sont répertoriées.";
+"authorized_apps__manage_here" = "Gérer ce pubky dans Bitkit";
 "authorized_apps__cannot_spend" = "Il ne peut pas dépenser vos fonds.";
 "authorized_apps__wallet_permissions" = "Demander des paiements, payer depuis son propre portefeuille et gérer vos contacts.";
 "authorized_apps__permissions_unavailable" = "Autorisations indisponibles";
