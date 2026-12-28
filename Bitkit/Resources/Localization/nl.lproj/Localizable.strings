@@ -1485,6 +1485,7 @@
 "profile__delete_subscriptions_confirm" = "Bevestigen";
 "profile__delete_subscriptions_description" = "Hiermee worden al uw actieve abonnementen opgezegd en wordt uw profiel verwijderd.";
 "profile__manage_subscriptions" = "Abonnementen beheren";
+"profile__delete_addresses_unconfirmed" = "Profiel verwijderd. Je betaaladressen zijn mogelijk nog openbaar.";
 "profile__edit_link_error" = "Corrigeer de link {label} om je profiel op te slaan.";
 "profile__link_error_label_length" = "Het label mag maximaal 100 tekens bevatten.";
 "profile__link_error_label_stored" = "Het label van deze link kan niet worden opgeslagen. Verwijder de link en voeg hem opnieuw toe.";

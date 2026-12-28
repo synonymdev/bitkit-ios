@@ -1479,6 +1479,7 @@
 "profile__delete_subscriptions_confirm" = "Potvrdit";
 "profile__delete_subscriptions_description" = "Tímto zrušíte všechna svá aktivní předplatná a smažete svůj profil.";
 "profile__manage_subscriptions" = "Spravovat předplatná";
+"profile__delete_addresses_unconfirmed" = "Profil byl smazán. Vaše platební adresy mohou být stále veřejné.";
 "profile__edit_link_error" = "Opravte odkaz {label}, abyste mohli uložit profil.";
 "profile__link_error_label_length" = "Popisek může mít nejvýše 100 znaků.";
 "profile__link_error_label_stored" = "Popisek tohoto odkazu nelze uložit. Odkaz odstraňte a přidejte znovu.";

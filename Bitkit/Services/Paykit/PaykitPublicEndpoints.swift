@@ -401,7 +401,7 @@ actor PaykitPublicEndpoints {
                         takenDown = record
                     }
                     return
-                // Nothing of this app's is public, or a newer record replaced it.
+                // No further attempt here can help. None of these answers confirms a withdrawal on the homeserver.
                 case .nothingAccepted, .notPublishing, .superseded: return
                 case .awaitingRecord, .awaitingRead, .owed, .unchecked, .other: break
                 }

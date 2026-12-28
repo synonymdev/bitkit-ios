@@ -1489,6 +1489,7 @@
 "profile__delete_subscriptions_confirm" = "Potwierdź";
 "profile__delete_subscriptions_description" = "Spowoduje to anulowanie wszystkich Twoich aktywnych subskrypcji i usunięcie Twojego profilu.";
 "profile__manage_subscriptions" = "Zarządzaj subskrypcjami";
+"profile__delete_addresses_unconfirmed" = "Profil usunięty. Twoje adresy płatności mogą być nadal publiczne.";
 "profile__edit_link_error" = "Popraw link {label}, aby zapisać profil.";
 "profile__link_error_label_length" = "Etykieta może mieć maksymalnie 100 znaków.";
 "profile__link_error_label_stored" = "Nie można zapisać etykiety tego linku. Usuń link i dodaj go ponownie.";
