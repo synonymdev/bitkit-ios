@@ -162,7 +162,7 @@ struct OnchainWalletFloors: Codable, Equatable {
 
     /// Written together with the floor of the addresses that were handed out.
     func handedOut(_ account: OnchainAccount, count: UInt32) -> OnchainWalletFloors {
-        guard !nodeIndexCurrent, isAheadOfScan(account) else { return self }
+        guard isAheadOfScan(account) else { return self }
         var copy = self
         copy.handedOutEarly[account.floorKey, default: 0] += count
         return copy

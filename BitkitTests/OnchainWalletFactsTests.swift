@@ -308,6 +308,7 @@ final class OnchainWalletFactsTests: XCTestCase {
         floors.nodeStarted = true
         XCTAssertEqual(floors.indexed, [nativeSegwit.floorKey])
         XCTAssertEqual(floors.handedOutEarly, [nativeSegwit.floorKey: 3])
+        XCTAssertEqual(floors.handedOut(nativeSegwit, count: 2).handedOutEarly, [nativeSegwit.floorKey: 5], "counted in every wallet")
         try floorStore.update(walletIndex: 0) { _ in floors }
         XCTAssertEqual(try record(), floors, "all of it is stored")
         for lost in [floors.withLostStore(), floors.withLostRecord()] {
