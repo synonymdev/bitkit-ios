@@ -2670,7 +2670,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await start(sent, .requested)
         await wallet.set(cancelSentError: refused)
         host = self.host(received: PaykitReceivedPayments { _ in paid }, now: { [paidAt] in paidAt.addingTimeInterval(60 * 60) })
-        await tells("cancel of one paid outside Paykit", isRepeated: true) { await host.afterReceive(wallet) }
+        await tells("cancel of one paid outside Paykit", isRepeated: true) { await host.followRead(of: wallet) }
 
         let period = PeriodView(
             record: Data([2]), billingPeriod: BillingPeriod(startsAt: 1, endsAt: 2), details: [], paid: true, credited: false, receipt: nil
@@ -8183,7 +8183,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let paid = PaykitReceivedPayment(rail: .lightning, paidAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
         let host = host(received: PaykitReceivedPayments { _ in paid }, now: { clock.date })
 
-        await host.afterReceive(wallet)
+        await host.followRead(of: wallet)
 
         XCTAssertEqual(orders.saved.first?.shownStatus(), .paid)
         XCTAssertNil(orders.saved.first?.receiptState, "Paykit makes no receipt without a proof")
@@ -8193,7 +8193,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(storeChanges.withLock { $0 }, 0)
 
         clock.date = paidAt.addingTimeInterval(60 * 60)
-        await host.afterReceive(wallet)
+        await host.followRead(of: wallet)
         XCTAssertEqual(storeChanges.withLock { $0 }, 1, "The store is backed up with the cancel")
         cancelled = await wallet.cancelledRecords
         let reasons = await wallet.cancelReasons
@@ -8202,7 +8202,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.shownStatus(), .paid)
 
         await wallet.set(activity: [[payee(1, hash: orders.saved.first?.requestHash, status: .cancelled)]])
-        await host.afterReceive(wallet)
+        await host.followRead(of: wallet)
         cancelled = await wallet.cancelledRecords
         XCTAssertEqual(cancelled.count, 1)
         XCTAssertEqual(orders.saved.first?.shownStatus(), .paid)
@@ -8219,7 +8219,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         let later = paidAt.addingTimeInterval(2 * 60 * 60)
 
-        await host(now: { later }).afterReceive(wallet)
+        await host(now: { later }).followRead(of: wallet)
 
         let confirmed = await wallet.confirmedRecords
         let cancelled = await wallet.cancelledRecords
@@ -8256,7 +8256,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (sentOrder(expiresAt: later), PayeeStatus.requested), (sentOrder(), .proofReceived), (sentOrder(), .receipted), (sentOrder(), .rejected),
         ] {
             await start(order, status)
-            await host(received: PaykitReceivedPayments { _ in paid }, now: { later }).afterReceive(wallet)
+            await host(received: PaykitReceivedPayments { _ in paid }, now: { later }).followRead(of: wallet)
 
             let cancelled = await wallet.cancelledRecords
             XCTAssertEqual(cancelled, [], "\(status)")
@@ -8272,9 +8272,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return nil
         })
 
-        await host.afterReceive(wallet)
-        await host.afterReceive(wallet)
-        await host.afterReceive(wallet)
+        await host.followRead(of: wallet)
+        await host.followRead(of: wallet)
+        await host.followRead(of: wallet)
         XCTAssertEqual(reads.count, 2)
 
         await host.checkReceivedPayments()
@@ -8293,8 +8293,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 _ = reads.next()
                 return payment.withLock { $0 }
             }, openWallet: { [wallet] in isOpen.withLock { $0 } ? wallet : nil })
-            await host.afterReceive(wallet)
-            await host.afterReceive(wallet)
+            await host.followRead(of: wallet)
+            await host.followRead(of: wallet)
             XCTAssertEqual(reads.count, 1)
 
             isOpen.withLock { $0 = false }
@@ -8307,10 +8307,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
             XCTAssertNil(orders.saved.first?.paidAtMs)
             isOpen.withLock { $0 = true }
-            await host.afterReceive(wallet)
+            await host.followRead(of: wallet)
 
             XCTAssertEqual(orders.saved.first?.paidAtMs, paid.paidAtMs, "told \(toldToHost), changes \(changesPayments)")
-            await host.afterReceive(wallet)
+            await host.followRead(of: wallet)
             XCTAssertEqual(reads.count, 2, "Each opening looks once")
         }
     }
@@ -12387,13 +12387,44 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await wallet.set(activity: [[recordOfLastSent()]])
         try orders.save([])
         host.noteRead(wallet, end: .more)
-        await host.afterReceive(wallet)
+        await host.followRead(of: wallet)
 
         host.noteRead(wallet, end: .complete)
-        await host.afterReceive(wallet)
+        await host.followRead(of: wallet)
 
         XCTAssertEqual(orders.saved.map(\.paidAtMs), [paidAtMs])
         XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid])
+    }
+
+    /// The rest of the feed can come while the node is still being built.
+    func testARequestListedFromItsRecordWhileReceivedMoneyIsLookedForIsLookedForToo() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let paidAtMs = Date().paykitMs
+        let other = sentOrder()
+        let (looks, ends) = (Counter(), AsyncStream<Void>.makeStream())
+        let host = host(received: PaykitReceivedPayments { order in
+            _ = looks.next()
+            for await _ in ends.stream {}
+            return order.id == other.id ? nil : PaykitReceivedPayment(rail: .onchain, paidAtMs: paidAtMs)
+        })
+        _ = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        try orders.save([other])
+        host.noteRead(wallet, end: .more)
+        await host.afterReceive(wallet)
+        let (reads, read) = AsyncStream<Void>.makeStream()
+        let following = Task { [wallet] in await host.followReceived(after: reads, wallet!) }
+        read.yield()
+        try await waitUntil { looks.count == 1 }
+
+        try await wallet.set(activity: [[recordOfLastSent()]])
+        host.noteRead(wallet, end: .complete)
+        await host.afterReceive(wallet)
+        read.yield()
+        read.finish()
+        ends.continuation.finish()
+        await following.value
+
+        XCTAssertEqual(orders.saved.map(\.paidAtMs), [nil, paidAtMs])
     }
 
     /// Paykit can answer once and for all that a payment isn't credited, so what it found then is told only then.
@@ -12543,7 +12574,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 try host.restore([XCTUnwrap(PaykitBackedUpRequest(paid)?.order(id: UUID()))])
 
                 for _ in 0 ..< 2 {
-                    await host.afterReceive(wallet)
+                    await host.followRead(of: wallet)
                 }
 
                 XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid], "\(record)")
@@ -14506,5 +14537,16 @@ private final class Counter: @unchecked Sendable {
             value += 1
             return value
         }
+    }
+}
+
+private extension PaykitWalletRequests {
+    /// All that follows a read of the feed, one after the other.
+    func followRead(of wallet: PaykitRequestsWallet) async {
+        await afterReceive(wallet)
+        let (reads, read) = AsyncStream<Void>.makeStream()
+        read.yield()
+        read.finish()
+        await followReceived(after: reads, wallet)
     }
 }

@@ -2026,10 +2026,17 @@ final class PaykitWalletService: Sendable {
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
     /// nor the next read waits for it, and goes by the last read when several came meanwhile.
-    private static func followReads(_ reads: AsyncStream<FeedRead>, of wallet: NativeWallet) async {
+    static func followReads(
+        _ reads: AsyncStream<FeedRead>, of wallet: NativeWallet, requests: PaykitWalletRequests = .shared,
+        automaticPayments: PaykitAutomaticPayments = .shared
+    ) async {
+        let followed = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // Ends with this, so a wallet that closes waits for it.
+        async let _: Void = requests.followReceived(after: followed.stream, wallet)
         for await read in reads {
-            await PaykitWalletRequests.shared.afterReceive(wallet)
+            await requests.afterReceive(wallet)
             guard !Task.isCancelled else { return }
+            followed.continuation.yield()
             let isReconciled = PaykitAccountLoss.shared.isReconciled(since: read.generation)
             await PaykitWalletAllowances.shared.afterReceive(
                 wallet, isComplete: [.complete, .deferred].contains(read.end), reconciledAt: isReconciled ? read.generation : nil
@@ -2037,12 +2044,12 @@ final class PaykitWalletService: Sendable {
             guard !Task.isCancelled else { return }
             if read.isWhole {
                 // The account can be lost since that read, or have started again.
-                PaykitAutomaticPayments.shared.afterReceive(
+                automaticPayments.afterReceive(
                     wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, end: read.end,
                     keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
                 )
             }
-            await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.incomingSubscriptions() }
+            await PaykitSubscriptionReminders.refresh { try? await requests.incomingSubscriptions() }
             guard !Task.isCancelled else { return }
         }
     }

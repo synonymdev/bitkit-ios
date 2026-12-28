@@ -7362,18 +7362,15 @@ final class PaykitWalletServiceTests: XCTestCase {
     /// What the screens go by, with nothing of the app's own.
     private func requests(
         of wallet: FeedWallet, orders: PaykitMemorySentRequests = PaykitMemorySentRequests(), walletBackup: PaykitWalletBackupStore? = nil,
-        identity: String? = PaykitWalletServiceTests.owner, awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false }
+        identity: String? = PaykitWalletServiceTests.owner, awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false },
+        received: PaykitReceivedPayments = .live
     ) -> PaykitWalletRequests {
-        let file = PaykitStateFile<PaykitAutomaticPaymentState>(
-            url: FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
-        )
-        addTeardownBlock { try? FileManager.default.removeItem(at: file.url) }
         let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore())
-        let automaticPayments = PaykitAutomaticPayments(wallet: { nil }, file: file, journal: journal)
+        let automaticPayments = PaykitAutomaticPayments(wallet: { nil }, file: automaticPaymentsFile(), journal: journal)
         return PaykitWalletRequests(
             wallet: { wallet }, orders: orders, journal: journal,
             ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, automaticPayments: { automaticPayments },
-            reminders: { _ in }, destinationWallet: { wallet }, walletBackup: walletBackup ?? memoryBackup(),
+            reminders: { _ in }, destinationWallet: { wallet }, received: received, walletBackup: walletBackup ?? memoryBackup(),
             openIdentity: { identity }, shown: PaykitShownRequests(load: { _ in [] }, save: { _, _ in }), awaitsFirstRead: awaitsFirstRead,
             storeChanged: {}
         )
@@ -7382,6 +7379,181 @@ final class PaykitWalletServiceTests: XCTestCase {
     private func memoryBackup() -> PaykitWalletBackupStore {
         let backup = OSAllocatedUnfairLock<Data?>(initialState: nil)
         return PaykitWalletBackupStore(load: { backup.withLock { $0 } }, save: { data in backup.withLock { $0 = data } })
+    }
+
+    // MARK: Received money
+
+    /// The node tells what arrived only once it is built, seconds after a start.
+    func testARequestAboveTheLimitIsTheUsersWhileReceivedMoneyIsStillLookedFor() async throws {
+        let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let wallet = FeedWallet(allowance: AllowanceView(
+            record: Data([1]), counterparty: payee, role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: true
+        ))
+        let told = OSAllocatedUnfairLock(initialState: [PaykitAllowanceEvent]())
+        let automaticPayments = automaticPayments(of: wallet) { event in told.withLock { $0.append(event) } }
+        // The Allowance pays, or asks the user, only from the second read that has it on.
+        for _ in 0 ..< 2 {
+            await automaticPayments.afterReceive(wallet, isReconciled: true, awaitingRead: automaticPayments.awaitingRead).value
+        }
+        wallet.arrives(OneTimeRequest(
+            id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 6000), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil,
+            createdAtMs: Date().addingTimeInterval(1).paykitMs, status: .open, held: nil, manualOnly: false, divergent: false, receipt: nil
+        ))
+        PaykitWalletReads.shared.expire()
+        let look = HeldLook()
+        let requests = requests(of: wallet, orders: PaykitMemorySentRequests([sentRequest()]), received: look.payments(nil))
+
+        try await whileFollowing(wallet, requests, automaticPayments, look) { read in
+            read()
+            try await waitUntil { look.count == 1 }
+            try await waitUntil("The user is asked") { told.withLock { !$0.isEmpty } }
+        }
+
+        XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: PaykitWalletContacts.publicKey(payee), sats: 6000)])
+        XCTAssertEqual(look.count, 1)
+    }
+
+    /// How a payment ended says whether its request is still to be paid.
+    func testCoveredRequestsAreLookedAtAfterThePaymentsOutcomesAndTheOwnRequests() async throws {
+        let wallet = FeedWallet()
+        wallet.holdsOutcomes = true
+        let look = HeldLook()
+        look.end()
+        let requests = requests(of: wallet, orders: PaykitMemorySentRequests([sentRequest()]), received: look.payments(nil))
+
+        try await whileFollowing(wallet, requests, automaticPayments(of: wallet), look) { read in
+            read()
+            try await waitUntil { wallet.count(of: "payment outcomes") == 1 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual([wallet.count(of: "activity"), wallet.allowanceReads, wallet.count(of: "requests"), look.count], [0, 0, 0, 0])
+
+            wallet.releaseOutcomes()
+            try await waitUntil { wallet.count(of: "requests") > 0 && look.count == 1 }
+        }
+
+        let calls = wallet.calls.withLock { $0 }
+        let order = ["payment outcomes", "activity", "requests"].map { calls.firstIndex(of: $0) ?? -1 }
+        XCTAssertEqual(order, order.sorted())
+    }
+
+    func testReadsWhileReceivedMoneyIsLookedForShareTheLookAndEachCancelsWhatWasPaidWithoutPaykit() async throws {
+        let wallet = FeedWallet()
+        wallet.cancelErrors = [WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))]
+        let orders = PaykitMemorySentRequests([sentRequest()])
+        let look = HeldLook()
+        let requests = requests(of: wallet, orders: orders, received: look.payments(PaykitReceivedPayment(rail: .onchain, paidAtMs: 1)))
+
+        try await whileFollowing(wallet, requests, automaticPayments(of: wallet), look) { read in
+            read()
+            try await waitUntil { look.count == 1 }
+            read()
+            try await waitUntil("The next read is followed meanwhile") { wallet.count(of: "payment outcomes") == 2 }
+            XCTAssertEqual(wallet.count(of: "cancel request"), 0, "It isn't known yet what arrived")
+
+            look.end()
+            try await waitUntil { orders.saved.map(\.status) == [.cancelled] }
+        }
+
+        XCTAssertEqual(orders.saved.map { $0.shownStatus() }, [.paid])
+        XCTAssertEqual(look.count, 1)
+        XCTAssertEqual(wallet.count(of: "cancel request"), 2, "Once after each read, until Paykit takes it")
+    }
+
+    /// The node's calls go on when their task is cancelled, and the orders are the next wallet's once this one closed.
+    func testAWalletThatClosesWaitsForTheLookForReceivedMoneyWhichThenChangesNothing() async throws {
+        let wallet = FeedWallet()
+        let sent = [sentRequest(), sentRequest()]
+        let orders = PaykitMemorySentRequests(sent)
+        let look = HeldLook()
+        let requests = requests(of: wallet, orders: orders, received: look.payments(PaykitReceivedPayment(rail: .onchain, paidAtMs: 1)))
+        let isClosed = OSAllocatedUnfairLock(initialState: false)
+        var closing: Task<Void, Never>?
+
+        try await whileFollowing(wallet, requests, automaticPayments(of: wallet), look, onEnd: { isClosed.withLock { $0 = true } }) { read in
+            read()
+            try await waitUntil { look.count == 1 }
+        } whileClosing: {
+            closing = Task { await requests.walletClosed() }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertFalse(isClosed.withLock { $0 })
+            XCTAssertEqual(look.count, 1)
+        }
+        await closing?.value
+
+        XCTAssertEqual(orders.saved, sent, "The close was told to the look")
+        var next = sentRequest()
+        next.paidAtMs = 1
+        try orders.save([next])
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(orders.saved, [next])
+        XCTAssertEqual(wallet.count(of: "cancel request"), 0)
+    }
+
+    /// Follows the reads that `check` makes until it is done, then closes. `look` ends only after `whileClosing`.
+    private func whileFollowing(
+        _ wallet: FeedWallet, _ requests: PaykitWalletRequests, _ automaticPayments: PaykitAutomaticPayments, _ look: HeldLook,
+        onEnd: @escaping @Sendable () -> Void = {}, _ check: (_ read: () -> Void) async throws -> Void,
+        whileClosing: () async throws -> Void = {}
+    ) async throws {
+        wallet.release()
+        let (reads, continuation) = AsyncStream<PaykitWalletService.FeedRead>.makeStream()
+        let following = Task {
+            await PaykitWalletService.followReads(reads, of: wallet, requests: requests, automaticPayments: automaticPayments)
+            onEnd()
+        }
+        func close() async throws {
+            following.cancel()
+            defer { look.end() }
+            try await whileClosing()
+        }
+        let result: Result<Void, Error>
+        do {
+            try await check {
+                continuation.yield(PaykitWalletService.FeedRead(
+                    end: .complete, generation: 1, isReconciled: true, reconciliationVersion: automaticPayments.reconciliationVersion,
+                    isWhole: true, wholeRead: nil, showsWhatWasDone: true, keepsBatches: false, gone: automaticPayments.goneAtMs,
+                    awaitingRead: automaticPayments.awaitingRead
+                ))
+            }
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        try await close()
+        await following.value
+        automaticPayments.stop()
+        await automaticPayments.ended()
+        try result.get()
+    }
+
+    private func sentRequest() -> PaykitSentRequest {
+        var request = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: "bcrt1qrequest",
+            requestHash: Data([1]), status: .requested, msgId: "m1"
+        )
+        request.record = Data([4])
+        return request
+    }
+
+    private func automaticPayments(
+        of wallet: FeedWallet, tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { _ in }
+    ) -> PaykitAutomaticPayments {
+        PaykitAutomaticPayments(
+            wallet: { wallet }, file: automaticPaymentsFile(), journal: PaykitMethodJournal(store: PaykitMemoryJournalStore()),
+            isEnabled: { true }, isAppActive: { true }, isSignedIn: { true }, canPay: { _ in false }, isStoreLost: { false },
+            isOwnKeyHeldBack: { false }, isListedDeleted: { _ in false }, wasReadToEnd: { _ in true }, pay: { _, _, _, _ in nil },
+            tell: tell, sendQueued: {}, readFeed: {}, sleep: { _ in }
+        )
+    }
+
+    private func automaticPaymentsFile() -> PaykitStateFile<PaykitAutomaticPaymentState> {
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(
+            url: FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: file.url) }
+        return file
     }
 
     private func whileTheFeedRuns(
@@ -8501,6 +8673,30 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     }
 }
 
+/// A look for received money that lasts until `end`, as while the node is built. Like the node, it hears of a cancel only then.
+private final class HeldLook: Sendable {
+    private let asked = OSAllocatedUnfairLock(initialState: 0)
+    private let ends = AsyncStream<Void>.makeStream()
+
+    /// How many requests it was asked about.
+    var count: Int {
+        asked.withLock { $0 }
+    }
+
+    func end() {
+        ends.continuation.finish()
+    }
+
+    func payments(_ payment: PaykitReceivedPayment?) -> PaykitReceivedPayments {
+        PaykitReceivedPayments { [asked, ends] _ in
+            asked.withLock { $0 += 1 }
+            await Task { for await _ in ends.stream {} }.value
+            try Task.checkCancellation()
+            return payment
+        }
+    }
+}
+
 /// A wallet with no Rust object behind it, whose feed holds nothing new. The notices, which the public endpoints read
 /// first, come only once released.
 private final class FeedWallet: NativeWallet, @unchecked Sendable {
@@ -8791,6 +8987,15 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     override func blockedCounterparties() async throws -> [Data] {
         calls.withLock { $0.append("blocked") }
         return []
+    }
+
+    /// What the next cancels of a request sent end with; Paykit takes it once there are none left.
+    var cancelErrors: [Error] = []
+
+    override func cancelSentRequest(record _: Data, reason _: String?) async throws -> String {
+        calls.withLock { $0.append("cancel request") }
+        guard cancelErrors.isEmpty else { throw cancelErrors.removeFirst() }
+        return "m2"
     }
 
     /// Why the server doesn't tell whom the user keeps and blocked.
