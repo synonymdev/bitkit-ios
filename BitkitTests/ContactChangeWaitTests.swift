@@ -15,6 +15,7 @@ final class ContactChangeWaitTests: XCTestCase {
     private var leaving: [Bool] = []
     /// What happens once Alice's deletion ended.
     private var onceGone: () -> Void = {}
+    private var pauseChecks = 0
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -191,6 +192,29 @@ final class ContactChangeWaitTests: XCTestCase {
         }
     }
 
+    func testARefusalForAPauseThatNoScreenTellsHasTheWalletAskedForIt() async throws {
+        for isTold in [true, false] {
+            pauseChecks = 0
+            leaving = []
+            let wallet = StepWallet(kept: [alice.bytes])
+            let (manager, _) = makeManager(wallet, isSilent: !isTold)
+            try await manager.loadContacts(for: owner)
+            await wallet.fail(.removeKept, with: WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")))
+            if !isTold {
+                await wallet.hold(.removeKept)
+            }
+
+            let told = await toldInTime { try await manager.removeContact(publicKey: self.alice.publicKey) }
+
+            XCTAssertThrowsError(try XCTUnwrap(told).get()) {
+                XCTAssertEqual(PaykitWalletPause.isRefusal($0), isTold, "\($0)")
+            }
+            XCTAssertEqual(pauseChecks, 0, "The screen's message has it asked")
+            await wallet.release()
+            try await waitUntil { self.leaving == [true, false] && self.pauseChecks == (isTold ? 0 : 1) }
+        }
+    }
+
     // MARK: - Saves
 
     func testTheScreenDoesntWaitForAnyStepOfASaveAndTheLastProfileIsListedOnce() async throws {
@@ -214,9 +238,13 @@ final class ContactChangeWaitTests: XCTestCase {
                 assertUnconfirmed(told, "\(step)")
                 XCTAssertTrue(manager.contacts.isEmpty, "\(step)")
             }
+            if step == .keep {
+                // As a refresh shows them before the save ends.
+                manager.contacts = [Bitkit.PubkyContact(publicKey: alice.publicKey, profile: profile(alice, "Older"))]
+            }
 
             await wallet.release()
-            try await waitUntil { !manager.contacts.isEmpty }
+            try await waitUntil { manager.contacts.first.map { $0.profile.name != "Older" } == true }
             XCTAssertEqual(manager.contacts.map(\.profile.name), ["Last"], "\(step)")
             XCTAssertFalse(isNoted(alice), "\(step)")
             let saves = await wallet.calls.count(where: { $0 == .keep })
@@ -421,6 +449,7 @@ final class ContactChangeWaitTests: XCTestCase {
                     onceGone()
                 }
             },
+            askForPause: { [unowned self] in pauseChecks += 1 },
             answerWait: PaykitAnswerWait(limit: .milliseconds(50), lastStoreWrite: { isSilent() ? nil : .now }),
             fetchFollows: { _ in [] },
             fetchRemoteProfile: { _ in nil },

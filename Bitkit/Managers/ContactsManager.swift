@@ -200,6 +200,8 @@ class ContactsManager: ObservableObject {
     private let deletedContacts: DeletedContacts
     /// Told as a deletion of the contact begins and once it ended.
     private let contactLeaving: (_ publicKey: String, _ isUnderWay: Bool) -> Void
+    /// Has the open wallet say whether another phone goes on with it.
+    private let askForPause: () async -> Void
     /// How long a screen waits for a change of a contact.
     private let answerWait: PaykitAnswerWait
     private let contactEdits = ContactEdits()
@@ -228,6 +230,7 @@ class ContactsManager: ObservableObject {
             guard let peer = try? PaykitWalletContacts.peer($0) else { return }
             PaykitAutomaticPayments.shared.noteLeaving(peer, isUnderWay: $1)
         },
+        askForPause: @escaping () async -> Void = { await PaykitWalletService.shared.askForPause() },
         answerWait: PaykitAnswerWait = PaykitAnswerWait(),
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
@@ -250,6 +253,7 @@ class ContactsManager: ObservableObject {
         self.contactPhotos = contactPhotos
         self.deletedContacts = deletedContacts
         self.contactLeaving = contactLeaving
+        self.askForPause = askForPause
         self.answerWait = answerWait
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
@@ -988,8 +992,14 @@ class ContactsManager: ObservableObject {
             }
 
             rememberResolvedProfile(profile, for: prefixedKey)
-            guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
-            contacts.append(PubkyContact(publicKey: prefixedKey, profile: profile))
+            let contact = PubkyContact(publicKey: prefixedKey, profile: profile)
+            if let row = contacts.firstIndex(where: { $0.publicKey == prefixedKey }) {
+                // A refresh listed them before. What the user changed of them since is newer.
+                guard !profile.isPlaceholder, owner.flatMap({ contactEdits.edits(of: $0)[prefixedKey] }) == nil else { return }
+                contacts[row] = contact
+            } else {
+                contacts.append(contact)
+            }
             contacts.sort(by: Self.isOrderedByName)
         }
     }
@@ -1053,7 +1063,14 @@ class ContactsManager: ObservableObject {
         let ended = try await answerWait.endUnlessSilent(end)
         // The session can end between the change's end and this.
         guard isCurrent() else { throw CancellationError() }
-        guard let ended else { throw PaykitContactsError.unconfirmed }
+        guard let ended else {
+            Task {
+                // No screen tells of a pause that refused it now, but the card that offers to carry on here shows all the same.
+                guard case let .failure(error) = await end.result, PaykitWalletPause.isRefusal(error), isCurrent() else { return }
+                await askForPause()
+            }
+            throw PaykitContactsError.unconfirmed
+        }
         try ended.get()
     }
 
