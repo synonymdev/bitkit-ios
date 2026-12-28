@@ -143,6 +143,27 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         }
     }
 
+    /// The list sends nothing, so the code is an unfinished step, such as a takeover cut short, which only the button's call finishes.
+    func testAListThatAnUnfinishedStepRefusesShowsAsOneElsewhereForAKeyOfBitkitsOwn() async {
+        let unavailable = WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_unavailable"))
+        let saved = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = saved }
+        for isLinked in [false, true] {
+            AdoptedPubkyReference.current = isLinked ? (SharedPubkyKeychain.ringSourceApp, "pubky") : nil
+            let host = FakeAppHost()
+            host.appsErrors = [unavailable]
+
+            do {
+                _ = try await authorizedApps(host).load()
+                XCTFail("expected a failure")
+            } catch WalletError.NotSigner {
+                XCTAssertFalse(isLinked, "A pubky linked from Ring has no button")
+            } catch {
+                XCTAssertTrue(isLinked, "Unexpected error \(error)")
+            }
+        }
+    }
+
     func testDisconnectRemovesTheAppAndThenEndsItsGrants() async throws {
         let host = FakeAppHost()
         host.apps = [summary(ownAppId), summary(shopAppId)]
