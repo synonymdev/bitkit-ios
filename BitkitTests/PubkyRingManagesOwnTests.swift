@@ -375,10 +375,8 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         try installRingsApproval()
         try PaykitSessionRefusal.note()
 
-        do {
-            _ = try await check()
-            XCTFail("A noted refusal closes the wallet")
-        } catch is PaykitSessionRefusal.Refused {}
+        let hasRefusedSession = try await check()
+        XCTAssertFalse(hasRefusedSession, "The wallet stays open without one")
         XCTAssertEqual(server.signIns, 0)
 
         try installRingsApproval()
@@ -757,6 +755,9 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         _ = await start(refused: true)
 
         XCTAssertTrue(PubkyProfileManager.needsRingApproval(publicKey: pubky))
+        XCTAssertTrue(ContactsListView.showsOwnProfileWithError(needsRingApproval: true, isSearching: false))
+        XCTAssertFalse(ContactsListView.showsOwnProfileWithError(needsRingApproval: true, isSearching: true))
+        XCTAssertFalse(ContactsListView.showsOwnProfileWithError(needsRingApproval: false, isSearching: false))
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: false, needsRingApproval: true), .start)
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: true), .reopenRing)
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: false), .ignore)

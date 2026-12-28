@@ -355,7 +355,7 @@ actor PubkySessionService {
         }
 
         /// The pubkys Pubky Ring shares, throwing where its records can't be read; a test seam.
-        var ringPubkys: @Sendable () throws -> [String] = SharedPubkyKeychain.readRingIdentities
+        var ringPubkys: @Sendable () throws -> [String] = { try SharedPubkyKeychain.readRingIdentities() }
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
