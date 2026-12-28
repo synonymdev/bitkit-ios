@@ -367,6 +367,8 @@ actor PubkySessionService {
 
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
+        /// The enrollment marker, as read before a first call with the own key; a test seam.
+        var enrollmentStore: @Sendable () -> PaykitEnrollmentStateStore = { KeychainPaykitEnrollmentStateStore() }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
         var joinedClientSetup: @Sendable () -> Void = {}
         /// Called when a sign-in change waits for an earlier one to end; a test seam.
@@ -598,6 +600,7 @@ actor PubkySessionService {
             try await self.configureClient()
             // A grant issued now could never activate, and nothing would revoke it; a signup code would be spent on it.
             try self.check(epoch)
+            try self.takeOverWhatIsKept(for: secretKeyHex)
             let session = try await self.backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
             try await self.activate(session, epoch: epoch, secretKeyHex: secretKeyHex)
             return session
@@ -608,6 +611,7 @@ actor PubkySessionService {
         let epoch = try admit()
         try await configureClient()
         try check(epoch)
+        try takeOverWhatIsKept(for: secretKeyHex)
         let session = try await backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
         // A teardown during the sign-up voids it before anyone approves anything on it.
         try check(epoch)
@@ -1033,6 +1037,20 @@ actor PubkySessionService {
         return try await step.value
     }
 
+    /// Before every call with a pubky's own key. While Bitkit holds none, so is signed out, it first takes over what this phone
+    /// still keeps of that pubky. Throws where that or the key can't be read or saved, so nothing is signed in and it can be tried
+    /// again.
+    private func takeOverWhatIsKept(for secretKeyHex: String) throws {
+        // Not for the key of a linked pubky. A key that can't be read isn't taken for none.
+        guard AdoptedPubkyReference.current == nil, try backend.readSecretKey() == nil,
+              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        else { return }
+        let store = backend.enrollmentStore()
+        // A sign-out that was cut off after it deleted the key left its refusal, which a completed one forgets.
+        try PaykitSessionRefusal.forgetLeftover(of: pubky, store: store)
+        try store.noteRingApproved(of: pubky)
+    }
+
     private func signInNow(
         secretKeyHex: String, epoch: Int, startsPaykitWallet: Bool = true, despiteRefusal: Bool = false
     ) async throws -> PubkyGrantSession {
@@ -1041,6 +1059,7 @@ actor PubkySessionService {
         // Before the first wait, in which a failed Ring sign-in can take its reference back.
         let adopted = AdoptedPubkyReference.current?.pubky
         guard try !PaykitRingRemoval.stands(for: adopted) else { throw PaykitRingRemoval.RemovedByRing() }
+        try takeOverWhatIsKept(for: secretKeyHex)
         if adopted == nil, !despiteRefusal,
            try await PaykitSessionRefusal.stands(
                for: try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex),

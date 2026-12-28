@@ -163,6 +163,127 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(SharedRingEntry.app.shared(for: pubky), "cd:\(PubkySessionService.clientID)")
     }
 
+    // MARK: Approved while linked
+
+    /// As linked and then unlinked: Ring approved the app, its session has ended, and nothing says who signs.
+    private func saveApprovedWhileLinked() throws {
+        var marker = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([4])
+        marker.ringSessionEnded = true
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+    }
+
+    /// A service whose sign-ups and sign-ins only note what the marker says as they are made, and fail.
+    private func offline(
+        _ saidAtCall: OSAllocatedUnfairLock<[Bool]>, readSecretKey: (@Sendable () throws -> String?)? = nil,
+        enrollmentStore: PaykitEnrollmentStateStore? = nil
+    ) -> PubkySessionService {
+        struct Offline: Error {}
+        let call: @Sendable () throws -> PubkyGrantSession = {
+            let isSignedElsewhere = try KeychainPaykitEnrollmentStateStore().load()?.isSignedElsewhere == true
+            saidAtCall.withLock { $0.append(isSignedElsewhere) }
+            throw Offline()
+        }
+        var backend = PubkySessionService.Backend.stub(signIn: { _ in try call() }, signUp: { _, _, _ in try call() })
+        if let readSecretKey {
+            backend.readSecretKey = readSecretKey
+        }
+        if let enrollmentStore {
+            backend.enrollmentStore = { enrollmentStore }
+        }
+        return PubkySessionService(backend: backend)
+    }
+
+    private func everyWayIn(_ service: PubkySessionService) -> [(String, () async throws -> Void)] {
+        [
+            ("sign-in", { _ = try await service.signIn(secretKeyHex: Self.secretKeyHex) }),
+            ("sign-up", { _ = try await service.signUp(secretKeyHex: Self.secretKeyHex, homeserverPublicKey: "", signupCode: nil) }),
+            ("registration", {
+                _ = try await service.registerIdentity(secretKeyHex: Self.secretKeyHex, homeserverPublicKey: "", signupCode: nil)
+            }),
+        ]
+    }
+
+    func testEveryWayInWithTheOwnKeyFirstKeepsThatRingSignsForWhatItApproved() async throws {
+        let saidAtCall = OSAllocatedUnfairLock(initialState: [Bool]())
+        for (way, signIn) in everyWayIn(offline(saidAtCall)) {
+            try Keychain.delete(key: .pubkySecretKey)
+            try saveApprovedWhileLinked()
+            saidAtCall.withLock { $0 = [] }
+
+            _ = try? await signIn()
+
+            XCTAssertEqual(saidAtCall.withLock { $0 }, [true], way)
+        }
+    }
+
+    func testAnAnswerThatThisPhoneSignsStandsWhileBitkitHoldsTheKey() async throws {
+        let saidAtCall = OSAllocatedUnfairLock(initialState: [Bool]())
+        try saveApprovedWhileLinked()
+
+        _ = try? await offline(saidAtCall).signIn(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(saidAtCall.withLock { $0 }, [false])
+    }
+
+    func testNoWayInWithTheOwnKeyWhileWhatRingApprovedCantBeRead() async throws {
+        struct Unreadable: PaykitEnrollmentStateStore {
+            func load() throws -> PaykitEnrollmentState? {
+                throw Bitkit.KeychainError.failedToLoad
+            }
+
+            func save(_: PaykitEnrollmentState) throws {}
+        }
+        try Keychain.delete(key: .pubkySecretKey)
+        let saidAtCall = OSAllocatedUnfairLock(initialState: [Bool]())
+        for (way, signIn) in everyWayIn(offline(saidAtCall, enrollmentStore: Unreadable())) {
+            do {
+                try await signIn()
+                XCTFail(way)
+            } catch {
+                XCTAssertEqual(error as? Bitkit.KeychainError, .failedToLoad, way)
+            }
+        }
+        XCTAssertEqual(saidAtCall.withLock { $0 }, [])
+    }
+
+    /// A sign-out that was cut off after it deleted the key leaves the refusal behind, and nothing but Ring would sign in.
+    func testASignedOutPhoneDropsTheRefusalItStillHasOfThatPubky() async throws {
+        try saveMarker(isSignedElsewhere: true)
+        try addRingRecord()
+        try PaykitSessionRefusal.note(of: pubky)
+        try Keychain.delete(key: .pubkySecretKey)
+        let saidAtCall = OSAllocatedUnfairLock(initialState: [Bool]())
+
+        _ = try? await offline(saidAtCall).signIn(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(saidAtCall.withLock { $0 }.count, 1)
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+    }
+
+    func testARefusalStaysWhereTheKeyCantBeReadAndAnothersStaysAlways() async throws {
+        try saveMarker(isSignedElsewhere: true)
+        try addRingRecord()
+        try PaykitSessionRefusal.note(of: pubky)
+        let saidAtCall = OSAllocatedUnfairLock(initialState: [Bool]())
+
+        _ = try? await offline(saidAtCall, readSecretKey: { throw Bitkit.KeychainError.failedToLoad })
+            .signIn(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(saidAtCall.withLock { $0 }, [])
+        XCTAssertTrue(PaykitSessionRefusal.isNoted(for: pubky))
+
+        let other = "pubky" + String(repeating: "y", count: 52)
+        PaykitRingNote.update(other) { $0.isSessionRefused = true }
+        try saveMarker(identity: other, isSignedElsewhere: true)
+        try Keychain.delete(key: .pubkySecretKey)
+
+        _ = try? await offline(saidAtCall).signIn(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(PaykitRingNote.load()?.pubky, other)
+        XCTAssertEqual(PaykitRingNote.load()?.isSessionRefused, true)
+    }
+
     // MARK: An app removed while linked
 
     private func saveRemovedWhileLinked() throws {
