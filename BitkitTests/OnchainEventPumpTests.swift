@@ -1314,6 +1314,17 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertEqual(empty, 0)
     }
 
+    func testAToldPaymentIsNotToldAgainOnceTheScreenHasAnotherAddress() async throws {
+        show(1)
+        let told = await pump.tellShown(address: Self.address(1), sats: 50000)
+        XCTAssertEqual(told, 50000)
+        show(2)
+        restart()
+        wallet.addEvents([Self.received(1, history: true)])
+        try await drain()
+        XCTAssertTrue(activities.notices.isEmpty)
+    }
+
     func testAnEventAppliedWhileTheScreenIsToldWaitsForIt() async throws {
         show(1)
         let wallet = try XCTUnwrap(wallet)

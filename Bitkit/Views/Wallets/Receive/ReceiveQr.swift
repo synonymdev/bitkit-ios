@@ -365,7 +365,11 @@ struct ReceiveQr: View {
             guard let address = drawnOnchainAddress else { return }
             let hold = onchain.requests.holdScan(.receive)
             defer { onchain.requests.releaseScan(hold) }
-            await onchain.watchShownAddress(address) { app.presentOnchainReceived(txid: nil, sats: $0) }
+            await onchain.watchShownAddress(address) {
+                app.presentOnchainReceived(txid: nil, sats: $0)
+                // Not in this task, which ends with the address
+                Task { await wallet.refreshReceiveRequest(ifPaid: [address]) }
+            }
             // The scan is held back as long as the address is drawn, also when there is nothing to watch
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3600))
@@ -378,7 +382,7 @@ struct ReceiveQr: View {
         }
         .onChange(of: onchain.current) { previous, current in
             // Gives the address without a tap once it can be handed out
-            if wallet.isWaitingForReceiveAddress, Self.mayBringAddress(from: previous, to: current) {
+            if wallet.isWaitingForReceiveAddress || wallet.isReceiveAddressTold, Self.mayBringAddress(from: previous, to: current) {
                 refreshAttempt += 1
             }
         }

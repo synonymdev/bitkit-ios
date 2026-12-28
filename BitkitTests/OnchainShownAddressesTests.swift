@@ -64,6 +64,20 @@ final class OnchainShownAddressesTests: XCTestCase {
         XCTAssertEqual(OnchainShownAddresses(defaults: defaults).shown(), shown.shown())
     }
 
+    func testAnAddressIsToldOnceMoneyAtItWasToldAlsoAfterARestart() {
+        shown.setLastShown("a")
+        XCTAssertFalse(shown.isTold("a"))
+        XCTAssertEqual(shown.tell(address: "a", sats: 5, listed: []), 5)
+        shown = OnchainShownAddresses(defaults: defaults)
+        XCTAssertTrue(shown.isTold("a"))
+        XCTAssertFalse(shown.isTold("b"))
+        // The wallet lists the payment
+        XCTAssertEqual(take("1", 5), 5)
+        XCTAssertTrue(shown.isTold("a"))
+        shown.clear()
+        XCTAssertFalse(shown.isTold("a"))
+    }
+
     func testEachTransactionTakesItsPartOnceAndNoneMoreThanWasLeft() {
         XCTAssertEqual(shown.tell(address: "a", sats: 1000, listed: []), 1000)
         XCTAssertEqual(take("1", 700), 700)

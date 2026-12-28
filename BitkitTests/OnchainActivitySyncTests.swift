@@ -125,6 +125,44 @@ final class OnchainActivitySyncTests: XCTestCase {
         XCTAssertNil(next.savedOnchainRequest)
     }
 
+    /// A paid address goes while the next one is waited for. One the screen told a payment for stays until there is one.
+    @MainActor
+    func testOnlyAToldAddressStaysOnceItsPaymentIsListedAndThereIsNoOther() async throws {
+        snapshotAppDefaultsDomain()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: database.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: database.lastPathComponent) }
+        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let txid = String(repeating: "7", count: 64)
+        try await Bitkit.CoreService.shared.activity.insert(.onchain(OnchainActivity(
+            walletId: WalletScope.default, id: txid, txType: .received, txId: txid, value: 5000,
+            fee: 0, feeRate: 1, address: address, confirmed: true, timestamp: 1000,
+            isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: true, confirmTimestamp: 1000,
+            channelId: nil, transferTxId: nil, contact: nil, createdAt: 1000, updatedAt: 1000, seenAt: nil
+        )))
+        let store = PrivatePaykitAddressReservationStore(defaults: defaults, operations: .init(
+            next: { _, _ in throw OnchainWalletScanOwed() },
+            resolve: { _, _ in throw OnchainWalletNotOpen() }, reveal: { _, _, _ in }, isUsed: { _ in false }
+        ))
+        for isTold in [true, false] {
+            let source = OnchainReadinessSource()
+            source.requests.isTold = { _ in isTold }
+            let wallet = WalletViewModel(
+                transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+                feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: store, onchainReadiness: source,
+                openOnchainWallet: {}, afterNodeStarted: {}, syncOnchainWallet: {}
+            )
+            wallet.onchainAddress = address
+            _ = try await wallet.refreshReceiveRequest(forceRefreshBolt11: true, allowsLightning: false)
+            XCTAssertEqual(wallet.onchainAddress, isTold ? address : "")
+            XCTAssertEqual(wallet.isWaitingForReceiveAddress, !isTold)
+
+            // The wallet's event for the payment
+            await wallet.refreshReceiveRequest(ifPaid: [address])
+            XCTAssertEqual(wallet.onchainAddress, isTold ? address : "")
+        }
+    }
+
     func testAddressUsageIncludesEveryStoredBatchOutputAcrossWallets() async throws {
         let utility = Bitkit.CoreService.shared.utility
         for (index, walletId) in [WalletScope.default, "trezor:wallet"].enumerated() {

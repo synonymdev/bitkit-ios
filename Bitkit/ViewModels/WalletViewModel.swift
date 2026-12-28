@@ -1773,7 +1773,7 @@ class WalletViewModel: ObservableObject {
     }
 
     /// The address on the receive screen is not shown again once it was paid.
-    private func refreshReceiveRequest(ifPaid addresses: Set<String>) async {
+    func refreshReceiveRequest(ifPaid addresses: Set<String>) async {
         guard addresses.contains(onchainAddress) else { return }
         try? await refreshBip21(reportsError: false)
     }
@@ -2199,6 +2199,11 @@ class WalletViewModel: ObservableObject {
         return Bip21Utils.hardwareInvoice(address: onchainAddress, amountSats: invoiceAmountSats, message: invoiceNote)
     }
 
+    /// The saved address was paid and the user was told. It stays only until the wallet hands out another.
+    var isReceiveAddressTold: Bool {
+        !onchainAddress.isEmpty && onchainReadiness.requests.isTold(onchainAddress)
+    }
+
     @discardableResult
     func refreshReusableOnchainAddress() async throws -> String {
         let addressType = receiveAddressType
@@ -2206,9 +2211,20 @@ class WalletViewModel: ObservableObject {
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         let address = onchainAddress
         let isUnavailable = await receiveAddressReservations.isUnavailableForReusableReceive(address: address)
-        guard !address.isEmpty, !isUnavailable, try await !coreService.utility.isAddressUsed(address: address) else {
+        // The wallet may not list the payment yet
+        let isTold = !isUnavailable && isReceiveAddressTold
+        guard !address.isEmpty, !isUnavailable, !isTold, try await !coreService.utility.isAddressUsed(address: address) else {
             spentReceiveAddress = address
-            return try await allocateReusableReceiveAddress(addressType: addressType, refreshID: refreshID)
+            do {
+                return try await allocateReusableReceiveAddress(addressType: addressType, refreshID: refreshID)
+            } catch {
+                guard isTold, !(error is CancellationError) else { throw error }
+                try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
+                // It can be paid again, so it stays until the wallet hands out another
+                Logger.info("Kept a paid receive address, as there is no other yet: \(error)", context: "WalletViewModel")
+                spentReceiveAddress = ""
+                return address
+            }
         }
         try checkReceiveAddressAllocation(addressType: addressType, refreshID: refreshID)
         return address
@@ -2601,7 +2617,10 @@ class WalletViewModel: ObservableObject {
         do {
             let oldPaymentId = await paymentId()
             var tagsToMigrate = draftTags ?? []
-            if resetTags {
+            // The wallet does not list a told payment yet, and will look for these tags by its address
+            let isTold = onchainReadiness.requests.isTold(committedAddress)
+            let toldTags = isTold ? await receiveRequestTags(invoice: cachedInvoice, address: committedAddress) : nil
+            if resetTags, !isTold {
                 try Task.checkCancellation()
                 guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
                 await withTaskCancellationHandler {
@@ -2610,7 +2629,9 @@ class WalletViewModel: ObservableObject {
                     metadataCancelled.withLock { $0 = true }
                 }
             }
-            if draftTags == nil, let oldPaymentId, !oldPaymentId.isEmpty {
+            if isTold {
+                tagsToMigrate = draftTags ?? (resetTags ? nil : toldTags) ?? []
+            } else if draftTags == nil, let oldPaymentId, !oldPaymentId.isEmpty {
                 if let tags = await receiveInvoiceTags(paymentId: oldPaymentId) {
                     tagsToMigrate = tags
                 } else if !committedAddress.isEmpty {
@@ -2677,10 +2698,21 @@ class WalletViewModel: ObservableObject {
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType) else { return false }
             // Without an address and an invoice there is nothing the tags could belong to yet
             if hash != nil || !address.isEmpty {
+                if let toldTags, address == committedAddress {
+                    tagsToMigrate += toldTags.filter { !tagsToMigrate.contains($0) }
+                }
+                let tags = tagsToMigrate
                 do {
                     try await withTaskCancellationHandler {
+                        // First, as an invoice that is used again has one row, which moves to the new address
+                        if let toldTags, address != committedAddress {
+                            try await persistPreActivityMetadata(
+                                paymentId: committedAddress, paymentHash: nil, address: committedAddress, tags: toldTags,
+                                isCurrent: canPersistMetadata
+                            )
+                        }
                         try await persistPreActivityMetadata(
-                            paymentId: hash ?? address, paymentHash: hash, address: address, tags: tagsToMigrate, isCurrent: canPersistMetadata
+                            paymentId: hash ?? address, paymentHash: hash, address: address, tags: tags, isCurrent: canPersistMetadata
                         )
                     } onCancel: {
                         metadataCancelled.withLock { $0 = true }
