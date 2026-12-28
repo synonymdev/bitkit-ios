@@ -188,6 +188,7 @@ jobs:
           git apply --whitespace=error .ci/.github/ios-pr-gate/gate-session.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/boost-funding.patch
           git apply --whitespace=error .ci/.github/ios-pr-gate/restore-focus.patch
+          git apply --whitespace=error .ci/.github/ios-pr-gate/confirmed-activity.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
@@ -294,12 +295,21 @@ jobs:
             node --input-type=module - "$udid" <<'JS'
           import { getSimulator } from 'appium-ios-simulator';
           const simulator = await getSimulator(process.argv[2]);
-          if (!await simulator.isUIClientRunning()) await simulator.startUIClient();
+          await simulator.run({
+            isHeadless: false,
+            connectHardwareKeyboard: false,
+            pasteboardAutomaticSync: 'system',
+            startupTimeout: 480_000,
+          });
           if (!await simulator.isUIClientRunning()) throw new Error('Simulator GUI did not start');
-          console.log('Simulator GUI ready before boot');
+          console.log('Simulator booted with GUI');
           JS
           )
-          xcrun simctl bootstatus "$udid" -b
+          test "$(defaults read "$prefs" alwaysSimulateHardwareKeyboard)" = 0
+          defaults export com.apple.iphonesimulator - |
+            python3 -c 'import plistlib, sys
+          device = plistlib.loads(sys.stdin.buffer.read())["DevicePreferences"][sys.argv[1].upper()]
+          sys.exit(0 if device["ConnectHardwareKeyboard"] is False else 1)' "$udid"
 
       - name: Install prebuilt WebDriverAgent
         timeout-minutes: 7
