@@ -168,11 +168,11 @@ final class SubscriptionsModel {
         return .sent(PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil))
     }
 
-    /// Whether the accepted subscription `id` still runs, as read now: the payee can have canceled it since. True where that
-    /// can't be read, as the acceptance did go out.
-    func isStillRunning(_ id: PaykitSubscription.ID) async -> Bool {
-        guard let subscriptions = try? await host.incomingSubscriptions() else { return true }
-        return subscriptions.contains { $0.id == id && $0.isActive(at: now()) }
+    /// Whether the list, as read now, shows `id` as ended: canceled or past its end date. False where it isn't listed or can't be
+    /// read, which says nothing about it.
+    func hasEnded(_ id: PaykitSubscription.ID) async -> Bool {
+        guard let listed = try? await host.shownSubscriptions().entries.first(where: { $0.id == id }) else { return false }
+        return listed.lifecycleState == .canceled || listed.recurrence.endDate.map { $0 <= now() } ?? false
     }
 
     /// Ends a subscription the user pays, or deletes one the user created. The other side is told and no later period is due.
@@ -1076,8 +1076,8 @@ struct SubscriptionSheet: View {
             return
         }
         // The system's question can have been open for minutes, and the payee can have canceled meanwhile.
-        guard await model.isStillRunning(subscription.id) else {
-            close(reason: "Subscription no longer runs")
+        guard await !model.hasEnded(subscription.id) else {
+            close(reason: "Subscription ended")
             return
         }
         route = .success

@@ -536,39 +536,51 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
     }
 
     /// The system's question about notifications can stay open for minutes between the acceptance and what the sheet shows.
-    func testAnAcceptedSubscriptionThatWasCanceledSinceNoLongerRuns() async throws {
+    func testAnAcceptedSubscriptionThatWasCanceledSinceHasEnded() async throws {
         let host = try FakeHost(subscriptions: [[subscription(1)], [subscription(1, status: .cancelled)]], acceptance: .sent(nil))
         let model = subscriptions(host)
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let isStillRunning = await model.isStillRunning(proposal.id)
+        let hasEnded = await model.hasEnded(proposal.id)
 
-        XCTAssertFalse(isStillRunning)
+        XCTAssertTrue(hasEnded)
     }
 
-    func testAnAcceptedSubscriptionWithoutADuePaymentStillRuns() async throws {
+    func testAnAcceptedSubscriptionWithoutADuePaymentHasNotEnded() async throws {
         let host = try FakeHost(subscriptions: [[subscription(1)]], acceptance: .sent(nil))
         let model = subscriptions(host)
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let isStillRunning = await model.isStillRunning(proposal.id)
+        let hasEnded = await model.hasEnded(proposal.id)
 
-        XCTAssertTrue(isStillRunning)
+        XCTAssertFalse(hasEnded)
+    }
+
+    /// The list can be read only in part, so what it lacks says nothing.
+    func testAnAcceptedSubscriptionThatTheListLacksHasNotEnded() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)], []], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+
+        let hasEnded = await model.hasEnded(proposal.id)
+
+        XCTAssertFalse(hasEnded)
     }
 
     /// The acceptance did go out, so what can't be read doesn't take that back.
-    func testAnAcceptedSubscriptionThatCannotBeReadCountsAsRunning() async throws {
+    func testAnAcceptedSubscriptionThatCannotBeReadHasNotEnded() async throws {
         let host = try FakeHost(subscriptions: [[subscription(1)]], acceptance: .sent(nil))
         let model = subscriptions(host)
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
 
-        let isStillRunning = await model.isStillRunning(proposal.id)
+        let hasEnded = await model.hasEnded(proposal.id)
 
-        XCTAssertTrue(isStillRunning)
+        XCTAssertFalse(hasEnded)
     }
 
     func testARefusedAcceptanceCanBeMadeAgain() async throws {
