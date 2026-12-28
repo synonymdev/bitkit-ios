@@ -1445,8 +1445,9 @@ final class PubkyProfileManagerTests: XCTestCase {
                         )
                     },
                     ownSecretKey: seed,
-                    askAsOwn: {
+                    askAsOwn: { mayAsk in
                         try await manager.retryPaykitWallet(
+                            mayAsk: mayAsk,
                             start: { WalletError.NotSigner },
                             askRing: {
                                 asked.append($0)
@@ -1496,7 +1497,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     )
                 },
                 ownSecretKey: seed,
-                askAsOwn: {}
+                askAsOwn: { _ in }
             )
             XCTAssertNil(AdoptedPubkyReference.current)
             XCTAssertEqual(PaykitManageHere.ownSecretKeyHex(), secretKeyHex)
@@ -1521,12 +1522,90 @@ final class PubkyProfileManagerTests: XCTestCase {
                     return nil
                 },
                 ownSecretKey: seed,
-                askAsOwn: { asked += 1 }
+                askAsOwn: { _ in asked += 1 }
             )
             await manager.ownRingAsk?.value
 
             XCTAssertEqual(asked, 0)
             XCTAssertEqual(walletStarts, 1)
+        }
+    }
+
+    /// The question waits for the homeserver and for the wallet's start before Ring opens for it.
+    @MainActor
+    func testRingIsNotAskedAfterTheOwnPubkysSignInOnceSomethingElseCameFirst() async throws {
+        enum Wait: CaseIterable { case begin, session, start }
+        enum Meanwhile: CaseIterable { case nothing, signOut, anotherSignIn, wipe, anotherScreen, tryAgain }
+        for (wait, meanwhile) in Wait.allCases.flatMap({ wait in Meanwhile.allCases.map { (wait, $0) } }) {
+            try await withRowOfTheOwnPubky { manager, pubky, _, seed, signIn in
+                let savedAllowsWork = PubkyProfileManager.allowsWalletWork
+                defer { PubkyProfileManager.allowsWalletWork = savedAllowsWork }
+                var asked: [String] = []
+                var isShown = true
+
+                @MainActor func interrupt(at now: Wait) async {
+                    guard now == wait else { return }
+                    switch meanwhile {
+                    case .nothing: break
+                    case .signOut: try? await manager.signOut(performSessionCleanup: {})
+                    case .anotherSignIn:
+                        try? await manager.signOut(performSessionCleanup: {})
+                        manager.publicKey = "pubky\(String(repeating: "y", count: 52))"
+                        manager.authState = .authenticated
+                    case .wipe: PubkyProfileManager.allowsWalletWork = { false }
+                    case .anotherScreen: isShown = false
+                    case .tryAgain:
+                        try? await manager.retryPaykitWallet(
+                            start: { WalletError.NotSigner },
+                            askRing: { _ in
+                                asked.append("tap")
+                                return .cancelled
+                            },
+                            isManagedByRing: { _ in true },
+                            isSessionRefused: { true }
+                        )
+                    }
+                }
+
+                _ = try await manager.signInWithRingIdentity(
+                    pubky: pubky,
+                    check: { guard isShown else { throw CancellationError() } },
+                    adopt: {
+                        try await manager.adoptRingIdentity(
+                            pubky: $0, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                        )
+                    },
+                    ownSecretKey: seed,
+                    askAsOwn: { mayAsk in
+                        await interrupt(at: .begin)
+                        try await manager.retryPaykitWallet(
+                            mayAsk: mayAsk,
+                            start: {
+                                await interrupt(at: .start)
+                                return WalletError.NotSigner
+                            },
+                            askRing: {
+                                asked.append($0)
+                                return .cancelled
+                            },
+                            isManagedByRing: { _ in true },
+                            isSessionRefused: {
+                                await interrupt(at: .session)
+                                return true
+                            }
+                        )
+                    }
+                )
+                let signedIn = try XCTUnwrap(manager.publicKey)
+                await manager.ownRingAsk?.value
+
+                let expected: [String] = switch meanwhile {
+                case .nothing: [signedIn]
+                case .tryAgain: ["tap"]
+                case .signOut, .anotherSignIn, .wipe, .anotherScreen: []
+                }
+                XCTAssertEqual(asked, expected, "\(meanwhile) at \(wait)")
+            }
         }
     }
 
@@ -1565,7 +1644,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     )
                 },
                 ownSecretKey: seed,
-                askAsOwn: { XCTFail("It isn't signed in as Bitkit's own") }
+                askAsOwn: { _ in XCTFail("It isn't signed in as Bitkit's own") }
             )
 
             XCTAssertEqual(adopted, [pubky])
