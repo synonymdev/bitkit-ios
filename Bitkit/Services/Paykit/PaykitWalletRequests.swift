@@ -859,7 +859,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func incomingSubscriptions() async throws -> [PaykitSubscription] {
-        try await paidSubscriptions(openWallet()).list.listed()
+        try await shownIncomingSubscriptions().listed()
+    }
+
+    func shownIncomingSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
+        try await paidSubscriptions(openWallet()).list
     }
 
     private func paidSubscriptions(
