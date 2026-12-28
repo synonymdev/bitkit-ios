@@ -364,11 +364,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Tells when a read of the feed began that shows what this wallet did before.
     private let wholeReadEnded: @Sendable (_ start: ContinuousClock.Instant) async -> Void
     private let namePayers: @Sendable () async -> Bool
-    /// When Paykit last wrote, so that one of its calls that takes long is seen to go on.
-    private let lastStoreWrite: @Sendable () -> ContinuousClock.Instant?
-    /// How long the user waits for Paykit's server before a payment while nothing comes from it. Shorter than Paykit itself waits
-    /// for any answer, 10 seconds or more, after which it may write that none came.
-    private let answerWait: Duration
+    /// How long the user waits for Paykit's server before a payment while nothing comes from it.
+    private let answerWait: PaykitAnswerWait
     private let dispatchWait: PaykitDispatchWait
     /// Before a warning that couldn't be written is tried again.
     private let warningPause: @Sendable () async -> Void
@@ -387,8 +384,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// What each of those attempts paid: Paykit's list may no longer have an attempt by the time it is told as failed.
     private var paidByAttempt: [String: PaykitIncomingRequest.ID] = [:]
     private var neverMade: Set<PaykitIncomingRequest.ID> = []
-    /// How many subscriptions the user accepted that Paykit didn't answer for yet.
-    private var acceptancesUnderWay = 0
+    /// How many subscriptions of each payee the user accepted that Paykit didn't answer for yet.
+    private var acceptancesUnderWay: [Data: Int] = [:]
     /// The payment without a request that has no answer yet, or whose warning isn't kept yet, by the contact's identity. Paykit takes each
     /// one for a new payment.
     private var contactsBeingPaid: [Data: UUID] = [:]
@@ -519,8 +516,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await MainActor.run { PaykitActionsUnderWay.shared.feedWasRead(since: start) }
         },
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
-        lastStoreWrite: @escaping @Sendable () -> ContinuousClock.Instant? = { PaykitWalletStore.lastWrite },
-        answerWait: Duration = .seconds(9),
+        answerWait: PaykitAnswerWait = PaykitAnswerWait(),
         dispatchWait: PaykitDispatchWait = PaykitDispatchWait(),
         warningPause: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(5)) },
         now: @escaping @Sendable () -> Date = { Date() }
@@ -540,7 +536,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.keptWasRefused = keptWasRefused
         self.wholeReadEnded = wholeReadEnded
         self.namePayers = namePayers
-        self.lastStoreWrite = lastStoreWrite
         self.answerWait = answerWait
         self.dispatchWait = dispatchWait
         self.warningPause = warningPause
@@ -888,8 +883,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// When each subscription that runs with this contact ends, whichever side pays it; nil for one without an end. Only one the
     /// Subscriptions screen shows counts, as the user can end no other, and one it will show once a new app's first read is noted.
+    /// Throws while the user's acceptance of one is under way.
     func activeSubscriptionEnds(with publicKey: String) async throws -> [Date?] {
         let peer = try Self.peer(publicKey)
+        guard lock.withLock({ acceptancesUnderWay[peer] == nil }) else { throw PaykitRequestsError.walletUnavailable }
         let paid = try await incomingSubscriptions()
         let blocked = try await reads.blockedCounterparties(of: openWallet())
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
@@ -904,9 +901,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The subscriptions still running, whichever side pays them, for the deletion of the profile, which has to end each. Unlike
     /// `activeSubscriptionEnds` it has those with a blocked contact too, as they go on, and one whose cancel isn't recorded yet:
     /// until then another app of the user pays it. Throws while the user's acceptance of one is under way, as that can begin to run
-    /// at any time.
+    /// at any time, and until Paykit answered each payment of a one-time request or without a request.
     func runningSubscriptions() async throws -> PaykitRunningSubscriptions {
-        guard lock.withLock({ acceptancesUnderWay == 0 }) else { throw PaykitRequestsError.walletUnavailable }
+        let isBusy = lock.withLock {
+            !acceptancesUnderWay.isEmpty || !contactsBeingPaid.isEmpty || paymentsInFlight.keys.contains { $0.periodStart == nil }
+        }
+        guard !isBusy else { throw PaykitRequestsError.walletUnavailable }
         let wallet = try await openWallet()
         let blocked = try await reads.blockedCounterparties(of: wallet)
         let listed = try await recurringRequests(wallet).list.listed()
@@ -1011,7 +1011,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // Paykit's calls don't stop once nobody waits, and a retry reads the same wallet.
         let read = Task { try await readWholeFeed(wallet, beforeRead: { try Task.checkCancellation() }) }
         defer { read.cancel() }
-        guard let end = try await endUnlessSilent(read)?.get() else { throw PaykitRequestsError.walletUnavailable }
+        guard let end = try await answerWait.endUnlessSilent(read)?.get() else { throw PaykitRequestsError.walletUnavailable }
         // The read that finds it out still answers.
         try await requireNotPaused()
         switch end {
@@ -1045,10 +1045,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     @discardableResult
     func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
-        lock.withLock { acceptancesUnderWay += 1 }
-        defer { lock.withLock { acceptancesUnderWay -= 1 } }
-        // Only once it counts: a deletion of the profile that begins later finds it under way.
-        guard await !PubkyProfileManager.isProfileDeletionInFlight else { throw PaykitRequestsError.walletUnavailable }
+        lock.withLock { acceptancesUnderWay[id.payee, default: 0] += 1 }
+        defer {
+            lock.withLock {
+                let others = (acceptancesUnderWay[id.payee] ?? 1) - 1
+                acceptancesUnderWay[id.payee] = others > 0 ? others : nil
+            }
+        }
+        // Only once it counts: a deletion of the profile or the contact that begins later finds it under way.
+        guard await !PubkyProfileManager.isProfileDeletionInFlight, !automaticPayments().isBeingDeleted(id.payee) else {
+            throw PaykitRequestsError.walletUnavailable
+        }
         let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = try await orderWork {
             let wallet = try await openWallet()
             let proposal = try? await wallet.recurringRequestNow(id)
@@ -1219,6 +1226,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return try await untilPaid { [self] hasBegun in
             try await following(id) {
                 automaticPayments().leaveToUser(id.request)
+                try await requireProfileStays(paying: id)
                 return try await payNow(id, plan: plan, hasBegun: hasBegun)
             }
         }
@@ -1229,12 +1237,25 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paymentsInFlight[request.id, default: 0] += 1 }
         return try await untilPaid { [self] hasBegun in
             let payment = try await following(request.id) {
-                try await payNow(request.id, period: period, plan: plan, hasBegun: hasBegun)
+                try await requireProfileStays(paying: request.id)
+                return try await payNow(request.id, period: period, plan: plan, hasBegun: hasBegun)
             }
             // They ask the wallet too, which the user who paid doesn't wait for.
             Task { await refreshReminders() }
             return payment
         }
+    }
+
+    /// Refuses a payment while the profile is being deleted, of the request or Billing Period `id` or, without one, to a contact. Asked
+    /// once the payment counts as under way, so a deletion that begins later finds it.
+    private func requireProfileStays(paying id: PaykitIncomingRequest.ID? = nil) async throws {
+        guard await PubkyProfileManager.isProfileDeletionInFlight else { return }
+        if let id {
+            lock.withLock { _ = neverMade.insert(id) }
+        }
+        throw PaykitSendRefused(
+            reason: "profile being deleted", message: t(id == nil ? "wallet__contact_pay_refused" : "wallet__payment_request_refused")
+        )
     }
 
     /// Has `pay` make a payment that the user waits for, and answers as soon as the payment method knows that it went through. Paykit can
@@ -1293,7 +1314,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard isFree else { return nil }
         do {
             return try await following(id) {
-                try await payNow(request, allowance: record, sats: sats, isDue: isDue)
+                guard await (try? requireProfileStays(paying: id)) != nil else { throw NotStarted.notDue }
+                return try await payNow(request, allowance: record, sats: sats, isDue: isDue)
             }.result
         } catch NotStarted.notDue {
             return nil
@@ -1526,6 +1548,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var isPaid = false
             var warningKept: Task<Void, Never>?
             defer { free(payee, after: payment, isPaid: isPaid, once: warningKept) }
+            try await requireProfileStays()
             let answer = try await orderWork {
                 try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })
             }
@@ -1580,7 +1603,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func isContact(_ publicKey: String) async throws -> Bool {
         // The wallet can be busy for long, and no answer doesn't say that it isn't one.
-        guard let answer = try await endUnlessSilent(Task { [isSavedContact] in try await isSavedContact(publicKey) }) else {
+        guard let answer = try await answerWait.endUnlessSilent(Task { [isSavedContact] in try await isSavedContact(publicKey) }) else {
             throw PaykitSendRefused.noAnswer
         }
         return try answer.get()
@@ -1705,32 +1728,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func readForUser(_ wallet: PaykitRequestsWallet) async throws -> Result<PaykitFeedReadEnd, Error>? {
-        try await endUnlessSilent(joinReadToPay(wallet))
-    }
-
-    /// How `call` ends, or nil once it went on for too long without any sign of an answer, which is a write to the store. It goes on then.
-    private func endUnlessSilent<T>(_ call: Task<T, Error>) async throws -> Result<T, Error>? {
-        let (answers, answer) = AsyncStream.makeStream(of: Result<T, Error>?.self)
-        let waiting = Task { await answer.yield(call.result) }
-        let silence = Task {
-            var start = ContinuousClock.now
-            while true {
-                try await Task.sleep(until: start + answerWait, clock: .continuous)
-                if let write = lastStoreWrite(), write > start {
-                    start = write
-                } else {
-                    break
-                }
-            }
-            answer.yield(nil)
-        }
-        defer {
-            waiting.cancel()
-            silence.cancel()
-        }
-        let end = await answers.first { _ in true } ?? nil
-        try Task.checkCancellation()
-        return end
+        try await answerWait.endUnlessSilent(joinReadToPay(wallet))
     }
 
     /// The read goes on when nobody waits for it any more, and the next payment joins it: the wallet makes only one at a time.
@@ -1808,7 +1806,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 try await plans.previewing(preview) { try await ask(options) }
             }
             defer { call.cancel() }
-            guard let end = try await endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
+            guard let end = try await answerWait.endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
             return try end.get()
         }
         var confirmed = held.map { [$0] } ?? []

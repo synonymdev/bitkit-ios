@@ -11,7 +11,7 @@ extension PaykitContactsHost {
     }
 
     func removeContact(publicKey: String) async throws {
-        try await removeContact(publicKey: publicKey) { true }
+        try await removeContact(publicKey: publicKey, isStillCurrent: { true }, willRemove: {})
     }
 }
 

@@ -25,8 +25,11 @@ protocol PaykitContactsHost: Sendable {
         publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
     ) async throws -> Bool
     /// Waits for a running save the user didn't pick, or it could find nothing to remove yet. Throws once `isStillCurrent` no
-    /// longer holds for the wallet it would remove from.
-    func removeContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
+    /// longer holds for the wallet it would remove from. `willRemove` runs right before the step that removes the contact, which
+    /// it stops by throwing. Until then they surely stay one.
+    func removeContact(
+        publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool, willRemove: @escaping @Sendable () async throws -> Void
+    ) async throws
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {
@@ -38,6 +41,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
     case activeSubscription(endsAt: Date?)
     /// Subscriptions still run that deleting the profile would end, which the user wasn't told.
     case subscriptionsToEnd
+    /// A change of a contact has no answer yet, or Paykit still has to send it, so it may go through later.
+    case unconfirmed
 
     /// Refuses while a subscription still runs, given the end of each one.
     static func requireNoActiveSubscription(_ ends: [Date?]) throws {
@@ -55,6 +60,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
             t("contacts__delete_active_subscription")
         case .subscriptionsToEnd:
             t("profile__delete_active_subscription")
+        case .unconfirmed:
+            t("subscriptions__unanswered_description")
         }
     }
 }

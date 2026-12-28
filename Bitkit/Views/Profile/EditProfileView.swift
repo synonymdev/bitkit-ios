@@ -6,6 +6,7 @@ struct EditProfileView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var sheets: SheetViewModel
 
     @State private var username: String = ""
     @State private var bio: String = ""
@@ -53,7 +54,7 @@ struct EditProfileView: View {
                 deleteActionStyle: .buttonWithIcon(icon: copy.icon, isSystemIcon: copy.isSystemIcon),
                 onSave: { await saveProfile() },
                 onCancel: { navigation.navigateBack() },
-                onDelete: { Task { await askBeforeDelete() } }
+                onDelete: { askBeforeDelete() }
             ) {
                 avatarPicker
             }
@@ -70,6 +71,15 @@ struct EditProfileView: View {
         .task {
             loadProfileData()
         }
+        .task(id: isDeletionOpen) {
+            if !isDeletionOpen {
+                // The alert slides out first, and what its button starts has begun by then.
+                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+                guard !Task.isCancelled else { return }
+            }
+            sheets.isProfileDeletionOpen = isDeletionOpen
+        }
+        .onDisappear { sheets.isProfileDeletionOpen = false }
         .onChange(of: username) { _, value in
             if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
                 username = capped
@@ -190,6 +200,11 @@ struct EditProfileView: View {
 
     // MARK: - Delete Profile
 
+    /// From the tap on Delete until the deletion ended and its last question is answered.
+    private var isDeletionOpen: Bool {
+        isAskingBeforeDelete || isDeleting || showDeleteConfirmation || showActiveSubscriptions || showDeleteFailureOptions
+    }
+
     private var activeSubscriptionsDescription: String {
         let expires = subscriptionsEndAt.map {
             t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
@@ -197,12 +212,20 @@ struct EditProfileView: View {
         return [t("profile__delete_active_subscription"), expires].compactMap(\.self).joined(separator: "\n")
     }
 
-    private func askBeforeDelete() async {
+    private func askBeforeDelete() {
         guard !isAskingBeforeDelete, !app.showWalletPaused() else { return }
         isAskingBeforeDelete = true
-        defer { isAskingBeforeDelete = false }
-        endsSubscriptions = await PaykitWalletService.hasSubscriptionsToEnd()
-        showDeleteConfirmation = !isSaving && !isDeleting
+        // In the tap itself, so no sheet opens before the view is updated.
+        sheets.isProfileDeletionOpen = true
+        Task {
+            endsSubscriptions = await PaykitWalletService.hasSubscriptionsToEnd()
+            showDeleteConfirmation = !isSaving && !isDeleting
+            isAskingBeforeDelete = false
+            if !isDeletionOpen {
+                // Without a question the view may see no change at all.
+                sheets.isProfileDeletionOpen = false
+            }
+        }
     }
 
     private func deleteProfile() async {
@@ -357,6 +380,7 @@ private struct RemovalCopy {
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ContactsManager())
+            .environmentObject(SheetViewModel())
             .environment(KeyboardManager())
     }
     .preferredColorScheme(.dark)

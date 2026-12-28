@@ -1842,6 +1842,18 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
     }
 
+    /// The wallet can be open before the identity is known.
+    func testADeletionIsToldAlsoWithoutAKnownOwner() async throws {
+        var leaving: [Bool] = []
+        let manager = makeManager(
+            host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in nil }, identity: nil, contactLeaving: { leaving.append($1) }
+        )
+
+        try await manager.removeContact(publicKey: aliceKey)
+
+        XCTAssertEqual(leaving, [true, false])
+    }
+
     func testADeletionIsNotedBeforeTheWalletRemovesTheContactAndNoLongerOnceThatFails() async throws {
         let deleted = DeletedContacts()
         // Another phone deleted Carol; this wallet still has her.
@@ -1939,6 +1951,30 @@ final class ContactsManagerTests: XCTestCase {
         } catch {}
 
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]])
+    }
+
+    /// Also while the user's acceptance of one has no answer.
+    func testAContactWhoStaysForASubscriptionIsNotNotedThoughTheWalletCantTellIfItHasThem() async throws {
+        let refusals: [Error] = [PaykitContactsError.activeSubscription(endsAt: nil), PaykitRequestsError.walletUnavailable]
+        for refusal in refusals {
+            let host = FakeContactsHost(saved: [aliceKey])
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            try await manager.loadContacts(for: ownerKey)
+            await host.failRemovals(of: [aliceKey], with: refusal, beforeRemoval: true)
+            await host.failReads(with: PaykitContactsError.walletUnavailable)
+            var changes = 0
+            let backup = DeletedContacts.changedPublisher.sink { changes += 1 }
+
+            do {
+                try await manager.removeContact(publicKey: aliceKey)
+                XCTFail("The contact stays: \(refusal)")
+            } catch {}
+
+            backup.cancel()
+            XCTAssertEqual(changes, 0, "\(refusal): never noted")
+            XCTAssertFalse(DeletedContacts().contains(aliceKey, of: ownerKey), "\(refusal)")
+            UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        }
     }
 
     func testARemovalPaykitMaySendAgainStaysNotedThoughTheWalletHasTheContact() async throws {
@@ -2597,7 +2633,7 @@ final class ContactsManagerTests: XCTestCase {
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         clock: TestClock = TestClock(),
-        identity: String = ownerKey,
+        identity: String? = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
         openWalletIdentity: @escaping () -> String? = { nil },
         signIn: TestSignIn? = nil,
@@ -2720,6 +2756,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private var failingSaves: Set<String> = []
     private var failingRemovals: Set<String> = []
     private var removalError: Error = TransportError()
+    private var failsBeforeRemoval = false
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
     private var staleRead: [String]?
@@ -2770,9 +2807,11 @@ private actor FakeContactsHost: PaykitContactsHost {
         failingSaves = keys
     }
 
-    func failRemovals(of keys: Set<String>, with error: Error = TransportError()) {
+    /// `beforeRemoval` is before the wallet would be asked to remove them.
+    func failRemovals(of keys: Set<String>, with error: Error = TransportError(), beforeRemoval: Bool = false) {
         failingRemovals = keys
         removalError = error
+        failsBeforeRemoval = beforeRemoval
     }
 
     func holdSaves() {
@@ -2841,7 +2880,13 @@ private actor FakeContactsHost: PaykitContactsHost {
         return true
     }
 
-    func removeContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
+    func removeContact(
+        publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool, willRemove: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        if failsBeforeRemoval, failingRemovals.contains(publicKey) {
+            throw removalError
+        }
+        try await willRemove()
         if isHoldingRemovals {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }
