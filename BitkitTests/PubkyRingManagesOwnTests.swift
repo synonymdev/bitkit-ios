@@ -592,12 +592,25 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         _ = try await service(server).signIn(secretKeyHex: Self.secretKeyHex)
         XCTAssertEqual(server.signIns, 1)
 
-        try PaykitRingNote.save(pubky) {
-            $0.isSignedElsewhere = true
-            $0.isSessionRefused = true
-        }
+        try PaykitSessionRefusal.note(of: pubky)
+        XCTAssertEqual(PaykitRingNote.load(), PaykitRingNote(pubky: pubky, isSignedElsewhere: true, isSessionRefused: true))
         let stands = try await PaykitSessionRefusal.stands(for: pubky)
         XCTAssertTrue(stands)
+    }
+
+    func testWhatADroppedEnrollmentSaidIsKnownFromTheNoteItLeft() throws {
+        struct Dropping: PaykitEnrollmentStateStore {
+            let pubky: String
+
+            func load() throws -> PaykitEnrollmentState? {
+                try PaykitRingNote.save(pubky) { $0.isSignedElsewhere = true }
+                return nil
+            }
+
+            func save(_: PaykitEnrollmentState) throws {}
+        }
+
+        XCTAssertTrue(try PaykitRingKnowledge.of(pubky, store: Dropping(pubky: pubky)).isSignedElsewhere)
     }
 
     func testNoReadThatFailsAfterTheFirstLetsTheOwnKeyCount() async throws {

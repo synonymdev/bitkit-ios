@@ -21,7 +21,7 @@ enum PaykitSessionRefusal {
         ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
     ) async throws -> PaykitRingKnowledge? {
         do {
-            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept(), damagedCountsAsNone: true)
+            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept, damagedCountsAsNone: true)
         } catch {
             Logger.warn("Who manages the pubky can't be read: \(error)", context: "PaykitSessionRefusal")
         }
@@ -99,7 +99,7 @@ enum PaykitSessionRefusal {
     ) -> Bool {
         do {
             guard let pubky = try ownPubky(loadKey: loadKey) else { return false }
-            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept()).isSessionRefused
+            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept).isSessionRefused
         } catch {
             return true
         }
@@ -108,7 +108,8 @@ enum PaykitSessionRefusal {
     /// Keeps that the session of `pubky` was refused, by default that of the pubky the marker names.
     static func note(of pubky: String? = nil, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws {
         try store.changing {
-            let kept = try store.load()
+            // A damaged marker keeps nothing, so the note alone has to.
+            let kept = try store.loadUndamaged()
             guard let pubky = pubky ?? kept?.identity else { return }
             // First, and its failure is told: without it nothing may be given up.
             let noted = Result {

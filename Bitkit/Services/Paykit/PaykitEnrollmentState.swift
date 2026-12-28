@@ -142,6 +142,15 @@ protocol PaykitEnrollmentStateStore {
 }
 
 extension PaykitEnrollmentStateStore {
+    /// As `load`, but a marker that can't be decoded, which reads the same every time, is none.
+    func loadUndamaged() throws -> PaykitEnrollmentState? {
+        do {
+            return try load()
+        } catch is DecodingError {
+            return nil
+        }
+    }
+
     func changing<T>(_ change: () throws -> T) throws -> T {
         try change()
     }
