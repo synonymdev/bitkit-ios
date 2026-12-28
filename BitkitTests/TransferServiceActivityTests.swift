@@ -1722,7 +1722,7 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return try sendAllQuote(satsPerVByte)
     }
 
-    func cpfpFeeRate(parentTxid _: String) async throws -> UInt64 {
+    func cpfpFeeRate(parentTxid _: String, ownSatsPerVByte _: UInt64?) async throws -> UInt64 {
         throw OnchainSendAttemptError.retryUnavailable
     }
 

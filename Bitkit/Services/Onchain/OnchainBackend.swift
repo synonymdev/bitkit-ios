@@ -30,7 +30,8 @@ protocol OnchainBackend: OnchainSendWallet, OnchainAddressTypeWallet {
     /// cost more in fee than they hold stay in the wallet, so the balance minus the fee is too high.
     func quoteSendAll(address: String, satsPerVByte: UInt64, utxos: [OnchainOutpoint]?) async throws -> OnchainSendAllQuote
     /// The rate, rounded up to a whole sat/vB, a child needs to bring its parent to the target.
-    func cpfpFeeRate(parentTxid: String) async throws -> UInt64
+    /// `ownSatsPerVByte`, the app's own fast rate, is the target when the server has no estimate.
+    func cpfpFeeRate(parentTxid: String, ownSatsPerVByte: UInt64?) async throws -> UInt64
 
     /// Replaces the wallet's own unconfirmed `txid` by one that pays `satsPerVByte`.
     func bumpFeeByRbf(txid: String, satsPerVByte: UInt64) async throws -> OnchainSendOutcome

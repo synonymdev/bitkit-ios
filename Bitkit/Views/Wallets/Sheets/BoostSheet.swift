@@ -250,7 +250,9 @@ struct BoostSheet: View {
                     Logger.info("Processing incoming transaction - calculating CPFP fee rate", context: "BoostSheet.fetchFeeRate")
 
                     // For incoming transactions, calculate optimal CPFP fee rate
-                    let cpfpResult = try await OnchainWallets.sending.cpfpFeeRate(parentTxid: onchainActivity.txId)
+                    let cpfpResult = try await OnchainWallets.sending.cpfpFeeRate(
+                        parentTxid: onchainActivity.txId, ownSatsPerVByte: wallet.selectedFeeRateSatsPerVByte.map(UInt64.init)
+                    )
                     Logger.debug("CPFP calculation result: \(cpfpResult)", context: "BoostSheet.fetchFeeRate")
 
                     // Get the current fast fee rate as a baseline for CPFP

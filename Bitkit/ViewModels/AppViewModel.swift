@@ -2033,8 +2033,10 @@ extension AppViewModel {
     }
 
     /// While the user cannot see it, the sheet of a payment waits for them. A second payment does not take its place: it is
-    /// in the activity list.
+    /// in the activity list. The same while the sheet waits for another one to close: the second would open at once and
+    /// be replaced by the first a moment later.
     private func presentReceived(_ details: ReceivedTxSheetDetails) {
+        if sheetViewModel.replacingSheetID == .receivedTx { return }
         let isSeen = canSeeSheets()
         if !isSeen, let waitingReceivedSheet, sheetViewModel.shownOrPendingSheet?.presentationID == waitingReceivedSheet {
             return

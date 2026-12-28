@@ -2509,7 +2509,7 @@ final class OnchainWalletServiceTests: XCTestCase {
         let selected = try await service.selectUtxos(targetSats: 500, satsPerVByte: 2, algorithm: .oldestFirst, from: [coin])
         let total = try await service.totalFee(address: "bcrt1qto", amountSats: 900, satsPerVByte: 3, utxos: nil)
         let quote = try await service.quoteSendAll(address: "bcrt1qto", satsPerVByte: 5, utxos: [coin])
-        let cpfp = try await service.cpfpFeeRate(parentTxid: coin.txid)
+        let cpfp = try await service.cpfpFeeRate(parentTxid: coin.txid, ownSatsPerVByte: 9)
 
         XCTAssertEqual(coins, [OnchainUtxo(outpoint: coin, valueSats: 1000)])
         XCTAssertEqual(selected, [OnchainUtxo(outpoint: coin, valueSats: 1000)])
@@ -2523,6 +2523,33 @@ final class OnchainWalletServiceTests: XCTestCase {
                 "quoteSendAll bcrt1qto @1250 [\(coin.txid):1]", "cpfpRate \(coin.txid) urgent",
             ]
         )
+    }
+
+    /// A server without an estimate, as on regtest: the app's own rate is the target, and no other error asks for it.
+    func testABoostUsesTheAppsRateOnlyWhenTheServerHasNoEstimate() async throws {
+        let wallet = core.willOpen()
+        _ = try await service.open(walletIndex: 0)
+        let txid = String(repeating: "ab", count: 32)
+
+        wallet.cpfpRateError = .FeeEstimateUnavailable
+        let rate = try await service.cpfpFeeRate(parentTxid: txid, ownSatsPerVByte: 4)
+        XCTAssertEqual(rate, 9, "The rate for the target 4 sat/vB, rounded up")
+        XCTAssertEqual(wallet.calls.suffix(2), ["cpfpRate \(txid) urgent", "cpfpRate \(txid) @1000"])
+
+        for own in [nil, 0] as [UInt64?] {
+            do {
+                _ = try await service.cpfpFeeRate(parentTxid: txid, ownSatsPerVByte: own)
+                XCTFail("There is no rate to use")
+            } catch OnchainWalletError.FeeEstimateUnavailable {}
+            XCTAssertEqual(wallet.calls.last, "cpfpRate \(txid) urgent")
+        }
+
+        wallet.cpfpRateError = .TransactionFeeUnknown
+        do {
+            _ = try await service.cpfpFeeRate(parentTxid: txid, ownSatsPerVByte: 4)
+            XCTFail("Another error is not for the app's rate")
+        } catch OnchainWalletError.TransactionFeeUnknown {}
+        XCTAssertEqual(wallet.calls.last, "cpfpRate \(txid) urgent")
     }
 
     func testFeeRatesConvertBetweenVirtualBytesAndWeight() {
@@ -2941,6 +2968,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var scanSyncsOnly: [OnchainWalletAccount] = []
     var revealHold: Hold?
     var setServerError: Error?
+    /// What the server's estimate for a boost answers instead of a rate.
+    var cpfpRateError: OnchainWalletError?
     var addAccountErrors: [UInt32: Error] = [:]
     var walletBalance: (total: UInt64, spendable: UInt64) = (0, 0)
     var accountBalances: [String: (total: UInt64, spendable: UInt64)] = [:]
@@ -3417,7 +3446,16 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     }
 
     func calculateCpfpFeeRate(parentTxid: String, urgent: Bool, destinationAddress _: String?) async throws -> OnchainFeeRate {
-        try call("cpfpRate \(parentTxid) \(urgent ? "urgent" : "normal")") { _ in OnchainFeeRate(satPerKwu: 501) }
+        try call("cpfpRate \(parentTxid) \(urgent ? "urgent" : "normal")") { _ in
+            if let cpfpRateError { throw cpfpRateError }
+            return OnchainFeeRate(satPerKwu: 501)
+        }
+    }
+
+    func calculateCpfpFeeRateForTarget(
+        parentTxid: String, targetFeeRate: OnchainFeeRate, destinationAddress _: String?
+    ) async throws -> OnchainFeeRate {
+        try call("cpfpRate \(parentTxid) @\(targetFeeRate.satPerKwu)") { _ in OnchainFeeRate(satPerKwu: 2 * targetFeeRate.satPerKwu + 1) }
     }
 }
 
