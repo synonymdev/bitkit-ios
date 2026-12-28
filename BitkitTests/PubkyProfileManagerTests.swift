@@ -3692,6 +3692,122 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// Each comes while the profile is on its way to the homeserver, which takes it or not. What it left stays as it is.
+    @MainActor
+    func testCreateIdentityLeavesAloneWhatASignOutAWipeOrAnotherSignInLeft() async throws {
+        let (publish, allowsWalletWork) = (PubkyProfileManager.publishPublicEndpoints, PubkyProfileManager.allowsWalletWork)
+        defer { (PubkyProfileManager.publishPublicEndpoints, PubkyProfileManager.allowsWalletWork) = (publish, allowsWalletWork) }
+        let events = TeardownEvents()
+        PubkyProfileManager.publishPublicEndpoints = { events.record("publish") }
+        PubkyProfileManager.stopPaykitWallet = { _ in events.record("teardown") }
+        let pendingKey = "pubky_profile_setup_pending"
+
+        for overtakenBy in ["a sign-out", "a wipe", "a wipe under way", "another sign-in"] {
+            for start in ["signed in", "sign-in", "sign-up"] {
+                for isStored in [true, false] {
+                    let name = "\(start), \(overtakenBy), stored: \(isStored)"
+                    try await withEmptyIdentityStorage {
+                        PubkyProfileManager.allowsWalletWork = { true }
+                        let publications = ProfilePublications()
+                        await publications.hold()
+                        let manager = KeyDerivationProbeProfileManager(
+                            profilePublisher: { try await publications.publish($0, expectedIdentity: $1) }
+                        )
+                        manager.deriveKeysOperation = { (ringKeyA, "key") }
+                        manager.publicKey = start == "signed in" ? ringKeyA : nil
+                        let creation = Task {
+                            try await manager.createIdentity(
+                                name: "Alice", bio: "", links: [], loadStoredSecretKey: { start == "sign-in" ? "key" : nil },
+                                signIn: { _, _ in ringKeyA }, signUp: { _, _ in }
+                            )
+                        }
+                        await publications.waitUntilHeld(1)
+
+                        switch overtakenBy {
+                        case "a wipe":
+                            await PubkyProfileManager.clearLocalState(
+                                forgetSessionAccess: {}, clearAppState: { UserDefaults.standard.removeObject(forKey: pendingKey) }
+                            )
+                        case "a wipe under way":
+                            PubkyProfileManager.allowsWalletWork = { false }
+                        default:
+                            try await manager.signOut(performSessionCleanup: {})
+                        }
+                        if overtakenBy == "another sign-in" {
+                            try await signUp(manager, as: ringKeyB)
+                        }
+                        let left = (manager.publicKey, manager.isProfileSetupPending, UserDefaults.standard.object(forKey: pendingKey) as? Bool)
+                        _ = events.take()
+
+                        await publications.release(failing: !isStored)
+                        let result = await creation.result
+
+                        XCTAssertThrowsError(try result.get(), name) { error in
+                            XCTAssertEqual(error is CancellationError, isStored, "\(name): \(error)")
+                        }
+                        XCTAssertEqual(manager.publicKey, left.0, name)
+                        XCTAssertEqual(manager.isProfileSetupPending, left.1, name)
+                        XCTAssertEqual(UserDefaults.standard.object(forKey: pendingKey) as? Bool, left.2, name)
+                        XCTAssertNil(manager.profile, name)
+                        XCTAssertNil(UserDefaults.standard.string(forKey: "pubky_profile_name"), name)
+                        XCTAssertEqual(events.take(), [], name)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Completes a sign-up through a link.
+    @MainActor
+    private func signUp(_ manager: PubkyProfileManager, as publicKey: String, activate: () async throws -> Void = {}) async throws {
+        try await manager.completeSignupAuthenticationForTesting(
+            publicKey: publicKey,
+            registerIdentity: {
+                PubkyRegisteredIdentity(
+                    session: PubkyGrantSession(sessionSecret: "session", publicKey: publicKey, clientId: "", capabilities: ""),
+                    secretKeyHex: "key", teardownEpoch: 0
+                )
+            },
+            approveAuth: {},
+            activateIdentity: { _ in try await activate() }
+        )
+    }
+
+    /// Nobody else came, so the session goes with the profile that wasn't stored.
+    @MainActor
+    func testCreateIdentityEndsTheSessionOfASignUpWithoutAProfile() async throws {
+        try await withEmptyIdentityStorage {
+            let events = TeardownEvents()
+            PubkyProfileManager.stopPaykitWallet = { _ in events.record("teardown") }
+            let manager = KeyDerivationProbeProfileManager(profilePublisher: { _, _ in throw ProfilePublicationError() })
+            manager.deriveKeysOperation = { (ringKeyA, "key") }
+
+            await XCTAssertThrowsErrorAsync {
+                try await manager.createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: { nil }, signUp: { _, _ in })
+            }
+
+            XCTAssertEqual(events.take(), ["teardown"])
+            XCTAssertNil(manager.publicKey)
+            XCTAssertFalse(manager.isProfileSetupPending)
+        }
+    }
+
+    @MainActor
+    func testCreateIdentityReadsNoKeyDuringAWipe() async throws {
+        let allowsWalletWork = PubkyProfileManager.allowsWalletWork
+        defer { PubkyProfileManager.allowsWalletWork = allowsWalletWork }
+        PubkyProfileManager.allowsWalletWork = { false }
+        try await withRestoredProfileDefaults {
+            do {
+                try await PubkyProfileManager().createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: {
+                    XCTFail("The wipe comes first")
+                    return "key"
+                }, signIn: { _, _ in ringKeyA })
+                XCTFail("The wipe ended it")
+            } catch is CancellationError {}
+        }
+    }
+
     /// The wallet opens once the sign-in is done, so its public endpoints go on waiting for the profile.
     @MainActor
     func testCreateIdentityLeavesTheSetupPendingWhenOnlyTheProfileIsNotStored() async throws {
@@ -3997,8 +4113,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             } catch is CancellationError {}
             XCTAssertNil(manager.publicKey)
             XCTAssertEqual(manager.authState, .idle)
-            XCTAssertFalse(manager.isProfileSetupPending)
-            XCTAssertFalse(UserDefaults.standard.bool(forKey: "pubky_profile_setup_pending"))
+            // The app starts over with a new one after a reset.
+            XCTAssertFalse(PubkyProfileManager().isProfileSetupPending)
         }
         let manager = KeyDerivationProbeProfileManager()
         manager.deriveKeysOperation = {
@@ -4011,6 +4127,85 @@ final class PubkyProfileManagerTests: XCTestCase {
             try await manager.approveSignupAuth(request: request)
             XCTFail("Keys derived from the wiped wallet must not register an identity")
         } catch is CancellationError {}
+    }
+
+    /// The sign-out comes and ends once the key is read, or once the homeserver has the new identity.
+    @MainActor
+    func testASignupThroughALinkEndsWithASignOutThatRanSinceItsKeyWasRead() async throws {
+        let signOut: () async -> Void = {
+            await PubkySessionService.shared.beginProfileTeardown()
+            await PubkySessionService.shared.endProfileTeardown()
+        }
+        let homeserver = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let request = try PubkyAuthRequest.parse(url: "pubkyauth://direct_signup?hs=\(homeserver)")
+        for isRegistered in [false, true] {
+            try await withEmptyIdentityStorage {
+                let manager = KeyDerivationProbeProfileManager()
+                manager.deriveKeysOperation = {
+                    if !isRegistered {
+                        await signOut()
+                    }
+                    return (ringKeyA, "key")
+                }
+                var registrations = 0
+
+                do {
+                    try await manager.approveSignupAuth(
+                        request: request,
+                        registerIdentity: { secretKeyHex, _, _, epoch in
+                            // As the session service, before it asks the homeserver.
+                            let epoch = try await PubkySessionService.shared.admit(epoch)
+                            registrations += 1
+                            await signOut()
+                            return PubkyRegisteredIdentity(
+                                session: PubkyGrantSession(sessionSecret: "session", publicKey: ringKeyA, clientId: "", capabilities: ""),
+                                secretKeyHex: secretKeyHex, teardownEpoch: epoch
+                            )
+                        },
+                        approve: { _, _ in XCTFail("The sign-out ended it") }
+                    )
+                    XCTFail("The sign-out ended it")
+                } catch PubkyServiceError.identityChanged {}
+
+                XCTAssertEqual(registrations, isRegistered ? 1 : 0)
+                XCTAssertNil(manager.publicKey)
+            }
+        }
+    }
+
+    /// The sign-out and the next sign-in, whose profile isn't stored yet, come during the activation.
+    @MainActor
+    func testASignupThroughALinkThatEndsLateLeavesTheNextSignInsSetupPending() async throws {
+        for activates in [true, false] {
+            try await withEmptyIdentityStorage {
+                let publications = ProfilePublications()
+                await publications.hold()
+                let manager = PubkyProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                var creation: Task<Void, Error>?
+
+                await XCTAssertThrowsErrorAsync {
+                    try await self.signUp(manager, as: ringKeyA) {
+                        try await manager.signOut(performSessionCleanup: {})
+                        creation = Task {
+                            try await manager.createIdentity(
+                                name: "Bob", bio: "", links: [], loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyB }
+                            )
+                        }
+                        await publications.waitUntilHeld(1)
+                        if !activates {
+                            throw PubkyServiceError.identityChanged
+                        }
+                    }
+                }
+
+                XCTAssertTrue(manager.isProfileSetupPending)
+                XCTAssertTrue(PubkyProfileManager.isStoredProfileSetupPending)
+                await publications.release()
+                try await creation?.value
+                XCTAssertEqual(manager.publicKey, ringKeyB)
+                XCTAssertFalse(manager.isProfileSetupPending)
+            }
+        }
     }
 
     @MainActor

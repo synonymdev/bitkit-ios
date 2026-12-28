@@ -165,6 +165,12 @@ class PubkyProfileManager: ObservableObject {
     /// Counts the teardowns that cleared the identity, so a sign-out that waited behind one knows the identity it was
     /// asked for is already gone.
     private static var identityClears = 0
+    /// What a sign-in begins with, for `holdsSession`.
+    private typealias SessionState = (revision: UUID, clears: Int)
+    private static var sessionState: SessionState {
+        (sessionRevision, identityClears)
+    }
+
     private let remoteProfileResolver: RemoteProfileResolver
     private let profilePublisher: ProfilePublisher
     /// The profile a publication stored, by the id its data carried.
@@ -211,6 +217,15 @@ class PubkyProfileManager: ObservableObject {
         await previous?.value
         return { end.finish() }
     }
+
+    /// Whether what began at `state` may still change the session and what the app keeps of it. A sign-out, a wipe or another
+    /// sign-in since then owns both, and so does a wipe under way.
+    private static func holdsSession(since state: SessionState) -> Bool {
+        sessionState == state && allowsWalletWork()
+    }
+
+    /// Whether no wipe is under way; a test seam.
+    static var allowsWalletWork: @MainActor () -> Bool = { WipeCoordinator.shared.allowsWalletWork }
 
     private static func endSessionMutation() {
         sessionMutationCount -= 1
@@ -712,6 +727,7 @@ class PubkyProfileManager: ObservableObject {
         }
     ) async throws {
         try Self.beginSessionMutation()
+        let began = Self.sessionState
         defer { Self.endSessionMutation() }
         // Signed in already, also when a load ended the setup while its form was open.
         if let publicKey {
@@ -724,18 +740,19 @@ class PubkyProfileManager: ObservableObject {
                 existingImageUrl: existingImageUrl,
                 baseRevision: baseRevision,
                 baseTagsUnread: baseTagsUnread,
-                avatarImage: avatarImage
+                avatarImage: avatarImage,
+                since: began
             )
             return
         }
 
         // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
         setProfileSetupPending(true)
-        let clears = Self.identityClears
         var isSignedIn = false
         do {
             // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
             let epoch = try await PubkyService.admitSignIn()
+            guard Self.holdsSession(since: began) else { throw CancellationError() }
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
                 signIn: { try await signIn($0, epoch) },
@@ -755,14 +772,21 @@ class PubkyProfileManager: ObservableObject {
                         existingImageUrl: existingImageUrl,
                         baseRevision: baseRevision,
                         baseTagsUnread: baseTagsUnread,
-                        avatarImage: avatarImage
+                        avatarImage: avatarImage,
+                        since: began
                     )
                 },
-                discardSessionAccess: { await self.discardAbandonedSession() }
+                discardSessionAccess: {
+                    if await self.discardAbandonedSession(since: began) {
+                        self.setProfileSetupPending(false)
+                    }
+                }
             )
         } catch {
             // The wallet of an identity that stays signed in is open, and its endpoints go on waiting for the profile.
-            setProfileSetupPending(isSignedIn && Self.identityClears == clears)
+            if Self.holdsSession(since: began) {
+                setProfileSetupPending(isSignedIn)
+            }
             throw error
         }
 
@@ -961,7 +985,7 @@ class PubkyProfileManager: ObservableObject {
             throw PubkyServiceError.identityChanged
         }
         try Self.beginSessionMutation()
-        let revision = Self.sessionRevision
+        let began = Self.sessionState
         Self.isRingAdoptionInFlight = true
         // The endpoints of one that is signed in are out already.
         Self.setLookingForRingProfile(publicKey == nil)
@@ -973,7 +997,7 @@ class PubkyProfileManager: ObservableObject {
         }
         // Before the key is read, so a sign-out or wipe from then on ends the sign-in.
         let epoch = try await PubkyService.admitSignIn()
-        guard revision == Self.sessionRevision else { throw CancellationError() }
+        guard Self.holdsSession(since: began) else { throw CancellationError() }
         let signIn = signIn ?? { try await Self.signInWithRingKey($0, epoch: epoch) }
         let sourceApp = SharedPubkyKeychain.ringSourceApp
         let previousAdoptedIdentity = AdoptedPubkyReference.current
@@ -1003,11 +1027,12 @@ class PubkyProfileManager: ObservableObject {
                 isManagedElsewhere = await Self.isAdoptedIdentityManagedElsewhere()
             }
             // A wipe, a sign-out or another sign-in during these waits owns the session now.
-            guard revision == Self.sessionRevision, WipeCoordinator.shared.allowsWalletWork else { throw CancellationError() }
+            guard Self.holdsSession(since: began) else { throw CancellationError() }
             if isManagedElsewhere {
                 // First, so nothing starts the wallet for the pubky again.
                 AdoptedPubkyReference.current = previousAdoptedIdentity
                 await discardAbandonedSession(
+                    since: began,
                     revokeSessionAccess: { try await Task.detached { try await signOut() }.value },
                     forgetSessionAccess: { try await Task.detached { try await forgetSessionAccess() }.value }
                 )
@@ -1218,7 +1243,8 @@ class PubkyProfileManager: ObservableObject {
         existingImageUrl: String?,
         baseRevision: String?,
         baseTagsUnread: Bool,
-        avatarImage: UIImage?
+        avatarImage: UIImage?,
+        since began: SessionState
     ) async throws {
         // pubky.app takes a picture only for a profile that is there, so one it doesn't have yet gets its picture afterwards.
         let isOnPubkyApp = baseRevision != nil
@@ -1242,6 +1268,7 @@ class PubkyProfileManager: ObservableObject {
         if tagsNotSavedAt != nil {
             Logger.warn("Created the profile without its tags", context: "PubkyProfileManager")
         }
+        guard Self.holdsSession(since: began) else { throw CancellationError() }
         Self.notifyAppStateBackupChanged()
 
         let createdProfile = savedProfile ?? PubkyProfile(
@@ -1259,14 +1286,13 @@ class PubkyProfileManager: ObservableObject {
         endProfileSetup()
         Self.removeV01EndpointsOnce(publicKey)
         if let avatarImage, !isOnPubkyApp {
-            await addAvatar(avatarImage, to: createdProfile, tags: tags)
+            await addAvatar(avatarImage, to: createdProfile, tags: tags, since: began)
         }
     }
 
     /// Gives a profile just created its picture. One whose only miss is the picture is created all the same, as with its tags;
     /// the picture can be set again from Edit Profile.
-    private func addAvatar(_ avatarImage: UIImage, to createdProfile: PubkyProfile, tags: [String]) async {
-        let revision = Self.sessionRevision
+    private func addAvatar(_ avatarImage: UIImage, to createdProfile: PubkyProfile, tags: [String], since began: SessionState) async {
         do {
             let imageUrl = try await avatarUploader(compressAvatar(avatarImage), createdProfile.publicKey)
             let (savedProfile, _) = try await writeProfile(
@@ -1279,8 +1305,7 @@ class PubkyProfileManager: ObservableObject {
                 baseTagsUnread: createdProfile.tagsUnread,
                 expectedIdentity: createdProfile.publicKey
             )
-            // A sign-out or another sign-in meanwhile owns the state now.
-            guard revision == Self.sessionRevision else { return }
+            guard Self.holdsSession(since: began) else { return }
             commitProfile(savedProfile ?? createdProfile.withImageUrl(imageUrl))
             Self.notifyAppStateBackupChanged()
         } catch {
@@ -1288,7 +1313,15 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    func approveSignupAuth(request: PubkyAuthRequest) async throws {
+    func approveSignupAuth(
+        request: PubkyAuthRequest,
+        registerIdentity: (String, String, String?, Int) async throws -> PubkyRegisteredIdentity = {
+            try await PubkyService.registerIdentity(secretKeyHex: $0, homeserverZ32: $1, signupCode: $2, epoch: $3)
+        },
+        approve: @escaping (PubkyAuthRequest, String) async throws -> Void = {
+            try await PubkyService.approveSignupAuthorization(request: $0, secretKeyHex: $1)
+        }
+    ) async throws {
         guard request.isSignup, request.bitkitClaim == nil, let homeserver = request.homeserverPublicKey else {
             throw PubkyServiceError.invalidAuthUrl
         }
@@ -1297,6 +1330,8 @@ class PubkyProfileManager: ObservableObject {
         }
 
         let revision = Self.sessionRevision
+        // Before the key is read, so a sign-out or wipe from then on ends the sign-up.
+        let epoch = try await PubkyService.admitSignIn()
         let (publicKey, secretKeyHex) = try await deriveKeys()
         guard revision == Self.sessionRevision else { throw CancellationError() }
         guard self.publicKey == nil, try !Self.hasStoredIdentity() else {
@@ -1305,15 +1340,11 @@ class PubkyProfileManager: ObservableObject {
 
         try await completeSignupAuthentication(
             publicKey: publicKey,
-            registerIdentity: {
-                try await PubkyService.registerIdentity(
-                    secretKeyHex: secretKeyHex,
-                    homeserverZ32: homeserver,
-                    signupCode: request.signupToken
-                )
-            },
+            registerIdentity: { try await registerIdentity(secretKeyHex, homeserver, request.signupToken, epoch) },
             approveAuth: {
-                try await PubkyService.approveSignupAuthorization(request: request, secretKeyHex: secretKeyHex)
+                // As before the registration, so nothing is approved for a sign-up that a sign-out or wipe ended.
+                try await PubkyService.checkSignIn(epoch)
+                try await approve(request, secretKeyHex)
             },
             activateIdentity: { try await PubkyService.activateRegisteredIdentity($0) }
         )
@@ -1347,7 +1378,9 @@ class PubkyProfileManager: ObservableObject {
             try await activateIdentity(registeredSession)
             guard revision == Self.sessionRevision else { throw CancellationError() }
         } catch {
-            setProfileSetupPending(false)
+            if revision == Self.sessionRevision {
+                setProfileSetupPending(false)
+            }
             throw error
         }
 
@@ -1689,8 +1722,9 @@ class PubkyProfileManager: ObservableObject {
         return await (savedProfile(saveId), nil)
     }
 
-    private func discardAbandonedSession() async {
+    private func discardAbandonedSession(since began: SessionState) async -> Bool {
         await discardAbandonedSession(
+            since: began,
             revokeSessionAccess: {
                 try await Task.detached {
                     try await PubkyService.signOut()
@@ -1704,12 +1738,16 @@ class PubkyProfileManager: ObservableObject {
         )
     }
 
+    /// Ends the session of a sign-in that began at `began`, unless that no longer holds it. Returns whether the identity is gone with it.
+    @discardableResult
     private func discardAbandonedSession(
+        since began: SessionState,
         revokeSessionAccess: @escaping () async throws -> Void,
         forgetSessionAccess: @escaping () async throws -> Void
-    ) async {
+    ) async -> Bool {
         let leaveTeardown = await Self.enterTeardown()
         defer { leaveTeardown() }
+        guard Self.holdsSession(since: began) else { return false }
         // A teardown like the others: work started on the session before it is over.
         Self.sessionRevision = UUID()
         // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
@@ -1733,6 +1771,7 @@ class PubkyProfileManager: ObservableObject {
         if isCleared {
             Self.identityClears += 1
         }
+        return isCleared
     }
 
     #if DEBUG
@@ -1757,6 +1796,7 @@ class PubkyProfileManager: ObservableObject {
             forgetSessionAccess: @escaping () async throws -> Void
         ) async {
             await discardAbandonedSession(
+                since: Self.sessionState,
                 revokeSessionAccess: revokeSessionAccess,
                 forgetSessionAccess: forgetSessionAccess
             )

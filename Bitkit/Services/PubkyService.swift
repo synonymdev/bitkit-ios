@@ -158,6 +158,11 @@ enum PubkyService {
         try await PubkySessionService.shared.admit()
     }
 
+    /// Throws once a sign-out, forget or wipe ran since `epoch`, and during one.
+    static func checkSignIn(_ epoch: Int) async throws {
+        _ = try await PubkySessionService.shared.admit(epoch)
+    }
+
     /// Sign up on a homeserver and make it the active session. Returns the session secret.
     static func signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String? = nil, epoch: Int) async throws -> String {
         let session = try await PubkySessionService.shared.signUp(
@@ -172,12 +177,14 @@ enum PubkyService {
     static func registerIdentity(
         secretKeyHex: String,
         homeserverZ32: String,
-        signupCode: String? = nil
+        signupCode: String? = nil,
+        epoch: Int
     ) async throws -> PubkyRegisteredIdentity {
         try await PubkySessionService.shared.registerIdentity(
             secretKeyHex: secretKeyHex,
             homeserverPublicKey: homeserverZ32,
-            signupCode: signupCode
+            signupCode: signupCode,
+            epoch: epoch
         )
     }
 
@@ -617,8 +624,14 @@ actor PubkySessionService {
         }
     }
 
-    func registerIdentity(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyRegisteredIdentity {
-        let epoch = try admit()
+    /// `epoch` as for `signUp`.
+    func registerIdentity(
+        secretKeyHex: String,
+        homeserverPublicKey: String,
+        signupCode: String?,
+        epoch: Int? = nil
+    ) async throws -> PubkyRegisteredIdentity {
+        let epoch = try admit(epoch)
         try await configureClient()
         try check(epoch)
         try takeOverWhatIsKept(for: secretKeyHex)
