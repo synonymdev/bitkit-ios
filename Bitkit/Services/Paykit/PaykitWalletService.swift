@@ -528,7 +528,7 @@ final class PaykitWalletService: Sendable {
     func shutdownForWipe(takesBack: Bool, remoteCleanup: RemoteCleanup) async {
         let identity = Self.heldIdentity()
         await Self.shutDownForWipe(ringSignIn, .shared, lifecycle, takesBack: takesBack, takeBack: { wallet in
-            await Self.takeBackOnce(from: wallet) { await PaykitPublicEndpoints.shared.withdraw(wallet) }
+            await Self.takeBackOnce(from: wallet) { await PaykitPublicEndpoints.shared.withdraw(wallet, endsOffline: true) }
         }, installed: {
             await Self.openForWithdrawal(of: identity, appLeaves: false) { enrollment in
                 // The wake unregistration still has to reach its own server.
@@ -561,10 +561,11 @@ final class PaykitWalletService: Sendable {
 
     /// Takes back the public endpoints, with `endpoints`, and then the contacts' payment lists. Those come last, as they first wait for an
     /// update of theirs under way. Asks nothing of a server that doesn't answer, and no more of one that stops answering, so at most one
-    /// call without an answer holds the close. Nothing is taken back once another phone goes on with the wallet.
+    /// call without an answer holds the close. Offline that question gets an answer as well, so `endpoints` tells whether to go on.
+    /// Nothing is taken back once another phone goes on with the wallet.
     static func takeBackOnce(
         from wallet: NativeWallet, lists: PaykitContactLists = .shared, answersWithin limit: Duration = answerLimit,
-        endpoints: @escaping @Sendable () async -> Void
+        endpoints: @escaping @Sendable () async -> Bool
     ) async {
         // Before the wallet closes, so no approval goes on for the pubky meanwhile.
         openSigningWallet.withLock { $0 }?.close()
@@ -572,7 +573,7 @@ final class PaykitWalletService: Sendable {
             Logger.warn("The wipe takes nothing back: no answer from Paykit's server, or another phone goes on with the wallet", context: context)
             return
         }
-        guard await withDeadline(endpointWithdrawalLimit, endpoints) != nil else { return }
+        guard await withDeadline(endpointWithdrawalLimit, endpoints) == true else { return }
         let end = ContinuousClock.now.advanced(by: listWithdrawalLimit)
         // With many contacts, the last second is for sending what was taken back until then.
         _ = await withDeadline(end) { await lists.withdrawAll(wallet, startsUntil: end - .seconds(1)) }

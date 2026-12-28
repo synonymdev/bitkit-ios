@@ -1161,6 +1161,59 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(published, [], "The own copy was empty after the first call, the homeserver's only after the third")
     }
 
+    /// A sign-out goes on asking, for as long as it has.
+    func testAWithdrawalForAWipeEndsWithTheFirstFailedConnection() async {
+        for code in ["transport", "transport_no_answer"] {
+            let failure = PaykitFakeFailure(code: code)
+            for error in [WalletError.RetryLater(failure: failure), .OutcomeUnknown(failure: failure)] {
+                for endsOffline in [true, false] {
+                    let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+                    let wallet = FakePublicWallet()
+                    await wallet.failNextEdit(error)
+
+                    let goesOn = await endpoints.withdraw(wallet, endsOffline: endsOffline)
+
+                    XCTAssertEqual(goesOn, !endsOffline, "\(error)")
+                    let sets = await wallet.sets
+                    XCTAssertEqual(sets.count, endsOffline ? 0 : 1, "\(error)")
+                }
+            }
+        }
+    }
+
+    func testAWithdrawalTellsWhetherMoreCanBeTakenBack() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        func goesOn(_ prepare: (FakePublicWallet) async -> Void) async -> Bool {
+            let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+            let wallet = FakePublicWallet()
+            await prepare(wallet)
+            return await endpoints.withdraw(wallet, endsOffline: true)
+        }
+        let failure = PaykitFakeFailure(code: "code")
+        let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        let reads: [(error: WalletError?, goesOn: Bool)] = [
+            (nil, true), (.RetryLater(failure: failure), true), (offline, false), (paused, false),
+        ]
+        for (readError, expected) in reads {
+            let afterRead = await goesOn {
+                await $0.refuseNextEdits()
+                await $0.set(catchUpError: readError)
+            }
+            XCTAssertEqual(afterRead, expected, "The read before it: \(String(describing: readError))")
+        }
+        for state in [PublicationState.published, .nothingAccepted, .notPublishing, .superseded] {
+            let answered = await goesOn { await $0.answerNextPublications([state]) }
+            XCTAssertTrue(answered, "\(state)")
+        }
+        let refused = await goesOn { await $0.failNextEdit(.Permanent(failure: failure)) }
+        XCTAssertTrue(refused)
+        let removed = await goesOn { await $0.removeApp() }
+        XCTAssertTrue(removed)
+        let isPaused = await goesOn { await $0.standStill() }
+        XCTAssertFalse(isPaused, "What is shared is the other phone's now")
+    }
+
     func testAWithdrawalOfAnAppThatWasRemovedEndsAtOnce() async {
         let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
         let wallet = FakePublicWallet()

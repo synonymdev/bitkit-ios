@@ -6372,13 +6372,35 @@ final class PaykitWalletServiceTests: XCTestCase {
     /// Such a call holds up the close for 40 seconds, and each more by as much again.
     func testAWipeAsksNothingOfAServerThatDoesntAnswer() async throws {
         try isolatePaykitStorage()
-        for wallet in [ResetWallet(isSilent: true), ResetWallet(waitError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))] {
-            let calls = try await callsOfAWipe(wallet)
-            XCTAssertEqual(calls, ["paused", "wait"])
-        }
+        let calls = try await callsOfAWipe(ResetWallet(isSilent: true))
+        XCTAssertEqual(calls, ["paused", "wait"])
         // The public endpoints get their time after the answer, and the lists theirs after the endpoints.
         let lastCall = PaykitWalletService.answerLimit + PaykitWalletService.endpointWithdrawalLimit + PaykitWalletService.listWithdrawalLimit
         XCTAssertGreaterThan(AppReset.walletTimeout, lastCall + .seconds(40), "The wipe waits for one such call")
+    }
+
+    /// The wait for the feed doesn't tell that there is no connection: it says to read now.
+    func testAnOfflineWipeEndsWithItsFirstCall() async throws {
+        try isolatePaykitStorage()
+        let (offline, owed) = (PaykitFakeFailure(code: "transport"), PaykitFakeFailure(code: "record_read_owed"))
+        let cases: [(name: String, wallet: ResetWallet, calls: [String])] = [
+            ("the withdrawal", ResetWallet(endpointsError: .RetryLater(failure: offline)), ["paused", "wait", "endpoints"]),
+            (
+                "the read before it", ResetWallet(endpointsError: .RetryLater(failure: owed), readError: .RetryLater(failure: offline)),
+                ["paused", "wait", "endpoints", "read"]
+            ),
+        ]
+        for (name, wallet, expected) in cases {
+            let endpoints = PaykitPublicEndpoints()
+            let calls = try await callsOfAWipe(wallet) { await endpoints.withdraw(wallet, endsOffline: true) }
+            XCTAssertEqual(calls, expected, name)
+        }
+    }
+
+    func testAWipeTakesNothingBackForAnAppItsSignerRemoved() async throws {
+        try isolatePaykitStorage()
+        let calls = try await callsOfAWipe(ResetWallet(waitError: WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed"))))
+        XCTAssertEqual(calls, ["paused", "wait"])
     }
 
     func testAWipeAsksNoMoreOfAServerThatStopsAnswering() async throws {
@@ -6431,7 +6453,7 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     /// What a wipe calls in `wallet`, which so many contacts have a payment list of.
     private func callsOfAWipe(
-        _ wallet: ResetWallet, lists: PaykitContactLists = .shared, contacts count: Int = 2
+        _ wallet: ResetWallet, lists: PaykitContactLists = .shared, contacts count: Int = 2, endpoints: (@Sendable () async -> Bool)? = nil
     ) async throws -> [String] {
         let records = try PaykitContactListFile.live.load()
         addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
@@ -6439,7 +6461,9 @@ final class PaykitWalletServiceTests: XCTestCase {
             try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "0\($0)", count: 32)))
         }
         try PaykitContactListFile.live.update { $0.withdrawing = Set(contacts) }
-        await PaykitWalletService.takeBackOnce(from: wallet, lists: lists, answersWithin: .milliseconds(200)) { await wallet.withdrawEndpoints() }
+        await PaykitWalletService.takeBackOnce(
+            from: wallet, lists: lists, answersWithin: .milliseconds(200), endpoints: endpoints ?? { await wallet.withdrawEndpoints() }
+        )
         let calls = wallet.calls
         wallet.release()
         return calls
@@ -8421,6 +8445,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     private let holdsWithdrawals: Bool
     private let holdsEndpoints: Bool
     private let withdrawalError: Error?
+    private let endpointsError: WalletError?
+    private let readError: WalletError?
     /// How long a withdrawal and the sending of all take.
     private let callTime: Duration
 
@@ -8430,7 +8456,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
 
     init(
         pause: WalletPause? = nil, isSilent: Bool = false, waitError: Error? = nil, holdsWithdrawals: Bool = false,
-        holdsEndpoints: Bool = false, withdrawalError: Error? = nil, callTime: Duration = .zero
+        holdsEndpoints: Bool = false, withdrawalError: Error? = nil, endpointsError: WalletError? = nil, readError: WalletError? = nil,
+        callTime: Duration = .zero
     ) {
         self.pause = pause
         self.isSilent = isSilent
@@ -8438,6 +8465,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         self.holdsWithdrawals = holdsWithdrawals
         self.holdsEndpoints = holdsEndpoints
         self.withdrawalError = withdrawalError
+        self.endpointsError = endpointsError
+        self.readError = readError
         self.callTime = callTime
         super.init(noPointer: NoPointer())
     }
@@ -8450,11 +8479,33 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         made.withLock { $0.append(call) }
     }
 
-    func withdrawEndpoints() async {
+    func withdrawEndpoints() async -> Bool {
         note("endpoints")
         if holdsEndpoints {
             try? await waitForRelease()
         }
+        return true
+    }
+
+    override func setPublicEndpoints(endpoints _: [PublicEndpoint], expiresAtMs _: UInt64?) async throws -> PublicationState {
+        note("endpoints")
+        if let endpointsError {
+            throw endpointsError
+        }
+        return .published
+    }
+
+    override func receive() async throws -> WalletReceiveReport {
+        note("read")
+        throw readError ?? .Closed
+    }
+
+    override func requests() async throws -> OneTimeRequestList {
+        throw WalletError.Closed
+    }
+
+    override func appId() async throws -> Data {
+        throw WalletError.Closed
     }
 
     /// The calls without an answer fail.
@@ -8481,7 +8532,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         if let waitError {
             throw waitError
         }
-        return .quiet
+        // Also without a connection, and of a wallet just opened.
+        return .readNow
     }
 
     override func withdrawListFrom(recipient _: Data) async throws {
