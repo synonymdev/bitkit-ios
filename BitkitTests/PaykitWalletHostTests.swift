@@ -3195,6 +3195,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             (KeychainError.failedToLoad, false),
             (URLError(.timedOut), false),
             (CancellationError(), false),
+            // Of a pubky made in Bitkit that waits for Ring: what the wallet holds stays readable.
+            (PaykitSessionRefusal.Refused(), false),
             (PubkyServiceError.identityChanged, true),
             (PubkyError.Identity(reason: "signed out"), true),
             (PubkyError.AuthFailed(reason: "signed out"), true),

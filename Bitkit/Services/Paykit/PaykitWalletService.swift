@@ -321,7 +321,8 @@ final class PaykitWalletService: Sendable {
 
     /// Whether `ensure` found the session. Throws only an answer that there is none: it is another identity's, was refused or signed
     /// out, or can't do what the Dispatch needs. Anything else, such as no connection, a homeserver in trouble or a locked keychain,
-    /// says nothing about it, so the wallet stays open and the next start asks again.
+    /// says nothing about it, so the wallet stays open and the next start asks again. So does `PaykitSessionRefusal.Refused`, of a pubky
+    /// made in Bitkit: its app stays, and the wallet reads what it holds until Ring approved again.
     static func hasSession(_ ensure: () async throws -> Void) async throws -> Bool {
         do {
             try await ensure()
@@ -330,8 +331,6 @@ final class PaykitWalletService: Sendable {
             throw PubkyServiceError.identityChanged
         } catch let removed as PaykitRingRemoval.RemovedByRing {
             throw removed
-        } catch let refused as PaykitSessionRefusal.Refused {
-            throw refused
         } catch let error as PubkyError {
             switch error {
             case .Identity, .AuthFailed, .Refused, .InvalidCapabilities: throw error

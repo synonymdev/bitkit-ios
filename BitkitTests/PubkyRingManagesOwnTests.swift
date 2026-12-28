@@ -328,10 +328,8 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         try installRingsApproval()
         try PaykitSessionRefusal.note()
 
-        do {
-            _ = try await check()
-            XCTFail("A noted refusal closes the wallet")
-        } catch is PaykitSessionRefusal.Refused {}
+        let hasRefusedSession = try await check()
+        XCTAssertFalse(hasRefusedSession, "The wallet stays open without one")
         XCTAssertEqual(server.signIns, 0)
 
         try installRingsApproval()
