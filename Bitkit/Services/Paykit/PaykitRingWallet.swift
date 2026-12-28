@@ -216,6 +216,10 @@ extension PaykitRingSignInCalls {
                     var next = next
                     if PubkyProfileManager.isOwnPubky(next.identity) {
                         next.isSignedElsewhere = true
+                        if !isNextIdentity, old?.isSessionRefused == true {
+                            next.isSessionRefused = true
+                            next.isApprovedSinceRefusal = true
+                        }
                     }
                     try marker.save(next)
                     if isNextIdentity {

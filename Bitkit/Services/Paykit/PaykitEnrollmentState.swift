@@ -40,10 +40,19 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var wasRefusedWithoutApp: Bool?
     /// Set with an app Pubky Ring approved until its store, which has what Bitkit itself keeps too, took the place of the one before.
     var awaitsStore: Bool?
+    /// Set once the homeserver refused Bitkit's session of a pubky made in Bitkit that Ring manages, see `PaykitSessionRefusal`.
+    var isSessionRefused: Bool?
+    /// Set once Ring approved Bitkit again after that, so the own key may sign in for the new session.
+    var isApprovedSinceRefusal: Bool?
 
     struct ReplacedApp: Codable, Equatable {
         let reference: Data
         let appId: Data
+    }
+
+    /// Whether nothing but a new approval in Ring brings a session again.
+    var waitsForRingAfterRefusal: Bool {
+        isSessionRefused == true && isApprovedSinceRefusal != true
     }
 
     /// Whether Pubky Ring approved the app, so Ring signs for its identity.
@@ -126,6 +135,10 @@ extension PaykitEnrollmentStateStore {
             // Its reference would open the removed app again.
             var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
             next.removedAppId = appId
+            // What is known of the pubky's signer and of its session stays with the pubky.
+            next.isSignedElsewhere = state.isSignedElsewhere
+            next.isSessionRefused = state.isSessionRefused
+            next.isApprovedSinceRefusal = state.isApprovedSinceRefusal
             try save(next)
             return true
         }

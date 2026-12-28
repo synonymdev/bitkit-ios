@@ -32,7 +32,9 @@ struct ContactsListView: View {
             Group {
                 if contactsManager.isAwaitingFirstLoad || (isRetrying && !needsRingApproval && contactsManager.contacts.isEmpty) {
                     loadingContent
-                } else if !isRetrying || needsRingApproval, let errorMessage = contactsManager.listLoadError {
+                } else if !isRetrying || needsRingApproval, !(needsRingApproval && !contactsManager.contacts.isEmpty),
+                          let errorMessage = contactsManager.listLoadError
+                {
                     errorContent(message: errorMessage)
                 } else if contactsManager.contacts.isEmpty && !contactsManager.isLoading && !isSearching {
                     emptyContent

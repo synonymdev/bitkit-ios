@@ -60,6 +60,8 @@ class PubkyProfileManager: ObservableObject {
         case restorationNeedsUpdate
         /// Pubky Ring removed Bitkit from the pubky, so only the user connects it again. The user isn't told yet while it `isNew`.
         case removedByRing(isNew: Bool)
+        /// The session of a pubky made in Bitkit was refused and only Ring brings one again. The pubky stays signed in.
+        case awaitingRing(publicKey: String)
     }
 
     typealias RemoteProfileResolver = @Sendable (String) async throws -> PubkyProfile
@@ -525,6 +527,15 @@ class PubkyProfileManager: ObservableObject {
             // With this session's secret, so a sign-out stops it. After the update from v0.1 the first restore names the
             // identity; a session change before that restore drops that removal (`beginSessionMutation`).
             Self.removeV01EndpointsOnce(pk)
+        case let .awaitingRing(pk):
+            sessionRestorationDeferred = false
+            hasUnrestoredSession = false
+            reloadCachedProfileMetadata()
+            publicKey = pk
+            authState = .authenticated
+            sessionRestorationFailed = false
+            restorationNeedsUpdate = false
+            Task { await loadProfile() }
         case let .removedByRing(isNew):
             showRemovedByRing()
             if isNew {
@@ -817,7 +828,8 @@ class PubkyProfileManager: ObservableObject {
         start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
         isRequestOpen: ((String) async -> Bool)? = nil,
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
-        isManagedByRing: @MainActor (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
+        isManagedByRing: @MainActor (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) },
+        isSessionRefused: () async -> Bool = { Env.isUnitTest ? false : await PubkySessionService.shared.isSessionRefused() }
     ) async throws {
         let session = currentSession
         let isOwn = !isRingAdoptedIdentity
@@ -827,9 +839,14 @@ class PubkyProfileManager: ObservableObject {
             guard isCurrent(session) else { throw CancellationError() }
         }
         guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
+            // Asked before the start, so the screens that follow it know already. An open wallet starts fine with a refused session.
+            var isRefused = false
+            if let publicKey, isManagedByRing(publicKey) {
+                isRefused = await isSessionRefused()
+            }
             let failure = await start()
             // Made in Bitkit, and the pubky stays that: only its app comes with Ring's approval.
-            guard PaykitWalletService.isManagedElsewhere(failure), let publicKey, isManagedByRing(publicKey) else { return }
+            guard isRefused || PaykitWalletService.isManagedElsewhere(failure), let publicKey, isManagedByRing(publicKey) else { return }
             try visit.check()
             try check()
             let ending = await askRing(publicKey)
@@ -2025,6 +2042,7 @@ class PubkyProfileManager: ObservableObject {
         SharedPubkyKeychain.removeAllOwn()
         SharedRingEntry.removeAll()
         AdoptedPubkyReference.current = nil
+        PaykitSessionRefusal.forget()
         PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
@@ -2498,7 +2516,7 @@ class PubkyProfileManager: ObservableObject {
         guard AdoptedPubkyReference.current == nil, isManagedByRing(publicKey: publicKey) else { return false }
         do {
             guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, publicKey) else { return true }
-            return marker.appId == nil
+            return marker.appId == nil || marker.waitsForRingAfterRefusal
         } catch {
             return false
         }
@@ -2742,6 +2760,9 @@ class PubkyProfileManager: ObservableObject {
 
         do {
             try await checkRing()
+        } catch is PaykitSessionRefusal.Refused {
+            guard let publicKey = storedSecretKeyHex.flatMap({ try? publicKeyFromSecretKey($0) }) else { return .restorationFailed }
+            return .awaitingRing(publicKey: publicKey)
         } catch is PaykitRingRemoval.RemovedByRing {
             return .removedByRing(isNew: true)
         } catch {
