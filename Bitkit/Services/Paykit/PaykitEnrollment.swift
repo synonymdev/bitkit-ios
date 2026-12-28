@@ -428,6 +428,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             state.isSignedElsewhere = nil
             try stateStore.save(state)
         }
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         return true
     }
 

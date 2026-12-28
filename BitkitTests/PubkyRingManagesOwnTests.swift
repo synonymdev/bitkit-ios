@@ -324,6 +324,27 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(PubkyProfileManager.needsRingApproval(publicKey: pubky), "A linked pubky's screen is as before")
     }
 
+    @MainActor
+    func testPaykitsAnswerEndsWithTheIdentityAndWithItsOpening() async throws {
+        func answered() -> String? {
+            PaykitWalletService.signedElsewherePubky.withLock { $0 }
+        }
+        let ended = PaykitOpenAttempt()
+        _ = ended.interrupted()
+        try PaykitWalletService.noteSigner(isElsewhere: true, of: pubky, attempt: ended)
+        XCTAssertNil(answered(), "An opening that ended notes nothing")
+
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        try PaykitWalletService.noteSigner(isElsewhere: true, of: pubky, attempt: PaykitOpenAttempt())
+        XCTAssertNil(answered(), "A linked pubky needs no answer")
+        AdoptedPubkyReference.current = nil
+
+        try PaykitWalletService.noteSigner(isElsewhere: true, of: pubky, attempt: PaykitOpenAttempt())
+        XCTAssertEqual(answered(), pubky)
+        await PubkyProfileManager.clearLocalAppState()
+        XCTAssertNil(answered())
+    }
+
     /// What a read said gives way once Ring no longer manages the pubky, while the user's own refused start stays in Ring.
     func testOnlyTheUsersRefusedStartStaysInRing() throws {
         let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)

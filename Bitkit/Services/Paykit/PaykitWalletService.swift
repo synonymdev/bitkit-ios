@@ -615,6 +615,7 @@ final class PaykitWalletService: Sendable {
         }
         PaykitAccountLoss.shared.reset()
         leavesLostAccount.withLock { $0 = false }
+        signedElsewherePubky.withLock { $0 = nil }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -1372,10 +1373,14 @@ final class PaykitWalletService: Sendable {
         isElsewhere: Bool, of identity: String, attempt: PaykitOpenAttempt,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
     ) throws {
-        if isElsewhere {
-            try? attempt.write { SharedRingEntry.signerId.remove(for: identity) }
+        try? attempt.write {
+            if isElsewhere {
+                SharedRingEntry.signerId.remove(for: identity)
+            }
+            if AdoptedPubkyReference.current == nil {
+                signedElsewherePubky.withLock { $0 = isElsewhere ? identity : nil }
+            }
         }
-        signedElsewherePubky.withLock { $0 = isElsewhere ? identity : nil }
         try store.noteSigner(isElsewhere: isElsewhere)
     }
 

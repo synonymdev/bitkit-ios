@@ -769,6 +769,22 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(paused)
     }
 
+    func testASignerBroughtBackHereEndsTheAnswerThatAnotherInstallationSigns() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        var state = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        state.restoredSignerId = steps.account.signerId
+        stateStore.state = state
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = pubkyA }
+        defer { PaykitWalletService.signedElsewherePubky.withLock { $0 = nil } }
+
+        let signsHere = try await flow(steps, stateStore)
+            .signsHere(identitySecret: Data([9]), restoringSigner: PaykitOpenAttempt().restoringSigner)
+
+        XCTAssertTrue(signsHere)
+        XCTAssertNil(PaykitWalletService.signedElsewherePubky.withLock { $0 })
+    }
+
     private func flow(
         _ steps: FakeSteps, _ stateStore: PaykitEnrollmentStateStore, _ backup: Backup = Backup(), identity: String = pubkyA
     ) -> PaykitEnrollmentFlow<FakeSteps> {

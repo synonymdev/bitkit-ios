@@ -2025,6 +2025,7 @@ class PubkyProfileManager: ObservableObject {
         SharedPubkyKeychain.removeAllOwn()
         SharedRingEntry.removeAll()
         AdoptedPubkyReference.current = nil
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
