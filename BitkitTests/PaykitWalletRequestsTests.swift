@@ -2216,7 +2216,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testAPaymentTakesWhatItsRequestSaysFromTheListLastRead() async throws {
-        let request = try oneTime(payee: key(1).bytes)
+        var request = try oneTime(payee: key(1).bytes)
+        request.paymentDeadlineMs = expiresAtMs - 1000
         await wallet.set(requests: [request])
         for isListed in [true, false] {
             let host = host()
@@ -2232,7 +2233,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(after.lists, before.lists, "One request doesn't need the others")
             let staged = await wallet.payCalls.last?.stagedPlan
             XCTAssertEqual(staged?.reviewedReference, request.paymentReference)
-            XCTAssertEqual(staged?.request?.expiresAt, request.payableUntilMs.map { Date(paykitMs: $0) })
+            XCTAssertEqual(staged?.request?.expiresAt, Date(paykitMs: expiresAtMs - 1000))
+            XCTAssertEqual(staged?.note, "Coffee")
         }
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["receive", "pay", "receive", "pay"], "The feed is still read before each")
@@ -3071,6 +3073,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(requests: [])
         await wallet.set(recurring: [])
         try await assertShown(.payable, .proposed, "as last read")
+    }
+
+    /// Only a list says that nothing has to be kept of a request any more.
+    func testACheckOfOneRequestForgetsNothingThatIsKeptOfTheOthers() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (declined, other) = try (oneTime(payee: key(5).bytes), oneTime(payee: key(1).bytes))
+        await wallet.set(requests: [declined])
+        let host = host()
+        _ = try await host.incomingRequests()
+        try await host.decline(declined.id)
+
+        // The record of the declined one waits for its key.
+        await wallet.set(requests: [other])
+        await wallet.set(requestsLeftOut: 1)
+        let lists = await wallet.requestReads
+        _ = try await host.pay(PaykitIncomingRequest(other, payee: key(1).publicKey), plan: lightningPlan)
+        let after = await wallet.requestReads
+        XCTAssertEqual(after, lists)
+
+        let shown = try await host.incomingRequests().first { $0.requestId == declined.id }
+        XCTAssertEqual(shown?.status, .declined)
     }
 
     func testAListReadBeforeADeclineWentOutDoesntTellHowTheRequestStandsSince() async throws {
