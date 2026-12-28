@@ -295,8 +295,11 @@ final class WalletViewModelReceiveTests: XCTestCase {
         receive.refusal.withLock { $0 = OnchainWalletScanOwed() }
         let kept = try start()
         _ = try await kept.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true)
-        XCTAssertEqual(kept.persistedRows, ["new at told: rent"])
-        for wallet in [open, opening, draft, kept] {
+        XCTAssertEqual(kept.persistedRows, ["told at told: rent"], "A Lightning payment would take the row of its invoice")
+        let keptDraft = try start()
+        _ = try await keptDraft.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: ["food"])
+        XCTAssertEqual(keptDraft.persistedRows, ["new at told: food,rent"])
+        for wallet in [open, opening, draft, kept, keptDraft] {
             XCTAssertEqual(wallet.metadataTagResetCount, 0)
         }
     }
