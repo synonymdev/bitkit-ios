@@ -164,6 +164,8 @@ struct PaykitAuthorizedApps {
         defer { isFinishing.withLock { $0 = false } }
         do {
             for app in try await summaries(signer) where app.isRevoked && !hasEnded(app, identity: signer.wallet.publicKey) {
+                // Ring can end the session while the wallet answers.
+                guard !approval.isOwnKeyHeldBack() else { return }
                 try await disconnect(app.appId, signer: signer)
             }
         } catch WalletError.NotSigner {

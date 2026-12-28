@@ -675,7 +675,7 @@ actor PubkySessionService {
             var ended: String?
             if let session = self.session {
                 guard PubkyPublicKeyFormat.matches(session.publicKey, identity) else { throw PubkyServiceError.identityChanged }
-                if !PaykitSessionRefusal.isNoted(for: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
+                if try !PaykitSessionRefusal.knownRefusal(of: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
                     // Ring may have ended it while Bitkit runs. The tap is the user's own, so the homeserver's answer needs no proof.
                     do {
                         try await self.configureClient()
@@ -692,7 +692,7 @@ actor PubkySessionService {
                 }
             } else {
                 guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
-                if !PaykitSessionRefusal.isNoted(for: identity), let stored = try Keychain.loadString(key: .paykitSession), !stored.isEmpty {
+                if try !PaykitSessionRefusal.knownRefusal(of: identity), let stored = try Keychain.loadString(key: .paykitSession), !stored.isEmpty {
                     do {
                         try await self.configureClient()
                         let restored = try await self.backend.importSession(stored, secretKeyHex)

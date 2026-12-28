@@ -746,13 +746,13 @@ class PubkyProfileManager: ObservableObject {
             return
         }
 
-        // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
-        setProfileSetupPending(true)
         var isSignedIn = false
         do {
             // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
             let epoch = try await PubkyService.admitSignIn()
             guard Self.holdsSession(since: began) else { throw CancellationError() }
+            // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
+            setProfileSetupPending(true)
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
                 signIn: { try await signIn($0, epoch) },
@@ -820,13 +820,13 @@ class PubkyProfileManager: ObservableObject {
     func signInWithRingIdentity(
         pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
-        check: () throws -> Void = {},
+        check: @escaping @MainActor @Sendable () throws -> Void = {},
         isRequestOpen: ((String) async -> Bool)? = nil,
         needsApproval: (String) throws -> Bool = { try PaykitRingRemoval.needsApproval(for: $0) },
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         adopt: ((String) async throws -> PubkyProfile?)? = nil,
         ownSecretKey: (String) throws -> String? = { try PubkyProfileManager.ownSecretKey($0) },
-        askAsOwn: (() async throws -> Void)? = nil
+        askAsOwn: ((_ mayAsk: @escaping @MainActor @Sendable () -> Bool) async throws -> Void)? = nil
     ) async throws -> PubkyProfile? {
         let isRequestOpen = isRequestOpen ?? { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
         let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
@@ -834,10 +834,15 @@ class PubkyProfileManager: ObservableObject {
         // The wallet's own pubky signs in with its own key at once. Where Ring signs for it, it is asked after, as for any own pubky.
         if AdoptedPubkyReference.current == nil, try ownSecretKey(pubky) != nil {
             let profile = try await adopt(pubky)
-            let askAsOwn = askAsOwn ?? { try await self.retryPaykitWallet() }
+            let askAsOwn = askAsOwn ?? { try await self.retryPaykitWallet(mayAsk: $0) }
+            let (signedIn, taps) = (Self.sessionState, retryTaps)
+            // Only for this sign-in, and the user's own tap goes first.
+            let mayAsk: @MainActor @Sendable () -> Bool = {
+                Self.holdsSession(since: signedIn) && self.retryTaps == taps && (try? check()) != nil
+            }
             // The screen goes on meanwhile, and the user stays signed in whatever Ring answers. A user who left it isn't taken to Ring.
-            if visit.isCurrent, (try? check()) != nil {
-                ownRingAsk = Task { try? await askAsOwn() }
+            if visit.isCurrent, mayAsk() {
+                ownRingAsk = Task { try? await askAsOwn(mayAsk) }
             } else {
                 // The sign-in started no wallet.
                 Self.startPaykitWallet()
@@ -867,21 +872,30 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Starts the Paykit wallet again on the user's tap. When it stays closed because another installation signs for a pubky
-    /// that Pubky Ring on this phone manages, asks Ring to approve Bitkit, as choosing the pubky does.
+    /// that Pubky Ring on this phone manages, asks Ring to approve Bitkit, as choosing the pubky does. `mayAsk` is set where
+    /// nobody tapped, and says right before Ring opens whether it still may.
     func retryPaykitWallet(
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
+        mayAsk: (@MainActor @Sendable () -> Bool)? = nil,
         start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
         isRequestOpen: ((String) async -> Bool)? = nil,
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         isManagedByRing: @MainActor (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) },
         isSessionRefused: () async -> Bool = { Env.isUnitTest ? false : await PubkySessionService.shared.isSessionRefused() }
     ) async throws {
+        if let mayAsk {
+            guard mayAsk() else { throw CancellationError() }
+        } else {
+            retryTaps += 1
+        }
         let session = currentSession
         let isOwn = !isRingAdoptedIdentity
-        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit, isOfOwnPubky: isOwn) }
+        let askRing = askRing ?? {
+            await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit, isOfOwnPubky: isOwn, mayAsk: mayAsk)
+        }
         // A sign-out or another sign-in ends the retry, and so does leaving the screen: there is nothing to say then.
-        func check() throws {
-            guard isCurrent(session) else { throw CancellationError() }
+        let check: @MainActor @Sendable () throws -> Void = {
+            guard self.isCurrent(session) else { throw CancellationError() }
         }
         guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
             // Asked before the start, so the screens that follow it know already. An open wallet starts fine with a refused session.
@@ -894,6 +908,7 @@ class PubkyProfileManager: ObservableObject {
             guard isRefused || PaykitWalletService.isManagedElsewhere(failure), let publicKey, isManagedByRing(publicKey) else { return }
             try visit.check()
             try check()
+            guard mayAsk?() ?? true else { throw CancellationError() }
             let ending = await askRing(publicKey)
             try visit.check()
             try check()
@@ -936,6 +951,8 @@ class PubkyProfileManager: ObservableObject {
 
     /// The question to Ring about the own pubky just chosen from its row.
     private(set) var ownRingAsk: Task<Void, Never>?
+    /// Counts the user's taps on "Try Again", each of which ends that question if Ring isn't open for it yet.
+    private var retryTaps = 0
 
     /// The secret key of `pubky` where the wallet's seed gives it, else nil. The unit suite has no wallet, unless a test gives it one.
     nonisolated static func ownSecretKey(_ pubky: String) throws -> String? {

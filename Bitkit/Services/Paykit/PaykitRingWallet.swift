@@ -75,21 +75,13 @@ enum PaykitRingWallet {
         for pubky: String,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
-        // A no ends a saved sign-in, so records of Ring's that can't be read throw rather than count as not shared.
+        // As `PubkyProfileManager.isSharedByRing`, but a no ends a saved sign-in, so the key, what Bitkit noted of who signs and Ring's
+        // records are read once each and throw where they can't be.
         isSharedByRing: (String) throws -> Bool = { pubky in
-            var failure: Error?
-            let isShared = PubkyProfileManager.isSharedByRing(publicKey: pubky, ringPubkys: {
-                do {
-                    return try SharedPubkyKeychain.readRingIdentities()
-                } catch {
-                    failure = error
-                    return []
-                }
-            })
-            if let failure {
-                throw failure
-            }
-            return isShared
+            let own = try Keychain.loadString(key: .pubkySecretKey)
+            let known = try PaykitRingKnowledge.of(pubky, note: PaykitRingNote.kept, damagedCountsAsNone: true)
+            guard PubkyProfileManager.isOwnPubky(pubky, adopted: nil, storedKey: { own }), known.isSignedElsewhere else { return false }
+            return try SharedPubkyKeychain.readRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
         }
     ) throws -> Bool {
         if let adopted {

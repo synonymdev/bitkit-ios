@@ -400,9 +400,21 @@ final class ContactsRoutingTests: XCTestCase {
         navigation.path = [.pubkyChoice]
         await goOn(after: nil, scriptedImport(), shownAt: navigation.pathGeneration)
         XCTAssertEqual(navigation.path, [.pubkyChoice, .createProfile])
+        XCTAssertTrue(PubkyChoiceView.isShown(at: navigation.currentRoute), "Ring may still be asked over what follows")
         navigation.path = [.pubkyChoice]
         await goOn(after: adopted, scriptedImport(), shownAt: navigation.pathGeneration)
         XCTAssertEqual(navigation.path, [.contactImportOverview])
+        XCTAssertTrue(PubkyChoiceView.isShown(at: navigation.currentRoute))
+    }
+
+    /// Without an identity, Profile and Contacts show the rows themselves.
+    func testRingIsAskedAfterASignInOnlyOverItsScreensAndTheNextOnes() {
+        for route: Route in [.pubkyChoice, .profile, .contacts, .payContacts] {
+            XCTAssertTrue(PubkyChoiceView.isShown(at: route), "\(route)")
+        }
+        for route: Route? in [nil, .settings, .paymentRequests] {
+            XCTAssertFalse(PubkyChoiceView.isShown(at: route), "\(String(describing: route))")
+        }
     }
 
     func testAdoptionOfAKeyNoLongerSignedInAfterDiscoveryOpensNothing() async {

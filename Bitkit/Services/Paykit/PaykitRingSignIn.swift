@@ -149,7 +149,7 @@ actor PaykitRingSignIn {
 
     /// Whether a sign-in for `pubky` still waits for Ring or for Bitkit to go on with it.
     func isOpen(for pubky: String) -> Bool {
-        openState(for: pubky) != nil
+        (try? openState(for: pubky)) != nil
     }
 
     /// Whether Ring approved Bitkit for `pubky` and the wallet isn't installed yet. Throws when that can't be read.
@@ -160,8 +160,11 @@ actor PaykitRingSignIn {
 
     /// Asks Ring to approve Bitkit for `pubky` and waits for the answer. A sign-in for it that is still open goes on, and
     /// Ring opens with the same link again unless it answered already. `pause` can only end a wait that runs, so a `visit`
-    /// that ended before starts none.
-    func signIn(pubky: String, visit: PaykitOpenAttempt = PaykitOpenAttempt(), isOfOwnPubky: Bool = false) async -> Ending {
+    /// that ended before starts none. `mayAsk` is set where nobody tapped, and says right before Ring opens whether it still may.
+    func signIn(
+        pubky: String, visit: PaykitOpenAttempt = PaykitOpenAttempt(), isOfOwnPubky: Bool = false,
+        mayAsk: (@MainActor @Sendable () -> Bool)? = nil
+    ) async -> Ending {
         guard PubkyPublicKeyFormat.normalized(pubky) != nil else {
             return .failed
         }
@@ -178,22 +181,31 @@ actor PaykitRingSignIn {
             await pause()
             guard visit.isCurrent, turns == turn else { return .cancelled }
         } while run != nil
-        if let state = openState(for: pubky) {
-            guard !mayStillGetGrant(state) else { return .failed }
+        let open: PaykitRingSignInState?
+        do {
+            open = try openState(for: pubky)
+        } catch {
+            // It may hold Ring's approval, so it doesn't end for a new request.
+            return .failed
+        }
+        if let open {
+            guard !mayStillGetGrant(open) else { return .failed }
             self.visit = visit
-            return await start { attempt in try await self.reopen(state, attempt: attempt) }
+            return await start { attempt in try await self.reopen(open, attempt: attempt, mayAsk: mayAsk) }
         }
         repeat {
             await end()
             guard visit.isCurrent, turns == turn else { return .cancelled }
         } while run != nil
         self.visit = visit
-        return await start { attempt in try await self.request(pubky: pubky, isOfOwnPubky: isOfOwnPubky, attempt: attempt) }
+        return await start { attempt in
+            try await self.request(pubky: pubky, isOfOwnPubky: isOfOwnPubky, attempt: attempt, mayAsk: mayAsk)
+        }
     }
 
     /// Opens Ring again for the request that `signIn` waits with for `pubky`. It makes no new one and ends none.
     func reopenRing(for pubky: String) async throws {
-        guard run != nil, let state = openState(for: pubky), case .waiting = state.step,
+        guard run != nil, let state = try? openState(for: pubky), case .waiting = state.step,
               let url = PaykitRingLink.request(authUrl: state.link, pubky: state.pubky, nonce: state.returnNonce)
         else { return }
         guard await calls.openRing(url) else { throw Failed() }
@@ -370,7 +382,9 @@ actor PaykitRingSignIn {
 
     /// Saves the request before Ring opens. Core stops listening meanwhile: it takes the grant off the relay, and iOS may end
     /// Bitkit while Ring is in front. Paykit names what the app asks the homeserver for. Nil when Ring didn't open.
-    private func request(pubky: String, isOfOwnPubky: Bool, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
+    private func request(
+        pubky: String, isOfOwnPubky: Bool, attempt: PaykitOpenAttempt, mayAsk: (@MainActor @Sendable () -> Bool)?
+    ) async throws -> PaykitRingSignInState? {
         try attempt.check()
         try calls.discardStore()
         let reference = try calls.random(16)
@@ -387,12 +401,12 @@ actor PaykitRingSignIn {
             isOfOwnPubky: isOfOwnPubky ? true : nil
         )
         guard !isLeftBehind(state) else { throw CancellationError() }
-        return try await openRing(with: state, attempt: attempt)
+        return try await openRing(with: state, attempt: attempt, mayAsk: mayAsk)
     }
 
-    /// The saved sign-in for `pubky`, unless it only has the relay to clear or Ring's time to answer is over.
-    private func openState(for pubky: String) -> PaykitRingSignInState? {
-        guard let state = loadState(), PubkyPublicKeyFormat.matches(state.pubky, pubky), !isLeftBehind(state) else { return nil }
+    /// The saved sign-in for `pubky`, unless it only has the relay to clear or Ring's time to answer is over. Throws as `savedState`.
+    private func openState(for pubky: String) throws -> PaykitRingSignInState? {
+        guard let state = try savedState(), PubkyPublicKeyFormat.matches(state.pubky, pubky), !isLeftBehind(state) else { return nil }
         switch state.step {
         case .waiting: return calls.now() < state.openedAt.addingTimeInterval(Self.lifetime) ? state : nil
         case .granted, .accepted: return state
@@ -429,15 +443,20 @@ actor PaykitRingSignIn {
         return try calls.mayTakeWallet(state.pubky)
     }
 
-    private func reopen(_ saved: PaykitRingSignInState, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
+    private func reopen(
+        _ saved: PaykitRingSignInState, attempt: PaykitOpenAttempt, mayAsk: (@MainActor @Sendable () -> Bool)?
+    ) async throws -> PaykitRingSignInState? {
         guard case .waiting = saved.step else { return saved }
         var state = saved
         state.openedAt = calls.now()
-        return try await openRing(with: state, attempt: attempt)
+        return try await openRing(with: state, attempt: attempt, mayAsk: mayAsk)
     }
 
-    private func openRing(with state: PaykitRingSignInState, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
+    private func openRing(
+        with state: PaykitRingSignInState, attempt: PaykitOpenAttempt, mayAsk: (@MainActor @Sendable () -> Bool)?
+    ) async throws -> PaykitRingSignInState? {
         guard let url = PaykitRingLink.request(authUrl: state.link, pubky: state.pubky, nonce: state.returnNonce) else { throw Refused() }
+        guard await mayAsk?() ?? true else { throw CancellationError() }
         try attempt.write { try calls.saveState(state) }
         // A return that came while nobody waited says nothing about this try.
         returned = nil
@@ -642,11 +661,19 @@ actor PaykitRingSignIn {
         }
     }
 
+    /// Nil also where it can't be read.
     private func loadState() -> PaykitRingSignInState? {
+        try? savedState()
+    }
+
+    /// Throws where the keychain doesn't give the sign-in out, which isn't the same as none. One that can't be decoded reads the same
+    /// every time, so it counts as none.
+    private func savedState() throws -> PaykitRingSignInState? {
         do {
             return try calls.loadState()
         } catch {
             Logger.warn("Saved sign-in not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            guard error is Swift.DecodingError else { throw error }
             return nil
         }
     }

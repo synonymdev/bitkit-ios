@@ -57,6 +57,7 @@ struct PubkyChoiceView: View {
     static func adoptRingIdentity(
         _ pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
+        isShown: @escaping @MainActor @Sendable () -> Bool = { true },
         pubkyProfile: PubkyProfileManager,
         shops: PaykitRingShopApproval? = nil,
         reloadRows: () -> Void
@@ -65,10 +66,20 @@ struct PubkyChoiceView: View {
         (shops ?? .shared).signInEnded()
         pubkyProfile.cancelRingIdentityLookups(except: pubky)
         do {
-            return try await pubkyProfile.signInWithRingIdentity(pubky: pubky, visit: visit)
+            return try await pubkyProfile.signInWithRingIdentity(
+                pubky: pubky, visit: visit, check: { guard isShown() else { throw CancellationError() } }
+            )
         } catch {
             reloadRows()
             throw error
+        }
+    }
+
+    /// Whether `route` is this screen's or one that follows a sign-in. Without an identity, Profile and Contacts show this screen.
+    static func isShown(at route: Route?) -> Bool {
+        switch route {
+        case .pubkyChoice, .profile, .contacts, .createProfile, .contactImportOverview, .payContacts: true
+        default: false
         }
     }
 
@@ -297,7 +308,8 @@ struct PubkyChoiceView: View {
 
         do {
             let adopted = try await Self.adoptRingIdentity(
-                pubky, visit: visit, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities
+                pubky, visit: visit, isShown: { [navigation] in Self.isShown(at: navigation.currentRoute) },
+                pubkyProfile: pubkyProfile, reloadRows: reloadIdentities
             )
             await Self.goOn(
                 after: adopted, shownAt: shownAt, navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager

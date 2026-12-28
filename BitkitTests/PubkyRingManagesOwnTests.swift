@@ -104,6 +104,18 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertTrue(try PaykitRingWallet.mayTakeWallet(for: pubky))
     }
 
+    /// A no would end the sign-in Ring approved.
+    func testWhetherRingMayTakeTheWalletIsNotSaidWhileTheNoteCannotBeRead() throws {
+        struct Locked: Error {}
+        try addRingRecord()
+        PaykitRingNote.update(pubky) { $0.isSignedElsewhere = true }
+        XCTAssertTrue(try PaykitRingWallet.mayTakeWallet(for: pubky))
+
+        try PaykitRingNote.$stored.withValue({ throw Locked() }) {
+            XCTAssertThrowsError(try PaykitRingWallet.mayTakeWallet(for: pubky))
+        }
+    }
+
     // MARK: Authorized Apps
 
     @MainActor
@@ -516,6 +528,30 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             XCTAssertEqual(active, isOther || answer == "offline" ? nil : kept, answer)
             XCTAssertEqual(server.walletStarts, 0, "\(answer): the takeover opens the wallet itself")
         }
+    }
+
+    func testTheTapFailsWhileItCannotBeReadWhetherTheSessionWasRefused() async throws {
+        struct Locked: Error {}
+        try saveRingManaged()
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        server.standing = ["old"]
+        let sessions = service(server)
+        for isHeld in [false, true] {
+            if isHeld {
+                try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+            }
+
+            let result = await PaykitRingNote.$stored.withValue({ throw Locked() }) {
+                await Task { try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex) }.result
+            }
+
+            XCTAssertThrowsError(try result.get(), "held: \(isHeld)") { XCTAssertTrue($0 is Locked, "\($0)") }
+            let active = await sessions.session?.sessionSecret
+            XCTAssertEqual(active, isHeld ? "old" : nil)
+        }
+        XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(server.revoked, [])
     }
 
     func testASignOutWhileTheTapEndsTheStoredSessionFailsTheTap() async throws {
