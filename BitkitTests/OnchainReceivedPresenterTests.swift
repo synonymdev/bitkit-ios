@@ -42,6 +42,18 @@ final class OnchainReceivedPresenterTests: XCTestCase {
         XCTAssertEqual(shown?.paymentId, "fourth")
     }
 
+    /// Two payments of one sync while the receive screen is open: the first waits for it to close.
+    func testASecondPaymentDoesNotFlashWhileTheFirstWaitsForAnotherSheetToClose() async throws {
+        let app = makeApp()
+        app.canSeeSheets = { true }
+        sheets.showSheet(.receive)
+        app.showWalletNotice(.received(txid: "first", sats: 1000))
+        app.showWalletNotice(.received(txid: "second", sats: 2000))
+        XCTAssertNil(shown, "Nothing opens before the receive screen is closed")
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(shown?.paymentId, "first")
+    }
+
     /// The user came back, left the sheet open and went away again.
     func testASheetTheUserSawDoesNotKeepTheNextOneBack() async throws {
         let app = makeApp()
