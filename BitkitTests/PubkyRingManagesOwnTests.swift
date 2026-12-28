@@ -176,6 +176,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         var capabilities = ""
         /// Each session that isn't revoked, with its capabilities where they aren't `capabilities`.
         var grants: [String: String] = [:]
+        var onRevoke: @Sendable () async -> Void = {}
         /// Of the sessions asked about, where it isn't this pubky.
         var otherPubky: String?
     }
@@ -204,6 +205,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
                 }
                 server.revoked.append($0)
                 server.grants[$0] = nil
+                await server.onRevoke()
             },
             startPaykitWallet: { server.walletStarts += 1 }
         )
@@ -350,6 +352,21 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             XCTAssertEqual(active, isOther || answer == "offline" ? nil : kept, answer)
             XCTAssertEqual(server.walletStarts, 0, "\(answer): the takeover opens the wallet itself")
         }
+    }
+
+    func testASignOutWhileTheTapEndsTheStoredSessionFailsTheTap() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        server.onRevoke = { await sessions.invalidatePendingWork() }
+
+        do {
+            try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+            XCTFail("The sign-out owns the state from there")
+        } catch PubkyServiceError.identityChanged {}
+
+        XCTAssertEqual(server.revoked, ["old"])
     }
 
     /// Without Ring on the phone nothing else asks about the session, so the tap does.

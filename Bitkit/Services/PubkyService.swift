@@ -665,6 +665,8 @@ actor PubkySessionService {
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false, despiteRefusal: true)
             if let ended {
                 await self.revokeReplaced(ended)
+                // As in `signInNow`: after a teardown during the revoke, the tap never reports done.
+                try self.check(epoch)
             }
         }
     }
