@@ -1372,6 +1372,9 @@
 "profile__edit_public_note" = "Aquest és el teu perfil de pubky.app. És públic, i els canvis que hi facis aquí també es veuen a pubky.app.";
 "profile__edit_tags_error" = "Bitkit no ha pogut desar les teves etiquetes. Els altres canvis s'han desat, així que torna a provar amb les etiquetes.";
 "profile__delete_active_subscription" = "Les subscripcions actives impedeixen eliminar aquest perfil.";
+"profile__delete_subscriptions_confirm" = "Confirmar";
+"profile__delete_subscriptions_description" = "Això cancel·larà totes les teves subscripcions actives i eliminarà el teu perfil.";
+"profile__manage_subscriptions" = "Gestionar subscripcions";
 "profile__edit_link_error" = "Corregeix l'enllaç {label} per desar el teu perfil.";
 "profile__link_error_label_length" = "L'etiqueta ha de tenir 100 caràcters o menys.";
 "profile__link_error_label_stored" = "No es pot desar l'etiqueta d'aquest enllaç. Elimina l'enllaç i torna'l a afegir.";
@@ -1776,6 +1779,7 @@
 "subscriptions__swipe_to_subscribe" = "Desplaça per subscriure't";
 "subscriptions__swipe_to_subscribe_and_pay" = "Desplaça per subscriure't i pagar";
 "subscriptions__title" = "Subscripcions";
+"subscriptions__unanswered_description" = "Encara no ho hem confirmat. Encara es pot completar. Consulta la llista abans de tornar-ho a provar.";
 "subscriptions__unavailable" = "Aquesta subscripció ja no està disponible.";
 "subscriptions__unsupported_description" = "Aquesta subscripció utilitza una freqüència de pagament que Bitkit encara no admet.";
 "subscriptions__unsupported_frequency" = "Freqüència no compatible";

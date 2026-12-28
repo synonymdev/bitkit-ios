@@ -14,6 +14,11 @@ struct PaykitSendRefused: LocalizedError, Equatable {
 }
 
 extension PaykitSendRefused {
+    /// Paykit or its server gave no answer about where a contact can be paid.
+    static var noAnswer: PaykitSendRefused {
+        PaykitSendRefused(reason: "transport_no_answer", message: t("wallet__payment_request_identity_unconfirmed"))
+    }
+
     /// `minimumSats` is the least amount the endpoint takes, which only `belowMinimum` names.
     init(_ refusal: PaykitPaymentRefusal, minimumSats: UInt64 = 0) {
         self.init(

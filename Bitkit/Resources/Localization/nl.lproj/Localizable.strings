@@ -1482,6 +1482,9 @@
 "profile__edit_public_note" = "Dit is je pubky.app-profiel. Het is openbaar, en wijzigingen die je hier maakt, verschijnen ook op pubky.app.";
 "profile__edit_tags_error" = "Bitkit kon je tags niet opslaan. Je andere wijzigingen zijn opgeslagen, dus probeer de tags opnieuw.";
 "profile__delete_active_subscription" = "Actieve abonnementen verhinderen het verwijderen van dit profiel.";
+"profile__delete_subscriptions_confirm" = "Bevestigen";
+"profile__delete_subscriptions_description" = "Hiermee worden al uw actieve abonnementen opgezegd en wordt uw profiel verwijderd.";
+"profile__manage_subscriptions" = "Abonnementen beheren";
 "profile__edit_link_error" = "Corrigeer de link {label} om je profiel op te slaan.";
 "profile__link_error_label_length" = "Het label mag maximaal 100 tekens bevatten.";
 "profile__link_error_label_stored" = "Het label van deze link kan niet worden opgeslagen. Verwijder de link en voeg hem opnieuw toe.";
@@ -1904,6 +1907,7 @@
 "subscriptions__swipe_to_subscribe" = "Veeg om te abonneren";
 "subscriptions__swipe_to_subscribe_and_pay" = "Veeg om te abonneren & betalen";
 "subscriptions__title" = "Abonnementen";
+"subscriptions__unanswered_description" = "We hebben dit nog niet bevestigd. Het kan alsnog lukken. Controleer de lijst voordat je het opnieuw probeert.";
 "subscriptions__unavailable" = "Dit abonnement is niet meer beschikbaar.";
 "subscriptions__unsupported_description" = "Dit abonnement gebruikt een betaalfrequentie die Bitkit nog niet ondersteunt.";
 "subscriptions__unsupported_frequency" = "Niet-ondersteunde frequentie";

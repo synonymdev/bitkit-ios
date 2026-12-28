@@ -69,7 +69,7 @@ class PubkyProfileManager: ObservableObject {
     typealias SavedProfile = @Sendable (_ saveId: UUID) async -> PubkyProfile?
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
     typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
-    typealias ActiveSubscriptionEnds = @Sendable () async throws -> [Date?]
+    typealias DeletionCheck = @Sendable (_ endsSubscriptions: Bool) async throws -> Void
 
     private enum SessionInitializationMode {
         case userVisible
@@ -171,9 +171,8 @@ class PubkyProfileManager: ObservableObject {
     private let savedProfile: SavedProfile
     private let avatarUploader: AvatarUploader
     private let profileDeleter: ProfileDeleter
-    /// When each subscription that still runs ends, nil for one without an end; none without a Paykit wallet here. Throws when it
-    /// can't tell that for now.
-    private let activeSubscriptionEnds: ActiveSubscriptionEnds
+    /// Throws while a subscription still runs, or when it can't tell that for now. Ends those first where the user was told so.
+    private let requireDeletable: DeletionCheck
     /// Bumped whenever a profile save starts, `profile` is written or the identity changes, so a remote read that started
     /// earlier is dropped.
     private var profileWriteGeneration = 0
@@ -254,16 +253,14 @@ class PubkyProfileManager: ObservableObject {
                 keepPubkyAppProfile: PubkyProfileManager.isRingAdopted(publicKey: $0)
             )
         },
-        activeSubscriptionEnds: @escaping ActiveSubscriptionEnds = {
-            try await PaykitWalletService.subscriptionEndsBeforeProfileDeletion()
-        }
+        requireDeletable: @escaping DeletionCheck = { try await PaykitWalletService.requireDeletableProfile(endsSubscriptions: $0) }
     ) {
         self.remoteProfileResolver = remoteProfileResolver
         self.profilePublisher = profilePublisher
         self.savedProfile = savedProfile
         self.avatarUploader = avatarUploader
         self.profileDeleter = profileDeleter
-        self.activeSubscriptionEnds = activeSubscriptionEnds
+        self.requireDeletable = requireDeletable
         cachedName = UserDefaults.standard.string(forKey: Self.cachedNameKey)
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
@@ -1553,11 +1550,12 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Refused before anything goes while a subscription still runs, which neither side could end afterwards, or another phone
-    /// took over.
+    /// took over. With `endsSubscriptions`, as the user was told, those end first.
     /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
     /// sign-out; a failed profile delete never reaches it.
     func deleteProfile(
         expectedSession: SignedInSession? = nil,
+        endsSubscriptions: Bool = false,
         afterProfileDeleted: @MainActor () async -> Void = {}
     ) async throws {
         guard let session = expectedSession ?? currentSession else { throw PubkyServiceError.sessionNotActive }
@@ -1565,17 +1563,19 @@ class PubkyProfileManager: ObservableObject {
         if expectedSession != nil {
             // The UI supplies its captured session from inside performProfileDeletion.
             guard isDeletingProfile else { throw PubkyServiceError.identityChanged }
-            try await deleteProfile(for: session, afterProfileDeleted: afterProfileDeleted)
+            try await deleteProfile(for: session, endsSubscriptions: endsSubscriptions, afterProfileDeleted: afterProfileDeleted)
         } else {
             try await performProfileDeletion {
-                try await deleteProfile(for: session, afterProfileDeleted: afterProfileDeleted)
+                try await deleteProfile(for: session, endsSubscriptions: endsSubscriptions, afterProfileDeleted: afterProfileDeleted)
             }
         }
     }
 
-    private func deleteProfile(for session: SignedInSession, afterProfileDeleted: @MainActor () async -> Void) async throws {
+    private func deleteProfile(
+        for session: SignedInSession, endsSubscriptions: Bool, afterProfileDeleted: @MainActor () async -> Void
+    ) async throws {
         try requireCurrentSession(session)
-        try await PaykitContactsError.requireNoActiveSubscription(activeSubscriptionEnds())
+        try await requireDeletable(endsSubscriptions)
         try Self.requireNotTakenOver()
         try requireCurrentSession(session)
         let delete = profileDeleter

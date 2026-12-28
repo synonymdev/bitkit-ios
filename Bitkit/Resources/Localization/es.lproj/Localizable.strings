@@ -1390,6 +1390,9 @@
 "profile__edit_public_note" = "Este es tu perfil de pubky.app. Es público, y los cambios que hagas aquí también se ven en pubky.app.";
 "profile__edit_tags_error" = "Bitkit no pudo guardar tus etiquetas. Tus otros cambios se guardaron, así que vuelve a intentar con las etiquetas.";
 "profile__delete_active_subscription" = "Las suscripciones activas impiden eliminar este perfil.";
+"profile__delete_subscriptions_confirm" = "Confirmar";
+"profile__delete_subscriptions_description" = "Esto cancelará todas sus suscripciones activas y eliminará su perfil.";
+"profile__manage_subscriptions" = "Administrar suscripciones";
 "profile__edit_link_error" = "Corrige el enlace {label} para guardar tu perfil.";
 "profile__link_error_label_length" = "La etiqueta debe tener 100 caracteres o menos.";
 "profile__link_error_label_stored" = "No se puede guardar la etiqueta de este enlace. Elimina el enlace y vuelve a añadirlo.";
@@ -1795,6 +1798,7 @@
 "subscriptions__swipe_to_subscribe" = "Deslizar para suscribirse";
 "subscriptions__swipe_to_subscribe_and_pay" = "Deslizar para suscribirse y pagar";
 "subscriptions__title" = "Suscripciones";
+"subscriptions__unanswered_description" = "Aún no hemos confirmado esto. Todavía puede completarse. Consulte la lista antes de volver a intentarlo.";
 "subscriptions__unavailable" = "Esta suscripción ya no está disponible.";
 "subscriptions__unsupported_description" = "Esta suscripción usa una frecuencia de pago que Bitkit aún no admite.";
 "subscriptions__unsupported_frequency" = "Frecuencia no compatible";

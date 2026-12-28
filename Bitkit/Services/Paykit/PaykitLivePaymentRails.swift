@@ -1312,6 +1312,8 @@ struct PaykitLnurlPay: Sendable {
 
     var decode: @Sendable (_ lnurl: String) async throws -> BitkitCore.Scanner
     var invoice: @Sendable (_ data: LnurlPayData, _ amountMsats: UInt64, _ comment: String?) async throws -> String
+    var limit = LnurlHelper.invoiceLimit
+    var detailsLimit = LnurlHelper.detailsLimit
 
     static let live = Self(
         decode: { try await BitkitCore.decode(invoice: $0) },
@@ -1319,20 +1321,31 @@ struct PaykitLnurlPay: Sendable {
     )
 
     func limits(_ lnurl: String) async throws -> PaykitLnurlLimits {
-        guard case let .lnurlPay(data) = try await decode(lnurl) else { throw NotPayable() }
+        let scanned = try await LnurlHelper.answer(within: detailsLimit) { try await decode(lnurl) }
+        guard case let .lnurlPay(data) = scanned else { throw NotPayable() }
         return PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
     }
 
     /// The invoice `lnurl` gives for exactly `amountMsats`, sent `comment`. An amount outside its limits asks for none.
     func invoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String {
+        try await LnurlHelper.answer(within: limit) { try await fetchInvoice(lnurl: lnurl, amountMsats: amountMsats, comment: comment) }
+    }
+
+    private func fetchInvoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String {
         guard case let .lnurlPay(data) = try await decode(lnurl) else { throw NotPayable() }
         let limits = PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
         if let refusal = limits.refusal(amountMsats: amountMsats) {
             throw PaykitSendRefused(refusal, minimumSats: limits.minimumSats)
         }
-        let bolt11 = try await invoice(data, amountMsats, comment)
-        guard PaykitLivePaymentRails.invoiceMsats(bolt11) == amountMsats else { throw PaykitSendRefused(.invoiceAmountDiffers) }
-        return bolt11
+        // Nobody waits for the invoice once its time is over.
+        try Task.checkCancellation()
+        do {
+            let bolt11 = try await invoice(data, amountMsats, comment)
+            guard PaykitLivePaymentRails.invoiceMsats(bolt11) == amountMsats else { throw PaykitSendRefused(.invoiceAmountDiffers) }
+            return bolt11
+        } catch LnurlError.AmountMismatch {
+            throw PaykitSendRefused(.invoiceAmountDiffers)
+        }
     }
 }
 

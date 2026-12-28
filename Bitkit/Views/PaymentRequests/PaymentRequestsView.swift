@@ -720,15 +720,16 @@ struct PaymentRequestDetailView: View {
     }
 
     private func counterparty(_ request: PaymentRequestEntry) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             CaptionMText(t("wallet__payment_request_contact").localizedUppercase, textColor: .white64)
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 if let contact {
-                    PubkyContactAvatar(contact: contact, size: 48)
+                    PubkyContactAvatar(contact: contact, size: 40)
                 } else {
-                    ContactAvatarLetter(source: request.counterparty, size: 48)
+                    ContactAvatarLetter(source: request.counterparty, size: 40)
                 }
                 BodyMSBText(contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(request.counterparty))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -736,6 +737,7 @@ struct PaymentRequestDetailView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .frame(maxWidth: .infinity, alignment: .leading)
             CustomDivider()
+                .padding(.top, 8)
         }
     }
 

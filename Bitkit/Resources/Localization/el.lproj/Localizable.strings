@@ -1273,6 +1273,9 @@
 "profile__edit_public_note" = "Αυτό είναι το προφίλ σου στο pubky.app. Είναι δημόσιο, και οι αλλαγές που κάνεις εδώ εμφανίζονται και στο pubky.app.";
 "profile__edit_tags_error" = "Το Bitkit δεν μπόρεσε να αποθηκεύσει τις ετικέτες σου. Οι άλλες αλλαγές σου αποθηκεύτηκαν, οπότε δοκίμασε ξανά τις ετικέτες.";
 "profile__delete_active_subscription" = "Οι ενεργές συνδρομές εμποδίζουν την αφαίρεση αυτού του προφίλ.";
+"profile__delete_subscriptions_confirm" = "Επιβεβαίωση";
+"profile__delete_subscriptions_description" = "Αυτό θα ακυρώσει όλες τις ενεργές συνδρομές σου και θα διαγράψει το προφίλ σου.";
+"profile__manage_subscriptions" = "Διαχείριση συνδρομών";
 "profile__edit_link_error" = "Διόρθωσε τον σύνδεσμο {label} για να αποθηκεύσεις το προφίλ σου.";
 "profile__link_error_label_length" = "Η ετικέτα πρέπει να έχει έως 100 χαρακτήρες.";
 "profile__link_error_label_stored" = "Η ετικέτα αυτού του συνδέσμου δεν μπορεί να αποθηκευτεί. Αφαίρεσε τον σύνδεσμο και πρόσθεσέ τον ξανά.";
@@ -1648,6 +1651,7 @@
 "subscriptions__swipe_to_subscribe" = "Σύρε για εγγραφή";
 "subscriptions__swipe_to_subscribe_and_pay" = "Σύρε για εγγραφή και πληρωμή";
 "subscriptions__title" = "Συνδρομές";
+"subscriptions__unanswered_description" = "Δεν το έχουμε επιβεβαιώσει ακόμη. Μπορεί ακόμη να ολοκληρωθεί. Ελέγξτε τη λίστα πριν δοκιμάσετε ξανά.";
 "subscriptions__unavailable" = "Αυτή η συνδρομή δεν είναι πλέον διαθέσιμη.";
 "subscriptions__unsupported_description" = "Αυτή η συνδρομή χρησιμοποιεί συχνότητα πληρωμής που το Bitkit δεν υποστηρίζει ακόμα.";
 "subscriptions__unsupported_frequency" = "Μη υποστηριζόμενη συχνότητα";

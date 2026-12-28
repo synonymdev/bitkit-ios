@@ -28,6 +28,8 @@ final class PaykitActionsUnderWay {
         var sentAt: ContinuousClock.Instant?
         /// The Allowance it set, if any.
         var record: Data?
+        /// Whether the user is to be told when it isn't confirmed in time: once, and not after Paykit answered.
+        var tellsUnconfirmed = true
         /// Whether something that Paykit had kept was refused since this began.
         var mayBeRefused = false
     }
@@ -85,6 +87,18 @@ final class PaykitActionsUnderWay {
         }
         guard action != .end || !sent.mayBeRefused else { throw CancellationError() }
         return answer
+    }
+
+    /// Whether to tell the user that what is under way for `subject` isn't confirmed yet: once, and not after its call went through.
+    func tellsUnconfirmed(_ subject: Subject) -> Bool {
+        guard let started = underWay[subject], started.sentAt == nil, started.tellsUnconfirmed else { return false }
+        underWay[subject]?.tellsUnconfirmed = false
+        return true
+    }
+
+    /// Paykit confirmed what is under way for `subject`, whose call still reads what came of it.
+    func wasConfirmed(_ subject: Subject) {
+        underWay[subject]?.tellsUnconfirmed = false
     }
 
     /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then.

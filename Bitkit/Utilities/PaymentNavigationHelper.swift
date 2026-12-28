@@ -304,6 +304,11 @@ struct PaymentNavigationHelper {
         )
     }
 
+    /// Says that what a contact lists couldn't be read, or that nothing says yet where it can be paid.
+    static func tellContactUnread(_ error: Error, in app: AppViewModel) {
+        tellContactNotOpened(.warning, (error as? PaykitSendRefused)?.message ?? t("slashtags__error_pay_not_opened_msg"), in: app)
+    }
+
     static func openPrivateContactPayment(
         publicKey: String,
         app: AppViewModel,
@@ -320,7 +325,7 @@ struct PaymentNavigationHelper {
         guard canContinue() else { return }
 
         do {
-            let result = try await resolvePayment()
+            let result = try await PaykitDispatchWait.$isShown.withValue({ isCurrent() }) { try await resolvePayment() }
             guard canContinue() else { return }
             switch result {
             case let .open(destinations):
@@ -345,7 +350,7 @@ struct PaymentNavigationHelper {
                 } catch {
                     guard canContinue(), app.ownsContactPaymentContext(context) else { return }
                     Logger.warn("Failed to decode private contact payment request", context: "PaymentNavigationHelper")
-                    tellContactNotOpened(.warning, t("slashtags__error_pay_not_opened_msg"), in: app)
+                    tellContactUnread(error, in: app)
                     return
                 }
 

@@ -36,6 +36,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
     case invalidPublicKey
     /// A subscription still runs with this contact, paid by either side; `endsAt` is nil unless every one has an end.
     case activeSubscription(endsAt: Date?)
+    /// Subscriptions still run that deleting the profile would end, which the user wasn't told.
+    case subscriptionsToEnd
 
     /// Refuses while a subscription still runs, given the end of each one.
     static func requireNoActiveSubscription(_ ends: [Date?]) throws {
@@ -51,6 +53,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
             t("contacts__add_error_invalid_key")
         case .activeSubscription:
             t("contacts__delete_active_subscription")
+        case .subscriptionsToEnd:
+            t("profile__delete_active_subscription")
         }
     }
 }

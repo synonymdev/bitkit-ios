@@ -1159,7 +1159,7 @@ final class PaykitSendTests: XCTestCase {
                 "wallet__payment_request_waiting_for_details", "wallet__payment_request_waiting_for_details"
             ),
             (
-                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended"],
+                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended", "transport_no_answer"],
                 "wallet__payment_request_identity_unconfirmed", "wallet__payment_request_identity_unconfirmed"
             ),
             (
@@ -1280,6 +1280,19 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false, false])
     }
 
+    /// Paykit says that it waits for a list also when it couldn't ask for one, and none can arrive then.
+    func testAContactIsSaidToBeConnectingOnlyWhileTheFeedCanBeRead() async throws {
+        host.contacts = ["contact"]
+        host.listSenders = ["contact"]
+        host.isReadable = false
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+
+        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+
+        XCTAssertEqual(payment, .failure(messageKey: "wallet__payment_request_identity_unconfirmed"))
+        XCTAssertFalse(host.hasWaited)
+    }
+
     func testLeavingEndsTheWaitForASavedContactsList() async throws {
         let (arrivals, continuation) = AsyncStream<Void>.makeStream()
         host.contacts = ["contact"]
@@ -1324,6 +1337,7 @@ final class PaykitSendTests: XCTestCase {
             (.RetryLater(failure: failure("identity_unavailable")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("dispatch_unavailable")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("wait_ended")), "wallet__payment_request_identity_unconfirmed"),
+            (.OutcomeUnknown(failure: failure("transport_no_answer")), "wallet__payment_request_identity_unconfirmed"),
             (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
             (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
         ]
@@ -1347,6 +1361,23 @@ final class PaykitSendTests: XCTestCase {
 
         XCTAssertEqual(payment, .failure(messageKey: "other__try_again"))
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false])
+    }
+
+    /// Paykit isn't asked for the next currency then, as that would take as long again.
+    func testAContactWithoutAnAnswerForOneCurrencyIsPaidInTheOther() async throws {
+        let shown = destinations[0]
+        for answersBitcoin in [true, false] {
+            host.contactAsks = []
+            host.contactAnswer = { amount, _ in
+                guard answersBitcoin, amount.asset == PaykitBitcoin.asset else { throw PaykitSendRefused.noAnswer }
+                return [shown]
+            }
+
+            let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: true, host: host)
+
+            XCTAssertEqual(payment, answersBitcoin ? .open([shown]) : .failure(messageKey: "wallet__payment_request_identity_unconfirmed"))
+            XCTAssertEqual(host.contactAsks.count, answersBitcoin ? 2 : 1)
+        }
     }
 
     func testAPubkyThatIsNotSavedIsPaidAtItsPublicDetails() async throws {
@@ -1751,6 +1782,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var contacts: Set<String> = []
     var contactsBeingPaid: Set<String> = []
     var listSenders: Set<String> = []
+    var isReadable = true
     /// What the host yields as the contact's lists arrive; the wait is over at once without it.
     var arrivals: AsyncStream<Void>?
     private(set) var waits: [Duration] = []
@@ -1767,6 +1799,10 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         contactAsks.append(ContactAsk(amount: amount, isEntered: isEntered, isPublic: isPublic))
         await duringContactAsk()
         return try contactAnswer(amount, isPublic)
+    }
+
+    func isFeedReadable() async throws -> Bool {
+        isReadable
     }
 
     func isContact(_ publicKey: String) async throws -> Bool {
@@ -1806,7 +1842,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func decline(_: RequestId) async throws {}
-    func endSubscription(_: RequestId) async throws {}
+    func endSubscription(_: RequestId) async throws -> Bool {
+        false
+    }
 
     func sendRequest(
         to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
@@ -1818,7 +1856,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         []
     }
 
-    func cancelSentRequest(_: UUID) async throws {}
+    func cancelSentRequest(_: UUID) async throws -> Bool {
+        false
+    }
 }
 
 private struct SentFollowup: OnchainSendLocalFollowupHandling {

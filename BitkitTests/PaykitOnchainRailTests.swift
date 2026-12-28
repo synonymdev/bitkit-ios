@@ -1226,7 +1226,9 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     }
 
     func decline(_: RequestId) async throws {}
-    func endSubscription(_: RequestId) async throws {}
+    func endSubscription(_: RequestId) async throws -> Bool {
+        false
+    }
 
     func sendRequest(
         to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
@@ -1238,7 +1240,9 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
         []
     }
 
-    func cancelSentRequest(_: UUID) async throws {}
+    func cancelSentRequest(_: UUID) async throws -> Bool {
+        false
+    }
 }
 
 /// The app stops as the attempt goes, right before that write or, with `savesTheLast`, right after it.
