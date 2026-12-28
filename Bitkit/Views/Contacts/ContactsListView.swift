@@ -75,6 +75,9 @@ struct ContactsListView: View {
         .onChange(of: pubkyProfile.publicKey) {
             needsRingApproval = PubkyProfileManager.needsRingApproval(publicKey: pubkyProfile.publicKey)
         }
+        .onReceive(PaykitSessionRefusal.notedPublisher) {
+            needsRingApproval = PubkyProfileManager.needsRingApproval(publicKey: pubkyProfile.publicKey)
+        }
         .onDisappear {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.

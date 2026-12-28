@@ -266,7 +266,11 @@ class PubkyProfileManager: ObservableObject {
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
         ContactEdits().moveOlderEdits()
         isProfileSetupPending = Self.isStoredProfileSetupPending
+        // A list of the wallet asks `listsNeedRing`, which nothing else published changes with.
+        sessionRefused = PaykitSessionRefusal.notedPublisher.sink { [weak self] in self?.objectWillChange.send() }
     }
+
+    private var sessionRefused: AnyCancellable?
 
     var hasExistingIdentity: Bool {
         if isAuthenticated || cachedName != nil {
@@ -2850,7 +2854,7 @@ class PubkyProfileManager: ObservableObject {
 
     private nonisolated static func isTemporarySessionRestorationError(_ error: Error) -> Bool {
         switch error {
-        case is CancellationError, is PaykitSessionRefusal.Unread, PubkyError.ConcurrentUpdate, PubkyError.Transport:
+        case is CancellationError, is PaykitSessionRefusal.Unread, KeychainError.failedToLoad, PubkyError.ConcurrentUpdate, PubkyError.Transport:
             return true
         default:
             return false

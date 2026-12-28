@@ -16,7 +16,7 @@ private func approvalTestAuthUrl(secret: String = "e3t7e3t7e3t7e3t7e3t7e3t7e3t7e
     shopTestAuthUrl(secret: secret)
 }
 
-private func ordinaryApprovalTestAuthUrl() -> String {
+func ordinaryApprovalTestAuthUrl() -> String {
     "pubkyauth://signin_grant?caps=/pub/example/:rw&relay=https://httprelay.pubky.app/inbox/" +
         "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s" +
         "&cid=paykit.test&cpk=\(approvalTestClientPublicKey)"

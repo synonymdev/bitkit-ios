@@ -952,6 +952,12 @@ struct PubkyAuthApprovalSheet: View {
 
             state = .success
         } catch {
+            // As without a key.
+            if error is PaykitSessionRefusal.Refused {
+                app.toast(type: .error, title: t("pubky_auth__no_identity"))
+                state = .authorize
+                return
+            }
             if case PubkySignupError.inProgress = error {
                 app.toast(type: .info, title: t("pubky_auth__authorizing"))
                 state = .authorize

@@ -1844,7 +1844,8 @@ extension AppViewModel {
         }
 
         let hasSession = (try? Keychain.loadString(key: .paykitSession))?.isEmpty == false
-        guard hasSession else {
+        // One that was refused can still be stored, where the app closed before it was deleted.
+        guard hasSession, !PaykitSessionRefusal.isNotedForOwnPubky() else {
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Pubky identity is missing")
             toast(type: .warning, title: t("pubky_auth__no_identity"), description: t("pubky_auth__no_identity_desc"))
             return

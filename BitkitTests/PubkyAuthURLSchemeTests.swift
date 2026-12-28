@@ -19,7 +19,8 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
         try Keychain.delete(key: .paykitSession)
         try Keychain.delete(key: .pubkySecretKey)
         try Keychain.saveString(key: .paykitSession, str: "test-session")
-        try Keychain.saveString(key: .pubkySecretKey, str: "test-secret-key")
+        // A key that can't be decoded would count as held back.
+        try Keychain.saveString(key: .pubkySecretKey, str: String(repeating: "2", count: 64))
         addTeardownBlock {
             try? Keychain.delete(key: .paykitSession)
             try? Keychain.delete(key: .pubkySecretKey)

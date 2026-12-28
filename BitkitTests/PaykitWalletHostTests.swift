@@ -7793,11 +7793,14 @@ final class PaykitWalletServiceTests: XCTestCase {
         let unfinished = try saveUnfinishedPayment()
 
         try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt())
-        XCTAssertEqual(try store.load(), marker)
+        // It stays, and says itself that another installation signs.
+        var kept = marker
+        kept.isSignedElsewhere = true
+        XCTAssertEqual(try store.load(), kept)
         XCTAssertEqual(try PaykitMethodJournalFile.live.load(), [unfinished])
 
         try FileManager.default.removeItem(at: PaykitMethodJournalFile.live.url)
-        try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt())
+        try PaykitWalletService.endRefusedEnrollment(kept, attempt: PaykitOpenAttempt())
         XCTAssertNil(try store.load())
         // The next opening looks for a backup, over an empty store.
         try clearNow()

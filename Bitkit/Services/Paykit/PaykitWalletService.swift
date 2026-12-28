@@ -1336,7 +1336,12 @@ final class PaykitWalletService: Sendable {
     /// Forgets the enrollment of `marker`, whose store goes with the next opening. It stays where Bitkit keeps something beside that
     /// store, which an app before it left.
     static func endRefusedEnrollment(_ marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws {
-        guard !PaykitRingRemoval.hasOwnFiles() else { return }
+        guard !PaykitRingRemoval.hasOwnFiles() else {
+            if AdoptedPubkyReference.current == nil {
+                try? attempt.write { keepSignedElsewhere(in: marker) }
+            }
+            return
+        }
         try attempt.write {
             // Before the drop, so a kill in between loses nothing. Where it can't be saved, the enrollment stays and the next start asks again.
             if AdoptedPubkyReference.current == nil, let identity = marker.identity {
@@ -1344,17 +1349,22 @@ final class PaykitWalletService: Sendable {
                     try PaykitRingNote.save(identity) { $0.isSignedElsewhere = true }
                 } catch {
                     // The marker that stays says it then: a sign-in asks before the enrollment is tried again.
-                    let store = KeychainPaykitEnrollmentStateStore()
-                    try? store.changing {
-                        guard try store.load() == marker else { return }
-                        var kept = marker
-                        kept.isSignedElsewhere = true
-                        try store.save(kept)
-                    }
+                    keepSignedElsewhere(in: marker)
                     throw error
                 }
             }
             try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
+        }
+    }
+
+    /// Says in `marker`, as far as that can be saved, that another installation signs for its pubky, unless another one took its place.
+    private static func keepSignedElsewhere(in marker: PaykitEnrollmentState) {
+        let store = KeychainPaykitEnrollmentStateStore()
+        try? store.changing {
+            guard try store.load() == marker else { return }
+            var kept = marker
+            kept.isSignedElsewhere = true
+            try store.save(kept)
         }
     }
 
