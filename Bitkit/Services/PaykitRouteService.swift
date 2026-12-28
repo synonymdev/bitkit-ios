@@ -259,7 +259,8 @@ extension AppViewModel {
         holdsRefusal: Bool = false,
         deadline: Date = Date().addingTimeInterval(PaykitRouteService.screenTimeout),
         router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
-        decodeEndpoint: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+        detailsLimit: Duration = LnurlHelper.detailsLimit,
+        decodeEndpoint: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) async -> PaykitRouteOutcome {
         var unrouted = route
         unrouted.serviceLeg = nil
@@ -300,7 +301,9 @@ extension AppViewModel {
             case let .direct(endpoint):
                 paykitRoute = unrouted
                 // A decode is a network fetch for an LNURL: the send it was for can change while it runs.
-                guard let paid = await payDirectly(endpoint, route: unrouted, decode: decodeEndpoint, isCurrent: isCurrent) else {
+                guard let paid = await payDirectly(
+                    endpoint, route: unrouted, detailsLimit: detailsLimit, decode: decodeEndpoint, isCurrent: isCurrent
+                ) else {
                     return .stale
                 }
                 guard paid else { return .refused }
@@ -379,7 +382,7 @@ extension AppViewModel {
         wasRefused: Bool = false,
         timeout: TimeInterval = PaykitRouteService.screenTimeout,
         router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
-        decodeEndpoint: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+        decodeEndpoint: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) async -> PaykitRouteOutcome {
         let deadline = Date().addingTimeInterval(timeout)
         func ask(_ wallet: PaykitRouteWallet, holdsRefusal: Bool) async -> PaykitRouteOutcome {
@@ -470,7 +473,8 @@ extension AppViewModel {
     private func payDirectly(
         _ endpoint: PaykitEndpoint,
         route: PaykitRouteUi,
-        decode: (String) async throws -> BitkitCore.Scanner,
+        detailsLimit: Duration,
+        decode: @escaping (String) async throws -> BitkitCore.Scanner,
         isCurrent: () -> Bool
     ) async -> Bool? {
         if endpoint.isOnchain {
@@ -486,7 +490,7 @@ extension AppViewModel {
                 lnurlPayData = lnurl
             } else {
                 // A route built once Spark became ready after the scan holds the contact's LNURL undecoded.
-                let decoded = try? await decode(endpoint.value)
+                let decoded = try? await LnurlHelper.decodeListed(endpoint.value, within: detailsLimit, decode)
                 guard isCurrent() else { return nil }
                 guard case let .lnurlPay(data) = decoded else {
                     Logger.warn("Failed to decode the LNURL endpoint the router picked", context: "PaykitRoute")

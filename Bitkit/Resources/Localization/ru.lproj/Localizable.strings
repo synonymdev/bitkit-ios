@@ -1896,6 +1896,7 @@
 "subscriptions__swipe_to_subscribe" = "Проведите для Подписки";
 "subscriptions__swipe_to_subscribe_and_pay" = "Проведите для Подписки и Оплаты";
 "subscriptions__title" = "Подписки";
+"subscriptions__unanswered_description" = "Подтверждения пока нет. Операция ещё может завершиться. Проверьте список, прежде чем пробовать снова.";
 "subscriptions__unavailable" = "Эта подписка больше недоступна.";
 "subscriptions__unsupported_description" = "Эта подписка использует периодичность платежей, которую Bitkit пока не поддерживает.";
 "subscriptions__unsupported_frequency" = "Неподдерживаемая периодичность";

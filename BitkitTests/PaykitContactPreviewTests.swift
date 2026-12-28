@@ -76,6 +76,20 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
     }
 
+    func testAReviewWithoutAnAnswerSaysNothingAboutTheContact() async throws {
+        open([way(.onchain, address, sats: 1)])
+        host.isReadable = false
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+
+        do {
+            _ = try await preview(1500)
+            XCTFail("Paykit gave no details")
+        } catch {
+            XCTAssertEqual(error as? PaykitSendRefused, .noAnswer)
+            XCTAssertEqual(AppViewModel.toastDescription(for: error), t("wallet__payment_request_identity_unconfirmed"))
+        }
+    }
+
     func testAPaymentToAContactsOwnDetailsTurnsPublicOnlyOnceItsAppsSendNoLists() async throws {
         let listed = way(.onchain, otherAddress, sats: 1500, isPublic: true)
         for isSaved in [true, false] {
@@ -513,6 +527,47 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertNil(app.scannedOnchainInvoice)
     }
 
+    /// What it asked for may be paid by now, so nothing is told of a lookup that the screen no longer waits for.
+    func testAFailureOfALookupNobodyWaitsForSaysNothing() async throws {
+        for isReplaced in [true, false] {
+            open([way(.onchain, address, sats: 1)])
+            host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) }
+            host.duringContactAsk = { [app = app!] in
+                if isReplaced {
+                    app.resetSendState()
+                } else {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+
+            do {
+                _ = try await Task { try await self.preview(1500) }.value
+                XCTFail("It didn't fail")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "replaced: \(isReplaced), \(error)")
+            }
+        }
+    }
+
+    func testNewDetailsWithoutAnAnswerLeaveTheReviewAsItIs() async throws {
+        open([way(.bolt11, "invoice", sats: 1)])
+        app.scannedLightningInvoice = invoice("invoice")
+        host.contactAnswer = { _, _ in [self.way(.lnurl, "lnurl1", sats: 1500)] }
+
+        do {
+            _ = try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: 1500), host: host, detailsLimit: .milliseconds(50)) { value in
+                try await Task { try await Task.sleep(for: .seconds(10)) }.value
+                return try await self.decoded(value)
+            }
+            XCTFail("Its service gives no answer")
+        } catch {
+            XCTAssertEqual(error as? PaykitSendRefused, .noAnswer)
+        }
+
+        XCTAssertEqual(app.scannedLightningInvoice?.bolt11, "invoice")
+        XCTAssertNil(app.lnurlPayData)
+    }
+
     func testTheNewReviewTakesThePlaceOfTheOneThatWasApproved() {
         let usdt = SendRoute.usdt(recipient: "old", amount: "2")
         let newUsdt = SendRoute.usdt(recipient: "new", amount: "2")
@@ -580,7 +635,7 @@ final class PaykitContactPreviewTests: XCTestCase {
                         if fails {
                             throw URLError(.timedOut)
                         }
-                        return try await decoded(value)
+                        return try await self.decoded(value)
                     }
                     XCTAssertFalse(leaves || fails, name)
                 } catch {

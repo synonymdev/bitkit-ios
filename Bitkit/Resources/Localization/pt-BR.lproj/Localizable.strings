@@ -1912,6 +1912,7 @@
 "subscriptions__swipe_to_subscribe" = "Deslize para Assinar";
 "subscriptions__swipe_to_subscribe_and_pay" = "Deslize para Assinar e Pagar";
 "subscriptions__title" = "Assinaturas";
+"subscriptions__unanswered_description" = "Ainda não confirmamos isso. Ainda pode ser concluído. Confira a lista antes de tentar novamente.";
 "subscriptions__unavailable" = "Esta assinatura não está mais disponível.";
 "subscriptions__unsupported_description" = "Esta assinatura usa uma frequência de pagamento que a Bitkit ainda não suporta.";
 "subscriptions__unsupported_frequency" = "Frequência não suportada";

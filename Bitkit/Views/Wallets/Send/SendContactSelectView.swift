@@ -131,7 +131,7 @@ struct SendContactSelectView: View {
             app.resetSendState(ownerID: presentationID)
             Logger.warn("Failed to decode contact payment request: \(error)", context: "SendContactSelectView")
             guard isCurrent() else { return false }
-            PaymentNavigationHelper.tellContactNotOpened(.warning, t("slashtags__error_pay_not_opened_msg"), in: app)
+            PaymentNavigationHelper.tellContactUnread(error, in: app)
             return false
         }
 

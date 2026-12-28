@@ -638,11 +638,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         notifyChanged()
     }
 
-    func end(_ allowance: PaykitAllowance) async throws {
+    /// Returns whether nothing confirms the end yet: it is kept here and goes out later.
+    @discardableResult
+    func end(_ allowance: PaykitAllowance) async throws -> Bool {
         try await pendingChanges.run { try await endNow(allowance) }
     }
 
-    private func endNow(_ allowance: PaykitAllowance) async throws {
+    private func endNow(_ allowance: PaykitAllowance) async throws -> Bool {
         let wasEnding = automaticPayments.isEnding(allowance.record.hex)
         automaticPayments.noteEnd(of: allowance.record)
         defer { notifyChanged() }
@@ -651,19 +653,34 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             let wallet = try await openWallet()
             asked = wallet
             _ = try await sending { try await userWaits(on: wallet) { try await wallet.endAllowance(record: allowance.record) } }
+            let list = try? await wallet.allowances()
             await automaticPayments.payWaiting()
+            return !Self.confirms(list, endOf: allowance)
         } catch {
             Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
             // Paykit keeps an end before it sends it, so a call that failed in between ended it all the same. The list says so.
             let listed = try? await asked?.allowances().entries.first { $0.record == allowance.record }
-            guard listed?.status != .ended else { return }
+            if let listed, listed.status == .ended {
+                return listed.endNotRecorded
+            }
             // The one before may have gone out.
             if !wasEnding, !Self.mayGoOut(error) {
                 automaticPayments.noteEndFailed(of: allowance.record)
             }
             // `endAgain` goes on with one that stays noted. Another app can still pay under it until then, which the user is told.
             guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else { throw error }
+            return true
         }
+    }
+
+    /// Whether `list`, read once Paykit answered the call that ended `allowance`, says that this is recorded. Paykit answers also when
+    /// it only kept the end. An offer that was taken back isn't listed any more.
+    private static func confirms(_ list: AllowanceList?, endOf allowance: PaykitAllowance) -> Bool {
+        guard let list else { return false }
+        guard let listed = list.entries.first(where: { $0.record == allowance.record }) else {
+            return allowance.isAwaitingAnswer && list.complete && list.leftOut == 0
+        }
+        return listed.status == .ended && !listed.endNotRecorded
     }
 
     /// Ends each of `allowances` that the user ended before Paykit had it, as when the app closed first, or that the contact accepted

@@ -1901,6 +1901,7 @@
 "subscriptions__swipe_to_subscribe" = "Přejeďte pro předplacení";
 "subscriptions__swipe_to_subscribe_and_pay" = "Přejeďte pro předplacení a platbu";
 "subscriptions__title" = "Předplatná";
+"subscriptions__unanswered_description" = "Zatím to není potvrzeno. Ještě to může projít. Než to zkusíte znovu, podívejte se do seznamu.";
 "subscriptions__unavailable" = "Toto předplatné již není k dispozici.";
 "subscriptions__unsupported_description" = "Toto předplatné používá frekvenci plateb, kterou Bitkit zatím nepodporuje.";
 "subscriptions__unsupported_frequency" = "Nepodporovaná frekvence";

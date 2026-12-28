@@ -1651,6 +1651,7 @@
 "subscriptions__swipe_to_subscribe" = "Σύρε για εγγραφή";
 "subscriptions__swipe_to_subscribe_and_pay" = "Σύρε για εγγραφή και πληρωμή";
 "subscriptions__title" = "Συνδρομές";
+"subscriptions__unanswered_description" = "Δεν το έχουμε επιβεβαιώσει ακόμη. Μπορεί ακόμη να ολοκληρωθεί. Ελέγξτε τη λίστα πριν δοκιμάσετε ξανά.";
 "subscriptions__unavailable" = "Αυτή η συνδρομή δεν είναι πλέον διαθέσιμη.";
 "subscriptions__unsupported_description" = "Αυτή η συνδρομή χρησιμοποιεί συχνότητα πληρωμής που το Bitkit δεν υποστηρίζει ακόμα.";
 "subscriptions__unsupported_frequency" = "Μη υποστηριζόμενη συχνότητα";

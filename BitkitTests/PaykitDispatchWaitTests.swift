@@ -64,6 +64,12 @@ final class PaykitDispatchWaitTests: XCTestCase {
         XCTAssertEqual(stops, [9, 10])
     }
 
+    func testAPayThatReturnedBeforeItIsNoReasonToWaitLonger() async {
+        let stops = await stopsMade(pauses: 6) { _ in (false, 2) }
+
+        XCTAssertEqual(stops, [5, 6])
+    }
+
     func testItStopsNoMoreOnceTheScreenIsGone() async {
         let stops = await stopsMade(pauses: 20, screenGoneAfter: 6)
 

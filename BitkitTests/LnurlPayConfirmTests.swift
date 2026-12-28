@@ -513,6 +513,56 @@ final class LnurlPayConfirmTests: XCTestCase {
         XCTAssertTrue(path.isEmpty)
     }
 
+    /// A test can't tap Continue, so it runs `continuing` itself.
+    func testContinueLooksUpOneLnurlAmountAtATimeAndAnEditFreesIt() async {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let app = AppViewModel()
+        app.lnurlPayData = LnurlPayData(
+            uri: "https://example.com/pay", callback: "https://example.com/callback", minSendable: 1000, maxSendable: 5_000_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        let (continuing, amount) = (SendAmountContinue(), AmountInputViewModel())
+        let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
+        amount.updateFromSats(1500, currency: currency)
+        let view = LnurlPayAmount(navigationPath: .constant([]), amountViewModel: amount, continuing: continuing)
+            .environmentObject(app)
+            .environmentObject(WalletViewModel())
+            .environmentObject(currency)
+            .environmentObject(SettingsViewModel.shared)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.rootViewController?.view.layoutIfNeeded()
+        let hold = AsyncStream.makeStream(of: Void.self)
+        var end: Error?
+        let lookup = Task {
+            await continuing.run {
+                do {
+                    try await continuing.quote {
+                        for await _ in hold.stream {}
+                        throw URLError(.timedOut)
+                    }
+                } catch {
+                    end = error
+                }
+            }
+        }
+        await eventually("the first is under way") { continuing.isRunning }
+
+        await continuing.run { XCTFail("A second one began") }
+        amount.updateFromSats(1600, currency: currency)
+
+        await eventually("Continue is free") { !continuing.isRunning }
+        hold.continuation.finish()
+        await lookup.value
+        XCTAssertTrue(end is CancellationError, "\(String(describing: end))")
+    }
+
     func testFixedLnurlLocksReviewedAmountAndPreservesMillisatoshis() {
         let data = LnurlPayData(
             uri: "https://example.com/pay", callback: "https://example.com/callback",

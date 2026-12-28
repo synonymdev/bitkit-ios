@@ -1779,6 +1779,7 @@
 "subscriptions__swipe_to_subscribe" = "Desplaça per subscriure't";
 "subscriptions__swipe_to_subscribe_and_pay" = "Desplaça per subscriure't i pagar";
 "subscriptions__title" = "Subscripcions";
+"subscriptions__unanswered_description" = "Encara no ho hem confirmat. Encara es pot completar. Consulta la llista abans de tornar-ho a provar.";
 "subscriptions__unavailable" = "Aquesta subscripció ja no està disponible.";
 "subscriptions__unsupported_description" = "Aquesta subscripció utilitza una freqüència de pagament que Bitkit encara no admet.";
 "subscriptions__unsupported_frequency" = "Freqüència no compatible";

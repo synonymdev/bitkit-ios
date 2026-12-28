@@ -2108,7 +2108,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(underWay.action(on: .allowance(asked.record)), .accept)
         try await model.end(accepted)
         XCTAssertNil(underWay.action(on: .allowance(accepted.record)), "It reads as ended")
-        for answer in [model.accept, model.reject, model.end] {
+        for answer in [model.accept, model.reject, { try await model.end($0) }] {
             do {
                 try await answer(asked)
                 XCTFail("Nothing says yet how it ends")
@@ -3007,7 +3007,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
                 let during = await isDue()
                 checks.withLock { $0 += [before, during] }
             }
-            try? await ending.withLock { $0 }?.end(ended)
+            _ = try? await ending.withLock { $0 }?.end(ended)
             return nil
         }
         ending.withLock { $0 = app.host }
@@ -3175,6 +3175,51 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             await wallet.set(views: [ended(view)])
             shown = try await app.host.allowances()
             XCTAssertEqual(shown.map { $0.status(at: Self.now) }, [.ended], payer)
+        }
+    }
+
+    /// Paykit answers also when it only kept the end, and an end that failed can go out later. Only its list says that one is recorded.
+    @MainActor
+    func testTheUserHearsThatAnEndIsntConfirmedYetUnlessItIs() async throws {
+        let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+        let (accepted, offer) = try (view(1), view(1, status: .proposed))
+        var kept = ended(accepted)
+        kept.endNotRecorded = true
+        // What Paykit lists after the call, nil where it can't be read.
+        let cases: [(name: String, before: AllowanceView, after: [AllowanceView]?, isWhole: Bool, error: Error?, isTold: Bool)] = [
+            ("recorded", accepted, [ended(accepted)], true, nil, false), ("only kept", accepted, [kept], true, nil, true),
+            ("not ended", accepted, [accepted], true, nil, true), ("not listed", accepted, [], true, nil, true),
+            ("not readable", accepted, nil, true, nil, true), ("kept before the error", accepted, [kept], true, noAnswer, true),
+            ("not kept before the error", accepted, [accepted], true, noAnswer, true),
+            ("recorded before the error", accepted, [ended(accepted)], true, noAnswer, false),
+            ("an offer taken back", offer, [], true, nil, false), ("an offer still there", offer, [offer], true, nil, true),
+            ("an offer missing in a part of the list", offer, [], false, nil, true),
+        ]
+        for (name, before, after, isWhole, error, isTold) in cases {
+            await wallet.reset()
+            await wallet.restoreReads()
+            await wallet.set(isComplete: true)
+            var before = before
+            before.executorAppId = Data([7])
+            let app = try await app([before], file: automaticFile())
+            let underWay = PaykitActionsUnderWay()
+            let model = PaykitAllowancesModel(host: app.host, underWay: underWay)
+            await model.load()
+            let shown = try XCTUnwrap(model.entries.first)
+            await wallet.failChanges(with: error)
+            await wallet.setWhileEnding { [wallet] in
+                await wallet?.set(isComplete: isWhole)
+                if let after {
+                    await wallet?.set(views: after)
+                } else {
+                    await wallet?.failReads(after: 0, with: .Closed)
+                }
+            }
+            var tells: [Bool] = []
+
+            try await model.end(shown) { tells.append(underWay.tellsUnconfirmed(.allowance(shown.record))) }
+
+            XCTAssertEqual(tells, isTold ? [true] : [], name)
         }
     }
 

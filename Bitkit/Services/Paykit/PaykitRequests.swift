@@ -545,8 +545,10 @@ protocol PaykitRequestsHost: Sendable {
     func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod>
     /// Refuses a request.
     func decline(_ id: RequestId) async throws
-    /// Ends a subscription the user pays, so no later period is due.
-    func endSubscription(_ id: RequestId) async throws
+    /// Ends a subscription the user pays, so no later period is due. Returns whether Paykit still has that to send, or what it kept
+    /// earlier.
+    @discardableResult
+    func endSubscription(_ id: RequestId) async throws -> Bool
     /// Leaves `request`'s Billing Period out from now on, on this device only. The subscription goes on.
     func dismissPeriod(of request: PaykitIncomingRequest) async throws
     /// Sends a request to `payer` for what `offer` asks, and keeps the order, unless `send` ended by then.
@@ -557,7 +559,9 @@ protocol PaykitRequestsHost: Sendable {
     func sentRequests() async throws -> [PaykitSentRequest]
     /// Whether payments whose records moved to the homeserver are still to load, as after a restore.
     func isHistoryLoading() async throws -> Bool
-    func cancelSentRequest(_ id: UUID) async throws
+    /// Returns as `endSubscription`.
+    @discardableResult
+    func cancelSentRequest(_ id: UUID) async throws -> Bool
     /// Proposes a subscription to `payer`, which pays each period from its private list, and keeps the order, unless `send` ended by
     /// then. A custom icon is uploaded as a public file first.
     func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String, as send: PaykitRequestSend) async throws -> PaykitSentRequest
@@ -567,6 +571,11 @@ protocol PaykitRequestsHost: Sendable {
     /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
     /// Until the user entered the amount, `isEntered` is false and none is left out for the amounts it takes.
     func destinations(ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination]
+    /// Makes `ask`, which the user waits for and which comes after what the wallet still does. It can still record a payment made
+    /// before, which it is told to put off: that payment stays as it was shown, and is recorded later.
+    func stoppingWaits<T>(_ ask: () async throws -> T) async throws -> T
+    /// Whether the wallet's feed can be read, as it was just now or anew.
+    func isFeedReadable() async throws -> Bool
     /// Whether the wallet has the contact, so its public endpoints are no substitute for its private list.
     func isContact(_ publicKey: String) async throws -> Bool
     /// Whether the contact ever sent this wallet a private list, which may be used up or expired by now.
@@ -695,6 +704,14 @@ extension PaykitRequestsHost {
 
     func destinations(ofContact _: String, amount _: Amount, isEntered _: Bool, isPublic _: Bool) async throws -> [PaykitDestination] {
         throw PaykitRequestsError.walletUnavailable
+    }
+
+    func stoppingWaits<T>(_ ask: () async throws -> T) async throws -> T {
+        try await ask()
+    }
+
+    func isFeedReadable() async throws -> Bool {
+        true
     }
 
     func isContact(_: String) async throws -> Bool {

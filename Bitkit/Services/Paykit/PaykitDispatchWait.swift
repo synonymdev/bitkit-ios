@@ -1,7 +1,7 @@
 import Foundation
 
 /// Ends Paykit's wait for the user's own Dispatch on a payment or Allowance call that they wait for (Paykit host guide,
-/// `stopWaitingForDispatch`). The call's own answer says how it ended.
+/// `stopWaitingForDispatch`), or that something else they wait for comes after. The call's own answer says how it ended.
 struct PaykitDispatchWait: Sendable {
     /// Whether the screen that waits for the call is still there.
     @TaskLocal static var isShown: @MainActor @Sendable () -> Bool = { true }
@@ -17,7 +17,7 @@ struct PaykitDispatchWait: Sendable {
     ) async {
         let isShown = Self.isShown
         var pauses = 0
-        var seen = 0
+        var seen = pays().changes
         while true {
             do { try await pause() } catch { return }
             guard await isShown(), !Task.isCancelled else { return }
