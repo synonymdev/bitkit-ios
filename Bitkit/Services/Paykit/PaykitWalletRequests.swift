@@ -1595,8 +1595,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         do {
             plan = try await invoiced(plan, to: destination)
         } catch where !(error is PaykitSendRefused || error is CancellationError) {
-            // Its server can be gone because the contact replaced the LNURL, and then the review shows what it lists now.
-            guard await isUnlisted(destination, ofContact: publicKey) else { throw error }
+            // Its server can be gone because the contact replaced the LNURL, and then the review shows what it lists now. One that
+            // gave no answer in time would be asked once more for that.
+            let isSilent = ((error as? AppError)?.underlyingError as? URLError)?.code == .timedOut
+            guard !isSilent, await isUnlisted(destination, ofContact: publicKey) else { throw error }
             return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
         }
         return try await paying(plan, for: nil, wallet: wallet, hasBegun: hasBegun, isUnanswered: isUnanswered) {
@@ -1689,7 +1691,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard !(error is PaykitSendRefused) else { throw error }
             try Task.checkCancellation()
             Logger.warn("No invoice from an LNURL: \(error)", context: Self.context)
-            throw AppError(paymentFailureReason: nil)
+            throw AppError(paymentFailureReason: nil, underlyingError: error)
         }
         return plan
     }

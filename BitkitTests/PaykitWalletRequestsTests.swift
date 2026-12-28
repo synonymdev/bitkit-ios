@@ -5658,6 +5658,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(paid.count, 0)
     }
 
+    func testAPaymentToAContactEndsOnceTheirLnurlGaveNoInvoiceInTime() async throws {
+        let contact = try key(1)
+        let lnurl = destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1old")
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1new")], plans: plans)
+        var silent = PaykitLnurlPay.fake(limits: (1000, 9_000_000))
+        silent.limit = .milliseconds(100)
+        silent.invoice = { _, _, _ in
+            try? await Task.sleep(for: .seconds(1))
+            return Self.invoice
+        }
+        let host = host(destinations: destinations, canPayWithoutRequest: true, lnurl: silent)
+
+        do {
+            let payment = try await host.payContact(
+                contact.publicKey, plan: PaykitPaymentPlan(rail: .lightning, amountSats: 1500, destination: lnurl)
+            )
+            XCTFail("Its service gave no invoice: \(payment)")
+        } catch {
+            XCTAssertTrue(error is Bitkit.AppError, "\(error)")
+        }
+
+        let asks = await destinations.contactAsks
+        XCTAssertEqual(asks, 0, "To find another way would take as long once more")
+        XCTAssertFalse(host.isPaying(contact: contact.publicKey))
+    }
+
     func testAContactsPaymentPaykitCantTellTheOutcomeOfIsNeverRefused() async throws {
         let contact = try key(1)
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
