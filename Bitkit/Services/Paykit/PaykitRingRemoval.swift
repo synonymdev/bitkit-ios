@@ -35,14 +35,16 @@ enum PaykitSessionRefusal {
     }
 
     private static func notedOwnPubky() -> String? {
-        guard let pubky = ownPubky(), isNoted(for: pubky) else { return nil }
+        guard let pubky = try? ownPubky(), isNoted(for: pubky) else { return nil }
         return pubky
     }
 
-    /// The pubky made in Bitkit that is signed in.
-    private static func ownPubky() -> String? {
-        guard AdoptedPubkyReference.current == nil, let secretKeyHex = PubkyProfileManager.activeSecretKeyHex() else { return nil }
-        return try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+    /// The pubky made in Bitkit that is signed in. Throws where the keychain doesn't give its key out, which isn't the same as none.
+    private static func ownPubky(
+        loadKey: (KeychainEntryType) throws -> String? = { try Keychain.loadString(key: $0) }
+    ) throws -> String? {
+        guard AdoptedPubkyReference.current == nil, let secretKeyHex = try loadKey(.pubkySecretKey), !secretKeyHex.isEmpty else { return nil }
+        return try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
     }
 
     /// Whether the session of `pubky` was refused and none took its place yet.
@@ -50,11 +52,14 @@ enum PaykitSessionRefusal {
         (try? PaykitRingKnowledge.of(pubky, store: store))?.isSessionRefused == true
     }
 
-    /// `isNoted` of the pubky made in Bitkit that is signed in. While it is, nothing happens by the own key, and neither while the note or
-    /// the marker can't be read, as waiting costs nothing.
-    static func isNotedForOwnPubky(store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) -> Bool {
-        guard let pubky = ownPubky() else { return false }
+    /// `isNoted` of the pubky made in Bitkit that is signed in. While it is, nothing happens by the own key, and neither while the key, the
+    /// note or the marker can't be read, as waiting costs nothing.
+    static func isNotedForOwnPubky(
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        loadKey: (KeychainEntryType) throws -> String? = { try Keychain.loadString(key: $0) }
+    ) -> Bool {
         do {
+            guard let pubky = try ownPubky(loadKey: loadKey) else { return false }
             return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept()).isSessionRefused
         } catch {
             return true

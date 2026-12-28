@@ -538,6 +538,33 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky())
     }
 
+    func testTheGateReadsTheNoteOnce() throws {
+        struct Locked: Error {}
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        let refused = try Keychain.load(key: .paykitRingNote)
+        try KeychainPaykitEnrollmentStateStore().save(
+            .fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        )
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+
+        PaykitRingNote.$stored.withValue({
+            let read = reads.withLock { $0 += 1; return $0 }
+            guard read == 1 else { throw Locked() }
+            return refused
+        }) {
+            XCTAssertTrue(PaykitSessionRefusal.isNotedForOwnPubky())
+        }
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+    }
+
+    func testAnOwnKeyTheKeychainDoesNotGiveOutHoldsItBackAndNoKeyDoesNot() {
+        struct Locked: Error {}
+
+        XCTAssertTrue(PaykitSessionRefusal.isNotedForOwnPubky(loadKey: { _ in throw Locked() }))
+        XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky(loadKey: { _ in nil }))
+    }
+
     func testARefusedEnrollmentThatCannotBeNotedStillKeepsTheOwnKeyFromReplacingARefusedSession() async throws {
         struct Full: Error {}
         try isolateKeychain(.paykitEnrollment, .paykitRingNote, .paykitWalletBackup, .paykitSession)
