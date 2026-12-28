@@ -672,8 +672,6 @@ final class PaykitWalletService: Sendable {
         await ended
     }
 
-    /// The store of an app that left `identity`, with its enrollment marker, but not what the wallet backup carries of it. One
-    /// whose app Pubky Ring removed stays as it is, until Ring approves another, and so does one of another identity.
     /// A pubky made in Bitkit, which signs for it itself, goes on with a new app where the marker's was removed, as one that was
     /// while the pubky was linked from Ring. Another installation that signs refuses that new one.
     static func replaceRemovedApp(of identity: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws {
@@ -683,6 +681,8 @@ final class PaykitWalletService: Sendable {
         _ = try store.enrollAnew(insteadOf: appId)
     }
 
+    /// The store of an app that left `identity`, with its enrollment marker, but not what the wallet backup carries of it. One
+    /// whose app Pubky Ring removed stays as it is, until Ring approves another, and so does one of another identity.
     private static func removeLeftStore(of identity: String?) throws {
         guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
               PubkyPublicKeyFormat.matches(marker.identity, identity)
