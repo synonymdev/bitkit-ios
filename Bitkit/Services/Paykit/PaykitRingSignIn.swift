@@ -82,6 +82,8 @@ struct PaykitRingSignInCalls {
     var now: () -> Date = Date.init
     var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     var isOwnPubky: (String) -> Bool = { PubkyProfileManager.isOwnPubky($0) }
+    /// The enrollment marker.
+    var loadMarker: () throws -> PaykitEnrollmentState? = { try KeychainPaykitEnrollmentStateStore().load() }
     /// Whether Ring shares the key of `pubky`, so it isn't one Ring only refers to.
     var isRingsPubky: (String) -> Bool = { pubky in
         SharedPubkyKeychain.listRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
@@ -400,6 +402,12 @@ actor PaykitRingSignIn {
     private static func mayTakeWallet(_ state: PaykitRingSignInState, _ calls: PaykitRingSignInCalls) throws -> Bool {
         if state.isOfOwnPubky == true {
             guard calls.isOwnPubky(state.pubky) else { return false }
+            // An app Bitkit signs for itself by now stays.
+            if let marker = try calls.loadMarker(), PubkyPublicKeyFormat.matches(marker.identity, state.pubky),
+               let appId = marker.appId, appId != state.appId, marker.isSignedElsewhere != true
+            {
+                return false
+            }
             if calls.isRingsPubky(state.pubky) {
                 return true
             }

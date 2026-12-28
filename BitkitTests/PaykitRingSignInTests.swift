@@ -37,6 +37,7 @@ final class PaykitRingSignInTests: XCTestCase {
         /// Whether the pubky asked about is one made in Bitkit, whose key the phone has.
         var isOwnPubky = false
         var isRingsPubky = false
+        var marker: PaykitEnrollmentState?
         var openedLinks: [URL] = []
         var steps: [Step] = []
         var grants: [Data: PubkyGrantSession] = [:]
@@ -312,6 +313,7 @@ final class PaykitRingSignInTests: XCTestCase {
             )
             calls.isOwnPubky = { _ in self.lock.withLock { self.isOwnPubky } }
             calls.isRingsPubky = { _ in self.lock.withLock { self.isRingsPubky } }
+            calls.loadMarker = { self.lock.withLock { self.marker ?? self.enrollment } }
             return calls
         }
     }
@@ -1053,6 +1055,26 @@ final class PaykitRingSignInTests: XCTestCase {
 
         XCTAssertEqual(resumed?.ending, .signedIn)
         XCTAssertEqual(world.installs, 1)
+    }
+
+    func testASavedRequestNeverReplacesAnAppBitkitSignsForItself() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        await fulfillment(of: [left], timeout: 10)
+        try world.approve(XCTUnwrap(world.openedLinks.first))
+        var marker = try PaykitEnrollmentState.fresh(identity: Self.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([0xB2])
+        world.marker = marker
+
+        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+        XCTAssertNil(resumed)
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+        XCTAssertEqual(world.installs, 0)
     }
 
     /// The sign-out ended between the retry's check and its request.
