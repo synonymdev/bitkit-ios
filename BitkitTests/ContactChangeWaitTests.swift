@@ -11,6 +11,8 @@ final class ContactChangeWaitTests: XCTestCase {
     private var bob = Key(publicKey: "", bytes: Data())
     private let owner = "pubky" + String(repeating: "o", count: 52)
     private let nextOwner = "pubky" + String(repeating: "n", count: 52)
+    /// Nil when it can't be read.
+    private lazy var identity: String? = owner
     private let signIn = SignIn()
     private var leaving: [Bool] = []
     /// What happens once Alice's deletion ended.
@@ -144,6 +146,34 @@ final class ContactChangeWaitTests: XCTestCase {
             try await manager.loadContacts(for: owner)
             XCTAssertTrue(manager.contacts.isEmpty, "\(error)")
             XCTAssertTrue(isNoted(alice), "\(error)")
+        }
+    }
+
+    func testARemovalPaykitMayStillSendIsToldAsUnconfirmedAlsoWhileTheIdentityCantBeRead() async throws {
+        identity = nil
+        let kept = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1])))
+        let ends: [(step: Step, error: Error, mayGo: Bool)] = [
+            (.removeKept, WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), true),
+            (.removeKept, kept, true),
+            (.removeKept, Refused(), false),
+            // Paykit removes the reply grant later, which leaves a contact one.
+            (.removeReply, kept, false),
+        ]
+        for (step, error, mayGo) in ends {
+            let name = "\(step), \(error)"
+            let wallet = StepWallet(kept: [alice.bytes], granted: [alice.bytes])
+            let (manager, _) = makeManager(wallet, isSilent: false)
+            try await manager.loadContacts(for: owner)
+            await wallet.fail(step, with: error)
+
+            let told = await toldInTime { try await manager.removeContact(publicKey: self.alice.publicKey) }
+
+            XCTAssertThrowsError(try XCTUnwrap(told).get(), name) {
+                XCTAssertEqual($0 as? PaykitContactsError == .unconfirmed, mayGo, "\(name): \($0)")
+            }
+            XCTAssertEqual(manager.contacts.map(\.publicKey), [alice.publicKey], name)
+            let reads = await wallet.calls.count(where: { $0 == .list })
+            XCTAssertEqual(reads, 2, "\(name): after the load and its own read it asks nothing more")
         }
     }
 
@@ -285,6 +315,23 @@ final class ContactChangeWaitTests: XCTestCase {
             try await manager.loadContacts(for: owner)
             XCTAssertEqual(manager.contacts.map(\.publicKey), [alice.publicKey], "\(error)")
         }
+    }
+
+    func testAnAdditionThatEndsBeforeItsSaveBeganIsToldAsFailed() async throws {
+        let wallet = StepWallet()
+        let (manager, _) = makeManager(wallet, isSilent: false)
+        try await manager.loadContacts(for: owner)
+        await wallet.fail(.list, with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+
+        let told = await toldInTime {
+            try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice"))
+        }
+
+        XCTAssertThrowsError(try XCTUnwrap(told).get()) {
+            XCTAssertNotEqual($0 as? PaykitContactsError, .unconfirmed)
+        }
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains(.keep))
     }
 
     func testTheLastOfASaveAndADeletionCounts() async throws {
@@ -447,7 +494,7 @@ final class ContactChangeWaitTests: XCTestCase {
             },
             denyListChanged: {}, contactGone: { _, _ in }, contactKept: { _ in }, contactsRead: { _ in }, requestsLeft: { _ in }
         )
-        let owner = owner
+        let identity = identity
         let signIn = signIn
         let manager = ContactsManager(
             contactsHost: host,
@@ -462,7 +509,7 @@ final class ContactChangeWaitTests: XCTestCase {
             answerWait: PaykitAnswerWait(limit: .milliseconds(50), lastStoreWrite: { isSilent() ? nil : .now }),
             fetchFollows: { _ in [] },
             fetchRemoteProfile: { _ in nil },
-            currentIdentity: { owner },
+            currentIdentity: { identity },
             shopContactImporter: ShopContactImporter(
                 listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }
             ),
