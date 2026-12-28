@@ -1353,12 +1353,13 @@ class ContactsManager: ObservableObject {
             try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
             walletRemovals[id]?.staysNoted = true
         } catch {
-            // A paused wallet removes nobody, and lists nobody either. After a sign-out or switch the wallet open is another
-            // one, which tells nothing.
-            let isKept = if PaykitWalletPause.isRefusal(error) {
-                true
-            } else {
-                await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
+            let isKept = switch error {
+            // A paused wallet removes nobody, and lists nobody either.
+            case _ where PaykitWalletPause.isRefusal(error): true
+            // The check of the subscriptions, which comes before anything is removed.
+            case PaykitContactsError.activeSubscription, is PaykitRequestsError: true
+            // After a sign-out or switch the wallet open is another one, which tells nothing.
+            default: await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
             }
             if !isKept || PaykitWalletService.mayTakeEffect(error) {
                 walletRemovals[id]?.staysNoted = true
