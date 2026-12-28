@@ -1496,6 +1496,49 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// Its restore could still be under way with its key, which without its reference would be kept as Bitkit's own.
+    @MainActor
+    func testTheOwnPubkyIsLinkedFromRingWhileAnotherOneIsLinked() async throws {
+        try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, seed, signIn in
+            let other = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
+            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, other)
+            var adopted: [String] = []
+
+            _ = try await manager.signInWithRingIdentity(
+                pubky: pubky, isRequestOpen: { _ in false }, needsApproval: { _ in false },
+                adopt: {
+                    adopted.append($0)
+                    return try await manager.adoptRingIdentity(
+                        pubky: $0, loadSecret: { _, _ in secretKeyHex }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                    )
+                },
+                ownSecretKey: seed,
+                askAsOwn: { XCTFail("It isn't signed in as Bitkit's own") }
+            )
+
+            XCTAssertEqual(adopted, [pubky])
+            XCTAssertNil(manager.ownRingAsk)
+            XCTAssertEqual(AdoptedPubkyReference.current?.pubky, pubky)
+            XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        }
+    }
+
+    @MainActor
+    func testAFailedSignInWithTheOwnKeyLinksNothing() async throws {
+        struct Offline: Error {}
+        try await withRowOfTheOwnPubky { manager, pubky, _, seed, _ in
+            do {
+                _ = try await manager.adoptRingIdentity(
+                    pubky: pubky, loadSecret: { _, _ in nil }, signIn: { _ in throw Offline() }, fetchProfile: { _ in nil }, ownSecretKey: seed
+                )
+                XCTFail("The sign-in failed")
+            } catch is Offline {}
+
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertNil(manager.publicKey)
+        }
+    }
+
     @MainActor
     func testARingRowFailsWhileTheSeedCannotBeReadAndNeverLinksByMistake() async throws {
         struct Locked: Error {}
@@ -1538,7 +1581,10 @@ final class PubkyProfileManagerTests: XCTestCase {
             try await body(
                 RecoveryProfileManager(), pubky, secretKeyHex,
                 { try PubkyProfileManager.walletSeedSecretKey(of: $0) { _ in mnemonic } },
-                { try Keychain.upsert(key: .pubkySecretKey, data: Data($0.utf8)) }
+                {
+                    guard AdoptedPubkyReference.current == nil else { return }
+                    try Keychain.upsert(key: .pubkySecretKey, data: Data($0.utf8))
+                }
             )
         }
     }

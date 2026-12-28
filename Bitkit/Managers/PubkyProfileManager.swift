@@ -799,7 +799,7 @@ class PubkyProfileManager: ObservableObject {
         let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
         let adopt = adopt ?? { try await self.adoptRingIdentity(pubky: $0) }
         // The wallet's own pubky signs in with its own key at once. Where Ring signs for it, it is asked after, as for any own pubky.
-        if !Self.isRingAdopted(publicKey: pubky), try ownSecretKey(pubky) != nil {
+        if AdoptedPubkyReference.current == nil, try ownSecretKey(pubky) != nil {
             let profile = try await adopt(pubky)
             let askAsOwn = askAsOwn ?? { try await self.retryPaykitWallet() }
             // The screen goes on meanwhile, and the user stays signed in whatever Ring answers.
@@ -927,7 +927,8 @@ class PubkyProfileManager: ObservableObject {
 
     /// Signs in with a pubky owned by Pubky Ring, unless another one is signed in. The secret is read just-in-time and
     /// never persisted here. Throws
-    /// `RingManagesIdentity`, signed out again, when Bitkit may not set the pubky up by itself.
+    /// `RingManagesIdentity`, signed out again, when Bitkit may not set the pubky up by itself. The wallet's own pubky signs in with
+    /// its own key instead, which is kept as after creating it.
     func adoptRingIdentity(
         pubky: String,
         loadSecret: (String, String) -> String? = SharedPubkyKeychain.loadSecret,
@@ -959,8 +960,8 @@ class PubkyProfileManager: ObservableObject {
         let sourceApp = SharedPubkyKeychain.ringSourceApp
         let previousAdoptedIdentity = AdoptedPubkyReference.current
         // The pubky the wallet's seed gives stays Bitkit's own, also when chosen from Ring's row: its own key signs in, and it isn't
-        // linked from Ring.
-        let ownKey = try Self.isRingAdopted(publicKey: pubky) ? nil : ownSecretKey(pubky)
+        // linked from Ring. Not while one is linked: that one's restore could take the missing reference for its key being Bitkit's.
+        let ownKey = try previousAdoptedIdentity == nil ? ownSecretKey(pubky) : nil
         guard let secretKeyHex = ownKey ?? loadSecret(sourceApp, pubky) else {
             throw PubkyServiceError.authFailed("Pubky Ring key unavailable")
         }
@@ -968,7 +969,9 @@ class PubkyProfileManager: ObservableObject {
 
         // Connecting the saved pubky again keeps its profile on screen, not the choice.
         isAdoptingRingIdentity = !PubkyPublicKeyFormat.matches(previousAdoptedIdentity?.pubky, pubky)
-        AdoptedPubkyReference.current = isOwn ? nil : (sourceApp, pubky)
+        if !isOwn {
+            AdoptedPubkyReference.current = (sourceApp, pubky)
+        }
         let adoptedPublicKey: String
         do {
             adoptedPublicKey = try await Task.detached {
@@ -993,8 +996,10 @@ class PubkyProfileManager: ObservableObject {
                 throw RingManagesIdentity()
             }
         } catch {
-            let currentAdoptedIdentity = AdoptedPubkyReference.current
-            if isOwn ? currentAdoptedIdentity == nil : currentAdoptedIdentity.map({ $0 == (sourceApp, pubky) }) == true {
+            if let currentAdoptedIdentity = AdoptedPubkyReference.current,
+               currentAdoptedIdentity.sourceApp == sourceApp,
+               currentAdoptedIdentity.pubky == pubky
+            {
                 AdoptedPubkyReference.current = previousAdoptedIdentity
             }
             throw error
