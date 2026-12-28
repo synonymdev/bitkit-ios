@@ -5,7 +5,6 @@ import UIKit
 
 /// The wallet calls paying under an Allowance reads.
 protocol PaykitAutomaticPaymentsWallet: PaykitRequestReading {
-    func allowances() async throws -> AllowanceList
     func keptPeer(peer: Data) async throws -> KeptPeer
     /// Whether a message of the contact with this identity waits to be judged, as while its sender is looked up.
     func hasUnjudgedMessageFrom(counterparty: Data) async throws -> Bool
@@ -675,7 +674,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard isEnabled(), !isOwnKeyHeldBack(), await canPay(sats), let wallet = await wallet() else { return false }
         do {
             let paying = try await payingAllowances(wallet).allowances
-            guard let request = try await wallet.requestNow(id), await openRequest() != id else { return false }
+            guard let request = try await wallet.requestNow(id, hasReadAllowances: true), await openRequest() != id else { return false }
             // Last, as the user can delete the contact while the rest waits for the wallet, and leave the app while the server is asked.
             guard try await isContactNow(id.payee, wallet) == true, await isUserHere(), !isLeaving(id.payee) else { return false }
             // By what is noted now, as the contact can be gone and back since.
@@ -1101,7 +1100,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Allowances are off, as one accepted meanwhile pays once they are on again. Nothing is taken from the file, which may be the one
     /// that can't be read.
     private func mayAnyPay(_ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
-        guard let appId = try? await wallet.appId(), let list = try? await Self.list(wallet) else { return true }
+        guard let appId = try? await wallet.appId(), let list = try? await wallet.listedAllowances() else { return true }
         return !list.hasAllThatOpen || list.entries.contains { Self.mayStillPay($0) && $0.isExecuted(by: appId) }
     }
 
@@ -1235,7 +1234,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var failure: Error?
         let isEnabled = isEnabled()
         let appId = try await wallet.appId()
-        let list = try await Self.list(wallet)
+        let list = try await wallet.listedAllowances()
         (paying.isWhole, paying.hasAllThatOpen) = (list.leftOut == 0, list.hasAllThatOpen)
         paying.listed = Set(list.entries.map(\.record.hex))
         paying.contacts = Set(list.entries.filter(Self.mayStillPay).map(\.counterparty))
@@ -1304,15 +1303,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             throw failure
         }
         return paying
-    }
-
-    /// While an Allowance waits for its key, Paykit may answer nothing at all, which leaves them all out.
-    private static func list(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> AllowanceList {
-        do {
-            return try await wallet.allowances().listed()
-        } catch let WalletError.RetryLater(failure) where failure.code() == "value_awaits_key" {
-            return AllowanceList(entries: [], leftOut: 1, neverOpen: 0, complete: true)
-        }
     }
 
     /// Not one that waits for its answer, or for the check of its acceptance: it starts with that acceptance.

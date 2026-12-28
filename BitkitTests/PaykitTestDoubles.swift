@@ -353,6 +353,28 @@ extension PaykitAutomaticPayments {
     }
 }
 
+/// A fake wallet that tells of one request what its list does, so no test can have the two differ.
+protocol PaykitFakeRequestReading: PaykitRequestReading {
+    /// What it lists as it is asked, for the whole list as for one request.
+    func answerRequests() async throws -> OneTimeRequestList
+}
+
+extension PaykitFakeRequestReading {
+    func request(id: RequestId) async throws -> OneTimeRequest {
+        try await answerRequests().request(id)
+    }
+}
+
+extension OneTimeRequestList {
+    /// Also of a list that isn't complete, as in Paykit after a provider loss and once another phone goes on with the wallet.
+    func request(_ id: RequestId) throws -> OneTimeRequest {
+        guard let request = entries.first(where: { $0.id == id }) else {
+            throw WalletError.Permanent(failure: PaykitFakeFailure(code: "not_found"))
+        }
+        return request
+    }
+}
+
 extension OneTimeRequest {
     /// A request with none of the terms this wallet only shows.
     init(

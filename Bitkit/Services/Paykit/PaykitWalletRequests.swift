@@ -11,15 +11,36 @@ protocol PaykitIdentityWallet: Sendable {
     func blockedCounterparties() async throws -> [Data]
 }
 
-/// The wallet call that lists the one-time requests.
+/// The wallet calls that read the one-time requests.
 protocol PaykitRequestReading: Sendable {
     func requests() async throws -> OneTimeRequestList
+    /// One of them as `requests` lists it, without a read of the others.
+    func request(id: RequestId) async throws -> OneTimeRequest
+    func allowances() async throws -> AllowanceList
 }
 
 extension PaykitRequestReading {
-    /// The request as the wallet has it now. What a payment goes by is read here, never from an answer kept for the screens.
-    func requestNow(_ id: RequestId) async throws -> OneTimeRequest? {
-        try await requests().listed().entries.first { $0.id == id }
+    /// The request as the wallet has it now, nil when it doesn't list it. What a payment goes by is read here, never from an answer kept
+    /// for the screens. One request doesn't tell whether records can be missing. The Allowances do, by the same records, so they are read
+    /// first, unless the caller `hasReadAllowances` just before.
+    func requestNow(_ id: RequestId, hasReadAllowances: Bool = false) async throws -> OneTimeRequest? {
+        if !hasReadAllowances {
+            _ = try await listedAllowances()
+        }
+        do {
+            return try await request(id: id)
+        } catch let WalletError.Permanent(failure) where failure.code() == "not_found" {
+            return nil
+        }
+    }
+
+    /// While an Allowance waits for its key, Paykit may answer nothing at all, which leaves them all out.
+    func listedAllowances() async throws -> AllowanceList {
+        do {
+            return try await allowances().listed()
+        } catch let WalletError.RetryLater(failure) where failure.code() == "value_awaits_key" {
+            return AllowanceList(entries: [], leftOut: 1, neverOpen: 0, complete: true)
+        }
     }
 }
 
@@ -58,7 +79,7 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
 }
 
 extension PaykitRequestsWallet {
-    /// As `requestNow`, for a subscription.
+    /// The subscription as the wallet has it now. One alone takes Paykit as long as all of them, as it looks for its periods.
     func recurringRequestNow(_ id: RequestId) async throws -> RecurringRequest? {
         try await recurringRequests().listed().entries.first { $0.id == id }
     }

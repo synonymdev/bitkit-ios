@@ -8780,7 +8780,16 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func requests() async throws -> OneTimeRequestList {
         await read("requests")
-        return OneTimeRequestList(entries: listed.withLock { $0 }, leftOut: 0, notLoaded: notLoaded.withLock { $0 }, complete: true)
+        return listedRequests
+    }
+
+    override func request(id: RequestId) async throws -> OneTimeRequest {
+        await read("request")
+        return try listedRequests.request(id)
+    }
+
+    private var listedRequests: OneTimeRequestList {
+        OneTimeRequestList(entries: listed.withLock { $0 }, leftOut: 0, notLoaded: notLoaded.withLock { $0 }, complete: true)
     }
 
     override func payeeActivity() async throws -> PayeeActivityList {

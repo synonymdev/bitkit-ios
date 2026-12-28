@@ -31,7 +31,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     private struct SendFailed: Error {}
 
-    private actor FakeWallet: PaykitRequestsWallet, PaykitContactsWallet, PaykitAutomaticPaymentsWallet {
+    private actor FakeWallet: PaykitRequestsWallet, PaykitFakeRequestReading, PaykitContactsWallet, PaykitAutomaticPaymentsWallet {
         struct PayCall {
             let id: RequestId
             let options: PaymentOptions
@@ -146,7 +146,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             PaykitWalletReads.shared.expire()
         }
 
+        /// How often the whole list was asked for, and how often that or one request alone was.
         private(set) var requestReads = 0
+        private(set) var requestAnswers = 0
 
         private var duringRequests: (@Sendable () async -> Void)?
 
@@ -162,6 +164,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func requests() async throws -> OneTimeRequestList {
             requestReads += 1
+            return try await answerRequests()
+        }
+
+        func answerRequests() async throws -> OneTimeRequestList {
+            requestAnswers += 1
             if let requestsError {
                 throw requestsError
             }
@@ -338,8 +345,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
             Data([7])
         }
 
+        private var allowancesError: Error?
+
+        func set(allowancesError: Error?) {
+            self.allowancesError = allowancesError
+        }
+
         func allowances() async throws -> AllowanceList {
-            AllowanceList(entries: allowanceViews, leftOut: 0, neverOpen: 0, complete: isComplete)
+            if let allowancesError {
+                throw allowancesError
+            }
+            return AllowanceList(entries: allowanceViews, leftOut: 0, neverOpen: 0, complete: isComplete)
         }
 
         /// Everyone is a contact until they are set.
@@ -2207,18 +2223,115 @@ final class PaykitWalletRequestsTests: XCTestCase {
             if isListed {
                 _ = try await host.incomingRequests()
             }
-            let before = await wallet.requestReads
+            let before = await (lists: wallet.requestReads, answers: wallet.requestAnswers)
 
             _ = try await host.pay(PaykitIncomingRequest(request, payee: key(1).publicKey), plan: lightningPlan)
 
-            let reads = await wallet.requestReads - before
-            XCTAssertEqual(reads, isListed ? 0 : 1, "Each one can wait for a call the wallet still runs")
+            let after = await (lists: wallet.requestReads, answers: wallet.requestAnswers)
+            XCTAssertEqual(after.answers - before.answers, isListed ? 0 : 1, "Each one can wait for a call the wallet still runs")
+            XCTAssertEqual(after.lists, before.lists, "One request doesn't need the others")
             let staged = await wallet.payCalls.last?.stagedPlan
             XCTAssertEqual(staged?.reviewedReference, request.paymentReference)
             XCTAssertEqual(staged?.request?.expiresAt, request.payableUntilMs.map { Date(paykitMs: $0) })
         }
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["receive", "pay", "receive", "pay"], "The feed is still read before each")
+    }
+
+    /// However Paykit reads it. What the app makes of a request comes after, by the same rules for both.
+    func testARequestReadAloneIsTheOneTheWalletLists() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let statuses: [OneTimeRequestStatus] = [
+            .open, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid, .rejected, .cancelled, .expired, .held, .unrecorded,
+            .blocked, .divergent, .other,
+        ]
+        let other = try oneTime(payee: key(2).bytes)
+        for status in statuses {
+            for (expiresAtMs, isManualOnly) in [(1, true), (1, false), (nil, true), (nil, false)] as [(UInt64?, Bool)] {
+                var request = try oneTime(payee: key(1).bytes, status: status)
+                request.proposalExpiresAtMs = expiresAtMs
+                request.manualOnly = isManualOnly
+                await wallet.set(requests: [other, request])
+                let listed = try await wallet.requests().listed().entries.last
+                let lists = await wallet.requestReads
+
+                let alone = try await wallet.requestNow(request.id)
+
+                XCTAssertNotNil(alone)
+                XCTAssertEqual(String(describing: alone), String(describing: listed))
+                let after = await wallet.requestReads
+                XCTAssertEqual(after, lists)
+            }
+        }
+        await wallet.set(requests: [other])
+        let gone = try await wallet.requestNow(oneTime(payee: key(1).bytes).id)
+        XCTAssertNil(gone)
+    }
+
+    /// Paykit answers for one request although others can be missing: after a provider loss, and once another phone goes on.
+    func testARequestReadAloneTellsNothingWhileRecordsCanBeMissing() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        defer { PaykitWalletPause.shared.set(false) }
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        for (isComplete, isPaused) in [(false, false), (false, true), (true, true), (true, false)] {
+            await wallet.set(isComplete: isComplete)
+            PaykitWalletPause.shared.set(isPaused)
+            let expected: PaykitRequestsError? = isComplete ? nil : isPaused ? .walletPaused : .recordsNotListed
+            let reads: [(name: String, read: () async throws -> OneTimeRequest?)] = [
+                ("listed", { try await wallet.requests().listed().entries.first }),
+                ("alone", { try await wallet.requestNow(request.id) }),
+            ]
+            for (name, read) in reads {
+                do {
+                    let read = try await read()
+                    XCTAssertEqual(read?.id, request.id, name)
+                    XCTAssertNil(expected, "\(name), paused: \(isPaused)")
+                } catch {
+                    XCTAssertEqual(error as? PaykitRequestsError, expected, "\(name), paused: \(isPaused)")
+                }
+            }
+        }
+    }
+
+    /// Only that an Allowance waits for its key says nothing of the requests.
+    func testARequestIsReadAloneWhileAnAllowanceWaitsForItsKey() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(allowancesError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "value_awaits_key")))
+        let alone = try await wallet.requestNow(request.id)
+        XCTAssertEqual(alone?.id, request.id)
+
+        await wallet.set(allowancesError: WalletError.Closed)
+        do {
+            _ = try await wallet.requestNow(request.id)
+            XCTFail("Nothing told whether records are missing")
+        } catch WalletError.Closed {}
+
+        await wallet.set(allowancesError: nil)
+        await wallet.set(requestsError: SendFailed())
+        do {
+            _ = try await wallet.requestNow(request.id)
+            XCTFail("The request couldn't be read")
+        } catch is SendFailed {}
+    }
+
+    func testNothingIsPaidByHandWhileTheRecordOfTheRequestCanBeMissing() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let request = try PaykitIncomingRequest(oneTime(payee: key(1).bytes), payee: key(1).publicKey)
+        await wallet.set(isComplete: false)
+        for (isPaused, expected) in [(false, PaykitRequestsError.recordsNotListed), (true, .walletPaused)] {
+            PaykitWalletPause.shared.set(isPaused)
+            do {
+                _ = try await host().pay(request, plan: lightningPlan)
+                XCTFail("Expected \(expected)")
+            } catch {
+                XCTAssertEqual(error as? PaykitRequestsError, expected)
+            }
+        }
+        let calls = await wallet.payCalls
+        XCTAssertTrue(calls.isEmpty)
     }
 
     func testAPaymentThatPaidDoesntWaitForTheWalletToRecordIt() async throws {
