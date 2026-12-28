@@ -931,6 +931,10 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         isTakenDown = await endpoints.isTakenDown(identity: identity, appId: Data(repeating: 9, count: 16))
         XCTAssertFalse(isTakenDown, "So are those another app of the identity published")
 
+        await endpoints.forgetInvoice()
+        isTakenDown = await endpoints.isTakenDown(identity: identity, appId: appId)
+        XCTAssertTrue(isTakenDown, "Sign-out can forget the invoice without losing the withdrawal result")
+
         await endpoints.resume(PaykitOpenAttempt())
         isTakenDown = await endpoints.isTakenDown(identity: identity, appId: appId)
         XCTAssertFalse(isTakenDown, "The next feed publishes again")
@@ -951,6 +955,12 @@ final class PaykitPublicEndpointsTests: XCTestCase {
 
             await endpoints.withdraw(wallet)
 
+            switch state {
+            case .nothingAccepted, .notPublishing, .superseded:
+                let confirmed = await endpoints.isTakenDown(identity: FakeSources.identity, appId: FakePublicWallet.appId)
+                XCTAssertFalse(confirmed, "No confirmed withdrawal on the homeserver for \(state)")
+            default: break
+            }
             let sets = await wallet.sets
             XCTAssertEqual(sets, Array(repeating: [], count: count), "\(String(describing: error)), \(state)")
         }
@@ -1180,6 +1190,8 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         }
 
         XCTAssertEqual(ended, true, "The endpoints are the other phone's, so a sign-out doesn't wait for it")
+        let removed = await endpoints.isTakenDown(identity: FakeSources.identity, appId: FakePublicWallet.appId)
+        XCTAssertFalse(removed, "A different phone taking over does not confirm withdrawal")
         XCTAssertTrue(PaykitWalletPause.shared.stands)
         let published = await wallet.published
         XCTAssertFalse(before.isEmpty)

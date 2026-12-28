@@ -1483,6 +1483,7 @@
 "profile__delete_subscriptions_confirm" = "Confirmar";
 "profile__delete_subscriptions_description" = "Esto cancelará todas sus suscripciones activas y eliminará su perfil.";
 "profile__manage_subscriptions" = "Administrar suscripciones";
+"profile__delete_addresses_unconfirmed" = "Perfil eliminado. Es posible que tus direcciones de pago sigan siendo públicas.";
 "profile__edit_link_error" = "Corrige el enlace {label} para guardar tu perfil.";
 "profile__link_error_label_length" = "La etiqueta debe tener 100 caracteres o menos.";
 "profile__link_error_label_stored" = "No se puede guardar la etiqueta de este enlace. Elimina el enlace y vuelve a agregarlo.";
