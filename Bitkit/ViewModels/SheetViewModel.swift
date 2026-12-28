@@ -91,7 +91,7 @@ class SheetViewModel: ObservableObject {
     }
 
     /// The payment received last while Delete Profile was open. It counts as seen, so nothing else shows it later.
-    private var waitingReceipt: Any?
+    private var waitingReceipt: ReceivedTxSheetDetails?
 
     @Published var hardwareConnectHandlesPairing = false
     @Published private(set) var isReplacingSheet = false
@@ -138,12 +138,18 @@ class SheetViewModel: ObservableObject {
         [activeSheetConfiguration, pendingSheet].compactMap { $0 }.first { $0.id == .forceTransfer }?.data as? [ChannelDetails]
     }
 
+    /// The transaction `txid` is gone, so it isn't shown as received once Delete Profile is over. A sheet that is open already stays.
+    func dropWaitingReceipt(of txid: String) {
+        guard waitingReceipt?.receiptPayment == txid else { return }
+        waitingReceipt = nil
+    }
+
     /// Shows a sheet. When another sheet is open, it closes first and the new one opens after a delay; the new one opens
     /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it) and no wallet wipe
     /// started meanwhile, whichever scan, deep link or screen asked for it.
     func showSheet(_ id: SheetID, data: Any? = nil, isCurrent: @escaping () -> Bool = { true }) {
         if isProfileDeletionOpen, id == .receivedTx {
-            waitingReceipt = data
+            waitingReceipt = data as? ReceivedTxSheetDetails
             return
         }
         if activeSheetConfiguration?.id == .send, id == .receivedTx {

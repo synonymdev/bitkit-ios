@@ -1,4 +1,5 @@
 @testable import Bitkit
+import LDKNode
 import XCTest
 
 @MainActor
@@ -125,6 +126,28 @@ final class SheetViewModelTests: XCTestCase {
         sheets.isProfileDeletionOpen = true
         sheets.isProfileDeletionOpen = false
         XCTAssertNil(sheets.activeSheetConfiguration, "It shows once")
+    }
+
+    func testAPaymentThatIsGoneBeforeDeleteProfileEndsDoesNotShow() {
+        let events: [(name: String, of: (_ txid: String) -> Event)] = [
+            ("evicted", { .onchainTransactionEvicted(txid: $0) }),
+            ("replaced", { .onchainTransactionReplaced(txid: $0, conflicts: ["cc"]) }),
+        ]
+        for event in events {
+            for (gone, shown) in [("aa", nil), ("bb", 1000 as UInt64?)] {
+                let sheets = SheetViewModel()
+                let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+                sheets.isProfileDeletionOpen = true
+                sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: 1000, receiptPayment: "aa"))
+
+                app.handleLdkNodeEvent(event.of(gone))
+
+                sheets.isProfileDeletionOpen = false
+                XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, shown, "\(gone) \(event.name)")
+                app.handleLdkNodeEvent(event.of("aa"))
+                XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, shown, "One that shows already stays")
+            }
+        }
     }
 
     func testLateDismissOfPreviousSheetKeepsNextSheetOpen() {

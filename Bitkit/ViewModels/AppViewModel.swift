@@ -2554,6 +2554,7 @@ extension AppViewModel {
             }
         case let .onchainTransactionReplaced(txid, conflicts):
             Logger.info("Transaction replaced: \(txid) by \(conflicts.count) conflict(s)")
+            sheetViewModel.dropWaitingReceipt(of: txid)
             Task {
                 if await CoreService.shared.activity.isReceivedTransaction(txid: txid) {
                     await MainActor.run {
@@ -2584,6 +2585,7 @@ extension AppViewModel {
                 accessibilityIdentifier: "TransactionUnconfirmedToast"
             )
         case let .onchainTransactionEvicted(txid):
+            sheetViewModel.dropWaitingReceipt(of: txid)
             Task {
                 let wasReplaced = await CoreService.shared.activity.wasTransactionReplaced(txid: txid)
 
