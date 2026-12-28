@@ -766,7 +766,8 @@ actor PubkySessionService {
         guard let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
               let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex),
               let known = try? PaykitRingKnowledge.of(pubky, store: store),
-              known.marker != nil || known.isSignedElsewhere || known.isSessionRefused
+              // Without either Ring manages nothing here, and its records, which may not be readable, aren't asked for.
+              known.isSignedElsewhere || known.isSessionRefused
         else { return }
         // Where a refusal is noted, one read of Ring's records decides the whole check: a later one that fails would count as Ring gone.
         let records = known.isSessionRefused ? Result { try backend.ringPubkys() } : nil
@@ -775,10 +776,9 @@ actor PubkySessionService {
         if await PaykitSessionRefusal.stands(for: pubky, storedKey: storedKey, ringPubkys: { try records?.get() ?? backend.ringPubkys() }) {
             throw PaykitSessionRefusal.Refused()
         }
-        let listed = try? records?.get()
-        guard await PubkyProfileManager.isManagedByRing(
-            publicKey: pubky, storedKey: storedKey, ringPubkys: { listed ?? SharedPubkyKeychain.listRingIdentities() }
-        ) else { return }
+        // A read that fails stops the check, as in `stands`: it doesn't say that Ring is gone.
+        let listed = try records?.get() ?? backend.ringPubkys()
+        guard await PubkyProfileManager.isManagedByRing(publicKey: pubky, storedKey: storedKey, ringPubkys: { listed }) else { return }
         try check(epoch)
         guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else {
             // Ring approved after a refusal and Bitkit hasn't signed in since. It may have removed that approval again.

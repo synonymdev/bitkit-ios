@@ -490,6 +490,36 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(try PaykitRingKnowledge.of(pubky).waitsForRing)
     }
 
+    /// Before any refusal too, records that can't be read don't say that Ring is gone.
+    func testRecordsThatCannotBeReadAtTheFirstCheckSignNothing() async throws {
+        struct Unreadable: Error {}
+        try saveRingManaged()
+        try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
+        let server = Homeserver()
+
+        _ = try? await service(server, ringPubkys: { throw Unreadable() }).restorePersistedSession()
+
+        XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(server.revoked, [])
+        XCTAssertEqual(try storedSession(), "old")
+    }
+
+    /// Where nothing says that Ring signs, records that can't be read say nothing about the sign-in.
+    func testAnOwnAppSignsInThoughRingsRecordsCannotBeRead() async throws {
+        struct Unreadable: Error {}
+        var marker = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([4])
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
+        let server = Homeserver()
+        server.standing = ["old"]
+
+        let result = try await service(server, ringPubkys: { throw Unreadable() }).restorePersistedSession()
+
+        XCTAssertEqual(result, .restored(publicKey: pubky))
+        XCTAssertEqual(try storedSession(), "old")
+    }
+
     func testTheKeyIsReadOnceForTheWholeCheck() async throws {
         try saveRingManaged()
         try PaykitSessionRefusal.note()
