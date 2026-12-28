@@ -16,7 +16,8 @@ struct ReceivedTxSheetDetails: Codable {
 }
 
 struct ReceivedTxSheetItem: SheetItem {
-    let id: SheetID = .receivedTx
+    /// The one of its presentation: a second payment opens a sheet of its own
+    var id = UUID()
     let size: SheetSize = .large
     let details: ReceivedTxSheetDetails
 }

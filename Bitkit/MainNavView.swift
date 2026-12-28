@@ -97,85 +97,84 @@ struct MainNavView: View {
             guard resumeState.shouldResume(didResume: &didResumePendingPubkyProfileSetup) else { return }
             navigation.navigate(.createProfile)
         }
-        .sheet(
-            item: $sheets.addTagSheetItem,
+        .appSheet(
+            sheets, item: $sheets.addTagSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.addTag, reason: "Add tag sheet dismissed")
+                sheets.hideDismissedSheet(reason: "Add tag sheet dismissed")
             }
         ) {
             config in AddTagSheet(config: config)
         }
-        .sheet(
-            item: $sheets.boostSheetItem,
+        .appSheet(
+            sheets, item: $sheets.boostSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.boost, reason: "Boost sheet dismissed")
+                sheets.hideDismissedSheet(reason: "Boost sheet dismissed")
             }
         ) {
             config in BoostSheet(config: config)
         }
-        .sheet(
-            item: $sheets.backupSheetItem,
+        .appSheet(
+            sheets, item: $sheets.backupSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.backup, reason: "Backup sheet dismissed")
+                sheets.hideDismissedSheet(reason: "Backup sheet dismissed")
                 app.ignoreBackup()
             }
         ) {
             config in BackupSheet(config: config)
         }
-        .sheet(
-            item: $sheets.connectionClosedSheetItem,
+        .appSheet(
+            sheets, item: $sheets.connectionClosedSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.connectionClosed, reason: "Connection closed sheet dismissed")
+                sheets.hideDismissedSheet(reason: "Connection closed sheet dismissed")
             }
         ) {
             config in ConnectionClosedSheet(config: config)
         }
-        .sheet(
-            item: $sheets.transferUnavailableSheetItem,
+        .appSheet(
+            sheets, item: $sheets.transferUnavailableSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.transferUnavailable, reason: "Transfer unavailable sheet dismissed")
+                sheets.hideDismissedSheet(reason: "Transfer unavailable sheet dismissed")
             }
         ) {
             config in TransferUnavailableSheet(config: config)
         }
-        .sheet(
-            item: $sheets.highBalanceSheetItem,
+        .appSheet(
+            sheets, item: $sheets.highBalanceSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.highBalance, reason: "High balance sheet dismissed")
+                sheets.hideDismissedSheet(reason: "High balance sheet dismissed")
                 app.ignoreHighBalance()
             }
         ) {
             config in HighBalanceSheet(config: config)
         }
-        .sheet(
-            item: $sheets.lnurlAuthSheetItem,
+        .appSheet(
+            sheets, item: $sheets.lnurlAuthSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.lnurlAuth, reason: "LNURL auth sheet dismissed")
+                sheets.hideDismissedSheet(reason: "LNURL auth sheet dismissed")
             }
         ) {
             config in LnurlAuthSheet(config: config)
         }
-        .sheet(
-            item: $sheets.pubkyAuthApprovalSheetItem,
+        .appSheet(
+            sheets, item: $sheets.pubkyAuthApprovalSheetItem,
             onDismiss: {
                 sheets.hideDismissedSheet(reason: "Pubky auth approval sheet dismissed")
             }
-        ) { config in
-            PubkyAuthApprovalSheet(config: config)
-                .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+        ) {
+            config in PubkyAuthApprovalSheet(config: config)
         }
-        .sheet(
-            item: $sheets.lnurlWithdrawSheetItem,
+        .appSheet(
+            sheets, item: $sheets.lnurlWithdrawSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.lnurlWithdraw, reason: "LNURL withdraw sheet dismissed")
+                sheets.hideDismissedSheet(reason: "LNURL withdraw sheet dismissed")
             }
         ) {
             config in LnurlWithdrawSheet(config: config)
         }
-        .sheet(
-            item: $sheets.notificationsSheetItem,
+        .appSheet(
+            sheets, item: $sheets.notificationsSheetItem,
             onDismiss: {
-                sheets.hideSheetIfActive(.notifications, reason: "Notifications sheet dismissed")
+                sheets.hideDismissedSheet(reason: "Notifications sheet dismissed")
                 app.hasSeenNotificationsIntro = true
             }
         ) {
@@ -185,107 +184,107 @@ struct MainNavView: View {
 
     private var navigationWithPaymentSheets: some View {
         navigationWithGeneralSheets
-            .sheet(
-                item: $sheets.paymentRequestsSheetItem,
+            .appSheet(
+                sheets, item: $sheets.paymentRequestsSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.paymentRequests, reason: "Payment requests sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Payment requests sheet dismissed")
                 }
             ) {
                 config in PaymentRequestsSheet(config: config)
             }
-            .sheet(
-                item: $sheets.subscriptionSheetItem,
+            .appSheet(
+                sheets, item: $sheets.subscriptionSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.subscription, reason: "Subscription sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Subscription sheet dismissed")
                 }
             ) {
                 config in SubscriptionSheet(config: config)
             }
-            .sheet(
-                item: $sheets.receiveSheetItem,
+            .appSheet(
+                sheets, item: $sheets.receiveSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.receive, reason: "Receive sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Receive sheet dismissed")
                 }
             ) {
                 config in ReceiveSheet(config: config)
             }
-            .sheet(
-                item: $sheets.receivedTxSheetItem,
+            .appSheet(
+                sheets, item: $sheets.receivedTxSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.receivedTx, reason: "Received transaction sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Received transaction sheet dismissed")
                     usdtReceipts.didDismiss()
                     presentUsdtReceipt()
                 }
             ) {
                 config in ReceivedTx(config: config)
             }
-            .sheet(
-                item: $sheets.btcpayConnectionSheetItem,
+            .appSheet(
+                sheets, item: $sheets.btcpayConnectionSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.btcpayConnection, reason: "BTCPay connection sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "BTCPay connection sheet dismissed")
                 }
             ) {
                 config in BTCPayConnectionSheet(config: config)
             }
-            .sheet(
-                item: $sheets.scannerSheetItem,
+            .appSheet(
+                sheets, item: $sheets.scannerSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.scanner, reason: "Scanner sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Scanner sheet dismissed")
                 }
             ) {
                 config in ScannerSheet(config: config)
             }
-            .sheet(
-                item: $sheets.securitySheetItem,
+            .appSheet(
+                sheets, item: $sheets.securitySheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.security, reason: "Security sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Security sheet dismissed")
                 }
             ) {
                 config in SecuritySheet(config: config)
             }
-            .sheet(item: $sheets.usdtIntroSheetItem, onDismiss: {
-                sheets.hideSheetIfActive(.usdtIntro, reason: "USDT intro dismissed")
+            .appSheet(sheets, item: $sheets.usdtIntroSheetItem, onDismiss: {
+                sheets.hideDismissedSheet(reason: "USDT intro dismissed")
             }) { config in
                 UsdtIntroSheet(config: config)
             }
-            .sheet(
-                item: $sheets.quickpaySheetItem,
+            .appSheet(
+                sheets, item: $sheets.quickpaySheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.quickpay, reason: "Quickpay sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Quickpay sheet dismissed")
                     app.hasSeenQuickpayIntro = true
                 }
             ) {
                 config in QuickpaySheet(config: config)
             }
-            .sheet(
-                item: $sheets.nfcIntroSheetItem,
+            .appSheet(
+                sheets, item: $sheets.nfcIntroSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.nfcIntro, reason: "NFC intro sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "NFC intro sheet dismissed")
                     app.hasSeenNfcIntro = true
                 }
             ) {
                 config in NfcIntroSheet(config: config)
             }
-            .sheet(
-                item: $sheets.sendSheetItem,
+            .appSheet(
+                sheets, item: $sheets.sendSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Send sheet dismissed")
                 }
             ) {
                 config in SendSheet(config: config)
             }
-            .sheet(
-                item: $sheets.forceTransferSheetItem,
+            .appSheet(
+                sheets, item: $sheets.forceTransferSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.forceTransfer, reason: "Force transfer sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Force transfer sheet dismissed")
                 }
             ) {
                 config in ForceTransferSheet(config: config)
             }
-            .sheet(
-                item: $sheets.widgetsSheetItem,
+            .appSheet(
+                sheets, item: $sheets.widgetsSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.widgets, reason: "Widgets sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Widgets sheet dismissed")
                 }
             ) {
                 config in WidgetsSheet(config: config)
@@ -294,26 +293,26 @@ struct MainNavView: View {
 
     private var navigationWithHardwareSheets: some View {
         navigationWithPaymentSheets
-            .sheet(
-                item: $sheets.hardwareConnectSheetItem,
+            .appSheet(
+                sheets, item: $sheets.hardwareConnectSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.hardwareConnect, reason: "Hardware connect sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Hardware connect sheet dismissed")
                 }
             ) {
                 config in HardwareConnectSheet(config: config)
             }
-            .sheet(
-                item: $sheets.hardwarePairingSheetItem,
+            .appSheet(
+                sheets, item: $sheets.hardwarePairingSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.hardwarePairing, reason: "Hardware pairing sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Hardware pairing sheet dismissed")
                 }
             ) {
                 config in HardwarePairingSheet(config: config)
             }
-            .sheet(
-                item: $sheets.renameHardwareWalletSheetItem,
+            .appSheet(
+                sheets, item: $sheets.renameHardwareWalletSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.renameHardwareWallet, reason: "Rename hardware wallet sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "Rename hardware wallet sheet dismissed")
                 }
             ) {
                 config in RenameHardwareWalletSheet(config: config)

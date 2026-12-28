@@ -178,3 +178,39 @@ struct Sheet<Content: View>: View {
         .presentationBackground { contentBackground ?? backgroundColor }
     }
 }
+
+// MARK: - Presentation
+
+extension View {
+    /// `.sheet` for a sheet of `SheetViewModel`. SwiftUI may call `onDismiss` when the next sheet is already asked for, also
+    /// one of the same kind. So `onDismiss` calls `hideDismissedSheet`, which closes only the presentation that ended.
+    func appSheet<Item: Identifiable>(
+        _ sheets: SheetViewModel,
+        item: Binding<Item?>,
+        onDismiss: @escaping () -> Void,
+        @ViewBuilder content: @escaping (Item) -> some View
+    ) -> some View {
+        sheet(item: item, onDismiss: onDismiss) { item in
+            content(item).modifier(ShownSheetMarker(sheets: sheets, presentationID: sheets.activeSheetConfiguration?.presentationID))
+        }
+    }
+}
+
+private struct ShownSheetMarker: ViewModifier {
+    let sheets: SheetViewModel
+    /// Of the time the sheet was made. By the time it appears another one can be asked for.
+    @State private var presentationID: UUID?
+
+    init(sheets: SheetViewModel, presentationID: UUID?) {
+        self.sheets = sheets
+        _presentationID = State(initialValue: presentationID)
+    }
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            if let presentationID {
+                sheets.markSheetShown(presentationID: presentationID)
+            }
+        }
+    }
+}
