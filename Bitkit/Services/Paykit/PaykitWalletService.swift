@@ -1610,7 +1610,9 @@ final class PaykitWalletService: Sendable {
             throw PaykitRingRemoval.RemovedByRing()
         }
         if adopted == nil {
-            try Self.replaceRemovedApp(of: heldIdentity())
+            // By the own key alone: a link made meanwhile must not have its removed app replaced, which waits for Ring.
+            let own = heldSecretKeyHex(adopted: nil).flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
+            try Self.replaceRemovedApp(of: own)
         }
         if let marker = try KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(
                marker.identity,
