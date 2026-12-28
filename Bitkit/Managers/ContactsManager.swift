@@ -1416,10 +1416,7 @@ class ContactsManager: ObservableObject {
     /// unless Paykit may remove them later, which throws `PaykitContactsError.unconfirmed`. The caller has them leaving before:
     /// noted and with the wallet having them still, they would count as saved again.
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
-        guard let owner else {
-            return try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: {})
-        }
-        let (removal, id) = (UUID(), [owner, key])
+        let (removal, id) = (UUID(), [owner ?? "", key])
         defer {
             walletRemovals[id]?.running.remove(removal)
             if walletRemovals[id]?.running.isEmpty == true {
@@ -1430,8 +1427,10 @@ class ContactsManager: ObservableObject {
             try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: { [self] in
                 try await MainActor.run {
                     guard isCurrent() else { throw CancellationError() }
-                    let wasNoted = deletedContacts.contains(key, of: owner)
-                    try deletedContacts.add(key, of: owner)
+                    let wasNoted = owner.map { deletedContacts.contains(key, of: $0) } ?? false
+                    if let owner {
+                        try deletedContacts.add(key, of: owner)
+                    }
                     walletRemovals[id, default: ([], wasNoted)].running.insert(removal)
                 }
             })
@@ -1440,7 +1439,7 @@ class ContactsManager: ObservableObject {
             let mayArrive = PaykitWalletService.mayTakeEffect(error)
             let isPaused = PaykitWalletPause.isRefusal(error)
             // After a sign-out or switch the wallet open is another one, and a paused one, which removes nobody, lists nobody either.
-            let stays = if mayArrive || !isCurrent() {
+            let stays = if owner == nil || mayArrive || !isCurrent() {
                 false
             } else if isPaused {
                 true
@@ -1450,7 +1449,7 @@ class ContactsManager: ObservableObject {
             if !stays {
                 walletRemovals[id]?.staysNoted = true
             }
-            if let removals = walletRemovals[id], removals.running == [removal], !removals.staysNoted, isCurrent() {
+            if let owner, let removals = walletRemovals[id], removals.running == [removal], !removals.staysNoted, isCurrent() {
                 deletedContacts.remove(key, of: owner)
             }
             guard mayArrive, !isPaused else { throw error }
