@@ -697,11 +697,14 @@ class PubkyProfileManager: ObservableObject {
         loadStoredSecretKey: () async throws -> String? = {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
         },
-        signIn: (String) async throws -> String = { secretKeyHex in
+        signIn: (String, Int) async throws -> String = { secretKeyHex, epoch in
             try await Task.detached {
-                _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex)
+                _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, epoch: epoch)
                 return try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             }.value
+        },
+        signUp: @escaping @Sendable (String, Int) async throws -> Void = {
+            try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: $0, epoch: $1)
         }
     ) async throws {
         try Self.beginSessionMutation()
@@ -727,12 +730,14 @@ class PubkyProfileManager: ObservableObject {
         let clears = Self.identityClears
         var isSignedIn = false
         do {
+            // Before either key is read, so a sign-out or wipe from then on ends the sign-in or sign-up.
+            let epoch = try await PubkyService.admitSignIn()
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
-                signIn: signIn,
+                signIn: { try await signIn($0, epoch) },
                 signUp: {
                     let (publicKey, secretKeyHex) = try await self.deriveKeys()
-                    try await Task.detached { try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: secretKeyHex) }.value
+                    try await Task.detached { try await signUp(secretKeyHex, epoch) }.value
                     return publicKey
                 },
                 createProfile: { publicKey in
@@ -932,7 +937,7 @@ class PubkyProfileManager: ObservableObject {
     func adoptRingIdentity(
         pubky: String,
         loadSecret: (String, String) -> String? = SharedPubkyKeychain.loadSecret,
-        signIn: @escaping @Sendable (String) async throws -> Void = { try await PubkyProfileManager.signInWithRingKey($0) },
+        signIn: (@Sendable (String) async throws -> Void)? = nil,
         signOut: @escaping @Sendable () async throws -> Void = { try await PubkyService.signOut() },
         forgetSessionAccess: @escaping @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
         fetchProfile: (@Sendable (String) async -> PubkyProfile?)? = nil,
@@ -957,6 +962,10 @@ class PubkyProfileManager: ObservableObject {
             isAdoptingRingIdentity = false
             Self.endSessionMutation()
         }
+        // Before the key is read, so a sign-out or wipe from then on ends the sign-in.
+        let epoch = try await PubkyService.admitSignIn()
+        guard revision == Self.sessionRevision else { throw CancellationError() }
+        let signIn = signIn ?? { try await Self.signInWithRingKey($0, epoch: epoch) }
         let sourceApp = SharedPubkyKeychain.ringSourceApp
         let previousAdoptedIdentity = AdoptedPubkyReference.current
         // The pubky the wallet's seed gives stays Bitkit's own, also when chosen from Ring's row: its own key signs in, and it isn't
@@ -1151,19 +1160,21 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    private nonisolated static func signInWithRingKey(_ secretKeyHex: String) async throws {
+    private nonisolated static func signInWithRingKey(_ secretKeyHex: String, epoch: Int) async throws {
         let publicKey = try publicKeyFromSecretKey(secretKeyHex)
         do {
             // `isAdoptedIdentityManagedElsewhere` starts the wallet, whose answer is needed. A second start beside it would set
             // the wallet up twice and could use up the time the first one's answer has.
-            _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, startsPaykitWallet: false)
+            _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex, startsPaykitWallet: false, epoch: epoch)
         } catch let removed as PaykitRingRemoval.RemovedByRing {
             throw removed
+        } catch PubkyServiceError.identityChanged {
+            throw PubkyServiceError.identityChanged
         } catch {
             Logger.warn("Sign-in with the Pubky Ring key failed: \(error)", context: "PubkyProfileManager")
             // Signup rewrites the homeserver record, so only a Ring key that was never published signs up.
             guard await Self.isUnpublishedIdentity(publicKey: publicKey) else { throw error }
-            try await PubkySignUp.shared.signUp(secretKeyHex: secretKeyHex)
+            try await PubkySignUp.shared.signUp(secretKeyHex: secretKeyHex, epoch: epoch)
         }
     }
 

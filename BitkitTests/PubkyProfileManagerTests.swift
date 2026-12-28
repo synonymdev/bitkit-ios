@@ -1156,6 +1156,31 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The epoch comes before the key, so a sign-out since the key was read ends the sign-in too.
+    @MainActor
+    func testAdoptionIsRefusedDuringASignOutBeforeItReadsTheKey() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            await PubkySessionService.shared.beginProfileTeardown()
+            let adoption = await Task {
+                try await manager.adoptRingIdentity(
+                    pubky: ringKeyA,
+                    loadSecret: { _, _ in
+                        XCTFail("The sign-out comes first")
+                        return nil
+                    },
+                    signIn: { _ in }
+                )
+            }.result
+            await PubkySessionService.shared.endProfileTeardown()
+
+            XCTAssertThrowsError(try adoption.get()) { error in
+                guard case PubkyServiceError.identityChanged = error else { return XCTFail("\(error)") }
+            }
+            XCTAssertNil(AdoptedPubkyReference.current)
+        }
+    }
+
     @MainActor
     func testAutomaticPaykitSessionAppearsWhenTheSessionChangeEndsAndIsAnnounced() async throws {
         try await withEmptyIdentityStorage {
@@ -3596,6 +3621,50 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The sign-out comes and ends once the key is read, the stored one or a new one.
+    @MainActor
+    func testCreateIdentityEndsWithASignOutThatRanSinceItsKeyWasRead() async throws {
+        let signOut: () async -> Void = {
+            await PubkySessionService.shared.beginProfileTeardown()
+            await PubkySessionService.shared.endProfileTeardown()
+        }
+        for storedKey in ["key", nil] {
+            try await withRestoredProfileDefaults {
+                let publications = ProfilePublications()
+                let manager = KeyDerivationProbeProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                manager.deriveKeysOperation = {
+                    await signOut()
+                    return (ringKeyA, "key")
+                }
+
+                do {
+                    try await manager.createIdentity(
+                        name: "Alice", bio: "", links: [],
+                        loadStoredSecretKey: {
+                            if storedKey != nil {
+                                await signOut()
+                            }
+                            return storedKey
+                        },
+                        // As the session service, before it asks the homeserver.
+                        signIn: { _, epoch in
+                            _ = try await PubkySessionService.shared.admit(epoch)
+                            return ringKeyA
+                        },
+                        signUp: { _, epoch in _ = try await PubkySessionService.shared.admit(epoch) }
+                    )
+                    XCTFail("The sign-out ended it")
+                } catch PubkyServiceError.identityChanged {}
+
+                XCTAssertEqual(manager.didDeriveKeys, storedKey == nil)
+                XCTAssertNil(manager.publicKey)
+                XCTAssertFalse(manager.isProfileSetupPending)
+                let published = await publications.published
+                XCTAssertTrue(published.isEmpty)
+            }
+        }
+    }
+
     /// The wallet opens once the sign-in is done, so its public endpoints go on waiting for the profile.
     @MainActor
     func testCreateIdentityLeavesTheSetupPendingWhenOnlyTheProfileIsNotStored() async throws {
@@ -3607,15 +3676,15 @@ final class PubkyProfileManagerTests: XCTestCase {
             UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
             let publications = ProfilePublications()
             let manager = PubkyProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
-            func create(signIn: @escaping (String) async throws -> String) async throws {
+            func create(signIn: @escaping (String, Int) async throws -> String) async throws {
                 try await manager.createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: { "key" }, signIn: signIn)
             }
 
-            await XCTAssertThrowsErrorAsync { try await create { _ in throw PubkyServiceError.authFailed("sign-in") } }
+            await XCTAssertThrowsErrorAsync { try await create { _, _ in throw PubkyServiceError.authFailed("sign-in") } }
             XCTAssertFalse(manager.isProfileSetupPending, "Nobody is signed in")
 
             await publications.hold()
-            let failing = Task { try await create { _ in ringKeyA } }
+            let failing = Task { try await create { _, _ in ringKeyA } }
             await publications.waitUntilHeld(1)
             await publications.release(failing: true)
             let failed = await failing.result
@@ -3624,7 +3693,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTAssertTrue(PubkyProfileManager.isStoredProfileSetupPending)
             XCTAssertEqual(endpointsPublished, 0)
 
-            try await create { _ in ringKeyA }
+            try await create { _, _ in ringKeyA }
             XCTAssertFalse(manager.isProfileSetupPending)
             XCTAssertEqual(endpointsPublished, 1)
         }
@@ -3653,7 +3722,7 @@ final class PubkyProfileManagerTests: XCTestCase {
 
                 try await manager.createIdentity(
                     name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(),
-                    loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                    loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
                 )
 
                 let published = await io.published
@@ -3685,7 +3754,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 func create() async throws {
                     try await manager.createIdentity(
                         name: "Alice", bio: "", links: [], baseRevision: "r0", avatarImage: makeAvatarImage(),
-                        loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                        loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
                     )
                 }
 
@@ -3712,7 +3781,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let avatar = makeAvatarImage()
             let creation = Task {
                 try await manager.createIdentity(
-                    name: "Alice", bio: "", links: [], avatarImage: avatar, loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                    name: "Alice", bio: "", links: [], avatarImage: avatar, loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
                 )
             }
             await uploads.waitUntilHeld(1)

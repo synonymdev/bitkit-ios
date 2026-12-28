@@ -149,12 +149,19 @@ enum PubkyService {
 
     // MARK: - Homeserver Auth
 
+    /// The epoch for a sign-in or sign-up, taken before its key is read, so a sign-out, forget or wipe from then on ends it. Throws
+    /// during one.
+    static func admitSignIn() async throws -> Int {
+        try await PubkySessionService.shared.admit()
+    }
+
     /// Sign up on a homeserver and make it the active session. Returns the session secret.
-    static func signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String? = nil) async throws -> String {
+    static func signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String? = nil, epoch: Int) async throws -> String {
         let session = try await PubkySessionService.shared.signUp(
             secretKeyHex: secretKeyHex,
             homeserverPublicKey: homeserverZ32,
-            signupCode: signupCode
+            signupCode: signupCode,
+            epoch: epoch
         )
         return session.sessionSecret
     }
@@ -176,8 +183,10 @@ enum PubkyService {
     }
 
     /// Sign in with an existing secret key and make it the active session. Returns the session secret.
-    static func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> String {
-        try await PubkySessionService.shared.signIn(secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet).sessionSecret
+    static func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true, epoch: Int? = nil) async throws -> String {
+        try await PubkySessionService.shared.signIn(
+            secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet, epoch: epoch
+        ).sessionSecret
     }
 
     /// Signs in again with the stored key, to gain a scope an older session lacks, only while `expectedIdentity` is signed in
@@ -574,8 +583,9 @@ actor PubkySessionService {
         return publicKey
     }
 
-    func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyGrantSession {
-        let epoch = try admit()
+    /// `epoch` is that of `admit()` from before the key was read, so a sign-out, forget or wipe since then ends it too.
+    func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?, epoch: Int? = nil) async throws -> PubkyGrantSession {
+        let epoch = try admit(epoch)
         return try await oneAtATime {
             try self.check(epoch)
             try await self.configureClient()
@@ -605,8 +615,9 @@ actor PubkySessionService {
         }
     }
 
-    func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
-        let epoch = try admit()
+    /// `epoch` as for `signUp`.
+    func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true, epoch: Int? = nil) async throws -> PubkyGrantSession {
+        let epoch = try admit(epoch)
         return try await oneAtATime {
             try self.check(epoch)
             // The user asked for it, so it may ask again whether the session ended.
@@ -1081,10 +1092,12 @@ actor PubkySessionService {
         teardownEpoch += 1
     }
 
-    /// The epoch a change keeps from its call; one called during a teardown is refused at once.
-    private func admit() throws -> Int {
-        guard !isTeardownRunning else { throw PubkyServiceError.identityChanged }
-        return teardownEpoch
+    /// The epoch a change keeps from its call, or `begun`, the one taken for it before. One called during a teardown is refused at
+    /// once, and so is one a teardown ran since.
+    func admit(_ begun: Int? = nil) throws -> Int {
+        let epoch = begun ?? teardownEpoch
+        try check(epoch)
+        return epoch
     }
 
     /// Throws once a teardown ran since `epoch`, or one runs now: a change voided since it was called stops here.
