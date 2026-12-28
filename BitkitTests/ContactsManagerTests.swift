@@ -1962,12 +1962,16 @@ final class ContactsManagerTests: XCTestCase {
             try await manager.loadContacts(for: ownerKey)
             await host.failRemovals(of: [aliceKey], with: refusal, beforeRemoval: true)
             await host.failReads(with: PaykitContactsError.walletUnavailable)
+            var changes = 0
+            let backup = DeletedContacts.changedPublisher.sink { changes += 1 }
 
             do {
                 try await manager.removeContact(publicKey: aliceKey)
                 XCTFail("The contact stays: \(refusal)")
             } catch {}
 
+            backup.cancel()
+            XCTAssertEqual(changes, 0, "\(refusal): never noted")
             XCTAssertFalse(DeletedContacts().contains(aliceKey, of: ownerKey), "\(refusal)")
             UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
         }

@@ -1050,10 +1050,10 @@ class ContactsManager: ObservableObject {
             }
             walletChanges[key] = (next, end)
         }
-        guard let ended = try await answerWait.endUnlessSilent(end) else {
-            guard isCurrent() else { throw CancellationError() }
-            throw PaykitContactsError.unconfirmed
-        }
+        let ended = try await answerWait.endUnlessSilent(end)
+        // The session can end between the change's end and this.
+        guard isCurrent() else { throw CancellationError() }
+        guard let ended else { throw PaykitContactsError.unconfirmed }
         try ended.get()
     }
 

@@ -13,6 +13,8 @@ final class ContactChangeWaitTests: XCTestCase {
     private let nextOwner = "pubky" + String(repeating: "n", count: 52)
     private let signIn = SignIn()
     private var leaving: [Bool] = []
+    /// What happens once Alice's deletion ended.
+    private var onceGone: () -> Void = {}
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -160,7 +162,7 @@ final class ContactChangeWaitTests: XCTestCase {
         _ = await last.result
         try await waitUntil { manager.contacts.isEmpty }
         let calls = await wallet.calls
-        XCTAssertEqual(calls.count(where: { $0 == .removeKept }), 1)
+        XCTAssertEqual(calls, [.list, .withdrawList, .list, .removeKept], "The load, and one deletion")
         XCTAssertEqual(leaving, [true, false])
     }
 
@@ -283,6 +285,25 @@ final class ContactChangeWaitTests: XCTestCase {
         }
     }
 
+    func testTheEndOfAChangeIsntToldOnceTheSessionEndedRightAfterIt() async throws {
+        for refusal in [nil, Refused()] as [Error?] {
+            let wallet = StepWallet(kept: [alice.bytes])
+            let (manager, _) = makeManager(wallet, isSilent: false)
+            try await manager.loadContacts(for: owner)
+            if let refusal {
+                await wallet.fail(.removeKept, with: refusal)
+            }
+            // Before the screen goes on, which waits for the same thread.
+            onceGone = { Task { self.signIn.change() } }
+
+            let end = await toldInTime { try await manager.removeContact(publicKey: self.alice.publicKey) }
+
+            XCTAssertThrowsError(try XCTUnwrap(end).get(), "\(String(describing: refusal))") {
+                XCTAssertTrue($0 is CancellationError, "\($0)")
+            }
+        }
+    }
+
     func testAWipeDuringTheWaitDoesntWaitForItAndKeepsTheLateEndOutOfTheNextWallet() async throws {
         for step in [Step.list, .removeKept] {
             try await assertALateEndTouchesNothing(at: step, noted: [:]) { manager in
@@ -320,8 +341,8 @@ final class ContactChangeWaitTests: XCTestCase {
                 let removal = Task { try await manager.removeContact(publicKey: self.alice.publicKey) }
                 await wallet.waitUntilHeld()
                 let save = Task { try await manager.addContact(publicKey: self.bob.publicKey, existingProfile: self.profile(self.bob, "Bob")) }
-                // By the load, twice by the removal, and by the save, which so belongs to this identity too.
-                await open.waitUntilOpened(times: 4)
+                // Twice by the load and by the removal, and by the save, which so belongs to this identity too.
+                await open.waitUntilOpened(times: 5)
                 let screens = [removal, save]
                 if isTold {
                     for screen in screens {
@@ -394,8 +415,10 @@ final class ContactChangeWaitTests: XCTestCase {
         let manager = ContactsManager(
             contactsHost: host,
             contactLeaving: { [unowned self] in
-                if $0 == alice.publicKey {
-                    leaving.append($1)
+                guard $0 == alice.publicKey else { return }
+                leaving.append($1)
+                if !$1 {
+                    onceGone()
                 }
             },
             answerWait: PaykitAnswerWait(limit: .milliseconds(50), lastStoreWrite: { isSilent() ? nil : .now }),
