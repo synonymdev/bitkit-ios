@@ -189,7 +189,13 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
         let state = try stateStore.changing {
-            let state = try savedState() ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
+            var state: PaykitEnrollmentState
+            if let saved = try savedState() {
+                state = saved
+            } else {
+                state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
+                try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+            }
             try stateStore.save(state)
             return state
         }
@@ -367,7 +373,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func restore(_ backup: PaykitStoreBackup.Store) async throws -> Steps.Wallet? {
         var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         state.appId = backup.appId.hexaData
-        state.isSignedElsewhere = try savedState()?.isSignedElsewhere
+        try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
         state.isRestoring = true
         state.restoredSignerId = try signerIds.load()
         let wallet: Steps.Wallet

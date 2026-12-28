@@ -1181,7 +1181,11 @@ final class PaykitWalletService: Sendable {
                 var next: PaykitEnrollmentState?
                 if reset.enrollsAnew, let marker, let identity = marker.identity {
                     next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
-                    next?.isSignedElsewhere = marker.isManagedByRing ? true : nil
+                    next?.keepWhatIsKnown(ofPubkyIn: marker)
+                } else if reset.dropMarker, let marker, marker.isSessionRefused == true, let identity = marker.identity {
+                    // Without it, the next start would sign in with the own key again.
+                    next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+                    next?.keepWhatIsKnown(ofPubkyIn: marker)
                 }
                 // Also without a store, which a start that was cut short can have set aside already.
                 if reset.removeStore || next != nil {

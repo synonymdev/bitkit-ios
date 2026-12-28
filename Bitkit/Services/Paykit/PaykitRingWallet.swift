@@ -215,11 +215,10 @@ extension PaykitRingSignInCalls {
                     // For Bitkit's own pubky: Ring signs for the app it approved, until Paykit answers that this phone does.
                     var next = next
                     if PubkyProfileManager.isOwnPubky(next.identity) {
+                        next.keepWhatIsKnown(ofPubkyIn: old)
                         next.isSignedElsewhere = true
-                        if !isNextIdentity, old?.isSessionRefused == true {
-                            next.isSessionRefused = true
-                            next.isApprovedSinceRefusal = true
-                        }
+                        // This is the new approval.
+                        next.isApprovedSinceRefusal = next.isSessionRefused
                     }
                     try marker.save(next)
                     if isNextIdentity {

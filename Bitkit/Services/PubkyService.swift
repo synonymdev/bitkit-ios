@@ -744,7 +744,9 @@ actor PubkySessionService {
             askedForEnd = nil
             return
         } catch let refusal as PubkyError {
-            if case .Transport = refusal { throw refusal }
+            if case .Transport = refusal {
+                throw refusal
+            }
             // Any other answer doesn't say that the session ended, so the sign-in goes on.
             guard Self.isUnauthorized(refusal) else { return }
             // As above, only the revoke proves it.
