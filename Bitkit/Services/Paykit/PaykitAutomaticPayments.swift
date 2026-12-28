@@ -789,17 +789,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Whether the user's deletion of them is under way here.
+    /// Whether the user's deletion of them is under way here, or Paykit may still have to send it.
     func isBeingDeleted(_ peer: Data) -> Bool {
-        lock.withLock { leaving[peer] != nil }
+        let isListedDeleted = isListedDeleted(peer)
+        return lock.withLock { leaving[peer] != nil || isListedDeleted && unsentRemovals.contains(peer) }
     }
 
     /// Whether the user deletes or deleted them here, without a question to the wallet.
     private func isLeaving(_ peer: Data) -> Bool {
-        let isListedDeleted = isListedDeleted(peer)
-        return lock.withLock {
-            leaving[peer] != nil || unnotedRemovals.contains(peer) || isListedDeleted && unsentRemovals.contains(peer)
-        }
+        isBeingDeleted(peer) || lock.withLock { unnotedRemovals.contains(peer) }
     }
 
     /// Whether the wallet keeps them as a contact, which alone has it pay them by itself. Nil while it can't tell: what they ask for

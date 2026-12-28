@@ -1842,6 +1842,18 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
     }
 
+    /// The wallet can be open before the identity is known.
+    func testADeletionIsToldAlsoWithoutAKnownOwner() async throws {
+        var leaving: [Bool] = []
+        let manager = makeManager(
+            host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in nil }, identity: nil, contactLeaving: { leaving.append($1) }
+        )
+
+        try await manager.removeContact(publicKey: aliceKey)
+
+        XCTAssertEqual(leaving, [true, false])
+    }
+
     func testADeletionIsNotedBeforeTheWalletRemovesTheContactAndNoLongerOnceThatFails() async throws {
         let deleted = DeletedContacts()
         // Another phone deleted Carol; this wallet still has her.
@@ -2597,7 +2609,7 @@ final class ContactsManagerTests: XCTestCase {
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         clock: TestClock = TestClock(),
-        identity: String = ownerKey,
+        identity: String? = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
         openWalletIdentity: @escaping () -> String? = { nil },
         signIn: TestSignIn? = nil,

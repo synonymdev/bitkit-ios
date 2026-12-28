@@ -1230,8 +1230,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paymentsInFlight[id, default: 0] += 1 }
         return try await untilPaid { [self] hasBegun in
             try await following(id) {
-                try await requireProfileStays(payingRequest: true)
                 automaticPayments().leaveToUser(id.request)
+                try await requireProfileStays(paying: id)
                 return try await payNow(id, plan: plan, hasBegun: hasBegun)
             }
         }
@@ -1242,7 +1242,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paymentsInFlight[request.id, default: 0] += 1 }
         return try await untilPaid { [self] hasBegun in
             let payment = try await following(request.id) {
-                try await requireProfileStays(payingRequest: true)
+                try await requireProfileStays(paying: request.id)
                 return try await payNow(request.id, period: period, plan: plan, hasBegun: hasBegun)
             }
             // They ask the wallet too, which the user who paid doesn't wait for.
@@ -1251,14 +1251,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Refuses a payment while the profile is being deleted. Asked once the payment counts as under way, so a deletion that begins later
-    /// finds it.
-    private func requireProfileStays(payingRequest: Bool) async throws {
-        guard await !PubkyProfileManager.isProfileDeletionInFlight else {
-            throw PaykitSendRefused(
-                reason: "profile being deleted", message: t(payingRequest ? "wallet__payment_request_refused" : "wallet__contact_pay_refused")
-            )
+    /// Refuses a payment while the profile is being deleted, of the request or Billing Period `id` or, without one, to a contact. Asked
+    /// once the payment counts as under way, so a deletion that begins later finds it.
+    private func requireProfileStays(paying id: PaykitIncomingRequest.ID? = nil) async throws {
+        guard await PubkyProfileManager.isProfileDeletionInFlight else { return }
+        if let id {
+            lock.withLock { _ = neverMade.insert(id) }
         }
+        throw PaykitSendRefused(
+            reason: "profile being deleted", message: t(id == nil ? "wallet__contact_pay_refused" : "wallet__payment_request_refused")
+        )
     }
 
     /// Has `pay` make a payment that the user waits for, and answers as soon as the payment method knows that it went through. Paykit can
@@ -1317,7 +1319,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard isFree else { return nil }
         do {
             return try await following(id) {
-                guard await !PubkyProfileManager.isProfileDeletionInFlight else { throw NotStarted.notDue }
+                guard await (try? requireProfileStays(paying: id)) != nil else { throw NotStarted.notDue }
                 return try await payNow(request, allowance: record, sats: sats, isDue: isDue)
             }.result
         } catch NotStarted.notDue {
@@ -1551,7 +1553,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var isPaid = false
             var warningKept: Task<Void, Never>?
             defer { free(payee, after: payment, isPaid: isPaid, once: warningKept) }
-            try await requireProfileStays(payingRequest: false)
+            try await requireProfileStays()
             let answer = try await orderWork {
                 try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })
             }

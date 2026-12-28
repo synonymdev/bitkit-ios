@@ -54,7 +54,7 @@ struct EditProfileView: View {
                 deleteActionStyle: .buttonWithIcon(icon: copy.icon, isSystemIcon: copy.isSystemIcon),
                 onSave: { await saveProfile() },
                 onCancel: { navigation.navigateBack() },
-                onDelete: { Task { await askBeforeDelete() } }
+                onDelete: { askBeforeDelete() }
             ) {
                 avatarPicker
             }
@@ -212,12 +212,20 @@ struct EditProfileView: View {
         return [t("profile__delete_active_subscription"), expires].compactMap(\.self).joined(separator: "\n")
     }
 
-    private func askBeforeDelete() async {
+    private func askBeforeDelete() {
         guard !isAskingBeforeDelete, !app.showWalletPaused() else { return }
         isAskingBeforeDelete = true
-        defer { isAskingBeforeDelete = false }
-        endsSubscriptions = await PaykitWalletService.hasSubscriptionsToEnd()
-        showDeleteConfirmation = !isSaving && !isDeleting
+        // In the tap itself, so no sheet opens before the view is updated.
+        sheets.isProfileDeletionOpen = true
+        Task {
+            endsSubscriptions = await PaykitWalletService.hasSubscriptionsToEnd()
+            showDeleteConfirmation = !isSaving && !isDeleting
+            isAskingBeforeDelete = false
+            if !isDeletionOpen {
+                // Without a question the view may see no change at all.
+                sheets.isProfileDeletionOpen = false
+            }
+        }
     }
 
     private func deleteProfile() async {
