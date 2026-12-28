@@ -272,8 +272,33 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
         XCTAssertEqual(try storedSession(), "new")
         // A session that serves is kept.
+        server.standing = ["new"]
         try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
         XCTAssertEqual(server.signIns, 1)
+    }
+
+    /// Ring can end the session while Bitkit runs, before anything noted it.
+    func testTheTapReplacesASessionThatRingEndedMeanwhile() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try Keychain.delete(key: .paykitSession)
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
+
+        server.importAnswer = .Transport(reason: "offline")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1, "Without an answer the session is kept")
+
+        server.importAnswer = .Identity(reason: "restore Pubky grant session (HTTP 401)")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(server.signIns, 2)
+        XCTAssertEqual(server.revoked.last, "new")
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+        XCTAssertEqual(try storedSession(), "new")
     }
 
     /// The button is on the screen of a pubky that another installation signs for, so the list has to say that.

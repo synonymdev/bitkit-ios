@@ -618,7 +618,8 @@ actor PubkySessionService {
     }
 
     /// The user's tap to have Bitkit manage its own pubky: the one sign-in with the own key that a refused session of a pubky Ring
-    /// manages doesn't keep away. Its new session ends the note of the refusal. A session that serves is kept.
+    /// manages doesn't keep away. Its new session ends the note of the refusal. A session that serves is kept, and one Ring ended
+    /// meanwhile is replaced.
     func signInToManage(secretKeyHex: String) async throws {
         let epoch = try admit()
         try await oneAtATime {
@@ -628,7 +629,18 @@ actor PubkySessionService {
             if let session = self.session {
                 guard PubkyPublicKeyFormat.matches(session.publicKey, identity) else { throw PubkyServiceError.identityChanged }
                 if !PaykitSessionRefusal.isNoted(for: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
-                    return
+                    // Ring may have ended it while Bitkit runs, so the homeserver is asked, as at a start.
+                    self.askedForEnd = nil
+                    do {
+                        try await self.checkOwnSession(epoch: epoch, refused: nil)
+                        return
+                    } catch is PaykitSessionRefusal.Refused {
+                        // It is gone, so the own key signs in below.
+                    } catch {
+                        try self.check(epoch)
+                        Logger.warn("Pubky session not checked: \(error)", context: "PubkySessionService")
+                        return
+                    }
                 }
             } else {
                 guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
