@@ -164,6 +164,27 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         }
     }
 
+    /// The same code of the repairs before the list, which go over the network, only says that a server didn't answer.
+    func testARepairWithoutAnAnswerIsNotTakenForAnUnfinishedStep() async {
+        let unavailable = WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_unavailable"))
+        let restore = FakeAppHost()
+        restore.appsErrors = [WalletError.SignerRestoreRequired]
+        restore.signerRestore = .failure(unavailable)
+        let start = FakeAppHost()
+        start.appsErrors = [WalletError.Recovery(failure: PaykitFakeFailure(code: "account_start_unfinished"))]
+        start.startErrors = [unavailable]
+
+        for host in [restore, start] {
+            do {
+                _ = try await authorizedApps(host).load()
+                XCTFail("expected a failure")
+            } catch WalletError.RetryLater {} catch {
+                XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertNotEqual(host.isSignedElsewhere, true)
+        }
+    }
+
     func testDisconnectRemovesTheAppAndThenEndsItsGrants() async throws {
         let host = FakeAppHost()
         host.apps = [summary(ownAppId), summary(shopAppId)]

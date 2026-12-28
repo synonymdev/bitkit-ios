@@ -115,7 +115,7 @@ struct PaykitAuthorizedApps {
         let summaries: [AppSummaryView]
         do {
             summaries = try await self.summaries(signer)
-        } catch where signer.wallet.saysElsewhere(error) || PaykitWalletService.isStartUnfinished(error) || Self.isUnfinishedStep(error) {
+        } catch where signer.wallet.saysElsewhere(error) || PaykitWalletService.isStartUnfinished(error) || error is UnfinishedStep {
             throw WalletError.NotSigner
         }
         let apps = summaries
@@ -135,14 +135,6 @@ struct PaykitAuthorizedApps {
                 return PaykitAuthorizedApp(appId: app.appId, name: name, scopes: app.scopes, expiresAt: expiresAt, status: status)
             }
         return apps.filter { $0.status == .thisDevice } + apps.filter { $0.status != .thisDevice }
-    }
-
-    /// Only for the list, which sends nothing: there the code names an unfinished step of this signer, such as a takeover cut short,
-    /// that only the call that began it finishes. Elsewhere it can also mean a server without an answer. Only for a key of Bitkit's
-    /// own, whose screen has the button.
-    private static func isUnfinishedStep(_ failure: Error) -> Bool {
-        guard AdoptedPubkyReference.current == nil, case let WalletError.RetryLater(failure) = failure else { return false }
-        return failure.code() == "dispatch_unavailable"
     }
 
     /// Ends the app's access for good. It throws only while the app is still connected: what is left to do after that is done by
@@ -213,9 +205,20 @@ struct PaykitAuthorizedApps {
     }
 
     private func summaries(_ signer: PaykitAppSigner) async throws -> [AppSummaryView] {
-        try await approval.callSigner(signer) { try await $0.apps(identitySecret: $1) }
+        try await approval.callSigner(signer) { host, identitySecret in
+            do {
+                return try await host.apps(identitySecret: identitySecret)
+            } catch let WalletError.RetryLater(failure) where failure.code() == "dispatch_unavailable" && AdoptedPubkyReference.current == nil {
+                // Of `apps` itself, which sends nothing, so it is no server that didn't answer.
+                throw UnfinishedStep()
+            }
+        }
     }
 }
+
+/// The signer has a step of its own left, such as a takeover cut short, which only the call that began it finishes. Only for a key of
+/// Bitkit's own, whose screen has the button for that call.
+private struct UnfinishedStep: Error {}
 
 private extension AppSummaryView {
     /// Only what the user disconnected: an expired app can be renewed under the same App ID, and needs its grants for that.
