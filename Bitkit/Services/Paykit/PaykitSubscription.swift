@@ -40,6 +40,8 @@ struct PaykitSubscription: Identifiable, Hashable {
     /// How far the proposal of a subscription the user created got; nil for one the user pays.
     let deliveryStatus: DeliveryStatus?
     let lifecycleState: PaykitSubscriptionState
+    /// Paykit lists it as ended, which it tells by its server's time; this phone's clock may not be at its end date yet.
+    let isListedEnded: Bool
     /// No complete list was read since the deadline of its proposal, so a record still to come may say that it was accepted.
     private var mayBeBehind = false
     let paidPeriods: [BillingPeriod]
@@ -64,6 +66,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         wasAccepted = request.wasAccepted
         deliveryStatus = nil
         lifecycleState = state
+        isListedEnded = request.status == .ended
         paidPeriods = request.periods.filter(\.paid).map(\.billingPeriod)
         submittedPeriods = []
     }
@@ -82,6 +85,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         isHeld = false
         isUnavailable = false
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
+        isListedEnded = false
         paidPeriods = (request.paidPeriods ?? []).map(\.billingPeriod)
         submittedPeriods = (request.submittedPeriods ?? []).map(\.billingPeriod)
         let isAccepted = [.accepted, .proofReceived, .paid].contains(request.status)
