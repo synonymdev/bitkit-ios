@@ -583,16 +583,42 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(next, .restored(publicKey: pubky))
     }
 
-    func testADamagedEnrollmentKeepsTheOwnKeyBackWhileRingHasThePubky() async throws {
+    /// It reads the same every time, so waiting would never end. The note still counts.
+    func testADamagedEnrollmentCountsAsNoneForTheSignIn() async throws {
         try addRingRecord()
         try Keychain.upsert(key: .paykitEnrollment, data: Data("damaged".utf8))
+        let server = Homeserver()
 
-        do {
-            _ = try await PaykitSessionRefusal.stands(for: pubky)
-            XCTFail("The own key counts")
-        } catch {
-            XCTAssertTrue(error is PaykitSessionRefusal.Unread, "\(error)")
+        _ = try await service(server).signIn(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
+
+        try PaykitRingNote.save(pubky) {
+            $0.isSignedElsewhere = true
+            $0.isSessionRefused = true
         }
+        let stands = try await PaykitSessionRefusal.stands(for: pubky)
+        XCTAssertTrue(stands)
+    }
+
+    func testNoReadThatFailsAfterTheFirstLetsTheOwnKeyCount() async throws {
+        struct Locked: Error {}
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        let refused = try Keychain.load(key: .paykitRingNote)
+        try KeychainPaykitEnrollmentStateStore().save(
+            .fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        )
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+
+        try await PaykitRingNote.$stored.withValue({
+            let read = reads.withLock { $0 += 1; return $0 }
+            guard read == 1 else { throw Locked() }
+            return refused
+        }) {
+            let stands = try await PaykitSessionRefusal.stands(for: pubky)
+            XCTAssertTrue(stands)
+        }
+        XCTAssertEqual(reads.withLock { $0 }, 1)
     }
 
     func testAnUnreadableNoteDoesNotKeepTheOwnKeyFromSomebodyWithoutRing() async throws {
