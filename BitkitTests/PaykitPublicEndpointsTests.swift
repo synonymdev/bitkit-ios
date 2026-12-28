@@ -1165,17 +1165,21 @@ final class PaykitPublicEndpointsTests: XCTestCase {
     func testAWithdrawalForAWipeEndsWithTheFirstFailedConnection() async {
         for code in ["transport", "transport_no_answer"] {
             let failure = PaykitFakeFailure(code: code)
-            for error in [WalletError.RetryLater(failure: failure), .OutcomeUnknown(failure: failure)] {
-                for endsOffline in [true, false] {
+            for error in [WalletError.RetryLater(failure: failure), .OutcomeUnknown(failure: failure), .NotSent(failure: failure)] {
+                for isWipe in [true, false] {
                     let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
                     let wallet = FakePublicWallet()
                     await wallet.failNextEdit(error)
 
-                    let goesOn = await endpoints.withdraw(wallet, endsOffline: endsOffline)
+                    if isWipe {
+                        let goesOn = await endpoints.withdraw(wallet, endsOffline: true)
+                        XCTAssertFalse(goesOn, "\(error)")
+                    } else {
+                        await endpoints.withdraw(wallet)
+                    }
 
-                    XCTAssertEqual(goesOn, !endsOffline, "\(error)")
                     let sets = await wallet.sets
-                    XCTAssertEqual(sets.count, endsOffline ? 0 : 1, "\(error)")
+                    XCTAssertEqual(sets.count, isWipe ? 0 : 1, "\(error)")
                 }
             }
         }

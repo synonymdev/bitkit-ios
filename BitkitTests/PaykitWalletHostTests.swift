@@ -6391,7 +6391,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             ),
         ]
         for (name, wallet, expected) in cases {
-            let endpoints = PaykitPublicEndpoints()
+            let endpoints = try PaykitPublicEndpoints(defaults: makeIsolatedDefaults())
             let calls = try await callsOfAWipe(wallet) { await endpoints.withdraw(wallet, endsOffline: true) }
             XCTAssertEqual(calls, expected, name)
         }
