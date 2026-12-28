@@ -5141,6 +5141,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             isRead.withLock { $0 = true }
             await wallet.releaseRecurring()
         }
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains("pay"))
     }
 
     func testAPaymentReadsTheFeedFirstUnlessItWasJustRead() async throws {
