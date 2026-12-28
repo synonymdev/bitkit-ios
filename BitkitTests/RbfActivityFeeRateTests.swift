@@ -192,6 +192,26 @@ final class RbfActivityFeeRateTests: XCTestCase {
         XCTAssertEqual(stored?.feeRate, 7)
     }
 
+    func testATransactionThatWasDroppedOrReplacedIsNotShownAsReceived() async throws {
+        for isReplaced in [false, true] {
+            let txid = isReplaced ? originalTxid : String(repeating: "3", count: 64)
+            if !isReplaced {
+                try await activity.insert(.onchain(onchain(txid: txid)))
+            }
+            let shows = await activity.shouldShowReceivedSheet(txid: txid, value: 10000)
+            XCTAssertTrue(shows)
+
+            if isReplaced {
+                try await activity.handleOnchainTransactionReplaced(txid: txid, conflicts: [])
+            } else {
+                try await activity.handleOnchainTransactionEvicted(txid: txid)
+            }
+
+            let stillShows = await activity.shouldShowReceivedSheet(txid: txid, value: 10000)
+            XCTAssertFalse(stillShows, isReplaced ? "replaced" : "dropped")
+        }
+    }
+
     private func makeService(
         bump: ((String, UInt32) async throws -> String)? = nil
     ) -> Bitkit.ActivityService {

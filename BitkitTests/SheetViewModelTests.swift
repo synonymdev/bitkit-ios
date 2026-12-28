@@ -128,26 +128,50 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertNil(sheets.activeSheetConfiguration, "It shows once")
     }
 
-    func testAPaymentThatIsGoneBeforeDeleteProfileEndsDoesNotShow() {
+    func testAPaymentThatIsGoneBeforeItsSheetOpensDoesNotShow() async {
         let events: [(name: String, of: (_ txid: String) -> Event)] = [
             ("evicted", { .onchainTransactionEvicted(txid: $0) }),
             ("replaced", { .onchainTransactionReplaced(txid: $0, conflicts: ["cc"]) }),
         ]
         for event in events {
-            for (gone, shown) in [("aa", nil), ("bb", 1000 as UInt64?)] {
+            for (isAsking, isReady) in [(false, false), (true, false), (true, true), (false, true)] {
+                let name = "\(event.name), Delete Profile asks: \(isAsking), the sheet was ready: \(isReady)"
                 let sheets = SheetViewModel()
                 let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
-                sheets.isProfileDeletionOpen = true
-                sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: 1000, receiptPayment: "aa"))
+                sheets.isProfileDeletionOpen = isAsking
+                let (gone, other) = (UUID().uuidString, UUID().uuidString)
+                let showing = app.presentReceivedSheetForOnchainTransaction(txid: gone, amountSats: 1000)
+                if isReady {
+                    await showing?.value
+                }
 
                 app.handleLdkNodeEvent(event.of(gone))
-
+                await showing?.value
                 sheets.isProfileDeletionOpen = false
-                XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, shown, "\(gone) \(event.name)")
-                app.handleLdkNodeEvent(event.of("aa"))
-                XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, shown, "One that shows already stays")
+
+                let shown = isReady && !isAsking ? gone : nil
+                XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, shown, "\(name): only one that shows already stays")
+                sheets.hideSheet()
+                sheets.isProfileDeletionOpen = isAsking
+                let showingOther = app.presentReceivedSheetForOnchainTransaction(txid: other, amountSats: 1000)
+                app.handleLdkNodeEvent(event.of(gone))
+                await showingOther?.value
+                sheets.isProfileDeletionOpen = false
+                XCTAssertEqual(sheets.receivedTxSheetItem?.details.receiptPayment, other, name)
             }
         }
+    }
+
+    func testAPaymentThatWaitsForDeleteProfileDoesNotShowOverAWipe() {
+        var allowsWalletWork = true
+        let sheets = SheetViewModel(allowsWalletWork: { allowsWalletWork })
+        sheets.isProfileDeletionOpen = true
+        sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: 1000))
+
+        allowsWalletWork = false
+        sheets.isProfileDeletionOpen = false
+
+        XCTAssertNil(sheets.activeSheetConfiguration)
     }
 
     func testLateDismissOfPreviousSheetKeepsNextSheetOpen() {
