@@ -86,9 +86,11 @@ struct PaykitSubscription: Identifiable, Hashable {
         submittedPeriods = (request.submittedPeriods ?? []).map(\.billingPeriod)
         let isAccepted = [.accepted, .proofReceived, .paid].contains(request.status)
         wasAccepted = isAccepted || !paidPeriods.isEmpty
+        // Paykit has no record of one that never went out, also of one it gave a request hash and the server then refused.
+        let isUnsent = request.status == .failed && request.record == nil
         deliveryStatus = switch request.status {
         case .sending: request.isWithPaykit ? .queued : .sending
-        case .failed: request.wasNeverSent ? .neverSent : .failed
+        case .failed: isUnsent ? .neverSent : .failed
         default: .sent
         }
         lifecycleState = switch request.status {
@@ -96,7 +98,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         case .declined: .rejected
         case .cancelled: .canceled
         // One that was never sent is over, but the payer may have one whose delivery failed.
-        case .failed: request.wasNeverSent ? .rejected : .proposed
+        case .failed: isUnsent ? .rejected : .proposed
         case .sending, .requested, .expired: .proposed
         }
     }

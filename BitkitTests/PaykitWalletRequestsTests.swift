@@ -1523,6 +1523,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let clock = OSAllocatedUnfairLock(initialState: Date(paykitMs: startMs))
             var sent = sentOrder(status: status, expiresAt: Date(paykitMs: startMs + 1000))
             sent.frequency = .monthly
+            // The record it was linked to before that could no longer be read.
+            sent.record = Data([1])
             try orders.save([sent])
             let record = payee(1, hash: sent.requestHash, status: .requested, recurring: true)
             let accepted = payee(1, hash: sent.requestHash, status: .accepted, recurring: true)
