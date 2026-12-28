@@ -2579,7 +2579,7 @@ class PubkyProfileManager: ObservableObject {
         do {
             let known = try PaykitRingKnowledge.of(publicKey, store: store)
             guard let marker = known.marker else { return true }
-            return marker.appId == nil || known.waitsForRing
+            return marker.appId == nil || marker.isRemoved || known.waitsForRing
         } catch {
             return false
         }

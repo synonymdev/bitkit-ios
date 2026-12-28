@@ -163,6 +163,36 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(SharedRingEntry.app.shared(for: pubky), "cd:\(PubkySessionService.clientID)")
     }
 
+    // MARK: An app removed while linked
+
+    private func saveRemovedWhileLinked() throws {
+        var marker = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([4])
+        marker.removedAppId = Data([4])
+        marker.ringSessionEnded = true
+        marker.isSignedElsewhere = true
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+    }
+
+    func testAPubkyMadeInBitkitDoesNotLoadTheAppRemovedWhileItWasLinked() throws {
+        try saveRemovedWhileLinked()
+
+        try PaykitWalletService.replaceRemovedApp(of: pubky)
+
+        let marker = try XCTUnwrap(KeychainPaykitEnrollmentStateStore().load())
+        XCTAssertNil(marker.appId)
+        XCTAssertEqual(marker.removedAppId, Data([4]))
+        XCTAssertEqual(marker.isSignedElsewhere, true)
+    }
+
+    @MainActor
+    func testARemovedAppLeavesThePubkyWaitingForRing() throws {
+        try addRingRecord()
+        try saveRemovedWhileLinked()
+
+        XCTAssertTrue(PubkyProfileManager.needsRingApproval(publicKey: pubky))
+    }
+
     // MARK: A refused session
 
     /// What the homeserver was asked, with the stored session "old".
