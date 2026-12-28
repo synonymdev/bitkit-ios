@@ -165,6 +165,14 @@ final class OnchainEventActivityTests: XCTestCase {
         return try await pump.drain(wallet, walletIndex: 0)
     }
 
+    private static func hardwareActivity(_ txid: String) -> OnchainActivity {
+        OnchainActivity(
+            walletId: "trezor:wallet", id: txid, txType: .received, txId: txid, value: 777, fee: 0, feeRate: 1, address: "bcrt1qhardware",
+            confirmed: false, timestamp: 1000, isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: true, confirmTimestamp: nil,
+            channelId: nil, transferTxId: nil, contact: nil, createdAt: 1000, updatedAt: 1000, seenAt: nil
+        )
+    }
+
     /// The activity without the times of the database's own writes.
     private static func comparable(_ activity: OnchainActivity) -> OnchainActivity {
         var copy = activity
@@ -252,11 +260,7 @@ final class OnchainEventActivityTests: XCTestCase {
 
     func testEveryEventGoesToTheWalletsOwnActivitiesAndLeavesAHardwareWalletsAlone() async throws {
         let txid = Self.txid(4)
-        let hardware = OnchainActivity(
-            walletId: "trezor:wallet", id: txid, txType: .received, txId: txid, value: 777, fee: 0, feeRate: 1, address: "bcrt1qhardware",
-            confirmed: false, timestamp: 1000, isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: true, confirmTimestamp: nil,
-            channelId: nil, transferTxId: nil, contact: nil, createdAt: 1000, updatedAt: 1000, seenAt: nil
-        )
+        let hardware = Self.hardwareActivity(txid)
         try await activity.insert(.onchain(hardware))
 
         try await apply([Self.confirmed(txid)])
@@ -266,6 +270,54 @@ final class OnchainEventActivityTests: XCTestCase {
         let found = try await activity.getOnchainActivityByTxId(txid: txid, walletId: "trezor:wallet")
         let other = try XCTUnwrap(found)
         XCTAssertEqual(Self.comparable(other), Self.comparable(hardware))
+    }
+
+    func testAReplacementLeavesAHardwareWalletsActivitiesOfTheSameTransactionsAlone() async throws {
+        let original = Self.txid(5)
+        let replacement = Self.txid(6)
+        for txid in [original, replacement] {
+            try await activity.insert(.onchain(Self.hardwareActivity(txid)))
+        }
+
+        try await apply([
+            Self.received(original, sent: 100_000, received: 59440, fee: 560, own: true),
+            Self.received(replacement, sent: 100_000, received: 58600, fee: 1400, own: true),
+            Self.event(original, .replaced(conflicts: [replacement]), own: true),
+        ])
+
+        let own = try await stored(replacement)
+        XCTAssertEqual(own.boostTxIds, [original])
+        let replaced = try await stored(original)
+        XCTAssertFalse(replaced.doesExist)
+        for txid in [original, replacement] {
+            let found = try await activity.getOnchainActivityByTxId(txid: txid, walletId: "trezor:wallet")
+            let other = try XCTUnwrap(found)
+            XCTAssertEqual(Self.comparable(other), Self.comparable(Self.hardwareActivity(txid)))
+        }
+    }
+
+    func testEachReplacementOfAPaymentKeepsItsOwnFeeAndRate() async throws {
+        let original = Self.txid(7)
+        let first = Self.txid(8)
+        let second = Self.txid(9)
+        try await apply([
+            Self.received(original, sent: 100_000, received: 59440, fee: 560, own: true),
+            Self.received(first, sent: 100_000, received: 58600, fee: 1400, own: true),
+            Self.event(original, .replaced(conflicts: [first]), own: true),
+        ])
+        try await apply([
+            Self.received(second, sent: 100_000, received: 56500, fee: 3500, own: true),
+            Self.event(first, .replaced(conflicts: [second]), own: true),
+            Self.confirmed(second, sent: 100_000, received: 56500, fee: 3500, own: true),
+            Self.event(second, .reorged, own: true),
+        ])
+
+        for (txid, fee, rate) in [(original, 560, 4), (first, 1400, 10), (second, 3500, 25)] as [(String, UInt64, UInt64)] {
+            let payment = try await stored(txid)
+            XCTAssertEqual(payment.fee, fee)
+            XCTAssertEqual(payment.feeRate, rate)
+            XCTAssertEqual(payment.doesExist, txid == second)
+        }
     }
 
     // MARK: - Activities of a released version
