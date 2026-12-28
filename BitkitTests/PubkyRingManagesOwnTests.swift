@@ -708,6 +708,9 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         _ = await start(refused: true)
 
         XCTAssertTrue(PubkyProfileManager.needsRingApproval(publicKey: pubky))
+        XCTAssertTrue(ContactsListView.showsOwnProfileWithError(needsRingApproval: true, isSearching: false))
+        XCTAssertFalse(ContactsListView.showsOwnProfileWithError(needsRingApproval: true, isSearching: true))
+        XCTAssertFalse(ContactsListView.showsOwnProfileWithError(needsRingApproval: false, isSearching: false))
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: false, needsRingApproval: true), .start)
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: true), .reopenRing)
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: false), .ignore)
