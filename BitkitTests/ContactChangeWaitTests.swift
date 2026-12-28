@@ -161,6 +161,32 @@ final class ContactChangeWaitTests: XCTestCase {
         try await waitUntil { manager.contacts.isEmpty }
         let calls = await wallet.calls
         XCTAssertEqual(calls.count(where: { $0 == .removeKept }), 1)
+        XCTAssertEqual(leaving, [true, false])
+    }
+
+    func testAContactLeavesFromTheirDeletionOnWhileItWaitsForTheirAddition() async throws {
+        for isSignedOut in [false, true] {
+            leaving = []
+            let wallet = StepWallet()
+            let (manager, _) = makeManager(wallet)
+            try await manager.loadContacts(for: owner)
+            await wallet.hold(.keep)
+            let save = { try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice")) }
+            await assertUnconfirmed(toldInTime(save))
+            XCTAssertEqual(leaving, [])
+
+            await assertUnconfirmed(toldInTime { try await manager.removeContact(publicKey: self.alice.publicKey) })
+            XCTAssertEqual(leaving, [true], "It waits for the addition")
+
+            if isSignedOut {
+                signIn.change()
+                manager.reset()
+            }
+            await wallet.release()
+            try await waitUntil { self.leaving == [true, false] }
+            let kept = await wallet.kept
+            XCTAssertEqual(kept, isSignedOut ? [alice.bytes] : [], "Signed out it isn't made any more")
+        }
     }
 
     // MARK: - Saves

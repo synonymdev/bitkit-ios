@@ -2250,6 +2250,53 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// The wallet has them already, as a refresh can show before the addition's end.
+    @MainActor
+    func testAContactIsntPaidWhileTheirDeletionWaitsForTheirAddition() async throws {
+        let contact = try peer()
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        let manager = ContactsManager(
+            contactsHost: contacts(service),
+            deletedContacts: Self.deletedContacts,
+            contactLeaving: { service.noteLeaving(contact.bytes, isUnderWay: $1) },
+            answerWait: PaykitAnswerWait(limit: .milliseconds(50), lastStoreWrite: { nil }),
+            currentIdentity: { Self.owner },
+            legacyPaykitImport: LegacyPaykitImport(saved: PaykitWalletBackupStore(load: { nil }, save: { _ in })),
+            isPaykitUIEnabled: { false }
+        )
+        let profile = Bitkit.PubkyProfile(publicKey: contact.publicKey, name: "Alice", bio: "", imageUrl: nil, links: [], tags: [], status: nil)
+        let (additionEnds, additionEnd) = AsyncStream.makeStream(of: Void.self)
+        await wallet.setWhileListingContacts { await additionEnds.first { _ in true } }
+        for change in [
+            { try await manager.addContact(publicKey: contact.publicKey, existingProfile: profile) },
+            { try await manager.removeContact(publicKey: contact.publicKey) },
+        ] as [@MainActor () async throws -> Void] {
+            do {
+                try await change()
+                XCTFail("It waits")
+            } catch {
+                XCTAssertEqual(error as? PaykitContactsError, .unconfirmed)
+            }
+        }
+
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments, [])
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered.waiting, [request.id], "It isn't the user's to pay yet")
+        additionEnd.finish()
+        let isGone = await withDeadline(.seconds(5)) { [wallet] in
+            while await (try? wallet?.keptPeer(peer: contact.bytes)) != .notKept {
+                await Task.yield()
+            }
+            return true
+        }
+        XCTAssertEqual(isGone, true)
+        await read([request], by: service)
+        XCTAssertEqual(payer.payments, [])
+    }
+
     /// The backup can have them as deleted long before the other phone's removal goes out, and this wallet has them until then.
     func testAContactSavedHereIsntPaidOnceAnotherPhoneDeletedThem() async throws {
         let contact = try peer()

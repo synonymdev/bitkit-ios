@@ -1014,7 +1014,8 @@ class ContactsManager: ObservableObject {
 
     /// Makes `change` of the contact in the wallet, after an earlier one of them, or waits for the same one under way. Throws
     /// `PaykitContactsError.unconfirmed` once there was no sign of an answer for too long. The change goes on then, and `worked`
-    /// runs when it worked after all. A session that ended meanwhile gets neither: it ends with `CancellationError`.
+    /// runs when it worked after all. A session that ended meanwhile gets neither: it ends with `CancellationError`. The contact
+    /// is leaving from the start of a removal to its end, also while it waits for the earlier change.
     private func changeInWallet(
         _ key: String, isRemoval: Bool, while isCurrent: @escaping @MainActor () -> Bool,
         _ change: @escaping @MainActor () async throws -> Void, worked: @escaping @MainActor () -> Void
@@ -1026,8 +1027,14 @@ class ContactsManager: ObservableObject {
             end = underWay.end
         } else {
             let next = WalletChange(isRemoval: isRemoval, isCurrent: isCurrent, worked: worked)
+            if isRemoval {
+                contactLeaving(key, true)
+            }
             end = Task {
                 defer {
+                    if isRemoval {
+                        contactLeaving(key, false)
+                    }
                     if walletChanges[key]?.change === next {
                         walletChanges[key] = nil
                     }
@@ -1388,11 +1395,9 @@ class ContactsManager: ObservableObject {
 
     /// Notes the contact as deleted right before the wallet is asked to remove them, so a deletion the app doesn't see end is
     /// known all the same. Once it and every other one under way failed, a contact the wallet still has is no longer noted,
-    /// unless Paykit may remove them later, which throws `PaykitContactsError.unconfirmed`.
+    /// unless Paykit may remove them later, which throws `PaykitContactsError.unconfirmed`. The caller has them leaving before:
+    /// noted and with the wallet having them still, they would count as saved again.
     private func removeFromWallet(_ key: String, of owner: String?, isCurrent: @escaping @MainActor () -> Bool) async throws {
-        // Before the list has them: with the wallet having them still, they would count as saved again.
-        contactLeaving(key, true)
-        defer { contactLeaving(key, false) }
         guard let owner else {
             return try await contactsHost.removeContact(publicKey: key, isStillCurrent: { await isCurrent() }, willRemove: {})
         }
@@ -1462,6 +1467,8 @@ class ContactsManager: ObservableObject {
         var failure: Error?
         // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
         for key in keys where isCurrent() && !Task.isCancelled {
+            contactLeaving(key, true)
+            defer { contactLeaving(key, false) }
             do {
                 try await removeFromWallet(key, of: owner, isCurrent: isCurrent)
                 deletedKeys.insert(key)
