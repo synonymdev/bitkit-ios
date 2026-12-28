@@ -5822,13 +5822,11 @@ final class PaykitWalletServiceTests: XCTestCase {
         try isolatePaykitStorage()
         let payee = Data(repeating: 7, count: 32)
         addTeardownBlock { PaykitAutomaticPayments.shared.reset() }
-        PaykitAutomaticPayments.shared.noteKept(payee)
         let wallet = FeedWallet(allowance: AllowanceView(
             record: Data([1]), counterparty: payee, role: .allower,
             terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), acceptanceCreatedAtMs: 1, status: .accepted,
             consented: true
         ))
-        wallet.isAdmitting = true
         wallet.hasUnjudgedMessage = true
 
         _ = try await wallet.readFeed()
@@ -8047,8 +8045,6 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     private let heldReadEnds = AsyncStream<Void>.makeStream()
     /// Whether a message waits, which the next read of the feed judges.
     var hasUnjudgedMessage = false
-    /// Whether it admits whoever it is asked about.
-    var isAdmitting = false
     var events: [WalletEvent] = []
     private(set) var acknowledged: [Data] = []
     private(set) var receives = 0
@@ -8385,8 +8381,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return Data(repeating: 1, count: 16)
     }
 
-    override func admits(peer _: Data) async throws -> Bool {
-        isAdmitting
+    override func keptPeer(peer _: Data) async throws -> KeptPeer {
+        .kept
     }
 
     override func hasUnjudgedMessageFrom(counterparty _: Data) async throws -> Bool {

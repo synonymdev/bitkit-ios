@@ -3348,8 +3348,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             Data([7])
         }
 
-        func admits(peer _: Data) async throws -> Bool {
-            true
+        func keptPeer(peer _: Data) async throws -> KeptPeer {
+            .kept
         }
 
         func hasUnjudgedMessageFrom(counterparty _: Data) async throws -> Bool {
