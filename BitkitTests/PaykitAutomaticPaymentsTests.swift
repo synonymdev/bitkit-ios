@@ -156,10 +156,20 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             afterRequests = change
         }
 
+        private var lookError: (peer: Data, error: WalletError)?
+
+        /// The wallet can't tell whether it keeps `peer`.
+        func failLooks(for peer: Data, with error: WalletError?) {
+            lookError = error.map { (peer, $0) }
+        }
+
         func keptPeer(peer: Data) async throws -> KeptPeer {
             let change = whileAskedForContact
             whileAskedForContact = nil
             await change?()
+            if let lookError, lookError.peer == peer {
+                throw lookError.error
+            }
             guard !unclear.contains(peer) else { return .unknown }
             guard !blocked.contains(peer) else { return .blocked }
             return deleted.contains(peer) ? .notKept : .kept
@@ -2813,6 +2823,36 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await wallet.addBack(peer: contact)
         await wallet.set(allowances: [accepted])
         try await assertOnlyNewRequestsArePaid(meanwhile, by: service)
+    }
+
+    /// The read after such a look is made, and can bring them back.
+    func testAnAllowanceStartsAnewWhenTheLookThatSawItsContactGoneFailedForAnotherOne() async throws {
+        let (contact, other) = try (peer().bytes, peer(4).bytes)
+        for isFirst in [true, false] {
+            let (own, others) = try (allowance(), allowance(2, of: 4))
+            let service = await service(paying: isFirst ? [own, others] : [others, own])
+            pass(minutes: 1)
+            await wallet.delete(peer: contact)
+            await wallet.failLooks(for: other, with: .Storage(failure: .Unavailable))
+            await look(by: service)
+            await wallet.failLooks(for: other, with: nil)
+            pass(minutes: 1)
+            let meanwhile = try request(1)
+
+            await wallet.addBack(peer: contact)
+            try await assertOnlyNewRequestsArePaid(meanwhile, by: service, "first: \(isFirst)")
+            startOver()
+        }
+    }
+
+    func testNothingIsNotedOnceTheWalletClosedDuringALook() async throws {
+        let service = try await service(paying: [allowance(), allowance(2, of: 4)])
+        try await wallet.delete(peer: peer().bytes)
+        try await wallet.failLooks(for: peer(4).bytes, with: .Closed)
+
+        await look(by: service)
+
+        XCTAssertNil(try file.load().goneAtMs)
     }
 
     /// Nothing tells whose the one is that Paykit can't read after the restart.

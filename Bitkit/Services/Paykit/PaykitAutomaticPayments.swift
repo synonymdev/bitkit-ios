@@ -1214,7 +1214,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The Allowances this wallet pays under, without those of a contact the user deleted or blocked, those another app of the
     /// identity pays under, those the user ended and those whose payments can't resume. None while they are off.
     private func payingAllowances(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> Paying {
+        let (paying, failure) = try await payingAndFailure(wallet)
+        if let failure {
+            throw failure
+        }
+        return paying
+    }
+
+    /// `payingAllowances`, and why the wallet couldn't tell of one of the contacts. The others are asked all the same, as they can be gone.
+    private func payingAndFailure(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> (paying: Paying, failure: Error?) {
         var paying = Paying()
+        var failure: Error?
         let isEnabled = isEnabled()
         let appId = try await wallet.appId()
         let list = try await Self.list(wallet)
@@ -1234,7 +1244,18 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 && state.endingAllowances?.contains(allowance.record.hex) != true
             let isChecked = allowance.role == .allower && allowance.status == .awaitingConflictCheck && allowance.acceptanceCreatedAtMs != nil
             // Also for one that pays nothing here: Paykit can leave out another one of theirs.
-            let isContact = try await Self.mayStillPay(allowance) ? isContact(allowance.counterparty, wallet) : nil
+            var isContact: Bool?
+            if Self.mayStillPay(allowance) {
+                do {
+                    isContact = try await self.isContact(allowance.counterparty, wallet)
+                } catch WalletError.Closed {
+                    // Nothing is noted for a wallet that closed, as for a wipe.
+                    throw WalletError.Closed
+                } catch {
+                    failure = failure ?? error
+                    continue
+                }
+            }
             if isContact == false {
                 paying.notKept[allowance.counterparty, default: []].insert(allowance.record.hex)
             }
@@ -1255,14 +1276,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 paying.leftOut.append(allowance)
             }
         }
-        return paying
+        return (paying, failure)
     }
 
     /// `payingAllowances` for a look or a pass, which writes down who turned out to be gone: they can be back before the next one, and the
     /// wallet can leave out some of their Allowances now. Once for as long as they are gone, and again for each new Allowance of theirs.
-    /// Throws when that can't be kept.
+    /// Throws when that can't be kept, and, once it is, when the wallet couldn't tell of another contact.
     private func allowancesNotingGone(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> Paying {
-        let paying = try await payingAllowances(wallet)
+        let (paying, failure) = try await payingAndFailure(wallet)
         try lock.withLock {
             let stopped = try file.load().stoppedAllowances
             unnotedRemovals.formUnion(paying.notKept.filter { !notKept.contains($0) || !$1.isSubset(of: stopped) }.keys)
@@ -1270,6 +1291,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if !unnotedRemovals.isEmpty {
                 try writeState { $0.stoppedAllowances.formUnion(paying.notKept.values.joined()) }
             }
+        }
+        if let failure {
+            throw failure
         }
         return paying
     }
