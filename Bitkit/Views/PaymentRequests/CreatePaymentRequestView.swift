@@ -787,8 +787,11 @@ struct PaymentRequestDetailsView: View {
         }
         .onChange(of: offeredOptions.contains(.savings)) { prepareAddress() }
         .onChange(of: note) { _, value in
-            if !PaykitPaymentReference.fits(value) {
-                note = PaykitPaymentReference.capped(value)
+            // A return at the end closes the keyboard, which drops it.
+            guard value.last != "\n" || !isNoteFocused else { return }
+            let kept = PaykitPaymentReference.capped(PaykitPaymentReference.oneLine(value))
+            if !kept.unicodeScalars.elementsEqual(value.unicodeScalars) {
+                note = kept
             }
         }
     }
