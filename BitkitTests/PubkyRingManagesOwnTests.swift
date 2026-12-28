@@ -338,6 +338,8 @@ final class PubkyRingManagesOwnTests: XCTestCase {
     func testTheKeyIsReadOnceForTheWholeCheck() async throws {
         try saveRingManaged()
         try PaykitSessionRefusal.note()
+        // Without a session to ask about, only the noted refusal can say it.
+        try Keychain.delete(key: .paykitSession)
         let shared = [bare]
         // Gone after the first read, which comes before Ring's records are read: a second read would find no key of Bitkit's own.
         let server = Homeserver()
