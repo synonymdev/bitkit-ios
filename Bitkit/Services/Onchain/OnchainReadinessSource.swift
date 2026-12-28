@@ -30,6 +30,8 @@ final class OnchainReadinessSource: ObservableObject {
         var isSyncLong: @MainActor () -> Bool = { false }
         /// See `OnchainEventPump.tellShown`.
         var tellShown: (_ address: String, _ sats: UInt64) async -> UInt64 = { _, _ in 0 }
+        /// See `OnchainShownAddresses.isTold`.
+        var isTold: @MainActor (_ address: String) -> Bool = { _ in false }
     }
 
     /// The text to show when the wallet cannot be opened, once per launch.

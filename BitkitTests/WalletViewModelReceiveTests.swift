@@ -172,6 +172,135 @@ final class WalletViewModelReceiveTests: XCTestCase {
         XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qreceive0")
     }
 
+    /// A wallet whose receive screen told a payment, and the addresses it hands out.
+    private struct ToldReceive {
+        let memory = MemoryDefaults()
+        let refusal = OSAllocatedUnfairLock<(any Error & Sendable)?>(initialState: nil)
+        let handedOut = OSAllocatedUnfairLock(initialState: UInt32(0))
+
+        /// As the screen does, a payment the wallet does not list.
+        func tell(_ address: String) {
+            XCTAssertEqual(OnchainShownAddresses(defaults: memory).tell(address: address, sats: 5, listed: []), 5)
+        }
+
+        /// A new start of the app: what was told comes from the disk.
+        @MainActor
+        func start(showing address: String) throws -> ReceiveWalletSpy {
+            let (refusal, handedOut) = (refusal, handedOut)
+            let reservations = try PrivatePaykitAddressReservationStore(
+                defaults: XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
+                operations: .init(
+                    next: { _, _ in
+                        if let error = refusal.withLock({ $0 }) {
+                            throw error
+                        }
+                        let index = handedOut.withLock { count in
+                            count += 1
+                            return count
+                        }
+                        return .init(address: "bcrt1qreceive\(index)", index: index, keychain: .receive)
+                    },
+                    resolve: { _, index in "bcrt1qreceive\(index)" }, reveal: { _, _, _ in }, isUsed: { _ in false }
+                )
+            )
+            let source = OnchainReadinessSource()
+            let shown = OnchainShownAddresses(defaults: memory)
+            source.requests.isTold = { shown.isTold($0) }
+            let wallet = ReceiveWalletSpy(
+                transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+                feeEstimatesManager: FeeEstimatesManager(), receiveAddressReservations: reservations, onchainReadiness: source
+            )
+            wallet.onchainAddress = address
+            wallet.bolt11 = ""
+            wallet.bip21 = "bitcoin:\(address)"
+            return wallet
+        }
+    }
+
+    func testAToldAddressIsReplacedOnceByOneThatWasNeverShown() async throws {
+        snapshotAppDefaultsDomain()
+        let receive = ToldReceive()
+        let wallet = try receive.start(showing: "bcrt1qreceive0")
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        XCTAssertEqual(wallet.onchainAddress, "bcrt1qreceive0")
+
+        // The open screen, then the next opening
+        receive.tell("bcrt1qreceive0")
+        await wallet.refreshReceiveRequest(ifPaid: ["bcrt1qreceive0"])
+        XCTAssertEqual(wallet.bip21, "bitcoin:bcrt1qreceive1")
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        // The wallet's own event for the payment comes later
+        await wallet.refreshReceiveRequest(ifPaid: ["bcrt1qreceive0"])
+        XCTAssertEqual(wallet.onchainAddress, "bcrt1qreceive1")
+        XCTAssertEqual(receive.handedOut.withLock { $0 }, 1)
+
+        receive.tell("bcrt1qreceive1")
+        let restarted = try receive.start(showing: "bcrt1qreceive1")
+        try await restarted.refreshBip21(syncPublicPaykit: false)
+        XCTAssertEqual(restarted.onchainAddress, "bcrt1qreceive2")
+    }
+
+    func testAToldAddressStaysWhileThereIsNoOther() async throws {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set("nativeSegwit", forKey: "selectedAddressType")
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let receive = ToldReceive()
+        receive.tell(address)
+        for refusal: any Error & Sendable in [
+            OnchainWalletScanOwed(), OnchainWalletNotOpen(), OnchainReservedIndexesUnreadable(), CocoaError(.fileWriteOutOfSpace),
+        ] {
+            receive.refusal.withLock { $0 = refusal }
+            let wallet = try receive.start(showing: address)
+            let published = try await wallet.refreshReceiveRequest(forceRefreshBolt11: false, syncPublicPaykit: false)
+            XCTAssertTrue(published)
+            XCTAssertEqual(wallet.onchainAddress, address)
+            XCTAssertEqual(wallet.bip21, "bitcoin:\(address)")
+            XCTAssertFalse(wallet.isWaitingForReceiveAddress)
+            XCTAssertNil(wallet.receiveInvoiceError)
+            XCTAssertTrue(wallet.isReceiveAddressTold, "An open screen asks again")
+        }
+        receive.refusal.withLock { $0 = nil }
+        let wallet = try receive.start(showing: address)
+        try await wallet.refreshBip21(syncPublicPaykit: false)
+        XCTAssertEqual(wallet.onchainAddress, "bcrt1qreceive1")
+        XCTAssertFalse(wallet.isReceiveAddressTold)
+    }
+
+    /// The wallet lists the payment later and finds its tags by the address. The row of the request has one address.
+    func testAToldPaymentKeepsItsTags() async throws {
+        snapshotAppDefaultsDomain()
+        let receive = ToldReceive()
+        receive.tell("told")
+        func start() throws -> ReceiveWalletSpy {
+            let wallet = try receive.start(showing: "told")
+            wallet.offersLightningInvoice = true
+            wallet.bolt11 = "old-invoice"
+            wallet.invoiceHashes = ["old-invoice": "old", "new-invoice": "new"]
+            wallet.storedTags = ["old": ["rent"]]
+            return wallet
+        }
+
+        let open = try start()
+        await open.refreshReceiveRequest(ifPaid: ["told"])
+        XCTAssertEqual(open.persistedRows, ["told at told: rent", "new at bcrt1qreceive1: rent"])
+
+        let opening = try start()
+        _ = try await opening.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true)
+        XCTAssertEqual(opening.persistedRows, ["told at told: rent", "new at bcrt1qreceive2: "])
+
+        let draft = try start()
+        _ = try await draft.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, draftTags: ["food"])
+        XCTAssertEqual(draft.persistedRows, ["told at told: rent", "new at bcrt1qreceive3: food"])
+
+        receive.refusal.withLock { $0 = OnchainWalletScanOwed() }
+        let kept = try start()
+        _ = try await kept.refreshReceiveRequest(forceRefreshBolt11: true, syncPublicPaykit: false, resetTags: true)
+        XCTAssertEqual(kept.persistedRows, ["new at told: rent"])
+        for wallet in [open, opening, draft, kept] {
+            XCTAssertEqual(wallet.metadataTagResetCount, 0)
+        }
+    }
+
     func testAnotherPhonesMergedReservationsReplaceTheShownReceiveAddressWithItsTags() async throws {
         let wallet = try await replacedReceiveRequest { wallet in
             wallet.storedTags = ["bcrt1qshown": ["rent"]]
@@ -770,6 +899,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
         struct TagSaveFailed: Error {}
         var beforeFirstTagLookup: (() async -> Void)?
         var persistedTags: [[String]] = []
+        var persistedRows: [String] = []
 
         override func receiveInvoiceTags(paymentId: String, searchByAddress: Bool = false) async -> [String]? {
             let beforeLookup = beforeFirstTagLookup
@@ -806,6 +936,7 @@ final class WalletViewModelReceiveTests: XCTestCase {
             if isCurrent() {
                 metadataPersistenceCount += 1
                 persistedTags.append(tags)
+                persistedRows.append("\(paymentId) at \(address): \(tags.joined(separator: ","))")
             }
         }
 

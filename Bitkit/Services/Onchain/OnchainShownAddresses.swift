@@ -96,6 +96,11 @@ final class OnchainShownAddresses: @unchecked Sendable {
         lock.withLock { defaults.set(address, forKey: Self.lastShownKey) }
     }
 
+    /// The user was told about money at `address`, so it is not shown for another payment.
+    func isTold(_ address: String) -> Bool {
+        lock.withLock { told().contains { $0.address == address } }
+    }
+
     /// Stores that the user is told now about the `sats` at `address`, and returns the part that is new to them, see
     /// `OnchainToldReceipt.tell`. Only for the pump, in its turn: `listed` must not change before this is stored.
     func tell(address: String, sats: UInt64, listed: [OnchainPaidActivity]) -> UInt64 {

@@ -79,6 +79,10 @@ final class OnchainWalletWiringTests: XCTestCase {
         XCTAssertEqual(calls.withLock { $0 }.filter { $0.contains("notice") }.count, 1)
         let told = await source.requests.tellShown("address", 10)
         XCTAssertEqual(told, 5)
+        snapshotAppDefaultsDomain()
+        XCTAssertFalse(source.requests.isTold("address"))
+        XCTAssertEqual(OnchainShownAddresses.shared.tell(address: "address", sats: 5, listed: []), 5)
+        XCTAssertTrue(source.requests.isTold("address"))
 
         wiring.starter.reset()
         XCTAssertEqual(source.current, OnchainReadiness())
