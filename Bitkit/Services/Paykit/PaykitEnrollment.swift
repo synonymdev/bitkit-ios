@@ -431,7 +431,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     private func keepWhatIsKnown(in state: inout PaykitEnrollmentState) throws {
         let old = try stateStore.load()
         state.keepWhatIsKnown(ofPubkyIn: old)
-        if old == nil, let note = PaykitRingNote.load(), note.isSignedElsewhere, PubkyPublicKeyFormat.matches(note.pubky, identity) {
+        if old == nil, let note = try PaykitRingNote.kept(), note.isSignedElsewhere, PubkyPublicKeyFormat.matches(note.pubky, identity) {
             state.isSignedElsewhere = true
         }
     }

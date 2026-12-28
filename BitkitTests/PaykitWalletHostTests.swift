@@ -1120,12 +1120,56 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             endRefused: { try PaykitWalletService.endRefusedEnrollment($0, attempt: PaykitOpenAttempt()) }, removeStore: { _ in }
         )
 
-        do {
-            _ = try await open(opening)
-            XCTFail("Another installation signs")
-        } catch WalletError.NotSigner {}
+        try await PaykitRingNote.$write.withValue({ data in
+            XCTAssertNotNil(try KeychainPaykitEnrollmentStateStore().load(), "Noted while the enrollment is still there")
+            try Keychain.upsert(key: .paykitRingNote, data: XCTUnwrap(data))
+        }) {
+            do {
+                _ = try await open(opening)
+                XCTFail("Another installation signs")
+            } catch WalletError.NotSigner {}
+        }
 
         XCTAssertNil(try store.load())
+        XCTAssertEqual(PaykitRingNote.load()?.isSignedElsewhere, true)
+    }
+
+    func testARefusedEnrollmentStaysWhileWhoSignsCannotBeSaved() throws {
+        struct Full: Error {}
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+        let store = KeychainPaykitEnrollmentStateStore()
+        let marker = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        try store.save(marker)
+
+        try PaykitRingNote.$write.withValue({ _ in throw Full() }) {
+            XCTAssertThrowsError(try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt()))
+        }
+
+        XCTAssertEqual(try store.load(), marker)
+    }
+
+    /// Without a marker the note is all that says who signs, so a restore doesn't go on as if there were none.
+    func testARestoreFailsWhileTheNoteCannotBeRead() async throws {
+        struct Locked: Error {}
+        try isolateKeychain(.paykitRingNote)
+        PaykitRingNote.update(pubkyA) { $0.isSignedElsewhere = true }
+        let (steps, stateStore) = (FakeSteps(), MemoryStateStore())
+
+        await PaykitRingNote.$stored.withValue({ throw Locked() }) {
+            do {
+                _ = try await flow(steps, stateStore).restore(stored)
+                XCTFail("Expected the keychain's error")
+            } catch {
+                XCTAssertTrue(error is Locked)
+            }
+        }
+
+        XCTAssertNil(stateStore.state)
+        XCTAssertEqual(steps.calls, [])
         XCTAssertEqual(PaykitRingNote.load()?.isSignedElsewhere, true)
     }
 

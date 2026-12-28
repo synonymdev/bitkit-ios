@@ -21,11 +21,12 @@ struct PaykitRingNote: Codable, Equatable {
 
     /// Nil where there is none or it can't be read.
     static func load() -> PaykitRingNote? {
-        try? read()
+        try? kept()
     }
 
-    static func read() throws -> PaykitRingNote? {
-        try stored().map { try JSONDecoder().decode(PaykitRingNote.self, from: $0) }
+    /// As `load`, but it throws where the keychain doesn't give the entry out, which isn't the same as none. A damaged one is none.
+    static func kept() throws -> PaykitRingNote? {
+        try stored().flatMap { try? JSONDecoder().decode(PaykitRingNote.self, from: $0) }
     }
 
     /// The note of `pubky`, which starts anew where it names another.
@@ -102,9 +103,11 @@ struct PaykitRingKnowledge {
     /// Refused, and Ring hasn't approved since.
     var waitsForRing = false
 
-    static func of(_ pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws -> Self {
+    static func of(
+        _ pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(), note: PaykitRingNote? = PaykitRingNote.load()
+    ) throws -> Self {
         let marker = try store.load().flatMap { PubkyPublicKeyFormat.matches($0.identity, pubky) ? $0 : nil }
-        let note = PaykitRingNote.load().flatMap { PubkyPublicKeyFormat.matches($0.pubky, pubky) ? $0 : nil }
+        let note = note.flatMap { PubkyPublicKeyFormat.matches($0.pubky, pubky) ? $0 : nil }
         return Self(
             marker: marker,
             isSignedElsewhere: marker?.isSignedElsewhere == true || note?.isSignedElsewhere == true,

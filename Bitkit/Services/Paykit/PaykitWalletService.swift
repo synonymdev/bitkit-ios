@@ -1338,9 +1338,9 @@ final class PaykitWalletService: Sendable {
     static func endRefusedEnrollment(_ marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws {
         guard !PaykitRingRemoval.hasOwnFiles() else { return }
         try attempt.write {
-            // Before the drop, so a kill in between loses nothing.
+            // Before the drop, so a kill in between loses nothing. Where it can't be saved, the enrollment stays and the next start asks again.
             if AdoptedPubkyReference.current == nil, let identity = marker.identity {
-                PaykitRingNote.update(identity) { $0.isSignedElsewhere = true }
+                try PaykitRingNote.save(identity) { $0.isSignedElsewhere = true }
             }
             try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
         }

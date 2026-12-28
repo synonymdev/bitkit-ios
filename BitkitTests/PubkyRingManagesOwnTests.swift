@@ -526,11 +526,16 @@ final class PubkyRingManagesOwnTests: XCTestCase {
 
     // MARK: Nothing by the own key while refused
 
-    func testANoteThatCannotBeReadHoldsTheOwnKeyBack() throws {
+    func testANoteTheKeychainDoesNotGiveOutHoldsTheOwnKeyBackAndADamagedOneDoesNot() throws {
+        struct Locked: Error {}
+        try saveRingManaged()
         XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky())
-        try Keychain.upsert(key: .paykitRingNote, data: Data("damaged".utf8))
 
-        XCTAssertTrue(PaykitSessionRefusal.isNotedForOwnPubky())
+        PaykitRingNote.$stored.withValue({ throw Locked() }) {
+            XCTAssertTrue(PaykitSessionRefusal.isNotedForOwnPubky())
+        }
+        try Keychain.upsert(key: .paykitRingNote, data: Data("damaged".utf8))
+        XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky())
     }
 
     func testAnOpenWalletResumesAndFinishesNothingWhileARefusalIsNoted() async throws {
@@ -573,13 +578,13 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         marker.appId = Data([4])
         try KeychainPaykitEnrollmentStateStore().save(marker)
         try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
+        // The stored session no longer works, so the own key has to sign in.
         let server = Homeserver()
-        server.standing = ["old"]
 
         let result = try await service(server, ringPubkys: { throw Unreadable() }).restorePersistedSession()
 
         XCTAssertEqual(result, .restored(publicKey: pubky))
-        XCTAssertEqual(try storedSession(), "old")
+        XCTAssertEqual(try storedSession(), "new")
     }
 
     func testTheKeyIsReadOnceForTheWholeCheck() async throws {
