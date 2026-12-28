@@ -999,14 +999,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// What has to end before the profile goes, by a read of the feed to its end that begins now, as the contact or another phone may
     /// have changed a subscription since the last one. `canEnd` tells whether this wallet may end one. Throws when that doesn't get to
-    /// the end, finds that another phone took over, or leaves open whether a subscription the user sent went out, as the contact may
-    /// have accepted it.
+    /// the end, goes on for too long without any sign of an answer, finds that another phone took over, or leaves open whether a
+    /// subscription the user sent went out, as the contact may have accepted it.
     func readBeforeProfileDeletion(canEnd: Bool) async throws -> PaykitBeforeProfileDeletion {
         let wallet = try await openWallet()
         let unclear = try unclearSends()
         // Paykit's calls don't stop once nobody waits, and a retry reads the same wallet.
-        let end = try await readWholeFeed(wallet, beforeRead: { try Task.checkCancellation() })
-        try Task.checkCancellation()
+        let read = Task { try await readWholeFeed(wallet, beforeRead: { try Task.checkCancellation() }) }
+        defer { read.cancel() }
+        guard let end = try await endUnlessSilent(read)?.get() else { throw PaykitRequestsError.walletUnavailable }
         // The read that finds it out still answers.
         try await requireNotPaused()
         switch end {

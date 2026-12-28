@@ -10881,23 +10881,55 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testACheckNobodyWaitsForReadsNoFurther() async throws {
         await wallet.set(activity: [[]])
-        // Paykit's calls go on when their task is canceled.
-        await wallet.set(duringCatchUp: { withUnsafeCurrentTask { $0?.cancel() } })
         for end in [PaykitFeedReadEnd.more, .complete] {
             await wallet.set(readEnds: [end])
+            // Paykit's calls go on when their task is canceled.
+            let isAnswered = await holdReads()
             let earlier = await wallet.calls.count
             let isKept = OSAllocatedUnfairLock(initialState: false)
             let host = host(awaitsFirstRead: { true }, feedWasRead: { _ in isKept.withLock { $0 = true } })
 
+            let check = Task { try await host.readBeforeProfileDeletion(canEnd: true) }
+            await eventually("the feed is read") { await self.wallet.calls.count > earlier }
+            check.cancel()
+            isAnswered.withLock { $0 = true }
             do {
-                _ = try await Task { try await host.readBeforeProfileDeletion(canEnd: true) }.value
+                _ = try await check.value
                 XCTFail("Expected no answer: \(end)")
             } catch is CancellationError {}
 
+            try await Task.sleep(for: .milliseconds(50))
             let reads = await wallet.calls.count - earlier
             XCTAssertEqual(reads, 1, "A retry reads the same wallet: \(end)")
             XCTAssertFalse(isKept.withLock { $0 })
         }
+    }
+
+    /// Nothing ended yet, so the user can try again or disconnect soon.
+    func testACheckWithoutAnAnswerKeepsTheProfileSoonAndReadsNoFurther() async throws {
+        await wallet.set(activity: [[]])
+        await wallet.set(readEnds: [.more])
+        let isAnswered = await holdReads()
+        let goesOn = OSAllocatedUnfairLock(initialState: false)
+        let host = host(lastStoreWrite: { goesOn.withLock { $0 } ? .now : nil }, answerWait: .milliseconds(50))
+
+        let refused = try await refusedDeletion(host)
+
+        XCTAssertEqual(refused as? PaykitRequestsError, .walletUnavailable)
+        isAnswered.withLock { $0 = true }
+        try await Task.sleep(for: .milliseconds(50))
+        let reads = await wallet.calls.count
+        XCTAssertEqual(reads, 1, "Nobody waits for more")
+
+        // Paykit goes on, and writes that down.
+        goesOn.withLock { $0 = true }
+        isAnswered.withLock { $0 = false }
+        await wallet.set(readEnds: [.complete])
+        let check = Task { try await host.readBeforeProfileDeletion(canEnd: true) }
+        try await Task.sleep(for: .milliseconds(200))
+        isAnswered.withLock { $0 = true }
+        let found = try await check.value
+        XCTAssertEqual(found.running.subscriptions, [])
     }
 
     func testASubscriptionTheOtherPhoneAcceptedKeepsTheProfile() async throws {
