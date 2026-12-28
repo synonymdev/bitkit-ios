@@ -2256,12 +2256,13 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let contact = try peer()
         let service = try await service(paying: [allowance()])
         let request = try request()
+        let owner = "pubky" + String(repeating: "o", count: 52)
         let manager = ContactsManager(
             contactsHost: contacts(service),
             deletedContacts: Self.deletedContacts,
             contactLeaving: { service.noteLeaving(contact.bytes, isUnderWay: $1) },
             answerWait: PaykitAnswerWait(limit: .milliseconds(50), lastStoreWrite: { nil }),
-            currentIdentity: { Self.owner },
+            currentIdentity: { owner },
             legacyPaykitImport: LegacyPaykitImport(saved: PaykitWalletBackupStore(load: { nil }, save: { _ in })),
             isPaykitUIEnabled: { false }
         )

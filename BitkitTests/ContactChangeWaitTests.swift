@@ -149,7 +149,14 @@ final class ContactChangeWaitTests: XCTestCase {
 
     func testAnotherTapOnDeleteWaitsForTheRunningDeletion() async throws {
         let wallet = StepWallet(kept: [alice.bytes])
-        let (manager, _) = makeManager(wallet)
+        // Whether there is no sign of an answer, and how often a waiting screen asked for one.
+        let signs = OSAllocatedUnfairLock(initialState: (isSilent: true, asked: 0))
+        let (manager, _) = makeManager(open: OpenWallet(wallet), isSilent: {
+            signs.withLock {
+                $0.asked += 1
+                return $0.isSilent
+            }
+        })
         try await manager.loadContacts(for: owner)
         await wallet.hold(.removeKept)
 
@@ -157,11 +164,13 @@ final class ContactChangeWaitTests: XCTestCase {
             let told = await toldInTime { try await manager.removeContact(publicKey: self.alice.publicKey) }
             assertUnconfirmed(told)
         }
+        signs.withLock { $0 = (false, 0) }
         let last = Task { try await manager.removeContact(publicKey: self.alice.publicKey) }
+        try await waitUntil { signs.withLock { $0.asked } > 0 }
         await wallet.release()
 
-        _ = await last.result
-        try await waitUntil { manager.contacts.isEmpty }
+        try await last.value
+        XCTAssertTrue(manager.contacts.isEmpty)
         let calls = await wallet.calls
         XCTAssertEqual(calls, [.list, .withdrawList, .list, .removeKept], "The load, and one deletion")
         XCTAssertEqual(leaving, [true, false])
