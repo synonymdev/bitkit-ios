@@ -974,7 +974,12 @@ class ContactsManager: ObservableObject {
             throw CancellationError()
         }
         try await changeInWallet(prefixedKey, isRemoval: false, while: isCurrent) { [self] in
-            try await savePicked(prefixedKey, of: owner, while: isCurrent)
+            do {
+                try await savePicked(prefixedKey, of: owner, while: isCurrent)
+            } catch where PaykitWalletService.mayTakeEffect(error) && !PaykitWalletPause.isRefusal(error) {
+                Logger.warn("A contact may still be added: \(PaykitWalletService.describe(error))", context: "ContactsManager")
+                throw PaykitContactsError.unconfirmed
+            }
         } worked: { [self] in
             Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
             removedContactKeys.remove(prefixedKey)

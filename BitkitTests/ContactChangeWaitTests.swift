@@ -86,7 +86,7 @@ final class ContactChangeWaitTests: XCTestCase {
         for (step, error) in [(Step.list, Refused()), (.removeReply, Refused()), (.removeReply, kept)] as [(Step, Error)] {
             let name = "\(step), \(error)"
             let wallet = StepWallet(kept: [alice.bytes], granted: [alice.bytes])
-            let (manager, _) = makeManager(wallet)
+            let (manager, _) = makeManager(wallet, isSilent: false)
             try await manager.loadContacts(for: owner)
             await wallet.fail(step, with: error)
 
@@ -125,7 +125,7 @@ final class ContactChangeWaitTests: XCTestCase {
             .RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1]))),
         ] {
             let wallet = StepWallet(kept: [alice.bytes])
-            let (manager, _) = makeManager(wallet)
+            let (manager, _) = makeManager(wallet, isSilent: false)
             try await manager.loadContacts(for: owner)
             await wallet.fail(.removeKept, with: error)
             await wallet.hold(.list, after: 1)
@@ -193,6 +193,32 @@ final class ContactChangeWaitTests: XCTestCase {
             XCTAssertFalse(isNoted(alice), "\(step)")
             let saves = await wallet.calls.count(where: { $0 == .keep })
             XCTAssertEqual(saves, step == .turn ? 2 : 1, "\(step): saved once")
+        }
+    }
+
+    func testAnAdditionPaykitMayStillSendIsToldAsUnconfirmedAndTheContactIsListedOnceItIsRead() async throws {
+        let ends: [(error: Error, mayArrive: Bool)] = [
+            (WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")), true),
+            (WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_offline", keptBatch: Data([1]))), true),
+            (WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_offline")), false),
+        ]
+        for (error, mayArrive) in ends {
+            let wallet = StepWallet()
+            let (manager, _) = makeManager(wallet, isSilent: false)
+            try await manager.loadContacts(for: owner)
+            await wallet.fail(.keep, with: error)
+
+            let told = await toldInTime {
+                try await manager.addContact(publicKey: self.alice.publicKey, existingProfile: self.profile(self.alice, "Alice"))
+            }
+
+            XCTAssertThrowsError(try XCTUnwrap(told).get()) {
+                XCTAssertEqual($0 as? PaykitContactsError == .unconfirmed, mayArrive, "\(error): \($0)")
+            }
+            XCTAssertTrue(manager.contacts.isEmpty, "\(error)")
+            await wallet.add(alice.bytes)
+            try await manager.loadContacts(for: owner)
+            XCTAssertEqual(manager.contacts.map(\.publicKey), [alice.publicKey], "\(error)")
         }
     }
 
@@ -313,7 +339,7 @@ final class ContactChangeWaitTests: XCTestCase {
         XCTAssertFalse(app.showContactUnconfirmed(PaykitContactsError.walletUnavailable))
         XCTAssertNil(ToastWindowManager.shared.currentToast)
         LocalizationHelper.inEnglish { XCTAssertTrue(app.showContactUnconfirmed(PaykitContactsError.unconfirmed)) }
-        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, "Contacts")
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, "Pending")
         XCTAssertEqual(
             ToastWindowManager.shared.currentToast?.description,
             "We haven't confirmed this yet. It may still go through. Check the list before you try again."
@@ -322,12 +348,12 @@ final class ContactChangeWaitTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeManager(_ wallet: StepWallet) -> (manager: ContactsManager, host: PaykitWalletContacts) {
-        makeManager(open: OpenWallet(wallet))
+    private func makeManager(_ wallet: StepWallet, isSilent: Bool = true) -> (manager: ContactsManager, host: PaykitWalletContacts) {
+        makeManager(open: OpenWallet(wallet), isSilent: { isSilent })
     }
 
     private func makeManager(
-        open: OpenWallet, isSilent: @escaping @Sendable () -> Bool = { true }
+        open: OpenWallet, isSilent: @escaping @Sendable () -> Bool
     ) -> (manager: ContactsManager, host: PaykitWalletContacts) {
         let host = PaykitWalletContacts(
             wallet: { await open.opened() },
@@ -484,6 +510,11 @@ private actor StepWallet: PaykitContactsWallet {
     /// Another phone deleted them, or the removal arrived.
     func forget(_ peer: Data) {
         kept.removeAll { $0 == peer }
+    }
+
+    /// The addition arrived.
+    func add(_ peer: Data) {
+        kept.append(peer)
     }
 
     func waitUntilHeld() async {

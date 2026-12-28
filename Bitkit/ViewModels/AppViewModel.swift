@@ -838,7 +838,7 @@ extension AppViewModel {
     func showContactUnconfirmed(_ error: Error) -> Bool {
         guard error as? PaykitContactsError == .unconfirmed else { return false }
         toast(
-            type: .info, title: t("contacts__nav_title"), description: t("subscriptions__unanswered_description"),
+            type: .info, title: t("subscriptions__pending"), description: t("subscriptions__unanswered_description"),
             accessibilityIdentifier: "ContactUnconfirmedToast"
         )
         return true
