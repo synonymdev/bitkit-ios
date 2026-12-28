@@ -1724,8 +1724,12 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return try sendAllQuote(satsPerVByte)
     }
 
-    func cpfpFeeRate(parentTxid _: String, ownSatsPerVByte _: UInt64?) async throws -> UInt64 {
-        throw OnchainSendAttemptError.retryUnavailable
+    /// The rate a child of a transaction needs, from its txid and the app's own rate. Without it that is not known.
+    var cpfpRate: ((String, UInt64?) throws -> UInt64)?
+
+    func cpfpFeeRate(parentTxid: String, ownSatsPerVByte: UInt64?) async throws -> UInt64 {
+        guard let cpfpRate else { throw OnchainSendAttemptError.retryUnavailable }
+        return try cpfpRate(parentTxid, ownSatsPerVByte)
     }
 
     /// What a boost answers. Without it no boost can be made.
@@ -1736,7 +1740,11 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         return try await boost()
     }
 
-    func accelerateByCpfp(txid _: String, satsPerVByte _: UInt64, destination _: String?) async throws -> OnchainSendOutcome {
+    /// The rates children were made at.
+    private(set) var childRates: [UInt64] = []
+
+    func accelerateByCpfp(txid _: String, satsPerVByte: UInt64, destination _: String?) async throws -> OnchainSendOutcome {
+        childRates.append(satsPerVByte)
         guard let boost else { throw OnchainSendAttemptError.retryUnavailable }
         return try await boost()
     }

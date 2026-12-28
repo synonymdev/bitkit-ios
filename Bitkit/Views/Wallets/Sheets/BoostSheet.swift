@@ -26,10 +26,13 @@ struct BoostSheet: View {
     let config: BoostSheetItem
     @ObservedObject private var onchain = OnchainReadinessSource.shared
 
-    @State private var feeRate: UInt32?
+    @State private var fee: BoostFee
     @State private var fetchingFees = false
-    @State private var isEditingFee = false
-    @State private var editedFeeRate: UInt32?
+
+    init(config: BoostSheetItem) {
+        self.config = config
+        _fee = State(initialValue: BoostFee(activity: config.onchainActivity))
+    }
 
     private var onchainActivity: OnchainActivity {
         config.onchainActivity
@@ -39,45 +42,9 @@ struct BoostSheet: View {
         onchainActivity.txType == .received
     }
 
-    // TODO: get real estimation
-    private var estimatedTxSize: UInt64 {
-        250
-    }
-
-    private var currentFeeRate: UInt32 {
-        return isEditingFee ? (editedFeeRate ?? feeRate ?? 0) : (feeRate ?? 0)
-    }
-
-    private var minFeeRate: UInt32 {
-        if isIncoming {
-            // CPFP minimum - can be quite high to ensure effectiveness
-            return 10
-        } else {
-            // RBF minimum - must be higher than original
-            let originalFeeRate = onchainActivity.feeRate
-            return max(UInt32(originalFeeRate) + 2, 2)
-        }
-    }
-
-    private var maxFeeRate: UInt32 {
-        if isIncoming {
-            // CPFP maximum - can be very high for urgent transactions
-            return 1000
-        } else {
-            // RBF maximum - reasonable limit to prevent accidental high fees
-            return 500
-        }
-    }
-
-    private var estimatedFeeSats: UInt64 {
-        let rate = currentFeeRate
-        guard rate > 0 else { return 0 }
-        return UInt64(rate) * estimatedTxSize
-    }
-
     private var fiatFeeString: String {
-        guard estimatedFeeSats > 0,
-              let converted = currency.convert(sats: estimatedFeeSats)
+        guard fee.totalSats > 0,
+              let converted = currency.convert(sats: fee.totalSats)
         else {
             return ""
         }
@@ -93,34 +60,31 @@ struct BoostSheet: View {
                     BodySText(t("wallet__boost_fee_recomended"))
 
                     // Fee display section
-                    if isEditingFee {
+                    if fee.edited != nil {
                         // Edit mode UI
                         VStack(spacing: 16) {
                             HStack {
-                                Button(action: {
-                                    let newRate = max(minFeeRate, currentFeeRate - 1)
-                                    editedFeeRate = newRate
-                                }) {
+                                Button(action: { fee.lower() }) {
                                     ZStack {
                                         Image(systemName: "minus")
                                             .font(.system(size: 16, weight: .medium))
-                                            .foregroundColor(currentFeeRate <= minFeeRate ? .gray : Color.redAccent)
+                                            .foregroundColor(fee.canLower ? Color.redAccent : .gray)
                                     }
                                     .frame(width: 32, height: 32)
-                                    .background(currentFeeRate <= minFeeRate ? Color.gray6 : Color.red16)
+                                    .background(fee.canLower ? Color.red16 : Color.gray6)
                                     .cornerRadius(200)
                                 }
-                                .disabled(currentFeeRate <= minFeeRate)
+                                .disabled(!fee.canLower)
                                 .accessibilityIdentifier("Minus")
 
                                 Spacer()
 
                                 VStack(spacing: 4) {
-                                    BodySSBText("₿ \(currentFeeRate)/vbyte")
-                                    if currentFeeRate > 0 {
+                                    BodySSBText("₿ \(fee.rate)/vbyte")
+                                    if fee.rate > 0 {
                                         HStack(spacing: 6) {
                                             MoneyText(
-                                                sats: Int(estimatedFeeSats),
+                                                sats: Int(fee.totalSats),
                                                 size: .bodySSB,
                                                 symbol: true,
                                                 color: Color.textSecondary
@@ -128,7 +92,7 @@ struct BoostSheet: View {
 
                                             BodySSBText(
                                                 TransactionSpeed.getFeeTierLocalized(
-                                                    feeRate: UInt64(currentFeeRate),
+                                                    feeRate: UInt64(fee.rate),
                                                     feeEstimates: feeEstimatesManager.estimates,
                                                     variant: .description
                                                 ),
@@ -140,26 +104,22 @@ struct BoostSheet: View {
 
                                 Spacer()
 
-                                Button(action: {
-                                    let newRate = min(maxFeeRate, currentFeeRate + 1)
-                                    editedFeeRate = newRate
-                                }) {
+                                Button(action: { fee.raise() }) {
                                     ZStack {
                                         Image(systemName: "plus")
                                             .font(.system(size: 16, weight: .medium))
-                                            .foregroundColor(currentFeeRate >= maxFeeRate ? .gray : Color.greenAccent)
+                                            .foregroundColor(fee.canRaise ? Color.greenAccent : .gray)
                                     }
                                     .frame(width: 32, height: 32)
-                                    .background(currentFeeRate >= maxFeeRate ? Color.gray6 : Color.green16)
+                                    .background(fee.canRaise ? Color.green16 : Color.gray6)
                                     .cornerRadius(200)
                                 }
-                                .disabled(currentFeeRate >= maxFeeRate)
+                                .disabled(!fee.canRaise)
                                 .accessibilityIdentifier("Plus")
                             }
 
                             CustomButton(title: "Use Suggested Fee", variant: .secondary, size: .small) {
-                                isEditingFee = false
-                                editedFeeRate = nil
+                                fee.useRecommended()
                             }
                             .accessibilityIdentifier("RecommendedFeeButton")
                         }
@@ -180,15 +140,12 @@ struct BoostSheet: View {
 
                             Spacer()
 
-                            Button(action: {
-                                isEditingFee = true
-                                editedFeeRate = feeRate
-                            }) {
+                            Button(action: { fee.edit() }) {
                                 HStack(spacing: 8) {
                                     VStack(alignment: .trailing, spacing: 2) {
-                                        if feeRate != nil {
+                                        if fee.recommended != nil {
                                             HStack(spacing: 2) {
-                                                BodySSBText("₿ \(estimatedFeeSats)")
+                                                BodySSBText("₿ \(fee.totalSats)")
 
                                                 if !fetchingFees {
                                                     Image("pencil")
@@ -209,7 +166,7 @@ struct BoostSheet: View {
                                 }
                             }
                             .buttonStyle(PlainButtonStyle())
-                            .disabled(feeRate == nil || fetchingFees)
+                            .disabled(fee.recommended == nil || fetchingFees)
                             .accessibilityIdentifier("CustomFeeButton")
                         }
                         .padding(.vertical, 12)
@@ -227,102 +184,30 @@ struct BoostSheet: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(isIncoming ? "CPFPBoost" : "RBFBoost")
         }
-        .onAppear {
-            fetchFeeRate()
+        .task {
+            await fetchFeeRate()
         }
     }
 
-    private func fetchFeeRate() {
-        Task {
-            fetchingFees = true
-            Logger.info("Starting fee rate fetch for boost", context: "BoostSheet.fetchFeeRate")
-            Logger.debug(
-                "Transaction details - ID: \(onchainActivity.txId), Type: \(onchainActivity.txType), IsIncoming: \(isIncoming)",
-                context: "BoostSheet.fetchFeeRate"
+    private func fetchFeeRate() async {
+        fetchingFees = true
+        defer { fetchingFees = false }
+        do {
+            try await wallet.setFeeRate(speed: .fast)
+            let rate = try await BoostFee.recommendation(
+                for: onchainActivity, fastRate: wallet.selectedFeeRateSatsPerVByte, wallet: OnchainWallets.sending
             )
-
-            do {
-                Logger.debug("Setting wallet fee rate to fast", context: "BoostSheet.fetchFeeRate")
-                try await wallet.setFeeRate(speed: .fast)
-                Logger.info("Successfully set wallet fee rate to fast", context: "BoostSheet.fetchFeeRate")
-
-                if isIncoming {
-                    Logger.info("Processing incoming transaction - calculating CPFP fee rate", context: "BoostSheet.fetchFeeRate")
-
-                    // For incoming transactions, calculate optimal CPFP fee rate
-                    let cpfpResult = try await OnchainWallets.sending.cpfpFeeRate(
-                        parentTxid: onchainActivity.txId, ownSatsPerVByte: wallet.selectedFeeRateSatsPerVByte.map(UInt64.init)
-                    )
-                    Logger.debug("CPFP calculation result: \(cpfpResult)", context: "BoostSheet.fetchFeeRate")
-
-                    // Get the current fast fee rate as a baseline for CPFP
-                    await MainActor.run {
-                        let baseFeeRate = wallet.selectedFeeRateSatsPerVByte ?? 10
-                        Logger.debug("Base fee rate from wallet: \(baseFeeRate) sat/vbyte", context: "BoostSheet.fetchFeeRate")
-
-                        // CPFP typically needs higher fees to be effective, use 1.5x the fast rate
-                        // with a minimum of 20 sat/vbyte for urgent transactions
-                        let calculatedFeeRate = max(UInt32(Double(baseFeeRate) * 1.5), 20)
-                        feeRate = calculatedFeeRate
-
-                        Logger.info(
-                            "CPFP fee rate calculated: \(calculatedFeeRate) sat/vbyte (base: \(baseFeeRate), multiplier: 1.5x, minimum: 20)",
-                            context: "BoostSheet.fetchFeeRate"
-                        )
-                        Logger.debug(
-                            "Estimated fee cost: \(estimatedFeeSats) sats (\(calculatedFeeRate) sat/vbyte × \(estimatedTxSize) vbytes)",
-                            context: "BoostSheet.fetchFeeRate"
-                        )
-
-                        fetchingFees = false
-                    }
-                } else {
-                    Logger.info("Processing outgoing transaction - using fast fee rate", context: "BoostSheet.fetchFeeRate")
-
-                    // For outgoing transactions, use fast fee rate
-                    await MainActor.run {
-                        let selectedFeeRate = wallet.selectedFeeRateSatsPerVByte
-
-                        // Ensure we have a valid fee rate with a minimum of 2 sat/vbyte for RBF
-                        // RBF requires the new fee rate to be higher than the original transaction
-                        let originalFeeRate = onchainActivity.feeRate
-                        let baseFeeRate = selectedFeeRate ?? 10
-
-                        // For RBF, use at least the original fee rate + 2 sat/vbyte, with a minimum of 2 sat/vbyte
-                        let minRbfFeeRate = max(UInt32(originalFeeRate) + 2, 2)
-                        let validatedFeeRate = max(baseFeeRate, minRbfFeeRate)
-                        feeRate = validatedFeeRate
-
-                        Logger.info(
-                            "RBF fee rate set: \(validatedFeeRate) sat/vbyte (selected: \(selectedFeeRate ?? 0), original: \(originalFeeRate), min RBF: \(minRbfFeeRate))",
-                            context: "BoostSheet.fetchFeeRate"
-                        )
-                        Logger.debug(
-                            "Estimated fee cost: \(estimatedFeeSats) sats (\(validatedFeeRate) sat/vbyte × \(estimatedTxSize) vbytes)",
-                            context: "BoostSheet.fetchFeeRate"
-                        )
-
-                        fetchingFees = false
-                    }
-                }
-
-                Logger.info("Fee rate fetch completed successfully", context: "BoostSheet.fetchFeeRate")
-
-            } catch {
-                Logger.error("Failed to fetch fee rate for boost: \(error)", context: "BoostSheet.fetchFeeRate")
-                Logger.debug(
-                    "Error details - Type: \(type(of: error)), Description: \(error.localizedDescription)", context: "BoostSheet.fetchFeeRate"
-                )
-
-                await MainActor.run {
-                    fetchingFees = false
-                    app.toast(
-                        type: .error,
-                        title: t("common__error"),
-                        description: t("wallet__boost_fee_error")
-                    )
-                }
-            }
+            fee.recommend(rate)
+            Logger.info("Recommended fee rate for the boost: \(fee.rate) sat/vB, calculated: \(rate)", context: "BoostSheet.fetchFeeRate")
+        } catch {
+            // The sheet was closed: there is nobody to tell
+            guard !Task.isCancelled else { return }
+            Logger.error("Failed to fetch fee rate for boost: \(error)", context: "BoostSheet.fetchFeeRate")
+            app.toast(
+                type: .error,
+                title: t("common__error"),
+                description: t("wallet__boost_fee_error")
+            )
         }
     }
 
@@ -347,7 +232,7 @@ struct BoostSheet: View {
             context: "BoostSheet.performBoost"
         )
 
-        let feeRateToUse = currentFeeRate
+        let feeRateToUse = fee.rate
         guard feeRateToUse > 0 else {
             Logger.error("Fee rate not set or invalid when attempting boost: \(feeRateToUse)", context: "BoostSheet.performBoost")
             app.toast(
@@ -359,19 +244,19 @@ struct BoostSheet: View {
         }
 
         // Additional validation: Check against minimum fee rate
-        guard feeRateToUse >= minFeeRate else {
-            Logger.error("Fee rate too low for boost: \(feeRateToUse) < \(minFeeRate) sat/vbyte", context: "BoostSheet.performBoost")
+        guard feeRateToUse >= fee.minRate else {
+            Logger.error("Fee rate too low for boost: \(feeRateToUse) < \(fee.minRate) sat/vbyte", context: "BoostSheet.performBoost")
             app.toast(
                 type: .error,
                 title: t("common__error"),
                 description: t("wallet__min_possible_fee_rate_msg")
             )
-            throw AppError(message: "Fee rate too low", debugMessage: "Fee rate \(feeRateToUse) is below minimum \(minFeeRate) sat/vbyte")
+            throw AppError(message: "Fee rate too low", debugMessage: "Fee rate \(feeRateToUse) is below minimum \(fee.minRate) sat/vbyte")
         }
 
         Logger.info("Using fee rate: \(feeRateToUse) sat/vbyte for boost", context: "BoostSheet.performBoost")
         Logger.debug(
-            "Estimated transaction size: \(estimatedTxSize) vbytes, Estimated fee: \(estimatedFeeSats) sats", context: "BoostSheet.performBoost"
+            "Estimated fee: \(fee.totalSats) sats", context: "BoostSheet.performBoost"
         )
 
         do {

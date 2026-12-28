@@ -233,6 +233,35 @@ final class RbfActivityFeeRateTests: XCTestCase {
         } catch {}
     }
 
+    /// The sheet asks for the child's rate with the app's fast rate, and what it shows is what the child is made at.
+    func testABoostOfAReceivedPaymentPaysTheRateTheSheetShows() async throws {
+        let parent = String(repeating: "4", count: 64)
+        var received = onchain(txid: parent)
+        received.txType = .received
+        received.value = 100_000
+        try await activity.insert(.onchain(received))
+        let backend = ObservingBackend(), txid = replacementTxid
+        backend.boost = { .accepted(txid: txid) }
+        backend.cpfpRate = { asked, own in
+            XCTAssertEqual(asked, parent)
+            XCTAssertEqual(own, 3)
+            return 37
+        }
+
+        var fee = BoostFee(activity: received)
+        try await fee.recommend(BoostFee.recommendation(for: received, fastRate: 3, wallet: backend))
+        XCTAssertEqual(fee.rate, 37)
+        XCTAssertEqual(fee.totalSats, 37 * 250)
+        _ = try await ActivityListViewModel.boost(activityId: parent, feeRate: fee.rate, wallet: backend, activities: activity)
+
+        fee.edit()
+        fee.raise()
+        XCTAssertEqual(fee.rate, 38)
+        XCTAssertEqual(fee.totalSats, 38 * 250)
+        _ = try await ActivityListViewModel.boost(activityId: parent, feeRate: fee.rate, wallet: backend, activities: activity)
+        XCTAssertEqual(backend.childRates, [37, 38])
+    }
+
     func testABoostThatWentOutIsNoFailureWhenItCannotBeRecorded() async throws {
         let parent = String(repeating: "3", count: 64)
         var received = onchain(txid: parent)
