@@ -629,12 +629,13 @@ actor PubkySessionService {
             if let session = self.session {
                 guard PubkyPublicKeyFormat.matches(session.publicKey, identity) else { throw PubkyServiceError.identityChanged }
                 if !PaykitSessionRefusal.isNoted(for: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
-                    // Ring may have ended it while Bitkit runs, so the homeserver is asked, as at a start.
-                    self.askedForEnd = nil
+                    // Ring may have ended it while Bitkit runs. The tap is the user's own, so the homeserver's answer needs no proof.
                     do {
-                        try await self.checkOwnSession(epoch: epoch, refused: nil)
+                        try await self.configureClient()
+                        _ = try await self.backend.importSession(session.sessionSecret, nil)
+                        try self.check(epoch)
                         return
-                    } catch is PaykitSessionRefusal.Refused {
+                    } catch let refusal as PubkyError where Self.isUnauthorized(refusal) {
                         // It is gone, so the own key signs in below.
                     } catch {
                         try self.check(epoch)

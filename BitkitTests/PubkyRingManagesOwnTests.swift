@@ -186,7 +186,8 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             },
             signIn: { _ in
                 server.signIns += 1
-                return PubkyGrantSession(sessionSecret: "new", publicKey: publicKey, clientId: "", capabilities: server.capabilities)
+                let secret = server.signIns == 1 ? "new" : "new \(server.signIns)"
+                return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: server.capabilities)
             },
             revoke: {
                 if let failure = server.revokeFailure {
@@ -296,9 +297,32 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
 
         XCTAssertEqual(server.signIns, 2)
-        XCTAssertEqual(server.revoked.last, "new")
+        XCTAssertEqual(server.revoked.last, "new", "As every grant a new one replaced")
         XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+        XCTAssertEqual(try storedSession(), "new 2")
+    }
+
+    /// Without Ring on the phone nothing else asks about the session, so the tap does.
+    func testTheTapAsksAboutAHeldSessionAlsoOnceRingIsGone() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try Keychain.delete(key: .paykitSession)
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        removeRingRecord()
+
+        server.importAnswer = .Transport(reason: "offline")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
         XCTAssertEqual(try storedSession(), "new")
+
+        server.importAnswer = .Identity(reason: "restore Pubky grant session (HTTP 401)")
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+
+        XCTAssertEqual(server.signIns, 2)
+        XCTAssertEqual(try storedSession(), "new 2")
     }
 
     /// The button is on the screen of a pubky that another installation signs for, so the list has to say that.
