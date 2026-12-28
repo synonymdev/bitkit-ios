@@ -884,7 +884,9 @@ actor PaykitContactLists {
 
     /// Whether `wallet` has the contact, by what the lists last read of its contacts.
     func isContact(_ publicKey: String, in wallet: PaykitListsWallet) async throws -> Bool {
-        try await readContacts(wallet).contains(Self.key(publicKey))
+        // The wallet can have opened only after nobody waited any more, and its own call can't be cancelled.
+        try Task.checkCancellation()
+        return try await readContacts(wallet).contains(Self.key(publicKey))
     }
 
     private func readContacts(_ wallet: PaykitListsWallet) async throws -> [String] {
