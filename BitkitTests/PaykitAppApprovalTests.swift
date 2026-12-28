@@ -36,6 +36,20 @@ final class PaykitAppApprovalTests: XCTestCase {
         return host.approval(secretKeyHex: secretKeyHex)
     }
 
+    func testNothingSignsWhileARefusalCantBeRead() async throws {
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote)
+        let approval = approval(FakeAppHost())
+
+        await PaykitRingNote.$stored.withValue({ throw Bitkit.KeychainError.failedToLoad }) {
+            do {
+                _ = try await approval.open()
+                XCTFail("The wallet signed")
+            } catch {
+                guard case PaykitAppApprovalError.walletUnavailable = error else { return XCTFail("\(error)") }
+            }
+        }
+    }
+
     // MARK: - in the background
 
     /// Else a shop whose delivery failed gets a second answer with another account, and the user is told twice how an approval ended.

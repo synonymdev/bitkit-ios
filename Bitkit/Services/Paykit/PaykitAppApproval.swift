@@ -464,8 +464,9 @@ struct PaykitAppApproval: Sendable {
             failure = await openWallet()
             signer = await openSigner(secretKeyHex)
         }
-        // While Ring's approval is missing, Ring signs for the pubky, also where the wallet is open.
-        guard !PaykitSessionRefusal.isNoted(for: publicKey) else { throw WalletError.NotSigner }
+        // While Ring's approval is missing, Ring signs for the pubky, also where the wallet is open. Nothing signs while that can't be read.
+        guard let isRefused = try? PaykitSessionRefusal.knownRefusal(of: publicKey) else { throw PaykitAppApprovalError.walletUnavailable }
+        guard !isRefused else { throw WalletError.NotSigner }
         guard let signer else {
             if case WalletError.UpdateRequired? = failure {
                 throw WalletError.UpdateRequired

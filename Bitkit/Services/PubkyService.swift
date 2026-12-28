@@ -127,10 +127,13 @@ enum PubkyService {
                 approvedClientID: clientID,
                 secretKeyHex: secretKeyHex
             )
-        }
+        },
+        isOwnKeyHeldBack: () -> Bool = { PaykitSessionRefusal.isNotedForOwnPubky() }
     ) async throws {
         guard authUrl == request.rawUrl else { throw PubkyServiceError.invalidAuthUrl }
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try signerPublicKey(secretKeyHex) }
+        // A sheet that is open already can outlive the session: while only Ring's approval brings one, the own key signs nothing.
+        guard !isOwnKeyHeldBack() else { throw PaykitSessionRefusal.Refused() }
         try await ordinaryApproval(authUrl, request.capabilities, request.clientID, secretKeyHex)
     }
 
@@ -365,6 +368,12 @@ actor PubkySessionService {
 
         /// The pubkys Pubky Ring shares, throwing where its records can't be read; a test seam.
         var ringPubkys: @Sendable () throws -> [String] = { try SharedPubkyKeychain.readRingIdentities() }
+        /// The key of the identity, nil where there is none. Throws where the own one can't be read; a test seam.
+        var readSecretKey: @Sendable () throws -> String? = {
+            let own = try Keychain.loadString(key: .pubkySecretKey)
+            return PubkyProfileManager.activeSecretKeyHex(loadKeychainString: { _ in own })
+        }
+
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
@@ -541,7 +550,12 @@ actor PubkySessionService {
             }
             // Read inside the change: a session another change activated first is the one stored now, and restores as is.
             let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
-            let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+            // A saved session restores without the key. Where it doesn't, a key that can't be read isn't taken for none.
+            let storedKey = Result { try self.backend.readSecretKey() }
+            if case let .failure(error) = storedKey {
+                Logger.warn("The Pubky key can't be read: \(error)", context: "PubkySessionService")
+            }
+            let storedSecretKeyHex = try? storedKey.get()
             self.firstRestore = (true, !self.firstRestore.hasBegun && savedSessionSecret?.isEmpty == false)
             defer { self.firstRestore.isRunning = false }
             if self.firstRestore.isRunning {
@@ -559,7 +573,10 @@ actor PubkySessionService {
                         throw error
                     }
                 },
-                checkRing: { try await self.checkRing(epoch: epoch, refused: refused, ownKey: storedSecretKeyHex) },
+                checkRing: {
+                    _ = try storedKey.get()
+                    try await self.checkRing(epoch: epoch, refused: refused, ownKey: storedSecretKeyHex)
+                },
                 signInWithSecretKey: { try await self.signInNow(secretKeyHex: $0, epoch: epoch).sessionSecret }
             )
             self.isRestoreDeferred = result == .restorationDeferred

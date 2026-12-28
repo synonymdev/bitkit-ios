@@ -36,7 +36,9 @@ final class PaykitRingSignInTests: XCTestCase {
         var hasPendingStore = false
         /// Whether the pubky asked about is one made in Bitkit, whose key the phone has.
         var isOwnPubky = false
+        var isOwnKeyUnreadable = false
         var isRingsPubky = false
+        var areRingsRecordsUnreadable = false
         var isTakingOver = false
         var marker: PaykitEnrollmentState?
         var openedLinks: [URL] = []
@@ -312,8 +314,18 @@ final class PaykitRingSignInTests: XCTestCase {
                 now: { self.now },
                 sleep: { duration in await self.wait(TimeInterval(duration.components.seconds)) }
             )
-            calls.isOwnPubky = { _ in self.lock.withLock { self.isOwnPubky } }
-            calls.isRingsPubky = { _ in self.lock.withLock { self.isRingsPubky } }
+            calls.isOwnPubky = { _ in
+                try self.lock.withLock {
+                    guard !self.isOwnKeyUnreadable else { throw Bitkit.KeychainError.failedToLoad }
+                    return self.isOwnPubky
+                }
+            }
+            calls.isRingsPubky = { _ in
+                try self.lock.withLock {
+                    guard !self.areRingsRecordsUnreadable else { throw Bitkit.KeychainError.failedToLoad }
+                    return self.isRingsPubky
+                }
+            }
             calls.isTakingOver = { self.lock.withLock { self.isTakingOver } }
             calls.loadMarker = { self.lock.withLock { self.marker ?? self.enrollment } }
             return calls
@@ -1040,6 +1052,53 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertNil(world.saved)
         XCTAssertNil(world.enrollment)
         XCTAssertEqual(world.installs, 0)
+    }
+
+    func testRingsApprovalOfBitkitsOwnPubkyWaitsWhileItsKeyCantBeRead() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        let approved = try XCTUnwrap(world.saved)
+        world.isOwnKeyUnreadable = true
+
+        let asked = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(asked, .failed)
+        XCTAssertEqual(resumed?.ending, .failed)
+        XCTAssertEqual(world.saved, approved)
+        XCTAssertEqual(world.revoked, [])
+
+        world.isOwnKeyUnreadable = false
+        let again = await signIn.resume()
+        XCTAssertEqual(again?.ending, .signedIn)
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    func testRingsApprovalOfBitkitsOwnPubkyWaitsWhileRingsRecordsCantBeRead() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        let approved = try XCTUnwrap(world.saved)
+        world.areRingsRecordsUnreadable = true
+        world.mayTakeWallet = false
+
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(resumed?.ending, .failed)
+        XCTAssertEqual(world.saved, approved)
+        XCTAssertEqual(world.revoked, [])
+
+        world.areRingsRecordsUnreadable = false
+        let again = await signIn.resume()
+        XCTAssertEqual(again?.ending, .signedIn)
+        XCTAssertEqual(world.installs, 1)
     }
 
     /// A restart leaves no answer of Paykit's, and a refused enrollment no marker.

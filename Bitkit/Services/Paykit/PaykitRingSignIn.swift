@@ -81,12 +81,17 @@ struct PaykitRingSignInCalls {
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
     var now: () -> Date = Date.init
     var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
-    var isOwnPubky: (String) -> Bool = { PubkyProfileManager.isOwnPubky($0) }
+    /// Whether `pubky` is the one made in Bitkit. Throws where the own key can't be read, which isn't the same as no.
+    var isOwnPubky: (String) throws -> Bool = { pubky in
+        let own = try Keychain.loadString(key: .pubkySecretKey)
+        return PubkyProfileManager.isOwnPubky(pubky, storedKey: { own })
+    }
+
     /// The enrollment marker.
     var loadMarker: () throws -> PaykitEnrollmentState? = { try KeychainPaykitEnrollmentStateStore().load() }
-    /// Whether Ring shares the key of `pubky`, so it isn't one Ring only refers to.
-    var isRingsPubky: (String) -> Bool = { pubky in
-        SharedPubkyKeychain.listRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
+    /// Whether Ring shares the key of `pubky`, so it isn't one Ring only refers to. Throws where Ring's records can't be read.
+    var isRingsPubky: (String) throws -> Bool = { pubky in
+        try SharedPubkyKeychain.readRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
     }
 
     /// Whether the user's tap to have Bitkit manage its pubky is under way.
@@ -161,7 +166,12 @@ actor PaykitRingSignIn {
             return .failed
         }
         // A pubky made in Bitkit that a sign-out took meanwhile is not to be linked from Ring.
-        guard visit.isCurrent, !isOfOwnPubky || calls.isOwnPubky(pubky) else { return .cancelled }
+        guard visit.isCurrent else { return .cancelled }
+        if isOfOwnPubky {
+            // While the own key can't be read, nothing that is saved ends for a new request.
+            guard let isOwn = try? calls.isOwnPubky(pubky) else { return .failed }
+            guard isOwn else { return .cancelled }
+        }
         turns += 1
         let turn = turns
         repeat {
@@ -391,9 +401,9 @@ actor PaykitRingSignIn {
     }
 
     /// Whether the pubky made in Bitkit that the sign-in was asked for is gone, as after a sign-out cut short. Going on with it would
-    /// link that pubky from Ring.
+    /// link that pubky from Ring. A key that can't be read doesn't say that it is gone.
     private func isLeftBehind(_ state: PaykitRingSignInState) -> Bool {
-        state.isOfOwnPubky == true && !calls.isOwnPubky(state.pubky)
+        state.isOfOwnPubky == true && (try? calls.isOwnPubky(state.pubky)) == false
     }
 
     private func mayTakeWallet(_ state: PaykitRingSignInState) throws -> Bool {
@@ -405,14 +415,14 @@ actor PaykitRingSignIn {
     private static func mayTakeWallet(_ state: PaykitRingSignInState, _ calls: PaykitRingSignInCalls) throws -> Bool {
         if state.isOfOwnPubky == true {
             // None while the user has Bitkit sign for the pubky, whose app isn't in the marker until that is over.
-            guard calls.isOwnPubky(state.pubky), !calls.isTakingOver() else { return false }
+            guard try calls.isOwnPubky(state.pubky), !calls.isTakingOver() else { return false }
             // An app Bitkit signs for itself by now stays.
             if let marker = try calls.loadMarker(), PubkyPublicKeyFormat.matches(marker.identity, state.pubky),
                let appId = marker.appId, appId != state.appId, marker.isSignedElsewhere != true
             {
                 return false
             }
-            if calls.isRingsPubky(state.pubky) {
+            if try calls.isRingsPubky(state.pubky) {
                 return true
             }
         }

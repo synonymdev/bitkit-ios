@@ -49,7 +49,8 @@ enum PaykitSessionRefusal {
 
     /// As `stands(for:)` of the own pubky, by what was already read: a later read that fails would count as Ring gone.
     static func stands(for pubky: String, known: PaykitRingKnowledge, ringPubkys: () throws -> [String]) async -> Bool {
-        guard known.isSessionRefused else { return false }
+        // Once Ring approved again, nothing waits, whether or not its records can be read.
+        guard known.isSessionRefused, known.waitsForRing else { return false }
         let listed: [String]
         do {
             listed = try ringPubkys()
@@ -58,7 +59,6 @@ enum PaykitSessionRefusal {
             Logger.warn("Pubky Ring's records can't be read: \(error)", context: "PaykitSessionRefusal")
             return true
         }
-        guard known.waitsForRing else { return false }
         return await isManagedByRing(pubky, known: known, listed: listed)
     }
 
@@ -91,6 +91,19 @@ enum PaykitSessionRefusal {
         (try? PaykitRingKnowledge.of(pubky, store: store))?.isSessionRefused == true
     }
 
+    /// As `isNoted`, but it throws where the keychain doesn't give out the note or the marker, which isn't the same as no. One that can't be
+    /// decoded reads the same every time, so it counts as none.
+    static func knownRefusal(of pubky: String, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws -> Bool {
+        try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept, damagedCountsAsNone: true).isSessionRefused
+    }
+
+    /// Posted once a refusal is noted, so that what is on screen asks again whether Ring is needed.
+    static let notedNotification = Notification.Name("PaykitSessionRefused")
+
+    /// One publisher for all, as `PaykitRingRemoval.removedPublisher`.
+    static let notedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: notedNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+
     /// `isNoted` of the pubky made in Bitkit that is signed in. While it is, nothing happens by the own key, and neither while the key, the
     /// note or the marker can't be read, as waiting costs nothing.
     static func isNotedForOwnPubky(
@@ -99,7 +112,7 @@ enum PaykitSessionRefusal {
     ) -> Bool {
         do {
             guard let pubky = try ownPubky(loadKey: loadKey) else { return false }
-            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept).isSessionRefused
+            return try knownRefusal(of: pubky, store: store)
         } catch {
             return true
         }
@@ -107,6 +120,8 @@ enum PaykitSessionRefusal {
 
     /// Keeps that the session of `pubky` was refused, by default that of the pubky the marker names.
     static func note(of pubky: String? = nil, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws {
+        // Also where only one of the two could keep it.
+        defer { NotificationCenter.default.post(name: notedNotification, object: nil) }
         try store.changing {
             // A damaged marker keeps nothing, so the note alone has to.
             let kept = try store.loadUndamaged()
