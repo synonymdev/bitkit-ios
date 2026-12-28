@@ -23,7 +23,10 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         pubky = try PubkyProfileManager.publicKeyFromSecretKey(Self.secretKeyHex)
         savedReference = AdoptedPubkyReference.current
         AdoptedPubkyReference.current = nil
-        try isolateKeychain(.pubkySecretKey, .paykitEnrollment, .paykitSession)
+        try isolateKeychain(.pubkySecretKey, .paykitEnrollment, .paykitSession, .paykitWalletBackup, .paykitDeletedProfileBackups)
+        // What a new or dropped marker moves and keeps.
+        try isolatePaykitStorage()
+        snapshotAppDefaultsDomain()
         try Keychain.upsert(key: .pubkySecretKey, data: Data(Self.secretKeyHex.utf8))
         SharedRingEntry.removeAll()
         removeRingRecord()
@@ -166,12 +169,17 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         var revoked: [String] = []
         var importAnswer = PubkyError.Identity(reason: "restore Pubky grant session (HTTP 401)")
         var revokeFailure: PubkyError?
+        /// The sessions that still stand.
+        var standing: Set<String> = []
     }
 
     private func service(_ server: Homeserver) -> PubkySessionService {
         let publicKey = bare
         return PubkySessionService(backend: .stub(
-            importSession: { _, _ in throw server.importAnswer },
+            importSession: { secret, _ in
+                guard server.standing.contains(secret) else { throw server.importAnswer }
+                return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: "")
+            },
             signIn: { _ in
                 server.signIns += 1
                 return PubkyGrantSession(sessionSecret: "new", publicKey: publicKey, clientId: "", capabilities: "")
@@ -205,6 +213,8 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertNil(try storedSession())
         // And after the next start, without a stored session.
         let next = service(server)
+        // A new process has no answer of Paykit's in memory.
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         let second = try await next.restorePersistedSession()
         XCTAssertEqual(second, .awaitingRing(publicKey: pubky))
         for call in [
@@ -220,6 +230,63 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(server.signIns, 0)
         let needsRing = await PubkyProfileManager.needsRingApproval(publicKey: pubky)
         XCTAssertTrue(needsRing)
+    }
+
+    func testARefusalKeepsAnAnswerAboutTheSignerThatWasOnlyInMemory() async throws {
+        try saveRingManaged()
+        try saveMarker(isSignedElsewhere: false)
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = self.pubky }
+        let server = Homeserver()
+        _ = try await service(server).restorePersistedSession()
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 0)
+    }
+
+    func testRingsRecordsThatCantBeReadDontCountAsRingGone() async throws {
+        struct Unreadable: Error {}
+        try saveMarker(isSignedElsewhere: true)
+        let unreadable: () throws -> [String] = { throw Unreadable() }
+        let without = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+        XCTAssertFalse(without, "Nothing changes where nothing was refused")
+
+        try PaykitSessionRefusal.note()
+        let noted = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+
+        XCTAssertTrue(noted)
+    }
+
+    func testARemovalBetweenRingsApprovalAndTheSignInWaitsForRingAgain() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        _ = try await service(server).restorePersistedSession()
+        try installRingsApproval()
+
+        // Closed before Bitkit signed in, and Ring removed it again. The stub's import of the approved grant is refused.
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(server.revoked, ["old", "ring"])
+    }
+
+    @MainActor
+    func testAContactEditedWhileWaitingForRingIsKept() async throws {
+        try saveRingManaged()
+        _ = try await service(Homeserver()).restorePersistedSession()
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        let manager = ContactsManager()
+
+        _ = try await manager.saveContactEdit(publicKey: contact, expectedIdentity: pubky, isSessionCurrent: { true }) {
+            ContactEdit(name: "Renamed", bio: "", imageUrl: nil, links: [], tags: ["friend"])
+        }
+
+        let kept = ContactEdits().edits(of: pubky)[contact]
+        XCTAssertEqual(kept?.profile.name, "Renamed")
+        XCTAssertEqual(kept?.profile.tags, ["friend"])
     }
 
     func testTheOwnKeyCountsAgainOnceRingIsGone() async throws {
@@ -278,6 +345,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         _ = try await service.restorePersistedSession()
 
         try installRingsApproval()
+        server.standing = ["ring"]
         XCTAssertTrue(PaykitSessionRefusal.isNoted(for: pubky), "Until the new session is there")
         _ = try await service.reauthenticate(expectedIdentity: pubky) { Self.secretKeyHex }
 
@@ -548,7 +616,6 @@ final class PubkyRingManagesOwnTests: XCTestCase {
 
     @MainActor
     func testPaykitsAnswerEndsWithTheIdentityAndWithItsOpening() async throws {
-        snapshotAppDefaultsDomain()
         func answered() -> String? {
             PaykitWalletService.signedElsewherePubky.withLock { $0 }
         }

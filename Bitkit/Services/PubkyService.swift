@@ -728,12 +728,22 @@ actor PubkySessionService {
     private func checkOwnSession(epoch: Int, refused: (secret: String, error: PubkyError)?) async throws {
         let store = KeychainPaykitEnrollmentStateStore()
         guard let pubky = PubkyProfileManager.activeSecretKeyHex().flatMap({ try? PubkyProfileManager.publicKeyFromSecretKey($0) }),
-              let marker = try? store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky),
-              await PubkyProfileManager.isManagedByRing(publicKey: pubky)
+              let marker = try? store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return }
+        if await PaykitSessionRefusal.stands(for: pubky) {
+            throw PaykitSessionRefusal.Refused()
+        }
+        guard await PubkyProfileManager.isManagedByRing(publicKey: pubky) else { return }
         try check(epoch)
-        guard !marker.waitsForRingAfterRefusal else { throw PaykitSessionRefusal.Refused() }
-        guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else { return }
+        guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else {
+            // Ring approved after a refusal and Bitkit hasn't signed in since. It may have removed that approval again.
+            guard marker.isSessionRefused == true, let ringSession = marker.ringSession, let appId = marker.appId,
+                  try await !isRingSessionStanding(ringSession, appId: appId)
+            else { return }
+            try check(epoch)
+            try PaykitSessionRefusal.note(store: store)
+            throw PaykitSessionRefusal.Refused()
+        }
         try await configureClient()
         try check(epoch)
         do {

@@ -189,15 +189,15 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
         let state = try stateStore.changing {
-            var state: PaykitEnrollmentState
+            var current: PaykitEnrollmentState
             if let saved = try savedState() {
-                state = saved
+                current = saved
             } else {
-                state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
-                try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+                current = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
+                try current.keepWhatIsKnown(ofPubkyIn: stateStore.load())
             }
-            try stateStore.save(state)
-            return state
+            try stateStore.save(current)
+            return current
         }
 
         let info = try await steps.begin(reference: state.reference)
@@ -384,7 +384,16 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             return nil
         }
         onRestored(backup)
-        try await save(state, opened: wallet)
+        do {
+            // What was learned of the pubky while Paykit restored stays.
+            try stateStore.changing {
+                try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+                try stateStore.save(state)
+            }
+        } catch {
+            await steps.close(wallet)
+            throw error
+        }
         return wallet
     }
 
@@ -403,7 +412,11 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         do {
             try await steps.close(steps.restore(appId: appId, bytes: backup.data))
         } catch {
-            try? stateStore.save(saved)
+            try? stateStore.changing {
+                var before = saved
+                try before.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+                try stateStore.save(before)
+            }
             throw error
         }
         onRestored(backup)

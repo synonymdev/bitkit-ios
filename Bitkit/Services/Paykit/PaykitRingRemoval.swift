@@ -9,11 +9,30 @@ enum PaykitSessionRefusal {
     struct Refused: Error {}
 
     /// Whether only Ring's approval brings a session for `pubky` now.
-    static func stands(for pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) async -> Bool {
+    static func stands(
+        for pubky: String?,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
+    ) async -> Bool {
         guard let pubky, let marker = try? store.load(), marker.waitsForRingAfterRefusal,
               PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return false }
+        do {
+            _ = try ringPubkys()
+        } catch {
+            // Nothing says that Ring is gone, so the own key waits.
+            Logger.warn("Pubky Ring's records can't be read: \(error)", context: "PaykitSessionRefusal")
+            return true
+        }
         return await PubkyProfileManager.isManagedByRing(publicKey: pubky)
+    }
+
+    /// The pubky made in Bitkit that is signed in without a session, as it waits for Ring; nil otherwise.
+    static func waitingPubky() async -> String? {
+        guard AdoptedPubkyReference.current == nil, let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
+              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), await stands(for: pubky)
+        else { return nil }
+        return pubky
     }
 
     /// Whether the session of `pubky` was refused and none took its place yet.
@@ -26,6 +45,8 @@ enum PaykitSessionRefusal {
         try store.changing {
             guard var marker = try store.load() else { return }
             marker.isSessionRefused = true
+            // Paykit's answer that another installation signs may only be in memory.
+            marker.isSignedElsewhere = true
             marker.isApprovedSinceRefusal = nil
             try store.save(marker)
         }

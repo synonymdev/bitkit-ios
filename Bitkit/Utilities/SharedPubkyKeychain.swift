@@ -32,19 +32,29 @@ enum SharedPubkyKeychain {
     ]
 
     private static func accounts(withPrefix prefix: String) -> [String] {
+        (try? readAccounts(withPrefix: prefix)) ?? []
+    }
+
+    /// Throws where the records can't be read, which `accounts` answers like none.
+    private static func readAccounts(withPrefix prefix: String) throws -> [String] {
         var query = baseQuery
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitAll
 
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let items = result as? [[String: Any]]
-        else {
-            return []
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status != errSecItemNotFound else { return [] }
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+            throw KeychainError.failedToLoad
         }
 
         return items.compactMap { $0[kSecAttrAccount as String] as? String }
             .filter { $0.hasPrefix(prefix) }
+    }
+
+    static func readRingIdentities() throws -> [String] {
+        let prefix = "\(ringSourceApp):"
+        return try readAccounts(withPrefix: prefix).map { String($0.dropFirst(prefix.count)) }
     }
 
     /// Bare z32 pubkys published by Pubky Ring.

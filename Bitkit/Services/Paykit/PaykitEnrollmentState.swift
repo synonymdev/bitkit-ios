@@ -144,6 +144,8 @@ extension PaykitEnrollmentStateStore {
             var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
             next.removedAppId = appId
             next.keepWhatIsKnown(ofPubkyIn: state)
+            // An approval of the removed app says nothing about another one.
+            next.isApprovedSinceRefusal = nil
             try save(next)
             return true
         }
