@@ -104,9 +104,16 @@ struct PaykitRingKnowledge {
     var waitsForRing = false
 
     static func of(
-        _ pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(), note: PaykitRingNote? = PaykitRingNote.load()
+        _ pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(), note: PaykitRingNote? = PaykitRingNote.load(),
+        damagedCountsAsNone: Bool = false
     ) throws -> Self {
-        let marker = try store.load().flatMap { PubkyPublicKeyFormat.matches($0.identity, pubky) ? $0 : nil }
+        let saved: PaykitEnrollmentState?
+        do {
+            saved = try store.load()
+        } catch is DecodingError where damagedCountsAsNone {
+            saved = nil
+        }
+        let marker = saved.flatMap { PubkyPublicKeyFormat.matches($0.identity, pubky) ? $0 : nil }
         let note = note.flatMap { PubkyPublicKeyFormat.matches($0.pubky, pubky) ? $0 : nil }
         return Self(
             marker: marker,

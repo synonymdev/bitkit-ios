@@ -8,19 +8,20 @@ enum PaykitSessionRefusal {
     /// What keeps the own key from signing in while it stands.
     struct Refused: Error {}
 
-    /// What keeps the own key waiting while the note or the marker can't be read and Ring may manage the pubky. It passes, so the next
-    /// start or retry asks again.
+    /// What keeps the own key waiting while the keychain doesn't give out the key, the note or the marker and Ring may manage the pubky.
+    /// It passes, so the next start or retry asks again.
     struct Unread: Error {}
 
-    /// What is known of who manages `pubky`, made in Bitkit. Where the note or the marker can't be read, throws `Unread` while Ring has
-    /// the pubky, and is nil otherwise, so nobody without Ring is locked out.
+    /// What is known of who manages `pubky`, made in Bitkit. Where the keychain doesn't give out the note or the marker, throws `Unread`
+    /// while Ring has the pubky, and is nil otherwise, so nobody without Ring is locked out. One that can't be decoded reads the same
+    /// every time, so it counts as none and nobody waits for it.
     static func knowledge(
         of pubky: String,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
         ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
     ) async throws -> PaykitRingKnowledge? {
         do {
-            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept())
+            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept(), damagedCountsAsNone: true)
         } catch {
             Logger.warn("Who manages the pubky can't be read: \(error)", context: "PaykitSessionRefusal")
         }
@@ -40,8 +41,15 @@ enum PaykitSessionRefusal {
         storedKey: @escaping @Sendable () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
         ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
     ) async throws -> Bool {
-        guard let pubky, let known = try await knowledge(of: pubky, store: store, ringPubkys: ringPubkys), known.isSessionRefused
+        guard let pubky, let known = try await knowledge(of: pubky, store: store, ringPubkys: ringPubkys),
+              PubkyProfileManager.isOwnPubky(pubky, adopted: nil, storedKey: storedKey)
         else { return false }
+        return await stands(for: pubky, known: known, ringPubkys: ringPubkys)
+    }
+
+    /// As `stands(for:)` of the own pubky, by what was already read: a later read that fails would count as Ring gone.
+    static func stands(for pubky: String, known: PaykitRingKnowledge, ringPubkys: () throws -> [String]) async -> Bool {
+        guard known.isSessionRefused else { return false }
         let listed: [String]
         do {
             listed = try ringPubkys()
@@ -51,8 +59,13 @@ enum PaykitSessionRefusal {
             return true
         }
         guard known.waitsForRing else { return false }
-        // By the records just read: a second read that fails would count as Ring gone.
-        return await PubkyProfileManager.isManagedByRing(publicKey: pubky, storedKey: storedKey, ringPubkys: { listed })
+        return await isManagedByRing(pubky, known: known, listed: listed)
+    }
+
+    /// Whether Ring manages `pubky`, made in Bitkit, by what was already read.
+    static func isManagedByRing(_ pubky: String, known: PaykitRingKnowledge, listed: [String]) async -> Bool {
+        guard known.isSignedElsewhere, listed.contains(where: { PubkyPublicKeyFormat.matches($0, pubky) }) else { return false }
+        return await PaykitRingLink.isInstalled()
     }
 
     /// The pubky made in Bitkit that is signed in without a session: it was refused and none took its place yet. Nil otherwise.
