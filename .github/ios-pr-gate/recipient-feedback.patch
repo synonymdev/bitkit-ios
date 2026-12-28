@@ -1,0 +1,73 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 61ab34c..d6c555f 100644
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -73,11 +73,13 @@ function pollInterval(outcome: Outcome) {
+
+ async function visible(target: VisibleTarget, transient = false) {
+   if (!driver.isIOS || (!transient && !isScreen(target))) return element(target).isDisplayed();
+-  if (transient && 'id' in target && target.id === 'SendAmountExceededToast') {
++  if (transient && 'id' in target && [
++    'SendAmountExceededToast', 'InvalidAddressToast', 'InsufficientSavingsToast', 'ExpiredLightningToast',
++  ].includes(target.id)) {
+     // Return the stable window so XCTest never has to serialize an expiring toast handle.
+     const windows = await driver.findElements(
+       '-ios class chain',
+-      'XCUIElementTypeWindow[$name == "SendAmountExceededToast" AND visible == 1$]'
++      `XCUIElementTypeWindow[$name == "${target.id}" AND visible == 1$]`
+     );
+     return windows.length > 0;
+   }
+@@ -167,8 +169,7 @@ async function withObservationIdleTimeout(
+   let restoreFailed = false;
+   let restoreError: unknown;
+   try {
+-    // UiAutomator's idle wait can outlive a short toast before lookup starts.
+-    // The action has already completed under the original setting.
++    // Waiting for idle can outlive a short toast.
+     await driver.updateSettings({ waitForIdleTimeout: 0 });
+     await observation();
+   } catch (error) {
+@@ -593,20 +594,36 @@ export async function typeAndExpect(
+         const input = elementById(id);
+         await driver.execute('mobile: touchAndHold', { elementId: await input.elementId, duration: 0.8 });
+         const item = $('-ios predicate string:label == "Paste" AND visible == 1');
+-        await item.waitForDisplayed({ timeout: 5000 });
+-        await item.click();
++        const deadline = performance.now() + 5000;
++        do {
++          if (await item.isDisplayed()) {
++            await item.click();
++            return;
++          }
++          await new Promise(resolve => setTimeout(resolve, 250));
++        } while (performance.now() < deadline);
++        const field = elementById(id);
++        const value = await field.getAttribute('value');
++        if (!(await field.isDisplayed()) || (value !== '' && value !== null)) {
++          throw new Error('Recipient changed while waiting for Paste');
++        }
++        await field.addValue(text);
+       } else if (verifyClear) await elementById(id).addValue(text);
+       else await elementById(id).setValue(text);
+     },
+     { ...outcome, all: [{ inputValue: { id, value: text } }, ...(outcome.all ?? [])] }
+   );
+-  if (!paste) return submit();
+-  await driver.execute('mobile: setPasteboard', { content: text, encoding: 'utf8' });
++  if (!driver.isIOS || id !== 'RecipientInput' || !outcome.appeared?.length) return submit();
++  const previous = (await driver.getSettings()).waitForIdleTimeout;
++  if (typeof previous !== 'number' || !Number.isFinite(previous) || previous < 0) {
++    throw new Error('Cannot restore recipient validation idle timeout');
++  }
+   try {
+-    await submit();
++    if (paste) await driver.execute('mobile: setPasteboard', { content: text, encoding: 'utf8' });
++    await withObservationIdleTimeout(previous, submit, {});
+   } finally {
+-    await driver.execute('mobile: setPasteboard', { content: '', encoding: 'utf8' });
++    if (paste) await driver.execute('mobile: setPasteboard', { content: '', encoding: 'utf8' });
+   }
+ }
+
+ async function iosKeyboardVisible() {
