@@ -267,7 +267,11 @@ struct AuthorizedAppsView: View {
             }
         } catch {
             Logger.warn("Bitkit doesn't manage the pubky: \(PaykitWalletService.describe(error))", context: Self.context)
-            let description = if case WalletError.UpdateRequired = error { t("profile__update_required") } else { t("other__try_again") }
+            let description = if case WalletError.UpdateRequired = error {
+                t("profile__update_required")
+            } else {
+                t("other__try_again")
+            }
             app.toast(type: .error, title: t("common__error"), description: description)
         }
         isManaging = false
