@@ -1339,14 +1339,31 @@ final class PaykitWalletService: Sendable {
             }
             return wallet
         } catch WalletError.NotSigner {
-            // As above: the entry of a sign-in made since stays.
-            try? attempt.write {
-                SharedRingEntry.signerId.remove(for: pubky)
-                if adopted == nil {
-                    signedElsewherePubky.withLock { $0 = pubky }
-                }
-            }
+            noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
             throw WalletError.NotSigner
+        } catch WalletError.SignerRestoreRequired where adopted == nil && !PaykitWalletPause.shared.stands && hasNoSignerId(signerIds) {
+            // What Paykit answers for an account whose signer this store never was, as on a Bitkit updated after Ring took over.
+            noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
+            throw WalletError.SignerRestoreRequired
+        }
+    }
+
+    private static func hasNoSignerId(_ signerIds: PaykitSignerIdStore) -> Bool {
+        do {
+            return try signerIds.load() == nil
+        } catch {
+            return false
+        }
+    }
+
+    /// Paykit answered that another installation signs for `pubky`.
+    private static func noteRefusal(of pubky: String, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?) {
+        // As above: the entry of a sign-in made since stays.
+        try? attempt.write {
+            SharedRingEntry.signerId.remove(for: pubky)
+            if adopted == nil {
+                signedElsewherePubky.withLock { $0 = pubky }
+            }
         }
     }
 

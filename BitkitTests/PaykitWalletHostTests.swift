@@ -739,6 +739,36 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
+    /// Paykit's answer where the account is there and this store was never its signer, as after an update from a version before Paykit.
+    func testAnAccountAnotherInstallationSignsIsNotedAlsoWithoutASignerId() async throws {
+        let account = Account()
+        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore()))
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        defer {
+            PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+            PaykitWalletPause.shared.set(false)
+        }
+        func answered(signerId: Data?) async -> String? {
+            PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+            let backup = Backup()
+            backup.signerId = signerId
+            let enrolling = opening(FakeSteps(account: account), MemoryStateStore(), backup) { nil }
+            do {
+                _ = try await PaykitWalletService.sharingSignerId(
+                    backup.signerIds, attempt: PaykitOpenAttempt(), adopted: nil, identity: pubkyA
+                ) { try await self.open(enrolling) }
+                XCTFail("Another installation signs")
+            } catch {}
+            return PaykitWalletService.signedElsewherePubky.withLock { $0 }
+        }
+
+        let without = await answered(signerId: nil)
+        XCTAssertEqual(without, pubkyA)
+        PaykitWalletPause.shared.set(true)
+        let paused = await answered(signerId: nil)
+        XCTAssertNil(paused)
+    }
+
     private func flow(
         _ steps: FakeSteps, _ stateStore: PaykitEnrollmentStateStore, _ backup: Backup = Backup(), identity: String = pubkyA
     ) -> PaykitEnrollmentFlow<FakeSteps> {
