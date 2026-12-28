@@ -10,7 +10,9 @@
     <action>Tap Send Request (id "PaymentRequestSend") and verify the Sent screen (id "PaymentRequestSent") is shown; if an error toast shows instead, record its text and stop</action>
     <action>On the payer, background and reopen the app; verify the Payment Request review (id "PaymentRequestConfirm") appears with 1,000 sats and For (id "PaymentRequestFor") shows the cut note</action>
     <action>Close the sheet without paying</action>
-    <action>On the requester, start another request with a note of 40 "👨‍👩‍👧‍👦", tap Send Request (id "PaymentRequestSend") and verify a toast says "Shorten the note and try again." and nothing is sent: Paykit counts each as seven characters</action>
-    <action>Replace the note with "Lunch", a line break and "and coffee", send it and verify the payer sees "Lunch and coffee"</action>
+    <action>On the requester, start another request, paste a note of 40 "👨‍👩‍👧‍👦" and verify the field (id "PaymentRequestNote") holds 36: Paykit counts each as seven characters</action>
+    <action>Tap Send Request (id "PaymentRequestSend") and verify the Sent screen (id "PaymentRequestSent") is shown; on the payer, verify the review (id "PaymentRequestConfirm") shows the 36 family emojis whole and no second note beside them, and close it without paying</action>
+    <action>On the requester, start another request, paste "Lunch", a line break and "and coffee" as the note, send it and verify the payer's review shows "Lunch and coffee" once</action>
+    <action>Pay it, open the payment in the payer's activity and verify its invoice note (id "InvoiceNote") reads "Lunch and coffee"</action>
   </actions>
 </journey>

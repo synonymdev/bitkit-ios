@@ -449,6 +449,11 @@ enum PaykitPaymentReference {
         )
     }
 
+    /// `note` as the field keeps it: on one line, and no longer than a note.
+    static func entered(_ note: String) -> String {
+        capped(oneLine(note))
+    }
+
     static func make(note: String, orderId: UUID) -> String {
         guard note.isEmpty else { return carried(note) }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")

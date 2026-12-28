@@ -7176,6 +7176,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
+    /// "\r\n" counts as one space, which leaves room for what follows it.
+    func testANoteIsPutOnOneLineBeforeItIsCut() {
+        let letters = String(repeating: "a", count: 254)
+
+        XCTAssertEqual(PaykitPaymentReference.entered(letters + "\r\nX"), letters + " X")
+    }
+
     func testAPlainNoteStaysAsTyped() {
         for note in ["", "Dinner for two", "  spaced  ", "Café 👨‍👩‍👧 🇨🇭"] {
             XCTAssertEqual(PaykitPaymentReference.oneLine(note), note)
