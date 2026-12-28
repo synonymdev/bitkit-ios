@@ -8229,6 +8229,65 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.receiptState, .sent)
     }
 
+    /// The next read is followed while the cancels after the last one go out.
+    func testARequestWhoseProofComesWhileAnotherIsCancelledIsNotCancelled() async {
+        for isRecordRead in [true, false] {
+            let sent = [Data([5]), Data([6])].map { hash in
+                var order = sentOrder()
+                (order.requestHash, order.paidAtMs) = (hash, paidAt.paykitMs)
+                return order
+            }
+            orders = PaykitMemorySentRequests(sent)
+            wallet = FakeWallet(plans: plans, orders: orders)
+            func records(_ second: PayeeStatus) -> [PayeeRequest] {
+                [payee(1, hash: sent[0].requestHash, status: .requested), payee(2, hash: sent[1].requestHash, status: second)]
+            }
+            await wallet.set(activity: [records(.requested)])
+            await wallet.set(receiptMsgId: "receipt")
+            let host = host(now: { [paidAt] in paidAt.addingTimeInterval(60 * 60) })
+            let proof = [records(.proofReceived), records(.receipted)]
+            await wallet.set(onCancel: { [wallet] _ in
+                let reads = Counter()
+                await wallet!.set(activity: proof)
+                await wallet!.set(beforeActivity: {
+                    if reads.next() == 2, !isRecordRead {
+                        throw WalletError.Closed
+                    }
+                })
+                await host.afterReceive(wallet!)
+                return "msg"
+            })
+
+            await host.followRead(of: wallet)
+
+            let cancelled = await wallet.cancelledRecords
+            XCTAssertEqual(cancelled, [Data([1])], "record read: \(isRecordRead)")
+            XCTAssertEqual(orders.saved.map(\.status), [.cancelled, isRecordRead ? .paid : .requested])
+            XCTAssertEqual(orders.saved.map(\.receipt?.msgId), [nil, "receipt"])
+        }
+    }
+
+    func testARequestWhoseProofComesDuringItsCancelKeepsItsReceipt() async {
+        var order = sentOrder()
+        order.paidAtMs = paidAt.paykitMs
+        await start(order, .requested)
+        await wallet.set(receiptMsgId: "receipt")
+        let host = host(now: { [paidAt] in paidAt.addingTimeInterval(60 * 60) })
+        let proof = [PayeeStatus.proofReceived, .receipted].map { [payee(1, hash: order.requestHash, status: $0)] }
+        await wallet.set(onCancel: { [wallet] _ in
+            await wallet!.set(activity: proof)
+            await host.afterReceive(wallet!)
+            return "msg"
+        })
+
+        await host.followRead(of: wallet)
+
+        let cancelled = await wallet.cancelledRecords
+        XCTAssertEqual(cancelled, [Data([1])])
+        XCTAssertEqual(orders.saved.map(\.status), [.paid])
+        XCTAssertEqual(orders.saved.map(\.receiptState), [.sent])
+    }
+
     func testAProofForARequestThatReadsCancelledIsCreditedAndShowsPaid() async {
         let order = sentOrder()
         await start(order, .cancelled, stoppedBy: .payer)
@@ -12425,6 +12484,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await following.value
 
         XCTAssertEqual(orders.saved.map(\.paidAtMs), [nil, paidAtMs])
+    }
+
+    /// A payment that arrives starts a look too, also before the requests of a backup are back.
+    func testARequestRestoredWhileReceivedMoneyIsLookedForIsLookedForToo() async throws {
+        let (here, restored) = (sentOrder(), sentOrder())
+        await start(here, .requested)
+        let (looks, ends, paidAtMs) = (Counter(), AsyncStream<Void>.makeStream(), paidAt.paykitMs)
+        let host = host(received: PaykitReceivedPayments { order in
+            _ = looks.next()
+            for await _ in ends.stream {}
+            return order.id == here.id ? nil : PaykitReceivedPayment(rail: .onchain, paidAtMs: paidAtMs)
+        }, now: { [paidAt] in paidAt })
+        let look = Task { await host.checkReceivedPayments() }
+        try await waitUntil { looks.count == 1 }
+
+        var copy = restored
+        copy.requestHash = Data([6])
+        try host.restore([copy])
+        await host.followRead(of: wallet)
+        ends.continuation.finish()
+        await look.value
+
+        XCTAssertEqual(orders.saved.map(\.id), [here.id, restored.id])
+        XCTAssertEqual(orders.saved.map { $0.shownStatus(at: paidAt) }, [.requested, .paid])
     }
 
     /// Paykit can answer once and for all that a payment isn't credited, so what it found then is told only then.

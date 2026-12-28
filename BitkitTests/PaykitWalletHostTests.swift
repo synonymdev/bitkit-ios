@@ -7434,7 +7434,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
 
         let calls = wallet.calls.withLock { $0 }
-        let order = ["payment outcomes", "activity", "requests"].map { calls.firstIndex(of: $0) ?? -1 }
+        let order = ["payment outcomes", "activity", "requests"].compactMap { calls.firstIndex(of: $0) }
+        XCTAssertEqual(order.count, 3)
         XCTAssertEqual(order, order.sorted())
     }
 
@@ -7468,16 +7469,20 @@ final class PaykitWalletServiceTests: XCTestCase {
         let orders = PaykitMemorySentRequests(sent)
         let look = HeldLook()
         let requests = requests(of: wallet, orders: orders, received: look.payments(PaykitReceivedPayment(rail: .onchain, paidAtMs: 1)))
-        let isClosed = OSAllocatedUnfairLock(initialState: false)
+        let (isClosed, isWalletClosed) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
         var closing: Task<Void, Never>?
 
         try await whileFollowing(wallet, requests, automaticPayments(of: wallet), look, onEnd: { isClosed.withLock { $0 = true } }) { read in
             read()
             try await waitUntil { look.count == 1 }
         } whileClosing: {
-            closing = Task { await requests.walletClosed() }
+            closing = Task {
+                await requests.walletClosed()
+                isWalletClosed.withLock { $0 = true }
+            }
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertFalse(isClosed.withLock { $0 })
+            XCTAssertFalse(isWalletClosed.withLock { $0 })
             XCTAssertEqual(look.count, 1)
         }
         await closing?.value

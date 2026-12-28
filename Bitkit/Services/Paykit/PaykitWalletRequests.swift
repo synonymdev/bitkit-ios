@@ -2649,6 +2649,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             isChanged = orders != saved
         }
         if isChanged {
+            // As for one listed from its record: its payment can have arrived long ago.
+            lock.withLock { isReceivedCheckOwed = true }
             notifyChanged()
         }
     }
@@ -3023,19 +3025,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// comes later still counts, and the request keeps showing paid here.
     private func cancelPaidOutsidePaykit(_ wallet: PaykitRequestsWallet) async {
         let date = now()
-        let due = ((try? lock.withLock { try orders.load() }) ?? []).filter { order in
-            guard let paidAt = order.paidAtMs, date.timeIntervalSince1970 - TimeInterval(paidAt) / 1000 >= Self.proofWait else { return false }
-            let isExpired = order.expiresAt.map { $0 <= date } ?? false
-            return order.status == .accepted || (order.status == .requested && !isExpired)
-        }
-        for order in due {
-            guard let record = order.record else { continue }
+        let due = ((try? lock.withLock { try orders.load() }) ?? []).filter { Self.isCancelDue($0, at: date) }
+        for id in due.map(\.id) {
             do {
                 try await orderWork {
+                    // A read beside this can have brought the proof since.
+                    guard let current = try order(id), Self.isCancelDue(current, at: date), let record = current.record else { return }
                     _ = try await sending(isRepeated: true) {
                         try await wallet.cancelSentRequest(record: record, reason: Self.paidOutsideReason)
                     }
-                    try setCancelled(order.id)
+                    try setCancelled(id) { Self.isCancelDue($0, at: date) }
                 }
             } catch {
                 Logger.warn("A request paid outside Paykit not cancelled: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -3043,20 +3042,30 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    private static func isCancelDue(_ order: PaykitSentRequest, at date: Date) -> Bool {
+        // The receipt is kept before the status says paid.
+        guard let paidAt = order.paidAtMs, order.receipt == nil, date.timeIntervalSince1970 - TimeInterval(paidAt) / 1000 >= proofWait
+        else { return false }
+        let isExpired = order.expiresAt.map { $0 <= date } ?? false
+        return order.status == .accepted || (order.status == .requested && !isExpired)
+    }
+
     /// Takes a USDT transfer the payment method verified for a payer's attempt. It can tell of the same one again.
     func usdtReceived(attemptId: String, _ payment: PaykitUsdtReceived) {
         lock.withLock { usdtTransfers[attemptId] = payment }
     }
 
-    /// `isKept` when Paykit still has to send the cancel.
-    private func setCancelled(_ id: UUID, isKept: Bool = false, msgId: String? = nil) throws {
+    /// `isKept` when Paykit still has to send the cancel. An order that isn't `isOpen` any more stays as it is.
+    private func setCancelled(
+        _ id: UUID, isKept: Bool = false, msgId: String? = nil, isOpen: (PaykitSentRequest) -> Bool = { _ in true }
+    ) throws {
         if isKept {
             // First, so the last read doesn't count for it.
             lock.withLock { _ = keptCancels.insert(id) }
         }
         let date = now()
         try mutateOrders { orders in
-            if let index = orders.firstIndex(where: { $0.id == id }) {
+            if let index = orders.firstIndex(where: { $0.id == id && isOpen($0) }) {
                 orders[index].status = .cancelled
                 orders[index].isCancelKept = isKept ? true : nil
                 if let msgId {
