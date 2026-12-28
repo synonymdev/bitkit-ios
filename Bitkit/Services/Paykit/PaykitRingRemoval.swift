@@ -14,7 +14,7 @@ enum PaykitSessionRefusal {
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
         ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
     ) async -> Bool {
-        guard let pubky, let marker = try? store.load(), marker.waitsForRingAfterRefusal,
+        guard let pubky, let marker = try? store.load(), marker.isSessionRefused == true,
               PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return false }
         do {
@@ -24,13 +24,14 @@ enum PaykitSessionRefusal {
             Logger.warn("Pubky Ring's records can't be read: \(error)", context: "PaykitSessionRefusal")
             return true
         }
+        guard marker.waitsForRingAfterRefusal else { return false }
         return await PubkyProfileManager.isManagedByRing(publicKey: pubky)
     }
 
-    /// The pubky made in Bitkit that is signed in without a session, as it waits for Ring; nil otherwise.
+    /// The pubky made in Bitkit that is signed in without a session: it was refused and none took its place yet. Nil otherwise.
     static func waitingPubky() async -> String? {
         guard AdoptedPubkyReference.current == nil, let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
-              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), await stands(for: pubky)
+              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), isNoted(for: pubky)
         else { return nil }
         return pubky
     }

@@ -279,14 +279,20 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         _ = try await service(Homeserver()).restorePersistedSession()
         let contact = "pubky" + String(repeating: "y", count: 52)
         let manager = ContactsManager()
-
-        _ = try await manager.saveContactEdit(publicKey: contact, expectedIdentity: pubky, isSessionCurrent: { true }) {
-            ContactEdit(name: "Renamed", bio: "", imageUrl: nil, links: [], tags: ["friend"])
+        func edit(_ name: String) async throws -> String? {
+            _ = try await manager.saveContactEdit(publicKey: contact, expectedIdentity: pubky, isSessionCurrent: { true }) {
+                ContactEdit(name: name, bio: "", imageUrl: nil, links: [], tags: ["friend"])
+            }
+            return ContactEdits().edits(of: pubky)[contact]?.profile.name
         }
 
-        let kept = ContactEdits().edits(of: pubky)[contact]
-        XCTAssertEqual(kept?.profile.name, "Renamed")
-        XCTAssertEqual(kept?.profile.tags, ["friend"])
+        let waiting = try await edit("Renamed")
+        XCTAssertEqual(waiting, "Renamed")
+        XCTAssertEqual(ContactEdits().edits(of: pubky)[contact]?.profile.tags, ["friend"])
+        // Ring approved, and the sign-in hasn't succeeded yet, as without a connection.
+        try installRingsApproval()
+        let approved = try await edit("Renamed again")
+        XCTAssertEqual(approved, "Renamed again")
     }
 
     func testTheOwnKeyCountsAgainOnceRingIsGone() async throws {
@@ -406,8 +412,9 @@ final class PubkyRingManagesOwnTests: XCTestCase {
     func testTheRefusalStaysWithAPubkyThatGetsANewApp() async throws {
         try saveRingManaged()
         try PaykitSessionRefusal.note()
+        try installRingsApproval()
 
-        XCTAssertTrue(try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: Data([4])))
+        XCTAssertTrue(try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: Data([5])))
 
         let stands = await PaykitSessionRefusal.stands(for: pubky)
         XCTAssertTrue(stands)

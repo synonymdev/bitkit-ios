@@ -95,8 +95,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     mutating func keepWhatIsKnown(ofPubkyIn old: Self?) {
         guard let old, PubkyPublicKeyFormat.matches(old.identity, identity) else { return }
         isSignedElsewhere = old.isManagedByRing ? true : nil
+        // Not that Ring approved since: the new marker has neither that app nor its grant.
         isSessionRefused = old.isSessionRefused
-        isApprovedSinceRefusal = old.isApprovedSinceRefusal
     }
 
     /// Whether another app came in the place of `old`, or can come only with Pubky Ring's approval.
@@ -144,8 +144,6 @@ extension PaykitEnrollmentStateStore {
             var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
             next.removedAppId = appId
             next.keepWhatIsKnown(ofPubkyIn: state)
-            // An approval of the removed app says nothing about another one.
-            next.isApprovedSinceRefusal = nil
             try save(next)
             return true
         }
