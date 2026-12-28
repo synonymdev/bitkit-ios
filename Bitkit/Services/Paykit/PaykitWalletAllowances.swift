@@ -11,7 +11,6 @@ protocol PaykitAllowancesWallet: Sendable {
     func acceptAllowance(record: Data) async throws -> String
     func rejectAllowance(record: Data) async throws -> String
     func endAllowance(record: Data) async throws -> String
-    func messageDelivery(msgId: String) async throws -> MessageDelivery?
     func confirmAllowanceExecutor(hold: AllowanceHold, userConfirmed: Bool) async throws
     func resumeAllowanceExecutor(record: Data) async throws
     func allowanceResume(record: Data) async throws -> AllowanceResume
@@ -653,10 +652,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         do {
             let wallet = try await openWallet()
             asked = wallet
-            let message = try await sending { try await userWaits(on: wallet) { try await wallet.endAllowance(record: allowance.record) } }
-            let isUnconfirmed = await mayOnlyBeKept(message, in: wallet)
+            _ = try await sending { try await userWaits(on: wallet) { try await wallet.endAllowance(record: allowance.record) } }
+            let list = try? await wallet.allowances()
             await automaticPayments.payWaiting()
-            return isUnconfirmed
+            return !Self.confirms(list, endOf: allowance)
         } catch {
             Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
             // Paykit keeps an end before it sends it, so a call that failed in between ended it all the same. The list says so.
@@ -674,14 +673,14 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
     }
 
-    /// Whether nothing says that an end went out: Paykit names its `message` also when it only kept that, and an error says nothing.
-    private func mayOnlyBeKept(_ message: String, in wallet: PaykitAllowancesWallet) async -> Bool {
-        do {
-            guard case .kept = try await wallet.messageDelivery(msgId: message) else { return false }
-        } catch {
-            Logger.warn("The end of an Allowance not followed: \(PaykitWalletService.describe(error))", context: Self.context)
+    /// Whether `list`, read once Paykit answered the call that ended `allowance`, says that this is recorded. Paykit answers also when
+    /// it only kept the end. An offer that was taken back isn't listed any more.
+    private static func confirms(_ list: AllowanceList?, endOf allowance: PaykitAllowance) -> Bool {
+        guard let list else { return false }
+        guard let listed = list.entries.first(where: { $0.record == allowance.record }) else {
+            return allowance.isAwaitingAnswer && list.complete && list.leftOut == 0
         }
-        return true
+        return listed.status == .ended && !listed.endNotRecorded
     }
 
     /// Ends each of `allowances` that the user ended before Paykit had it, as when the app closed first, or that the contact accepted
