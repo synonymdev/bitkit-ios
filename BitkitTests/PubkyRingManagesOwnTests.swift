@@ -170,6 +170,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         var signIns = 0
         var revoked: [String] = []
         var importAnswer = PubkyError.Identity(reason: "restore Pubky grant session (HTTP 401)")
+        var signInFailure: PubkyError?
         var revokeFailure: PubkyError?
         /// The sessions that still stand.
         var standing: Set<String> = []
@@ -186,6 +187,9 @@ final class PubkyRingManagesOwnTests: XCTestCase {
                 return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: "")
             },
             signIn: { _ in
+                if let failure = server.signInFailure {
+                    throw failure
+                }
                 server.signIns += 1
                 let secret = server.signIns == 1 ? "new" : "new \(server.signIns)"
                 return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: server.capabilities)
@@ -324,6 +328,26 @@ final class PubkyRingManagesOwnTests: XCTestCase {
 
         XCTAssertEqual(server.signIns, 2)
         XCTAssertEqual(try storedSession(), "new 2")
+    }
+
+    func testAReplacementThatFailsRevokesNothing() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try Keychain.delete(key: .paykitSession)
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        let sessions = service(server)
+        try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+        let revoked = server.revoked
+        server.signInFailure = .Transport(reason: "offline")
+
+        do {
+            try await sessions.signInToManage(secretKeyHex: Self.secretKeyHex)
+            XCTFail("The sign-in failed")
+        } catch {}
+
+        XCTAssertEqual(server.revoked, revoked)
+        XCTAssertEqual(try storedSession(), "new")
     }
 
     /// The button is on the screen of a pubky that another installation signs for, so the list has to say that.

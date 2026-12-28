@@ -174,9 +174,16 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         start.appsErrors = [WalletError.Recovery(failure: PaykitFakeFailure(code: "account_start_unfinished"))]
         start.startErrors = [unavailable]
 
+        // Neither a pubky linked from Ring nor what another test noted decides it.
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+
         for host in [restore, start] {
+            var apps = authorizedApps(host)
+            apps.approval.accountLoss = PaykitAccountLoss()
             do {
-                _ = try await authorizedApps(host).load()
+                _ = try await apps.load()
                 XCTFail("expected a failure")
             } catch WalletError.RetryLater {} catch {
                 XCTFail("Unexpected error \(error)")
