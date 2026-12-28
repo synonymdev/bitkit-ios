@@ -35,8 +35,8 @@ final class PaykitSigningTakeOver: Sendable {
             throw failure
         }
         guard !isDone else { return }
-        guard await mayStart() else { throw CancellationError() }
         while true {
+            guard await mayStart() else { throw CancellationError() }
             do {
                 try await call()
                 return state.withLock { $0.isDone = true }
