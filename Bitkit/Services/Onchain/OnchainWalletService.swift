@@ -147,9 +147,14 @@ actor OnchainWalletService: OnchainBackend {
         onSyncOwed = handler
     }
 
-    /// Stops the open wallet, if any. After it every wallet call fails until `open`.
     func stop() async throws {
-        try await storeTurn.withTurn { try await stopLocked() }
+        try await stop(within: nil)
+    }
+
+    /// Stops the open wallet, if any. After it every wallet call fails until `open`. Throws `OnchainTurnGate.TimedOut`,
+    /// with nothing stopped, when it does not get the store within `limit`.
+    func stop(within limit: Duration?) async throws {
+        try await storeTurn.withTurn(within: limit) { try await stopLocked() }
     }
 
     /// Takes the store of `walletIndex` out of the way when an open found that it is of another seed or network, so
@@ -163,24 +168,28 @@ actor OnchainWalletService: OnchainBackend {
             guard opened?.walletIndex != walletIndex, unstopped.isEmpty else { throw OnchainWalletOpenError.storeInUse }
             try core.moveStoreAside(environment.storeUrl(walletIndex).path)
             // The store that follows numbers its events from the start
-            await pump.forgetFailures(walletIndex: walletIndex)
+            try await pump.forgetFailures(walletIndex: walletIndex)
         }
         Logger.warn("Moved the store of on-chain wallet \(walletIndex) aside: it is of another wallet", context: Self.context)
     }
 
     /// Stops the wallet of `walletIndex` if it is open, then deletes its created mark, its store and its floor record.
     /// A wipe that failed part of the way can be called again.
-    func wipe(walletIndex: Int) async throws {
-        try await storeTurn.withTurn { try await wipeLocked(walletIndex: walletIndex) }
+    ///
+    /// Throws `OnchainTurnGate.TimedOut` when others hold the store or the events for longer than `limit`, each. Nothing is
+    /// deleted then: from the first delete on it runs to its end.
+    func wipe(walletIndex: Int, within limit: Duration? = nil) async throws {
+        try await storeTurn.withTurn(within: limit) { try await wipeLocked(walletIndex: walletIndex, within: limit) }
         Logger.info("Wiped on-chain wallet \(walletIndex)", context: Self.context)
     }
 
     /// Before a seed is saved that was used before: a wipe, and an empty record. The wallet then owes the scan and the
     /// import, and ldk-node's files, which say nothing about this seed, never make it pass for one updated in place.
     /// `isRestore`: the user restores it from its recovery phrase, see `OnchainWalletFloors.isRestored`.
-    func wipeForUsedSeed(walletIndex: Int, isRestore: Bool) async throws {
-        try await storeTurn.withTurn {
-            try await wipeLocked(walletIndex: walletIndex)
+    /// `limit`: as for `wipe`.
+    func wipeForUsedSeed(walletIndex: Int, isRestore: Bool, within limit: Duration? = nil) async throws {
+        try await storeTurn.withTurn(within: limit) {
+            try await wipeLocked(walletIndex: walletIndex, within: limit)
             var floors = OnchainWalletFloors()
             floors.isRestored = isRestore
             startedNodes.remove(walletIndex)
@@ -189,19 +198,19 @@ actor OnchainWalletService: OnchainBackend {
         Logger.info("Wiped on-chain wallet \(walletIndex) for a restored seed", context: Self.context)
     }
 
-    private func wipeLocked(walletIndex: Int) async throws {
+    private func wipeLocked(walletIndex: Int, within limit: Duration?) async throws {
         if opened?.walletIndex == walletIndex {
             try await stopLocked()
         }
         // A wallet whose stop failed may still hold the store, which then could never be deleted
         await stopUnstopped()
+        // The events go with the store, and a new store counts its events from the start again. The last wait for others,
+        // and so before the first delete
+        try await pump.forgetFailures(walletIndex: walletIndex, within: limit)
         try createdMark.delete(walletIndex: walletIndex)
         let storePath = environment.storeUrl(walletIndex).path
         try await core.deleteStore(storePath)
         try core.deleteMovedStore(storePath)
-        // The events went with the store, and a new store counts its events from the start again. Before the
-        // floor record, whose removal can fail
-        await pump.forgetFailures(walletIndex: walletIndex)
         // Whatever the record holds, also one that cannot be read. When this fails the record is one whose
         // store is gone: the same seed then owes the recovery scan, and the next wipe removes it.
         try floorStore.remove(walletIndex: walletIndex)
@@ -274,7 +283,7 @@ actor OnchainWalletService: OnchainBackend {
                 unsettled = view.aheadOfScan.filter { !scanned.contains($0) }
             }
         }
-        try await recordSync(open, view, unsettled: unsettled, mayRepeat: mayRepeat)
+        try await recordSync(open, view, tip: result.tipHeight, unsettled: unsettled, mayRepeat: mayRepeat)
         return mayRepeat && !unsettled.isEmpty
     }
 
@@ -306,7 +315,9 @@ actor OnchainWalletService: OnchainBackend {
         }
     }
 
-    private func recordSync(_ open: OpenedWallet, _ view: SyncView, unsettled: [OnchainAccount], mayRepeat: Bool) async throws {
+    private func recordSync(
+        _ open: OpenedWallet, _ view: SyncView, tip: UInt32, unsettled: [OnchainAccount], mayRepeat: Bool
+    ) async throws {
         try await storeTurn.withTurn {
             // An import that raised a floor during the sync added addresses it did not ask for
             let isWhole = view.isWhole && view.importRaises == opened?.importRaises
@@ -318,6 +329,7 @@ actor OnchainWalletService: OnchainBackend {
                 if isWhole, !view.accounts.contains(where: floors.isImportOwed) {
                     floors.completeOnce = true
                 }
+                floors = floors.withRestoreTip(tip)
                 for account in unsettled where floors.isAheadOfScan(account) {
                     // Without an end the scan has to tell
                     floors = mayRepeat ? floors.oweSync(account) : floors.unindexed(account)
@@ -409,7 +421,7 @@ actor OnchainWalletService: OnchainBackend {
                 if !loaded.contains(where: floors.isScanOwed) {
                     floors.completeOnce = true
                 }
-                return floors
+                return floors.withRestoreTip(result.tipHeight)
             }
             Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
         }
@@ -482,7 +494,9 @@ actor OnchainWalletService: OnchainBackend {
     @discardableResult
     func drainEvents() async throws -> OnchainEventDrainResult {
         let open = try requireOpen()
-        return try await pump.drain(open.wallet, walletIndex: open.walletIndex) { [weak self] in await self?.isOpen(open.wallet) == true }
+        return try await pump.drain(open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight) { [weak self] in
+            await self?.isOpen(open.wallet) == true
+        }
     }
 
     private func isOpen(_ wallet: any OnchainWalletHandle) -> Bool {
@@ -594,6 +608,17 @@ actor OnchainWalletService: OnchainBackend {
     /// Asks the wallet's server; the address need not be the wallet's.
     func addressBalanceSats(address: String) async throws -> UInt64 {
         try await core.addressBalanceSats(address, wallet().status().electrumUrl)
+    }
+
+    /// The server the wallet has now.
+    func serverUrl() async throws -> String {
+        try await wallet().status().electrumUrl
+    }
+
+    /// As `addressBalanceSats(address:)`, asked of the server the caller names.
+    func addressBalanceSats(address: String, electrumUrl: String) async throws -> UInt64 {
+        _ = try wallet()
+        return try await core.addressBalanceSats(address, electrumUrl)
     }
 
     // MARK: - Addresses
@@ -1559,7 +1584,7 @@ actor OnchainWalletService: OnchainBackend {
         deleteStrayMovedJournal(request)
         try await core.deleteStore(request.storePath)
         // The store that follows numbers its events from the start
-        await pump.forgetFailures(walletIndex: request.walletIndex)
+        try await pump.forgetFailures(walletIndex: request.walletIndex)
     }
 
     /// See `OnchainStoreFiles`. The open does not depend on it: only a store that is moved aside later does.
@@ -2263,7 +2288,9 @@ final class OnchainTurnGate: @unchecked Sendable {
         return try await work()
     }
 
-    func withTurn<T>(within limit: Duration, _ work: () async throws -> T) async throws -> T {
+    /// Without a `limit` it waits as long as it takes.
+    func withTurn<T>(within limit: Duration?, _ work: () async throws -> T) async throws -> T {
+        guard let limit else { return try await withTurn(work) }
         let id = UUID()
         let timer = Task {
             try await Task.sleep(for: limit)

@@ -302,17 +302,23 @@ final class OnchainWalletFactsTests: XCTestCase {
         var floors = OnchainWalletFloors(requiredGap: 1000)
         floors.isRestored = true
         floors.syncedOnce = true
+        XCTAssertEqual(floors.historyHeight, .max)
+        floors = floors.withRestoreTip(7).withRestoreTip(8)
+        XCTAssertEqual(floors.historyHeight, 7, "also before it is complete")
         floors.completeOnce = true
         floors = floors.imported(nativeSegwit, isIndexed: true).handedOut(nativeSegwit, count: 3)
         floors.nodeIndexCurrent = true
         floors.nodeStarted = true
         XCTAssertEqual(floors.indexed, [nativeSegwit.floorKey])
         XCTAssertEqual(floors.handedOutEarly, [nativeSegwit.floorKey: 3])
+        XCTAssertEqual(floors.handedOut(nativeSegwit, count: 2).handedOutEarly, [nativeSegwit.floorKey: 5], "counted in every wallet")
         try floorStore.update(walletIndex: 0) { _ in floors }
         XCTAssertEqual(try record(), floors, "all of it is stored")
         for lost in [floors.withLostStore(), floors.withLostRecord()] {
             XCTAssertFalse(lost.nodeIndexCurrent)
             XCTAssertFalse(lost.isRestored)
+            XCTAssertNil(lost.restoreTip)
+            XCTAssertNil(lost.historyHeight)
             XCTAssertEqual(lost.handedOutEarly, [:])
             XCTAssertFalse(lost.syncedOnce)
             XCTAssertFalse(lost.completeOnce)

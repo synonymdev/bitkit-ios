@@ -59,6 +59,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// owed scan. Until then nothing is sent. An account added later or an import that raises a floor later does not
     /// clear it: a wallet that misses a coin leaves it where it is.
     var completeOnce = false
+    /// The chain's height at the end of the first sync or scan of a restored wallet that ended without an error. An older
+    /// version of the app did not store it.
+    var restoreTip: UInt32?
     /// The accounts whose floor rose to an index known from elsewhere, until a sync that began after that. It is
     /// written together with the floor. A lost store does not clear it: the scan the wallet then owes does.
     var syncOwed: Set<String> = []
@@ -162,9 +165,24 @@ struct OnchainWalletFloors: Codable, Equatable {
 
     /// Written together with the floor of the addresses that were handed out.
     func handedOut(_ account: OnchainAccount, count: UInt32) -> OnchainWalletFloors {
-        guard !nodeIndexCurrent, isAheadOfScan(account) else { return self }
+        guard isAheadOfScan(account) else { return self }
         var copy = self
         copy.handedOutEarly[account.floorKey, default: 0] += count
+        return copy
+    }
+
+    /// A payment in a block up to here was made before the wallet was restored, or so soon after it that the two cannot be
+    /// told apart: it is listed and not announced. Nil for a wallet that was not restored.
+    var historyHeight: UInt32? {
+        isRestored ? restoreTip ?? .max : nil
+    }
+
+    /// A sync or a scan ended with the chain at `tip`. The first one counts, also of a wallet that is not complete: whichever
+    /// look finds a payment from before the restore, its block is not above that.
+    func withRestoreTip(_ tip: UInt32) -> OnchainWalletFloors {
+        guard isRestored, restoreTip == nil else { return self }
+        var copy = self
+        copy.restoreTip = tip
         return copy
     }
 
@@ -200,6 +218,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.unlistedHidden = false
         copy.nodeIndexCurrent = false
         copy.isRestored = false
+        copy.restoreTip = nil
         copy.nodeStarted = false
         copy.indexed = []
         copy.handedOutEarly = [:]
@@ -384,6 +403,7 @@ extension OnchainWalletFloors {
         handedOutEarly = try container.decodeIfPresent([String: UInt32].self, forKey: .handedOutEarly) ?? [:]
         syncedOnce = try container.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
         completeOnce = try container.decodeIfPresent(Bool.self, forKey: .completeOnce) ?? false
+        restoreTip = try container.decodeIfPresent(UInt32.self, forKey: .restoreTip)
         syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []
         refusedIndex = try container.decodeIfPresent(Set<String>.self, forKey: .refusedIndex) ?? []
     }

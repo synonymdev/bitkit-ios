@@ -20,7 +20,8 @@ protocol OnchainStarterWallet: Sendable {
     func waitForRunningImport() async -> Bool
     func applyReservations() async throws
     func extendWatchOnlyLookAhead() async throws
-    func addressBalanceSats(address: String) async throws -> UInt64
+    func serverUrl() async throws -> String
+    func addressBalanceSats(address: String, electrumUrl: String) async throws -> UInt64
 
     func monitoredAddressTypes() async throws -> [AddressType]
     func setPrimaryAddressType(_ type: AddressType) async throws
@@ -55,6 +56,10 @@ final class OnchainWalletStarter: ObservableObject {
     enum Interval {
         static let sync: TimeInterval = 10
         static let addressPoll: TimeInterval = 5
+        /// How long the receive screen waits for one answer. bitkit-core puts no limit on it.
+        static let addressAnswer: TimeInterval = 10
+        /// A sync that runs for longer is too slow to be the one that tells of a payment.
+        static let longSync: TimeInterval = 5
         /// How long screens hold an owed scan back in all, per start of the app.
         static let hold: TimeInterval = 600
         /// How long a wallet that is not open yet says nothing about it.
@@ -62,6 +67,9 @@ final class OnchainWalletStarter: ObservableObject {
         static let openRetries: [TimeInterval] = [1, 2, 4, 8, 16, 30]
         static let scanRetries: [TimeInterval] = [60, 120, 240, 480, 600]
     }
+
+    /// So many address requests nobody waits for any more may be open at one server, of closed screens too.
+    static let maxAbandonedPolls = 3
 
     private static let context = "OnchainWalletStarter"
 
@@ -95,6 +103,9 @@ final class OnchainWalletStarter: ObservableObject {
 
     private var syncTask: Task<Void, Never>?
     private var syncTimer: Task<Void, Never>?
+    private var syncStartedAt: Date?
+    /// By the server that was asked, so that one that does not answer does not count against the next one.
+    private var abandonedPolls: [String: Int] = [:]
     /// Something changed that the sync that runs did not ask for.
     private var needsAnotherSync = false
     private var didRaise = false
@@ -320,6 +331,7 @@ final class OnchainWalletStarter: ObservableObject {
         syncTimer?.cancel()
         syncTimer = nil
         syncTask = nil
+        syncStartedAt = nil
         scanTask = nil
         needsAnotherSync = false
         didRaise = false
@@ -536,7 +548,18 @@ final class OnchainWalletStarter: ObservableObject {
         }
     }
 
+    /// The wallet lists what a sync finds only when it ended.
+    var isSyncLong: Bool {
+        syncStartedAt.map { environment.now().timeIntervalSince($0) >= Interval.longSync } ?? false
+    }
+
     private func syncOnce(_ session: Int) async -> Bool {
+        syncStartedAt = environment.now()
+        defer {
+            if session == self.session {
+                syncStartedAt = nil
+            }
+        }
         do {
             try await wallet.sync()
         } catch {
@@ -728,20 +751,47 @@ final class OnchainWalletStarter: ObservableObject {
     // MARK: - The shown address
 
     /// Asks the server what `address` holds, at once and every 5 s, until the caller's task ends. `onBalance` gets the
-    /// first answer and each change. A sync follows a change, where one can run.
+    /// last answer after each look, also when that one brought none: what it means can have changed. A sync follows a
+    /// change, where one can run.
     func watchAddress(_ address: String, onBalance: (UInt64) async -> Void) async {
         var last: UInt64?
         while !Task.isCancelled {
-            if isStarted, isInFront, isOnline, environment.allowsWork(), let sats = try? await wallet.addressBalanceSats(address: address),
-               !Task.isCancelled, sats != last
-            {
-                if sats > 0 || last != nil {
-                    requestSync(afterChange: true)
+            if isStarted, isInFront, isOnline, environment.allowsWork() {
+                if let sats = await askBalance(of: address), !Task.isCancelled, sats != last {
+                    if sats > 0 || last != nil {
+                        requestSync(afterChange: true)
+                    }
+                    last = sats
                 }
-                last = sats
-                await onBalance(sats)
+                if let last, !Task.isCancelled, environment.allowsWork() {
+                    await onBalance(last)
+                }
             }
             guard await sleep(Interval.addressPoll) else { return }
+        }
+    }
+
+    /// Nil when there is no answer in time, or when too many earlier requests to the wallet's server are still open.
+    /// An answer that comes later is dropped, and its request counts until then.
+    private func askBalance(of address: String) async -> UInt64? {
+        guard let server = try? await wallet.serverUrl(), abandonedPolls[server, default: 0] < Self.maxAbandonedPolls else { return nil }
+        let poll = AddressPoll { [weak self] in self?.abandonedPolls[server, default: 0] += 1 }
+        Task {
+            let sats = try? await wallet.addressBalanceSats(address: address, electrumUrl: server)
+            if !poll.answer(sats) {
+                abandonedPolls[server, default: 0] -= 1
+            }
+        }
+        let limit = Task {
+            if await sleep(Interval.addressAnswer) {
+                poll.abandon()
+            }
+        }
+        defer { limit.cancel() }
+        return await withTaskCancellationHandler {
+            await poll.value()
+        } onCancel: {
+            Task { @MainActor in poll.abandon() }
         }
     }
 
@@ -753,6 +803,47 @@ final class OnchainWalletStarter: ObservableObject {
             return false
         }
         return !Task.isCancelled
+    }
+}
+
+/// One request for the balance of an address, and who waits for it.
+@MainActor
+private final class AddressPoll {
+    private var waiter: CheckedContinuation<UInt64?, Never>?
+    private var result: UInt64??
+    private let onAbandon: () -> Void
+
+    init(onAbandon: @escaping () -> Void) {
+        self.onAbandon = onAbandon
+    }
+
+    func value() async -> UInt64? {
+        await withCheckedContinuation { continuation in
+            if let result {
+                continuation.resume(returning: result)
+            } else {
+                waiter = continuation
+            }
+        }
+    }
+
+    /// False when nobody waits any more.
+    func answer(_ sats: UInt64?) -> Bool {
+        end(sats)
+    }
+
+    func abandon() {
+        if end(nil) {
+            onAbandon()
+        }
+    }
+
+    private func end(_ sats: UInt64?) -> Bool {
+        guard result == nil else { return false }
+        result = .some(sats)
+        waiter?.resume(returning: sats)
+        waiter = nil
+        return true
     }
 }
 

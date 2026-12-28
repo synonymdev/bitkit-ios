@@ -270,24 +270,13 @@ struct RestoreWalletView: View {
     private func restoreWallet() async {
         guard !isRestoringWallet else { return }
         isRestoringWallet = true
-        wallet.nodeLifecycleState = .initializing
-        wallet.isRestoringWallet = true
-
-        // Prevent settings changes from triggering backups before the actual restore runs
-        BackupService.shared.setRestoring(true)
-
-        // No backup keeps which invoices Spark paid, so node sends of older invoices wait for Spark's list.
-        LightningService.shared.markSparkHistoryUnseeded()
 
         do {
-            _ = try await StartupHandler.restoreWallet(
-                mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase, isImport: false
-            )
-            try wallet.setWalletExistsState()
+            try await wallet.restoreSeed {
+                try await StartupHandler.restoreWallet(mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase, isImport: false)
+            }
         } catch {
             isRestoringWallet = false
-            LightningService.shared.clearSparkRestore()
-            BackupService.shared.setRestoring(false)
             app.toast(error)
         }
     }

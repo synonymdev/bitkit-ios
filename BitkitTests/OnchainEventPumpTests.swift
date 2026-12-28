@@ -10,7 +10,7 @@ final class OnchainEventPumpTests: XCTestCase {
     private var pump: OnchainEventPump!
 
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
-    private static let recentBlock = UInt64(now.timeIntervalSince1970) - 600
+    static let recentBlock = UInt64(now.timeIntervalSince1970) - 600
     private static let oldBlock = UInt64(now.timeIntervalSince1970) - 2 * 3600
 
     override func setUpWithError() throws {
@@ -20,9 +20,9 @@ final class OnchainEventPumpTests: XCTestCase {
     }
 
     @discardableResult
-    private func drain() async throws -> OnchainEventDrainResult {
+    private func drain(historyHeight: UInt32? = nil) async throws -> OnchainEventDrainResult {
         await pump.setEffects(activities.effects)
-        return try await pump.drain(wallet, walletIndex: 0)
+        return try await pump.drain(wallet, walletIndex: 0, historyHeight: historyHeight)
     }
 
     /// As a new start of the app: what the pump kept in memory is gone.
@@ -67,11 +67,12 @@ final class OnchainEventPumpTests: XCTestCase {
     }
 
     static func confirmed(
-        _ number: Int, _ amountSats: Int64 = 50000, blockTime: UInt64 = recentBlock, own: Bool = false, history: Bool = false
+        _ number: Int, _ amountSats: Int64 = 50000, blockTime: UInt64 = recentBlock, height: UInt32 = 100, own: Bool = false,
+        history: Bool = false
     ) -> OnchainWalletEvent {
         OnchainWalletEvent(
             id: 0, txid: txid(number), own: own, history: history,
-            kind: .confirmed(transaction: transaction(number, amountSats), blockHash: "00", blockHeight: 100, blockTime: blockTime)
+            kind: .confirmed(transaction: transaction(number, amountSats), blockHash: "00", blockHeight: height, blockTime: blockTime)
         )
     }
 
@@ -413,12 +414,12 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertTrue(wallet.pendingEvents.isEmpty)
     }
 
-    func testAWipedWalletCountsFromTheStartAgainInTheSameLaunch() async {
+    func testAWipedWalletCountsFromTheStartAgainInTheSameLaunch() async throws {
         wallet.addEvents([Self.received(1)])
         activities.poison = [Self.txid(1)]
         await drainFails()
 
-        await pump.forgetFailures(walletIndex: 0)
+        try await pump.forgetFailures(walletIndex: 0)
         XCTAssertEqual(activities.failures[0], OnchainEventFailures())
         await drainFails()
 
@@ -459,13 +460,13 @@ final class OnchainEventPumpTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let draining = Task { try await pump.drain(wallet, walletIndex: 0) }
         await hold.waitUntilReached()
-        let waiting = Task { await pump.forgetFailures(walletIndex: 0) }
+        let waiting = Task { try await pump.forgetFailures(walletIndex: 0) }
         try await Task.sleep(nanoseconds: 50_000_000)
         // The second batch waits at its acknowledgement; the waiter got its turn between the two
         wallet.acknowledgeHold = Hold()
         let second = try XCTUnwrap(wallet.acknowledgeHold)
         hold.release()
-        await waiting.value
+        try await waiting.value
         XCTAssertTrue(wallet.pendingEvents.count >= 500)
         await second.waitUntilReached()
         wallet.acknowledgeHold = nil
@@ -516,7 +517,7 @@ final class OnchainEventPumpTests: XCTestCase {
 
         XCTAssertEqual(result.applied, 4)
         XCTAssertEqual(wallet.eventCalls.filter { $0.hasPrefix("acknowledge") }, (1 ... 4).map { "acknowledge \($0)" })
-        XCTAssertEqual(activities.notices, [received(1), .removed(txid: Self.txid(2))])
+        XCTAssertEqual(activities.notices, [.removed(txid: Self.txid(2)), received(1)])
     }
 
     func testAWalletThatCannotBeReadFailsTheDrainAndKeepsItsEvents() async throws {
@@ -795,7 +796,7 @@ final class OnchainEventPumpTests: XCTestCase {
 
         try await drain()
 
-        XCTAssertEqual(activities.notices, [received(1), received(2, sats: 60000), .receivedReplaced(txid: Self.txid(1))])
+        XCTAssertEqual(activities.notices, [received(1), .receivedReplaced(txid: Self.txid(1)), received(2, sats: 60000)], "the sheet last")
     }
 
     func testAReplacementOfAPaymentThatWasNeverAnnouncedIsAnnounced() async throws {
@@ -805,7 +806,7 @@ final class OnchainEventPumpTests: XCTestCase {
 
         try await drain()
 
-        XCTAssertEqual(activities.notices, [received(2), .receivedReplaced(txid: Self.txid(1))])
+        XCTAssertEqual(activities.notices, [.receivedReplaced(txid: Self.txid(1)), received(2)])
     }
 
     func testAnOwnFeeBumpGivesNoNotice() async throws {
@@ -1145,11 +1146,11 @@ final class OnchainEventPumpTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let draining = Task { try await pump.drain(wallet, walletIndex: 0) }
         await hold.waitUntilReached()
-        let forgetting = Task { await pump.forgetFailures(walletIndex: 0) }
+        let forgetting = Task { try await pump.forgetFailures(walletIndex: 0) }
         try await Task.sleep(nanoseconds: 100_000_000)
         hold.release()
         _ = try? await draining.value
-        await forgetting.value
+        try await forgetting.value
 
         // The drain counted its failure first, and that count is gone
         XCTAssertEqual(activities.failures[0], OnchainEventFailures())
@@ -1355,6 +1356,77 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertEqual(activities.notices, [received(1), received(2)])
     }
 
+    // MARK: - Several payments in one read
+
+    /// Each sheet replaces the one before it, so the last notice is the one that stays.
+    func testPaymentsOfOneReadAreAnnouncedOldestFirstAndTheShownAddressLast() async throws {
+        show(3)
+        wallet.addEvents([
+            Self.received(1), Self.confirmed(3, blockTime: Self.recentBlock - 60), Self.confirmed(2, blockTime: Self.recentBlock),
+            Self.confirmed(4, blockTime: Self.recentBlock - 30), Self.received(5),
+        ])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(4), received(2), received(1), received(5), received(3)])
+    }
+
+    func testTheOrderIsTheSameWhenTheEventsAreAppliedOneByOne() async throws {
+        show(1)
+        activities.failsBatchesLargerThanOne = true
+        wallet.addEvents([Self.received(1), Self.received(2)])
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(2), received(1)])
+    }
+
+    func testWhatWasAppliedBeforeAnEventThatFailsIsAnnounced() async throws {
+        activities.poison = [Self.txid(2)]
+        wallet.addEvents([Self.received(1), Self.received(2)])
+        await drainFails()
+        XCTAssertEqual(activities.notices, [received(1)])
+        activities.poison = []
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(1), received(2)])
+    }
+
+    func testAPaymentStoredAsAnnouncedIsToldOnceWhenTheAcknowledgementFails() async throws {
+        wallet.addEvents([Self.received(1)])
+        wallet.acknowledgeError = OnchainWalletError.Persistence(reason: "disk")
+        await drainFails()
+        XCTAssertEqual(activities.notices, [received(1)])
+        wallet.acknowledgeError = nil
+        try await drain()
+        XCTAssertEqual(activities.notices, [received(1)])
+    }
+
+    func testAWalletThatIsClosedBetweenTwoReadsIsNotReadAgain() async throws {
+        wallet.eventsPerRead = 1
+        wallet.addEvents([Self.received(1), Self.received(2)])
+        await pump.setEffects(activities.effects)
+        let wallet = try XCTUnwrap(wallet)
+
+        let result = try await pump.drain(wallet, walletIndex: 0) { wallet.pendingEvents.count == 2 }
+
+        XCTAssertEqual(result.applied, 1)
+        XCTAssertEqual(activities.notices, [received(1)])
+        XCTAssertNil(activities.activity(2))
+    }
+
+    // MARK: - After a restore
+
+    func testAPaymentInABlockUpToTheRestoreIsListedAndNotAnnounced() async throws {
+        show(3)
+        wallet.addEvents([Self.confirmed(1, height: 99), Self.confirmed(2, height: 100), Self.confirmed(3, height: 100, history: true)])
+        try await drain(historyHeight: 100)
+        XCTAssertEqual(activities.notices, [])
+        XCTAssertEqual(activities.count, 3)
+        for number in 1 ... 3 {
+            XCTAssertNotNil(activities.activity(number)?.seenAt, "\(number)")
+        }
+
+        wallet.addEvents([Self.confirmed(4, height: 101), Self.received(5), Self.received(6, history: true, extraOutputs: [Self.address(3)])])
+        try await drain(historyHeight: 100)
+        XCTAssertEqual(activities.notices, [received(4), received(5), received(6)])
+    }
+
     // MARK: - The rule
 
     func testTheAnnouncementRuleRowByRow() {
@@ -1363,11 +1435,12 @@ final class OnchainEventPumpTests: XCTestCase {
         let unseen = Facts()
         func row(
             _ amount: Int64 = 1000, own: Bool = false, history: Bool = false, block: UInt64? = nil, activity: Facts? = unseen,
-            replaces: Bool = false, shown: Bool = false, told: UInt64 = 0
+            replaces: Bool = false, shown: Bool = false, told: UInt64 = 0,
+            beforeRestore: Bool = false
         ) -> Receive {
             Receive(
                 amountSats: amount, own: own, history: history, blockTime: block, activity: activity, replacesAnnounced: replaces,
-                paysShownAddress: shown, alreadyTold: told
+                paysShownAddress: shown, isBeforeRestoreEnded: beforeRestore, alreadyTold: told
             )
         }
         let rows: [(String, Receive, Bool)] = [
@@ -1393,6 +1466,8 @@ final class OnchainEventPumpTests: XCTestCase {
             ("found by a full scan in an old block, to the shown address", row(history: true, block: Self.oldBlock, shown: true), false),
             ("told already", row(shown: true, told: 1000), false),
             ("more than was told", row(history: true, shown: true, told: 999), true),
+            ("before the restore ended, new block", row(block: Self.recentBlock, beforeRestore: true), false),
+            ("before the restore ended, to the shown address", row(block: Self.recentBlock, shown: true, beforeRestore: true), false),
         ]
         for (name, receive, expected) in rows {
             XCTAssertEqual(OnchainEventRules.announces(receive, now: Self.now), expected, name)
@@ -1628,6 +1703,177 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         try await service.syncAndScan()
         XCTAssertTrue(wallet.pendingEvents.isEmpty)
         XCTAssertNotNil(activities.activity(1))
+    }
+
+    // MARK: - After a restore
+
+    private func restore() async throws -> FakeOnchainWallet {
+        activities.now = Date(timeIntervalSince1970: TimeInterval(Events.recentBlock))
+        await service.setEventEffects(activities.effects)
+        let wallet = core.willOpen()
+        wallet.tipHeight = 100
+        try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
+        _ = try await service.open(walletIndex: 0)
+        return wallet
+    }
+
+    /// Which look finds a payment from before the restore makes no difference.
+    func testARestoredWalletAnnouncesNoPaymentFromBeforeItsFirstSync() async throws {
+        let wallet = try await restore()
+        wallet.syncEvents = [Events.confirmed(1, height: 90)]
+        try await service.sync()
+        XCTAssertEqual(try floorRecord().restoreTip, 100)
+
+        wallet.tipHeight = 105
+        wallet.syncEvents = [Events.confirmed(2, height: 100)]
+        try await service.sync()
+        wallet.fullScanEvents = [Events.confirmed(3, height: 95)]
+        try await service.runOwedScan()
+        XCTAssertEqual(try floorRecord().restoreTip, 100, "the first one stays")
+        XCTAssertEqual(activities.notices, [])
+        XCTAssertEqual(activities.count, 3)
+
+        // The app starts again
+        try await service.stop()
+        let reopened = core.willOpen()
+        reopened.tipHeight = 110
+        _ = try await service.open(walletIndex: 0)
+        reopened.syncEvents = [Events.confirmed(4, height: 100), Events.confirmed(5, height: 101), Events.received(6)]
+        try await service.sync()
+        XCTAssertEqual(activities.notices, [.received(txid: Events.txid(5), sats: 50000), .received(txid: Events.txid(6), sats: 50000)])
+        try await service.sync()
+        XCTAssertEqual(activities.notices.count, 2)
+    }
+
+    func testUntilALookEndedEveryConfirmedPaymentIsFromBeforeTheRestore() async throws {
+        let wallet = try await restore()
+        wallet.syncError = OnchainWalletError.Connection(reason: "")
+        wallet.syncEvents = [Events.confirmed(1, height: 500), Events.received(2)]
+        do {
+            try await service.sync()
+            XCTFail("the sync did not fail")
+        } catch {}
+        XCTAssertNil(try floorRecord().restoreTip)
+        XCTAssertEqual(activities.notices, [.received(txid: Events.txid(2), sats: 50000)])
+
+        // The scan can be the first to end
+        wallet.fullScanEvents = [Events.confirmed(3, height: 100), Events.confirmed(4, height: 101)]
+        try await service.runOwedScan()
+        XCTAssertEqual(try floorRecord().restoreTip, 100)
+        XCTAssertEqual(activities.notices, [.received(txid: Events.txid(2), sats: 50000), .received(txid: Events.txid(4), sats: 50000)])
+    }
+
+    /// The wallet is not complete before the scan ends, and a payment made meanwhile is seen first in its block.
+    func testWithoutAnAnswerFromVssAPaymentBeforeTheScanEndsIsAnnouncedOnce() async throws {
+        settings.ldkReadError = FakeFailure()
+        let wallet = try await restore()
+        try await service.sync()
+        var facts = try await service.facts()
+        XCTAssertFalse(facts.completeOnce)
+        XCTAssertEqual(try floorRecord().restoreTip, 100)
+
+        wallet.tipHeight = 101
+        wallet.syncEvents = [Events.confirmed(1, height: 101)]
+        try await service.sync()
+        XCTAssertEqual(activities.notices, [.received(txid: Events.txid(1), sats: 50000)])
+        wallet.fullScanEvents = [Events.confirmed(2, height: 100), Events.confirmed(1, height: 101)]
+        try await service.runOwedScan()
+        try await service.sync()
+        XCTAssertEqual(activities.notices.count, 1)
+        XCTAssertEqual(try floorRecord().restoreTip, 100, "the first one stays")
+        facts = try await service.facts()
+        XCTAssertTrue(facts.importOwed)
+    }
+
+    /// A record an earlier build wrote after its first sync.
+    func testARestoredWalletWithoutTheHeightGetsItFromItsNextSync() async throws {
+        _ = try await restore()
+        try await service.sync()
+        try await service.stop()
+        let url = try XCTUnwrap(directory).appendingPathComponent("wallet0/floors/floors.json")
+        var stored = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertNotNil(stored.removeValue(forKey: "restoreTip"))
+        try JSONSerialization.data(withJSONObject: stored).write(to: url)
+
+        let reopened = core.willOpen()
+        reopened.tipHeight = 200
+        _ = try await service.open(walletIndex: 0)
+        let facts = try await service.facts()
+        XCTAssertTrue(facts.completeOnce)
+        XCTAssertTrue(facts.isRestored)
+        reopened.syncEvents = [Events.confirmed(1, height: 200)]
+        try await service.sync()
+        XCTAssertEqual(try floorRecord().restoreTip, 200)
+        XCTAssertEqual(activities.notices, [])
+        reopened.syncEvents = [Events.confirmed(2, height: 201)]
+        try await service.sync()
+        XCTAssertEqual(activities.notices, [.received(txid: Events.txid(2), sats: 50000)])
+    }
+
+    func testAWalletThatWasNotRestoredAnnouncesAsBefore() async throws {
+        for isImport in [false, true] {
+            try setUpWithError()
+            activities.now = Date(timeIntervalSince1970: TimeInterval(Events.recentBlock))
+            await service.setEventEffects(activities.effects)
+            if isImport {
+                try await service.wipeForUsedSeed(walletIndex: 0, isRestore: false)
+            }
+            let wallet = core.willOpen()
+            wallet.tipHeight = 100
+            _ = try await service.open(walletIndex: 0)
+            wallet.syncEvents = [Events.confirmed(1, height: 90)]
+            try await service.sync()
+            XCTAssertNil(try floorRecord().restoreTip)
+            XCTAssertEqual(activities.notices, [.received(txid: Events.txid(1), sats: 50000)], "import: \(isImport)")
+        }
+    }
+
+    // MARK: - Waits that end
+
+    /// Nothing is deleted while others hold the events or the store, and the next try goes through.
+    func testAWipeThatWaitsForTooLongDeletesNothing() async throws {
+        for isRestore in [false, true] {
+            try setUpWithError()
+            _ = core.willOpen()
+            _ = try await service.open(walletIndex: 0)
+            _ = try await service.newAddress(account: nil)
+            let before = try floorRecord()
+            let hold = Hold()
+            let service = try XCTUnwrap(service)
+            func wipe(within limit: Duration?) async throws {
+                if isRestore {
+                    try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true, within: limit)
+                } else {
+                    try await service.wipe(walletIndex: 0, within: limit)
+                }
+            }
+            func assertGivesUp(_ work: () async throws -> Void) async {
+                do {
+                    try await work()
+                    XCTFail("did not give up")
+                } catch {
+                    XCTAssertTrue(error is OnchainTurnGate.TimedOut, "\(error)")
+                }
+            }
+
+            let events = Task { try await service.whileNoEventIsApplied { await hold.wait() } }
+            await hold.waitUntilReached()
+            await assertGivesUp { try await wipe(within: .milliseconds(50)) }
+            // This one keeps the store while it waits for the events
+            let store = Task { try await service.wipe(walletIndex: 0, within: .seconds(20)) }
+            try await Task.sleep(for: .milliseconds(100))
+            await assertGivesUp { try await wipe(within: .milliseconds(50)) }
+            await assertGivesUp { try await service.stop(within: .milliseconds(50)) }
+            XCTAssertEqual(core.deletes, [])
+            XCTAssertEqual(try floorRecord(), before)
+
+            hold.release()
+            try await events.value
+            try await store.value
+            XCTAssertEqual(core.deletes.count, 1)
+            try await wipe(within: .seconds(20))
+            XCTAssertEqual(core.deletes.count, 2)
+        }
     }
 
     // MARK: - Activities the wallet does not list
@@ -2005,6 +2251,30 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         _ = await wiping.value
         await asked.waitUntilReached()
         asked.release()
+    }
+
+    /// The first read is told before the store is deleted, and no other read follows.
+    func testAWipeBetweenTwoReadsTellsNothingAfterwards() async throws {
+        let wallet = core.willOpen()
+        wallet.eventsPerRead = 1
+        await service.setEventEffects(activities.effects)
+        _ = try await service.open(walletIndex: 0)
+        let service = try XCTUnwrap(service)
+        let hold = Hold()
+        wallet.acknowledgeHold = hold
+        wallet.addEvents([Events.received(1), Events.received(2)])
+
+        let draining = Task { try? await service.drainEvents() }
+        await hold.waitUntilReached()
+        let wiping = Task { try await service.wipe(walletIndex: 0) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(core.deletes, [])
+        hold.release()
+        try await wiping.value
+        _ = await draining.value
+
+        XCTAssertEqual(activities.notices, [.received(txid: Events.txid(1), sats: 50000)])
+        XCTAssertNil(activities.activity(2))
     }
 
     func testAWipeForgetsTheFailuresOfTheStoreItDeletes() async throws {

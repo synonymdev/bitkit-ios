@@ -21,59 +21,62 @@ final class OnchainReceivedPresenterTests: XCTestCase {
         XCTAssertEqual(shown?.paymentId, "txid")
     }
 
-    func testASecondPaymentDoesNotReplaceOneThatWaitsForTheUser() async throws {
-        let app = makeApp()
-        app.canSeeSheets = { false }
-        app.showWalletNotice(.received(txid: "first", sats: 1000))
-        app.showWalletNotice(.received(txid: "second", sats: 2000))
-        XCTAssertEqual(shown?.paymentId, "first")
-        XCTAssertNil(sheets.replacingSheetID)
-
-        // The user is back: a new payment shows as always
-        app.canSeeSheets = { true }
-        app.showWalletNotice(.received(txid: "third", sats: 3000))
-        try await Task.sleep(for: .seconds(1))
-        XCTAssertEqual(shown?.paymentId, "third")
-
-        // One the user saw is not waiting any more
-        app.canSeeSheets = { false }
-        app.showWalletNotice(.received(txid: "fourth", sats: 4000))
-        try await Task.sleep(for: .seconds(1))
-        XCTAssertEqual(shown?.paymentId, "fourth")
+    /// Records the payments whose sheets open, in order.
+    private func opened(_ seconds: Double, _ work: () -> Void) async throws -> [String] {
+        var ids: [String] = []
+        let following = sheets.$activeSheetConfiguration.sink {
+            if let id = ($0?.data as? ReceivedTxSheetDetails)?.paymentId {
+                ids.append(id)
+            }
+        }
+        work()
+        try await Task.sleep(for: .seconds(seconds))
+        following.cancel()
+        return ids
     }
 
-    /// Payments of one sync while the receive screen is open: each takes the place of the one that waits for it to close.
-    func testTheLastPaymentShowsWhenSeveralWaitForAnotherSheetToClose() async throws {
+    /// Payments of one sync while the receive screen is open: the pump gives the one to the shown address last, and its
+    /// sheet is the one that comes, whatever an old payment does.
+    func testTheLastPaymentShowsWhenSeveralWaitForTheReceiveScreenToClose() async throws {
         let app = makeApp()
-        app.canSeeSheets = { true }
         sheets.showSheet(.receive)
-        app.showWalletNotice(.received(txid: "first", sats: 1000))
-        app.showWalletNotice(.received(txid: "second", sats: 2000))
-        app.showWalletNotice(.received(txid: "third", sats: 3000))
-        XCTAssertNil(shown, "Nothing opens before the receive screen is closed")
-        for _ in 0 ..< 15 {
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertTrue(shown == nil || shown?.paymentId == "third", "A payment that waited must not open or come back")
+        let ids = try await opened(3) {
+            app.showWalletNotice(.received(txid: "old", sats: 21000))
+            app.showWalletNotice(.received(txid: "older", sats: 22000))
+            app.showWalletNotice(.received(txid: "shown", sats: 6003))
+            XCTAssertNil(shown, "Nothing opens before the receive screen is closed")
         }
-        XCTAssertEqual(shown?.paymentId, "third")
+        XCTAssertEqual(ids, ["shown"], "A payment that waited must not open or come back")
+        XCTAssertEqual(shown?.sats, 6003)
         XCTAssertFalse(sheets.isReplacingSheet)
     }
 
-    /// The user came back, left the sheet open and went away again.
-    func testASheetTheUserSawDoesNotKeepTheNextOneBack() async throws {
+    /// Also one that nobody saw yet, because the app is not in front.
+    func testTheLastPaymentReplacesASheetThatIsOpen() async throws {
         let app = makeApp()
-        app.canSeeSheets = { false }
-        app.showWalletNotice(.received(txid: "first", sats: 1000))
-        app.noteSheetsSeen()
-        app.showWalletNotice(.received(txid: "second", sats: 2000))
-        XCTAssertEqual(shown?.paymentId, "first", "Nobody saw it")
-
-        app.canSeeSheets = { true }
-        app.noteSheetsSeen()
-        app.canSeeSheets = { false }
-        app.showWalletNotice(.received(txid: "third", sats: 3000))
-        try await Task.sleep(for: .seconds(1))
+        let ids = try await opened(3) {
+            app.showWalletNotice(.received(txid: "first", sats: 1000))
+            app.showWalletNotice(.received(txid: "second", sats: 2000))
+            app.showWalletNotice(.received(txid: "third", sats: 3000))
+        }
+        XCTAssertEqual(ids, ["first", "third"])
         XCTAssertEqual(shown?.paymentId, "third")
+    }
+
+    func testASheetTheUserOpensEndsTheWait() async throws {
+        let app = makeApp()
+        sheets.showSheet(.receive)
+        let ids = try await opened(4) {
+            app.showWalletNotice(.received(txid: "first", sats: 1000))
+            app.showWalletNotice(.received(txid: "second", sats: 2000))
+            sheets.showSheet(.scanner)
+        }
+        XCTAssertEqual(ids, [])
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .scanner)
+
+        // A payment that comes later is told as always
+        let later = try await opened(2) { app.showWalletNotice(.received(txid: "third", sats: 3000)) }
+        XCTAssertEqual(later, ["third"])
     }
 
     func testNothingIsShownForNothing() {

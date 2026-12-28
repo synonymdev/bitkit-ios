@@ -197,10 +197,16 @@ final class OnchainReadinessSourceTests: XCTestCase {
         await source.watchShownAddress("address") { received.append($0) }
         XCTAssertEqual(received, [500, 500])
 
+        shown = []
+        source.current = readiness(.ready, scanOwed: true)
+        source.requests.isSyncLong = { true }
+        await source.watchShownAddress("address") { received.append($0) }
+        XCTAssertEqual(received, [500, 500, 500])
+
         // Told before, or listed
         shown = []
         source.requests.tellShown = { _, _ in 0 }
         await source.watchShownAddress("address") { received.append($0) }
-        XCTAssertEqual(received, [500, 500])
+        XCTAssertEqual(received, [500, 500, 500])
     }
 }

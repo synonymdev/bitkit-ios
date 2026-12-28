@@ -1023,12 +1023,211 @@ final class OnchainWalletStarterTests: XCTestCase {
         XCTAssertEqual(seen.values, [0, 700])
         XCTAssertEqual(wallet.count("sync"), 2)
         await clock.advance(5)
-        XCTAssertEqual(seen.values, [0, 700])
+        XCTAssertEqual(seen.values, [0, 700, 700], "what it means can have changed")
+        XCTAssertEqual(wallet.count("sync"), 2)
         XCTAssertEqual(wallet.count("balance"), 3)
         watch.cancel()
         await watch.value
         await clock.advance(5)
         XCTAssertEqual(wallet.count("balance"), 3)
+    }
+
+    /// The receive screen shows "address", and what it tells the user.
+    private func watching(
+        _ starter: OnchainWalletStarter
+    ) throws -> (told: SeenBalances, shown: OnchainShownAddresses, stop: () async -> Void) {
+        let suite = "OnchainWalletStarterTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let shown = OnchainShownAddresses(defaults: defaults)
+        let source = OnchainReadinessSource()
+        let wiring = OnchainWalletWiring(
+            starter: starter, source: source, defaults: defaults,
+            tellShown: { shown.tell(address: $0, sats: $1, listed: []) }
+        )
+        let told = SeenBalances()
+        let watch = Task { await source.watchShownAddress("address") { told.append($0) } }
+        return (told, shown, {
+            watch.cancel()
+            await watch.value
+            defaults.removePersistentDomain(forName: suite)
+            withExtendedLifetime(wiring) {}
+        })
+    }
+
+    func testAPaymentToTheShownAddressIsToldWithinOnePollWhileTheScanGoesOn() async throws {
+        wallet.current = .starter(scanOwed: true, isRestored: true)
+        let scan = Hold()
+        wallet.scanHold = scan
+        let starter = await startedStarter()
+        await scan.waitUntilReached()
+        let screen = try watching(starter)
+        await clock.settle()
+        XCTAssertEqual(screen.told.values, [])
+
+        wallet.addressSats = 6002
+        await clock.advance(5)
+        XCTAssertEqual(screen.told.values, [6002])
+        XCTAssertTrue(starter.readiness.scanRunning, "the scan has not ended")
+        await clock.advance(60)
+        XCTAssertEqual(screen.told.values, [6002], "told once")
+
+        await screen.stop()
+        scan.release()
+        await clock.settle()
+    }
+
+    /// The sync after the first one of a restored wallet asks for all it revealed, which takes minutes on a slow server.
+    func testAPaymentToTheShownAddressIsToldWithinOnePollWhileALongSyncGoesOn() async throws {
+        let starter = await startedStarter()
+        let sync = Hold()
+        wallet.syncHold = sync
+        starter.requestSync()
+        await sync.waitUntilReached()
+        let screen = try watching(starter)
+        await clock.advance(20)
+        XCTAssertEqual(screen.told.values, [])
+
+        wallet.addressSats = 6003
+        await clock.advance(5)
+        XCTAssertEqual(screen.told.values, [6003])
+        await clock.advance(60)
+        XCTAssertEqual(screen.told.values, [6003], "told once")
+        // What the sync lists then is told already
+        let payment = OnchainPaidActivity(txid: "txid", sats: 6003, isSeen: false)
+        XCTAssertEqual(screen.shown.takeTold(["address": payment]), 6003)
+
+        await screen.stop()
+        wallet.syncHold = nil
+        sync.release()
+        await clock.settle()
+    }
+
+    func testAShortSyncIsLeftToAnnounceThePayment() async throws {
+        let starter = await startedStarter()
+        let screen = try watching(starter)
+        await clock.settle()
+        let sync = Hold()
+        wallet.syncHold = sync
+        wallet.addressSats = 6003
+        await clock.advance(5)
+        await sync.waitUntilReached()
+        await clock.advance(4)
+        wallet.syncHold = nil
+        sync.release()
+        await clock.advance(60)
+        XCTAssertEqual(screen.told.values, [])
+        await screen.stop()
+    }
+
+    func testAPaymentSeenJustBeforeTheScanStartsIsToldOnce() async throws {
+        wallet.current = .starter(scanOwed: true)
+        let scan = Hold()
+        wallet.scanHold = scan
+        let starter = makeStarter()
+        let held = starter.holdScan(.receive)
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        await clock.settle()
+        let screen = try watching(starter)
+        wallet.addressSats = 6004
+        await clock.advance(5)
+        XCTAssertEqual(screen.told.values, [], "the sync announces it")
+        starter.releaseScan(held)
+        await scan.waitUntilReached()
+        await clock.advance(5)
+        XCTAssertEqual(screen.told.values, [6004])
+        await clock.advance(60)
+        XCTAssertEqual(screen.told.values, [6004])
+        await screen.stop()
+        scan.release()
+        await clock.settle()
+    }
+
+    func testAnAnswerThatNeverComesHoldsUpOnlyItsOwnPoll() async throws {
+        wallet.current = .starter(scanOwed: true, isRestored: true)
+        let scan = Hold()
+        wallet.scanHold = scan
+        let starter = await startedStarter()
+        await scan.waitUntilReached()
+        let stalled = Hold()
+        wallet.addressHolds = [stalled]
+        let screen = try watching(starter)
+        await clock.settle()
+        wallet.addressSats = 6005
+        await clock.advance(9)
+        XCTAssertEqual(wallet.count("balance"), 1)
+        await clock.advance(6)
+        XCTAssertEqual(wallet.count("balance"), 2)
+        XCTAssertEqual(screen.told.values, [6005])
+
+        // The late answer changes nothing
+        stalled.release()
+        await clock.settle()
+        XCTAssertEqual(screen.told.values, [6005])
+        await screen.stop()
+        scan.release()
+        await clock.settle()
+    }
+
+    func testNoMoreThanThreeRequestsAreLeftOpenByAllScreensTogether() async {
+        let starter = await startedStarter()
+        let stalled = (0 ..< 4).map { _ in Hold() }
+        wallet.addressHolds = stalled
+        for _ in 0 ..< 2 {
+            // A screen that closes leaves its request behind
+            let watch = Task { await starter.watchAddress("address") { _ in XCTFail("answered") } }
+            await clock.settle()
+            watch.cancel()
+            await watch.value
+        }
+        XCTAssertEqual(wallet.count("balance"), 2)
+
+        let seen = SeenBalances()
+        let watch = Task { await starter.watchAddress("address") { seen.append($0) } }
+        await clock.settle()
+        XCTAssertEqual(wallet.count("balance"), 3)
+        await clock.advance(120)
+        XCTAssertEqual(wallet.count("balance"), 3, "three are open")
+
+        wallet.addressHolds = []
+        wallet.addressSats = 5
+        stalled[1].release()
+        await clock.advance(5)
+        XCTAssertEqual(wallet.count("balance"), 4)
+        XCTAssertEqual(seen.values, [5])
+        watch.cancel()
+        await watch.value
+        stalled[0].release()
+        stalled[2].release()
+        await clock.settle()
+    }
+
+    func testRequestsThatStallAtOneServerDoNotKeepTheNextOneFromBeingAsked() async {
+        let starter = await startedStarter()
+        let stalled = (0 ..< 3).map { _ in Hold() }
+        wallet.addressHolds = stalled
+        let seen = SeenBalances()
+        let watch = Task { await starter.watchAddress("address") { seen.append($0) } }
+        await clock.settle()
+        await clock.advance(120)
+        XCTAssertEqual(wallet.balanceServers, Array(repeating: "tcp://first:50001", count: 3))
+
+        wallet.server = "tcp://second:50001"
+        wallet.addressSats = 5
+        await clock.advance(5)
+        XCTAssertEqual(wallet.balanceServers.dropFirst(3), ["tcp://second:50001"])
+        XCTAssertEqual(seen.values, [5])
+
+        // What the first server still owes counts there
+        wallet.server = "tcp://first:50001"
+        await clock.advance(20)
+        XCTAssertEqual(wallet.balanceServers.count, 4)
+        watch.cancel()
+        await watch.value
+        for hold in stalled {
+            hold.release()
+        }
+        await clock.settle()
     }
 
     func testTheFixedReadinessOfScreensOwesNothing() {
@@ -1155,6 +1354,8 @@ private final class FakeStarterWallet: OnchainStarterWallet {
     var onImportEnd: (() -> Void)?
     var onApplyReservations: (() -> Void)?
     var addressSats: UInt64 = 0
+    /// One for each of the next requests.
+    var addressHolds: [Hold] = []
 
     private let clock: StarterClock
     private var onSyncOwed: @Sendable () -> Void = {}
@@ -1198,6 +1399,9 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         calls.append("stop")
         openWalletIndex = nil
     }
+
+    var server = "tcp://first:50001"
+    private(set) var balanceServers: [String] = []
 
     func moveStoreAside(walletIndex _: Int) {
         calls.append("aside")
@@ -1262,8 +1466,16 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         calls.append("ahead")
     }
 
-    func addressBalanceSats(address _: String) -> UInt64 {
+    func serverUrl() -> String {
+        server
+    }
+
+    func addressBalanceSats(address _: String, electrumUrl: String) async -> UInt64 {
         calls.append("balance")
+        balanceServers.append(electrumUrl)
+        if !addressHolds.isEmpty {
+            await addressHolds.removeFirst().wait()
+        }
         return addressSats
     }
 

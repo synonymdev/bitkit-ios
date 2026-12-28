@@ -484,13 +484,6 @@ class AppViewModel: ObservableObject {
     private let onchainReadiness: OnchainReadinessSource
     /// See `WalletViewModel.savings(atLeast:)`, which the app sets here. Nil without a wallet view model.
     var savingsAtLeast: ((UInt64) async -> UInt64)?
-    /// Whether the app is in front and no loading screen covers its sheets.
-    var canSeeSheets: () -> Bool = {
-        UIApplication.shared.applicationState != .background && !MigrationsService.shared.isShowingMigrationLoading
-    }
-
-    /// The received sheet that was shown while nobody could see it.
-    private var waitingReceivedSheet: UUID?
     private var onchainReadinessCancellable: AnyCancellable?
     private let coreService: CoreService
     private let sheetViewModel: SheetViewModel
@@ -2025,29 +2018,11 @@ extension AppViewModel {
     }
 
     /// The one place that shows the received sheet for the bitkit-core wallet, also while the app is not in front: the
-    /// sheet is there when it returns.
+    /// sheet is there when it returns. Of several payments the last one shows, see `SheetViewModel.showSheet`.
     /// Without a txid for money at the shown address that the wallet does not list yet.
     func presentOnchainReceived(txid: String?, sats: UInt64) {
         guard sats > 0 else { return }
-        presentReceived(ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
-    }
-
-    /// While the user cannot see it, the sheet of a payment waits for them. A second payment does not take its place: it is
-    /// in the activity list. Otherwise the last payment is the one that shows, see `SheetViewModel.showSheet`.
-    private func presentReceived(_ details: ReceivedTxSheetDetails) {
-        let isSeen = canSeeSheets()
-        if !isSeen, let waitingReceivedSheet, sheetViewModel.shownOrPendingSheet?.presentationID == waitingReceivedSheet {
-            return
-        }
-        sheetViewModel.showSheet(.receivedTx, data: details)
-        let shown = sheetViewModel.shownOrPendingSheet
-        waitingReceivedSheet = !isSeen && shown?.id == .receivedTx ? shown?.presentationID : nil
-    }
-
-    /// The user leaves an app that was in front and unlocked: the sheet that waited for them was seen.
-    func noteSheetsSeen() {
-        guard canSeeSheets(), sheetViewModel.activeSheetConfiguration?.presentationID == waitingReceivedSheet else { return }
-        waitingReceivedSheet = nil
+        sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, paymentId: txid))
     }
 
     /// Switches off the address types a restored wallet never used, some time after the sync. The request is kept until
@@ -2156,7 +2131,7 @@ extension AppViewModel {
 
                 await MainActor.run {
                     let sats = LightningAmountConversion.satsCeil(fromMsats: amountMsat)
-                    presentReceived(ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash))
+                    sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: sats, paymentId: paymentHash))
                 }
                 if PaykitFeatureFlags.isUIEnabled {
                     try? await CoreService.shared.activity.syncLdkNodePayments(LightningService.shared.listPayments() ?? [])

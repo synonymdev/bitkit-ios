@@ -14,9 +14,9 @@ final class WalletIdentityTurn: Sendable {
         try await gate.withTurn(work)
     }
 
-    /// For a wipe, which is asked for before: a create, restore or import that runs looks for that between its steps and
-    /// ends without a seed. Throws `OnchainTurnGate.TimedOut` when it did not within `limit`, and `work` does not run.
-    func withTurn<T>(within limit: Duration, _ work: () async throws -> T) async throws -> T {
+    /// Throws `OnchainTurnGate.TimedOut` when the turn did not come within `limit`, and `work` does not run. A create, restore
+    /// or import that runs while a wipe is asked for looks for that between its steps and ends without a seed.
+    func withTurn<T>(within limit: Duration?, _ work: () async throws -> T) async throws -> T {
         try await gate.withTurn(within: limit, work)
     }
 }
@@ -24,7 +24,7 @@ final class WalletIdentityTurn: Sendable {
 enum WalletSeedError: Error, Equatable {
     /// This phone has a wallet. Nothing was stopped, deleted or saved.
     case walletExists
-    /// A wipe is asked for or access is blocked.
+    /// A wipe is asked for, access is blocked, or something else kept the wallet for too long. Nothing was deleted or saved.
     case refused
 }
 
@@ -44,16 +44,19 @@ extension WalletSeedError: LocalizedError {
 /// server or a file of the React Native app.
 struct WalletSeedWriter: Sendable {
     var turn = WalletIdentityTurn.shared
+    /// How long create and restore wait for each turn somebody else has. Only waits that come before anything is deleted or
+    /// written have an end, and the import from React Native, which nobody could start again, has none.
+    var waitLimit: Duration = AppReset.waitTimeout
     var allowsWork: @MainActor @Sendable () -> Bool = { WipeCoordinator.shared.allowsWalletWork }
     /// Throws when the keychain cannot be read.
     var hasSeed: @Sendable (_ walletIndex: Int) throws -> Bool = { try Keychain.exists(key: .bip39Mnemonic(index: $0)) }
-    var stopOnchainWallet: @Sendable () async throws -> Void = {
-        try await OnchainWalletService.shared.stop()
+    var stopOnchainWallet: @Sendable (_ limit: Duration) async throws -> Void = {
+        try await OnchainWalletService.shared.stop(within: $0)
         await OnchainWalletStarter.shared.reset()
     }
 
-    var replaceOnchainWallet: @Sendable (_ walletIndex: Int, _ isRestore: Bool) async throws -> Void = {
-        try await OnchainWalletService.shared.wipeForUsedSeed(walletIndex: $0, isRestore: $1)
+    var replaceOnchainWallet: @Sendable (_ walletIndex: Int, _ isRestore: Bool, _ limit: Duration?) async throws -> Void = {
+        try await OnchainWalletService.shared.wipeForUsedSeed(walletIndex: $0, isRestore: $1, within: $2)
         await OnchainWalletStarter.shared.reset()
     }
 
@@ -79,13 +82,14 @@ struct WalletSeedWriter: Sendable {
     /// belongs into `prepare`: an app that dies after the seed was saved does not run the flow again.
     ///
     /// Only here the mark is written that lets a wallet open without a scan. It is there before the seed, and without it
-    /// the wallet does one scan too many. The wallet opens after the turn, so that a wipe does not wait for that.
+    /// the wallet does one scan too many. The wallet opens after the turn, so that a wipe does not wait for that. An open that
+    /// takes longer than `waitLimit` goes on by itself.
     func create(
         walletIndex: Int, mnemonic: String, passphrase: String?, prepare: () -> Void = {}, whenSaved: () async -> Void
     ) async throws {
-        try await turn.withTurn {
+        try await inTurn(within: waitLimit) {
             try await refuseUnlessFree(walletIndex)
-            try await stopOnchainWallet()
+            try await stopOnchainWallet(waitLimit)
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
             prepare()
@@ -97,7 +101,8 @@ struct WalletSeedWriter: Sendable {
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()
         }
-        await openOnchainWallet(walletIndex)
+        let open = Task { [openOnchainWallet] in await openOnchainWallet(walletIndex) }
+        _ = await withDeadline(waitLimit) { await open.value }
     }
 
     /// For a seed that was used before: what is left of an earlier wallet here must not pass for its own.
@@ -105,14 +110,24 @@ struct WalletSeedWriter: Sendable {
     func restore(
         walletIndex: Int, mnemonic: String, passphrase: String?, isImport: Bool, prepare: () -> Void = {}, whenSaved: () async -> Void
     ) async throws {
-        try await turn.withTurn {
+        let limit = isImport ? nil : waitLimit
+        try await inTurn(within: limit) {
             try await refuseUnlessFree(walletIndex)
-            try await replaceOnchainWallet(walletIndex, !isImport)
+            try await replaceOnchainWallet(walletIndex, !isImport, limit)
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
             prepare()
             try save(walletIndex, mnemonic, passphrase)
             await whenSaved()
+        }
+    }
+
+    private func inTurn(within limit: Duration?, _ work: () async throws -> Void) async throws {
+        do {
+            try await turn.withTurn(within: limit, work)
+        } catch is OnchainTurnGate.TimedOut {
+            Logger.warn("Gave up waiting to set up a wallet", context: "WalletSeedWriter")
+            throw WalletSeedError.refused
         }
     }
 

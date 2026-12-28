@@ -26,6 +26,8 @@ final class OnchainReadinessSource: ObservableObject {
         var addressShown: @MainActor (String) -> Void = { _ in }
         /// See `OnchainWalletStarter.watchAddress`.
         var watchAddress: @MainActor (_ address: String, _ onBalance: (UInt64) async -> Void) async -> Void = { _, _ in }
+        /// See `OnchainWalletStarter.isSyncLong`.
+        var isSyncLong: @MainActor () -> Bool = { false }
         /// See `OnchainEventPump.tellShown`.
         var tellShown: (_ address: String, _ sats: UInt64) async -> UInt64 = { _, _ in 0 }
     }
@@ -47,13 +49,13 @@ final class OnchainReadinessSource: ObservableObject {
         return (t("wallet__savings__title"), refusal)
     }
 
-    /// Watches the address on the receive screen until the caller's task ends. While a scan or the first sync runs the
-    /// wallet lists no payment, which can take minutes: `onReceived` then gets what arrived, once. At any other time the
-    /// sync that follows announces it.
+    /// Watches the address on the receive screen until the caller's task ends. While a scan, the first sync or a long sync
+    /// runs the wallet lists no payment, which can take minutes: `onReceived` then gets what arrived, once. At any other
+    /// time the sync that follows announces it.
     func watchShownAddress(_ address: String, onReceived: (UInt64) -> Void) async {
         requests.addressShown(address)
         await requests.watchAddress(address) { sats in
-            guard current.scanRunning || !current.syncedOnce else { return }
+            guard current.scanRunning || !current.syncedOnce || requests.isSyncLong() else { return }
             let untold = await requests.tellShown(address, sats)
             if untold > 0 {
                 onReceived(untold)
