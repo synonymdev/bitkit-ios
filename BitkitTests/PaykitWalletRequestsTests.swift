@@ -158,6 +158,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.duringRequests = duringRequests
         }
 
+        private(set) var requestError: Error?
+
+        func set(requestError: Error?) {
+            self.requestError = requestError
+        }
+
         private var requestsError: Error?
 
         func set(requestsError: Error) {
@@ -2281,19 +2287,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
                     let read = try await read()
                     XCTAssertEqual(read?.id, request.id, name)
                     XCTAssertNil(expected, "\(name), paused: \(isPaused)")
-                } catch {
-                    XCTAssertEqual(error as? PaykitRequestsError, expected, "\(name), paused: \(isPaused)")
+                } catch let error as PaykitRequestsError {
+                    XCTAssertEqual(error, expected, "\(name), paused: \(isPaused)")
                 }
             }
         }
 
         // While this phone waits for the keys to what its new certificate reads, the list isn't complete either.
-        await wallet.set(requestsError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "scope_keys_awaited")))
+        await wallet.set(requestError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "scope_keys_awaited")))
         do {
             _ = try await wallet.requestNow(request.id)
             XCTFail("The records aren't listed")
         } catch PaykitRequestsError.recordsNotListed {}
-        await wallet.set(requestsError: SendFailed())
+        await wallet.set(requestError: SendFailed())
         do {
             _ = try await wallet.requestNow(request.id)
             XCTFail("The request couldn't be read")
@@ -3073,25 +3079,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertShown(.payable, .proposed, "as last read")
     }
 
-    /// Only a list says that nothing has to be kept of a request any more.
+    /// Only a list says that nothing has to be kept of a request any more, as of one whose decline Paykit has still to send, or sent
+    /// while it can't read the record.
     func testACheckOfOneRequestForgetsNothingThatIsKeptOfTheOthers() async throws {
         let wallet = try XCTUnwrap(wallet)
-        let (declined, other) = try (oneTime(payee: key(5).bytes), oneTime(payee: key(1).bytes))
-        await wallet.set(requests: [declined])
-        let host = host()
-        _ = try await host.incomingRequests()
-        try await host.decline(declined.id)
+        let declined = try oneTime(payee: key(5).bytes)
+        await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        for isSent in [false, true] {
+            var other = try oneTime(payee: key(1).bytes)
+            other.id = RequestId(payee: other.id.payee, requestHash: Data(repeating: isSent ? 9 : 8, count: 32))
+            await wallet.set(requests: [declined])
+            await wallet.set(requestsLeftOut: 0)
+            let host = host()
+            _ = try await host.incomingRequests()
+            try await host.decline(declined.id)
 
-        // The record of the declined one waits for its key.
-        await wallet.set(requests: [other])
-        await wallet.set(requestsLeftOut: 1)
-        let lists = await wallet.requestReads
-        _ = try await host.pay(PaykitIncomingRequest(other, payee: key(1).publicKey), plan: lightningPlan)
-        let after = await wallet.requestReads
-        XCTAssertEqual(after, lists)
+            // The record of the declined one waits for its key.
+            await wallet.set(requests: [other])
+            await wallet.set(requestsLeftOut: 1)
+            if isSent {
+                _ = await host.reading(wallet) { report(scopeKeysAwaited: true) }
+            }
+            let (lists, answers) = await (wallet.requestReads, wallet.requestAnswers)
+            _ = try await host.pay(PaykitIncomingRequest(other, payee: key(1).publicKey), plan: lightningPlan)
+            let (listsAfter, answersAfter) = await (wallet.requestReads, wallet.requestAnswers)
+            XCTAssertEqual(listsAfter, lists, "sent: \(isSent)")
+            XCTAssertEqual(answersAfter, answers + 1, "sent: \(isSent), it is read alone")
 
-        let shown = try await host.incomingRequests().first { $0.requestId == declined.id }
-        XCTAssertEqual(shown?.status, .declined)
+            let shown = try await host.incomingRequests().first { $0.requestId == declined.id }
+            XCTAssertEqual(shown?.status, .declined, "sent: \(isSent)")
+        }
     }
 
     func testAListReadBeforeADeclineWentOutDoesntTellHowTheRequestStandsSince() async throws {
@@ -13453,6 +13470,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
         listed = try await restarted.host.incomingRequests()
         XCTAssertEqual(listed.map(\.status), [.payable], "It is open, and the user's to pay or decline")
         XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false])
+    }
+
+    /// Its details are read alone where the requests weren't shown since the start. Paykit tells none of them while this phone waits
+    /// for the keys to what its new certificate reads.
+    func testAnAutomaticPaymentWaitsWhileItsRequestCannotBeReadForWantOfKeys() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        await wallet.set(allowances: [allowance(from: payee)])
+        var request = oneTime(payee: payee)
+        request.manualOnly = false
+        await wallet.set(requests: [request])
+        await wallet.set(requestError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "scope_keys_awaited")))
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+        let (host, automatic) = app()
+
+        await automatic.afterReceive(wallet, isReconciled: true).value
+        var payments = await wallet.allowancePayCalls.count
+        XCTAssertEqual(payments, 0)
+        let covered = await automatic.covered(among: [request])
+        XCTAssertEqual(covered, .init(hidden: [request.id]))
+        XCTAssertEqual(handedBack.withLock { $0 }, 0, "It isn't left to the user")
+
+        await wallet.set(requestError: nil)
+        await automatic.afterReceive(wallet, isReconciled: true).value
+        payments = await wallet.allowancePayCalls.count
+        XCTAssertEqual(payments, 1)
+        withExtendedLifetime(host) {}
     }
 
     func testADeclinedRequestThatStaysOpenDoesntOpenByItself() async throws {

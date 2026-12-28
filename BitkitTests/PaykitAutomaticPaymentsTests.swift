@@ -429,6 +429,9 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     private func startAfresh() {
+        if let file {
+            try? FileManager.default.removeItem(at: file.url)
+        }
         wallet = newWallet()
         store = PaykitMemoryJournalStore()
         payer = Payer(store: store)

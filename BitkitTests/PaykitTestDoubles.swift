@@ -360,6 +360,8 @@ protocol PaykitFakeRequestReading: PaykitRequestReading {
     /// Whether it tells of one request although its lists aren't complete, as Paykit does after a provider loss until it has listed all
     /// again, and once another phone goes on with the wallet.
     var tellsOfOneWhileIncomplete: Bool { get async }
+    /// What it refuses to tell of one request alone with.
+    var requestError: Error? { get async }
 }
 
 extension PaykitFakeRequestReading {
@@ -367,8 +369,15 @@ extension PaykitFakeRequestReading {
         false
     }
 
+    var requestError: Error? {
+        nil
+    }
+
     func request(id: RequestId) async throws -> OneTimeRequest {
         let list = try await answerRequests()
+        if let error = await requestError {
+            throw error
+        }
         let isAnswered = await tellsOfOneWhileIncomplete
         guard list.complete || isAnswered else {
             throw PaykitWalletPause.shared.stands
