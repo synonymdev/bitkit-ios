@@ -77,7 +77,11 @@ final class AppReset: WipeStepExecutor {
                     // The wake unregistration still has to reach its own server.
                     await remoteCleanup.run(leaving: .seconds(2)) { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
                 },
-                stopPaykitWallet: { [remoteCleanup] in await PaykitWalletService.shared.shutdown(identityLeaves: true, remoteCleanup: remoteCleanup) }
+                stopPaykitWallet: { [remoteCleanup] in
+                    await PaykitWalletService.shared.shutdownForWipe(
+                        takesBack: WipeCoordinator.shared.claimPaykitWithdrawal(), remoteCleanup: remoteCleanup
+                    )
+                }
             ) {
                 try await steps()
             }
@@ -113,7 +117,7 @@ final class AppReset: WipeStepExecutor {
         removeV01Endpoints: () async -> Void = {},
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown(identityLeaves: true) },
         stopSwapWork: @escaping () async -> Void = { await PubkySwapsRouteService.stopBackgroundWork() },
-        timeout: Duration = waitTimeout,
+        timeout: Duration? = nil,
         _ body: () async throws -> Void
     ) async throws {
         // At once, before the Paykit wallet shuts: contact work it interrupts ends as cancelled, not as an error over the gate.
@@ -124,7 +128,7 @@ final class AppReset: WipeStepExecutor {
             // failure runs ends the session.
             let stopped: Result<Void, Error>
             do {
-                try await bounded("paykit wallet", timeout: timeout, stopPaykitWallet)
+                try await bounded("paykit wallet", timeout: timeout ?? walletTimeout, stopPaykitWallet)
                 stopped = .success(())
             } catch {
                 stopped = .failure(error)
@@ -135,7 +139,7 @@ final class AppReset: WipeStepExecutor {
             ToastWindowManager.shared.removePaymentToasts()
             // As at a sign-out, swap work polling in the background stops with the wallet, before the node and the
             // databases it reaches go; a swap call that hangs fails the attempt rather than hold the wipe.
-            try await bounded("swap work", timeout: timeout, stopSwapWork)
+            try await bounded("swap work", timeout: timeout ?? waitTimeout, stopSwapWork)
             await service.resetForWalletWipe(isWiping: true)
             try await body()
         } catch {
@@ -231,6 +235,9 @@ final class AppReset: WipeStepExecutor {
 
     /// How long a wipe waits for work it must let finish first. A wait that runs over fails the step, so the gate offers Retry.
     nonisolated static let waitTimeout: Duration = .seconds(30)
+    /// As `waitTimeout`, for the Paykit wallet: a call its server doesn't answer ends after 40 seconds, and it closes only then. The last
+    /// one can start 11 seconds after the wipe came to the wallet.
+    nonisolated static let walletTimeout: Duration = .seconds(55)
 
     static func bounded(_ wait: String, timeout: Duration = waitTimeout, _ operation: @escaping () async -> Void) async throws {
         guard await withDeadline(timeout, operation) == nil else { return }

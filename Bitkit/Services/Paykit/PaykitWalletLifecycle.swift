@@ -53,7 +53,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     private enum Step {
         case open(PaykitOpenAttempt)
-        case close(identityLeaves: Bool, appLeaves: Bool, Teardown?, Installed, then: @Sendable () async throws -> Void)
+        case close(identityLeaves: Bool, appLeaves: Bool, Teardown?, onlyTeardown: Bool, Installed, then: @Sendable () async throws -> Void)
         case pause
     }
 
@@ -175,19 +175,22 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it. With `appLeaves` the app
-    /// leaves its identity for good.
+    /// leaves its identity for good. With `onlyTeardown` nothing but `teardown` takes back what the identity shares.
     func shutdown(
         identityLeaves: Bool = false,
         appLeaves: Bool = false,
         teardown: Teardown? = nil,
+        onlyTeardown: Bool = false,
         installed: @escaping Installed = { nil },
         then body: @escaping @Sendable () async throws -> Void
     ) async throws {
         comesBack(false)
         isUnreached = false
-        attempt?.end(identityLeaves: identityLeaves, appLeaves: appLeaves)
+        attempt?.end(identityLeaves: identityLeaves, appLeaves: appLeaves, takesBack: !onlyTeardown)
         attempt = nil
-        try await run(.close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, installed, then: body))
+        try await run(.close(
+            identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, onlyTeardown: onlyTeardown, installed, then: body
+        ))
     }
 
     /// Shuts down as the app was removed, then runs `body`, unless `stands` says that another one took its place. Asked and put in line in
@@ -405,16 +408,16 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case let .close(identityLeaves, appLeaves, teardown, installed, body):
+        case let .close(identityLeaves, appLeaves, teardown, onlyTeardown, installed, body):
             if identityLeaves, wallet == nil {
                 operations.leaving()
             }
             if wallet == nil, let teardown, let opened = await installed() {
                 // Closed again within this step, so the store never has two.
-                await takeBack(from: opened, identityLeaves: identityLeaves, teardown: teardown)
+                await takeBack(from: opened, identityLeaves: identityLeaves && !onlyTeardown, teardown: teardown)
                 await appLeaves ? operations.leave(opened) : operations.close(opened)
             }
-            await close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: teardown)
+            await close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: teardown, onlyTeardown: onlyTeardown)
             try await body()
         case .pause:
             await close(identityLeaves: false, appLeaves: false, teardown: nil)
@@ -454,7 +457,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 return
             }
             guard attempt.isCurrent else {
-                if attempt.identityLeft {
+                if attempt.takesBack {
                     await operations.identityLeaves(opened)
                 }
                 await attempt.appLeft ? operations.leave(opened) : operations.close(opened)
@@ -495,7 +498,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// The wallet shuts down before the feed is awaited: Paykit's calls ignore task cancellation, and a closed wallet ends
     /// a feed call in progress sooner than its wait would.
-    private func close(identityLeaves: Bool, appLeaves: Bool, teardown: Teardown?) async {
+    private func close(identityLeaves: Bool, appLeaves: Bool, teardown: Teardown?, onlyTeardown: Bool = false) async {
         let feed = feedTask
         feed?.cancel()
         feedTask = nil
@@ -505,7 +508,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             if identityLeaves {
                 operations.leaving()
             }
-            await takeBack(from: wallet, identityLeaves: identityLeaves, teardown: teardown)
+            await takeBack(from: wallet, identityLeaves: identityLeaves && !onlyTeardown, teardown: teardown)
             await appLeaves ? operations.leave(wallet) : operations.close(wallet)
         }
         // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.
@@ -532,6 +535,7 @@ final class PaykitOpenAttempt: @unchecked Sendable {
     private var ended = false
     private var endedByLeaving = false
     private var endedByAppLeaving = false
+    private var endedTakingBack = false
     private var following: PaykitOpenAttempt?
     /// Shared with the attempts that go on in the place of this one: a return from the background is no new sign-in.
     private let mayRestoreSigner: OSAllocatedUnfairLock<Bool>
@@ -583,11 +587,17 @@ final class PaykitOpenAttempt: @unchecked Sendable {
         lock.withLock { endedByAppLeaving }
     }
 
-    func end(identityLeaves: Bool = false, appLeaves: Bool = false) {
+    /// Whether a wallet that still opened in it takes back what the identity shares before it closes. A wipe does that on its own.
+    var takesBack: Bool {
+        lock.withLock { endedTakingBack }
+    }
+
+    func end(identityLeaves: Bool = false, appLeaves: Bool = false, takesBack: Bool = true) {
         lock.withLock {
             ended = true
             endedByLeaving = identityLeaves
             endedByAppLeaving = appLeaves
+            endedTakingBack = identityLeaves && takesBack
         }
     }
 
