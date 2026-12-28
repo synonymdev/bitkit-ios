@@ -38,6 +38,8 @@ final class PaykitAccountLoss: Sendable {
         var signer = State.none
         /// What stood before the start that runs.
         var before = State.none
+        /// Whether `state` is `inRing` as Paykit refused the user's own start here, rather than as a read found it.
+        var isStartRefused = false
 
         var offered: State {
             state == .none ? signer : state
@@ -99,7 +101,10 @@ final class PaykitAccountLoss: Sendable {
         change { current in
             guard current.version == version, !current.state.isRunning else { return }
             let state = PaykitWalletPause.shared.stands ? .none : state
-            guard !Self.isRefused(current.state, state) else { return }
+            guard !(current.isStartRefused && Self.isRefused(current.state, state)) else { return }
+            if state != current.state {
+                current.isStartRefused = false
+            }
             current.state = state
         }
     }
@@ -154,6 +159,9 @@ final class PaykitAccountLoss: Sendable {
             let wasLost = current.before != .none
             current.state = wasLost ? state : .none
             current.signer = wasLost ? .none : state
+            if case .inRing = current.state {
+                current.isStartRefused = true
+            }
             return true
         }
     }

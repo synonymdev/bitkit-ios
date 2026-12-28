@@ -32,6 +32,8 @@ struct PaykitRingSignInState: Codable, Equatable {
     let authSecret: Data
     let link: String
     var step: Step = .waiting
+    /// Asked for a pubky made in Bitkit, which Ring manages.
+    var isOfOwnPubky: Bool?
 
     /// The session of a sign-in that didn't enroll the wallet yet.
     var unusedSession: String? {
@@ -79,6 +81,13 @@ struct PaykitRingSignInCalls {
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
     var now: () -> Date = Date.init
     var sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    var isOwnPubky: (String) -> Bool = { PubkyProfileManager.isOwnPubky($0) }
+    /// The enrollment marker.
+    var loadMarker: () throws -> PaykitEnrollmentState? = { try KeychainPaykitEnrollmentStateStore().load() }
+    /// Whether Ring shares the key of `pubky`, so it isn't one Ring only refers to.
+    var isRingsPubky: (String) -> Bool = { pubky in
+        SharedPubkyKeychain.listRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
+    }
 }
 
 /// Signs in with a pubky Pubky Ring manages: Ring approves Bitkit's enrollment and grants its homeserver session, and Bitkit
@@ -144,11 +153,12 @@ actor PaykitRingSignIn {
     /// Asks Ring to approve Bitkit for `pubky` and waits for the answer. A sign-in for it that is still open goes on, and
     /// Ring opens with the same link again unless it answered already. `pause` can only end a wait that runs, so a `visit`
     /// that ended before starts none.
-    func signIn(pubky: String, visit: PaykitOpenAttempt = PaykitOpenAttempt()) async -> Ending {
+    func signIn(pubky: String, visit: PaykitOpenAttempt = PaykitOpenAttempt(), isOfOwnPubky: Bool = false) async -> Ending {
         guard PubkyPublicKeyFormat.normalized(pubky) != nil else {
             return .failed
         }
-        guard visit.isCurrent else { return .cancelled }
+        // A pubky made in Bitkit that a sign-out took meanwhile is not to be linked from Ring.
+        guard visit.isCurrent, !isOfOwnPubky || calls.isOwnPubky(pubky) else { return .cancelled }
         turns += 1
         let turn = turns
         repeat {
@@ -165,7 +175,7 @@ actor PaykitRingSignIn {
             guard visit.isCurrent, turns == turn else { return .cancelled }
         } while run != nil
         self.visit = visit
-        return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
+        return await start { attempt in try await self.request(pubky: pubky, isOfOwnPubky: isOfOwnPubky, attempt: attempt) }
     }
 
     /// Opens Ring again for the request that `signIn` waits with for `pubky`. It makes no new one and ends none.
@@ -188,7 +198,7 @@ actor PaykitRingSignIn {
             acknowledge(state, receipt, attempt: currentAttempt())
             return nil
         }
-        if let mayTakeWallet = try? calls.mayTakeWallet(state.pubky), !mayTakeWallet {
+        if let mayTake = try? mayTakeWallet(state), !mayTake {
             await end()
             return nil
         }
@@ -347,7 +357,7 @@ actor PaykitRingSignIn {
 
     /// Saves the request before Ring opens. Core stops listening meanwhile: it takes the grant off the relay, and iOS may end
     /// Bitkit while Ring is in front. Paykit names what the app asks the homeserver for. Nil when Ring didn't open.
-    private func request(pubky: String, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
+    private func request(pubky: String, isOfOwnPubky: Bool, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
         try attempt.check()
         try calls.discardStore()
         let reference = try calls.random(16)
@@ -360,19 +370,49 @@ actor PaykitRingSignIn {
         let state = try PaykitRingSignInState(
             pubky: pubky, reference: reference, appId: app.appId, returnNonce: calls.random(16).hex, openedAt: calls.now(),
             capabilities: grant.capabilities, clientKey: grant.clientKey, clientSecretKey: grant.clientSecretKey,
-            authSecret: grant.authSecret, link: calls.link(grant.authUrl, signedRequest)
+            authSecret: grant.authSecret, link: calls.link(grant.authUrl, signedRequest),
+            isOfOwnPubky: isOfOwnPubky ? true : nil
         )
+        guard !isLeftBehind(state) else { throw CancellationError() }
         return try await openRing(with: state, attempt: attempt)
     }
 
     /// The saved sign-in for `pubky`, unless it only has the relay to clear or Ring's time to answer is over.
     private func openState(for pubky: String) -> PaykitRingSignInState? {
-        guard let state = loadState(), PubkyPublicKeyFormat.matches(state.pubky, pubky) else { return nil }
+        guard let state = loadState(), PubkyPublicKeyFormat.matches(state.pubky, pubky), !isLeftBehind(state) else { return nil }
         switch state.step {
         case .waiting: return calls.now() < state.openedAt.addingTimeInterval(Self.lifetime) ? state : nil
         case .granted, .accepted: return state
         case .acknowledging: return nil
         }
+    }
+
+    /// Whether the pubky made in Bitkit that the sign-in was asked for is gone, as after a sign-out cut short. Going on with it would
+    /// link that pubky from Ring.
+    private func isLeftBehind(_ state: PaykitRingSignInState) -> Bool {
+        state.isOfOwnPubky == true && !calls.isOwnPubky(state.pubky)
+    }
+
+    private func mayTakeWallet(_ state: PaykitRingSignInState) throws -> Bool {
+        try Self.mayTakeWallet(state, calls)
+    }
+
+    /// Ring was asked to approve a pubky made in Bitkit because it signs for it, which a restart can leave nothing else to say. So
+    /// that one may take the wallet while its key is here and Ring still shares it.
+    private static func mayTakeWallet(_ state: PaykitRingSignInState, _ calls: PaykitRingSignInCalls) throws -> Bool {
+        if state.isOfOwnPubky == true {
+            guard calls.isOwnPubky(state.pubky) else { return false }
+            // An app Bitkit signs for itself by now stays.
+            if let marker = try calls.loadMarker(), PubkyPublicKeyFormat.matches(marker.identity, state.pubky),
+               let appId = marker.appId, appId != state.appId, marker.isSignedElsewhere != true
+            {
+                return false
+            }
+            if calls.isRingsPubky(state.pubky) {
+                return true
+            }
+        }
+        return try calls.mayTakeWallet(state.pubky)
     }
 
     private func reopen(_ saved: PaykitRingSignInState, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
@@ -431,7 +471,7 @@ actor PaykitRingSignIn {
             try save(state, attempt)
         }
         if case let .accepted(session, receipt) = state.step {
-            guard try calls.mayTakeWallet(state.pubky) else { throw Refused() }
+            guard try mayTakeWallet(state) else { throw Refused() }
             let isInstalled = try calls.isInstalled(state, session)
             state.step = .acknowledging(receipt)
             if isInstalled {
@@ -495,10 +535,10 @@ actor PaykitRingSignIn {
         try await calls.install(state, session)
         // Again after the wait: by now the wallet may be the one of another identity, which stays open.
         try attempt.check()
-        guard try calls.mayTakeWallet(state.pubky) else { throw Refused() }
+        guard try mayTakeWallet(state) else { throw Refused() }
         let calls = calls
         try await calls.closeWallet {
-            guard try calls.mayTakeWallet(state.pubky) else { throw Refused() }
+            guard try Self.mayTakeWallet(state, calls) else { throw Refused() }
             // One write, so a wipe or a sign-out comes before all of it or after. The marker goes first: it never names an
             // earlier pubky beside this one's store.
             try attempt.write {

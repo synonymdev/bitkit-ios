@@ -69,16 +69,18 @@ enum PaykitRingWallet {
         try await pubkyRevokeGrantSession(sessionSecret: session, clientId: PubkySessionService.clientID)
     }
 
-    /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none.
+    /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none. A pubky made in
+    /// Bitkit takes one only while Ring shares it.
     static func mayTakeWallet(
         for pubky: String,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
-        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() }
+        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
+        isSharedByRing: (String) -> Bool = { PubkyProfileManager.isSharedByRing(publicKey: $0) }
     ) throws -> Bool {
         if let adopted {
             return PubkyPublicKeyFormat.matches(adopted.pubky, pubky)
         }
-        return try !hasStoredIdentity()
+        return try !hasStoredIdentity() || isSharedByRing(pubky)
     }
 
     /// Whether the wallet's store is the one `state` enrolled: its marker is saved and its own store has moved in.
@@ -205,7 +207,15 @@ extension PaykitRingSignInCalls {
                         PaykitWalletService.keepBackedUpRecords()
                         try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
                         // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
-                        try Keychain.delete(key: .paykitSession)
+                        // Bitkit's own pubky keeps it until the renewed one took its place, which revokes it.
+                        if !PubkyProfileManager.isOwnPubky(next.identity) {
+                            try Keychain.delete(key: .paykitSession)
+                        }
+                    }
+                    // For Bitkit's own pubky: Ring signs for the app it approved, until Paykit answers that this phone does.
+                    var next = next
+                    if PubkyProfileManager.isOwnPubky(next.identity) {
+                        next.isSignedElsewhere = true
                     }
                     try marker.save(next)
                     if isNextIdentity {

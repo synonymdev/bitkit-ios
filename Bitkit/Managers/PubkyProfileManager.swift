@@ -808,22 +808,39 @@ class PubkyProfileManager: ObservableObject {
     }
 
     /// Starts the Paykit wallet again on the user's tap. When it stays closed because another installation signs for a pubky
-    /// linked from Pubky Ring, asks Ring to approve Bitkit, as choosing the pubky does.
+    /// that Pubky Ring on this phone manages, asks Ring to approve Bitkit, as choosing the pubky does.
     func retryPaykitWallet(
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
         isRequestOpen: ((String) async -> Bool)? = nil,
-        askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil
+        askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
+        isManagedByRing: @MainActor (String) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
     ) async throws {
-        guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
-            _ = await start()
-            return
-        }
         let session = currentSession
-        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit) }
+        let isOwn = !isRingAdoptedIdentity
+        let askRing = askRing ?? { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0, visit: visit, isOfOwnPubky: isOwn) }
         // A sign-out or another sign-in ends the retry, and so does leaving the screen: there is nothing to say then.
         func check() throws {
             guard isCurrent(session) else { throw CancellationError() }
+        }
+        guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
+            let failure = await start()
+            // Made in Bitkit, and the pubky stays that: only its app comes with Ring's approval.
+            guard PaykitWalletService.isManagedElsewhere(failure), let publicKey, isManagedByRing(publicKey) else { return }
+            try visit.check()
+            try check()
+            let ending = await askRing(publicKey)
+            try visit.check()
+            try check()
+            switch ending {
+            case .signedIn:
+                // Bitkit signs in again with its key, which ends the session from before the approval.
+                Self.renewSession(publicKey)
+                _ = await start()
+            case .cancelled: throw CancellationError()
+            case .failed: throw PaykitRingSignIn.Failed()
+            }
+            return
         }
         do {
             _ = try await signInWithRingIdentity(
@@ -951,7 +968,8 @@ class PubkyProfileManager: ObservableObject {
     func resumeRingSignIn(
         resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
         adopt: ((String) async throws -> Void)? = nil,
-        shops: PaykitRingShopApproval? = nil
+        shops: PaykitRingShopApproval? = nil,
+        isOwnPubky: (String) -> Bool = { PubkyProfileManager.isOwnPubky($0) }
     ) async throws -> ResumedRingSignIn? {
         guard isInitialized else { return nil }
         let revision = Self.sessionRevision
@@ -961,7 +979,8 @@ class PubkyProfileManager: ObservableObject {
         }
         switch ending {
         case .signedIn:
-            guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else {
+            // Bitkit's own pubky is never adopted from Ring, also while it isn't signed in yet.
+            guard !PubkyPublicKeyFormat.matches(publicKey, pubky), !isOwnPubky(pubky) else {
                 // Asked by a retry: the pubky is signed in already, and its wallet opens with Ring's approval now.
                 Self.startPaykitWallet()
                 Self.renewSession(pubky)
@@ -2006,6 +2025,7 @@ class PubkyProfileManager: ObservableObject {
         SharedPubkyKeychain.removeAllOwn()
         SharedRingEntry.removeAll()
         AdoptedPubkyReference.current = nil
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
@@ -2450,6 +2470,61 @@ class PubkyProfileManager: ObservableObject {
             return false
         }
         return PubkyPublicKeyFormat.matches(adopted.pubky, publicKey)
+    }
+
+    /// Whether `publicKey` is the pubky made in Bitkit, whose key is here.
+    nonisolated static func isOwnPubky(
+        _ publicKey: String?,
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) }
+    ) -> Bool {
+        guard adopted == nil, let publicKey, let key = storedKey(), !key.isEmpty, let own = try? publicKeyFromSecretKey(key) else {
+            return false
+        }
+        return PubkyPublicKeyFormat.matches(own, publicKey)
+    }
+
+    /// Whether the Pubky Ring on this phone manages `publicKey`, so Bitkit goes to Ring for what needs its signer: `isSharedByRing`, and
+    /// for a pubky made in Bitkit, which Bitkit can go on without, also that Ring is still installed.
+    static func isManagedByRing(publicKey: String?) -> Bool {
+        isSharedByRing(publicKey: publicKey) && (AdoptedPubkyReference.current != nil || PaykitRingLink.isInstalled())
+    }
+
+    /// Whether only Ring's approval opens the wallet of `publicKey`, a pubky made in Bitkit that Ring manages: no app of Bitkit's is
+    /// enrolled for it, as after Ring removed Bitkit.
+    static func needsRingApproval(
+        publicKey: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) -> Bool {
+        guard AdoptedPubkyReference.current == nil, isManagedByRing(publicKey: publicKey) else { return false }
+        do {
+            guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, publicKey) else { return true }
+            return marker.appId == nil
+        } catch {
+            return false
+        }
+    }
+
+    /// Whether `publicKey` is linked from Ring, or it was made in Bitkit, Paykit answered last that another installation signs for it, and
+    /// Ring shares the same pubky. The marker keeps that answer, or this run of the app does. Ring shares none that it only refers to, so a pubky
+    /// another phone signs for stays Bitkit's to say.
+    nonisolated static func isSharedByRing(
+        publicKey: String?,
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
+        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities,
+        answered: String? = PaykitWalletService.signedElsewherePubky.withLock { $0 }
+    ) -> Bool {
+        if let adopted {
+            return adopted.sourceApp == SharedPubkyKeychain.ringSourceApp && PubkyPublicKeyFormat.matches(adopted.pubky, publicKey)
+        }
+        guard isOwnPubky(publicKey, adopted: nil, storedKey: storedKey) else { return false }
+        if !PubkyPublicKeyFormat.matches(answered, publicKey) {
+            guard let marker = try? store.load(), marker.isSignedElsewhere == true,
+                  PubkyPublicKeyFormat.matches(marker.identity, publicKey)
+            else { return false }
+        }
+        return ringPubkys().contains { PubkyPublicKeyFormat.matches($0, publicKey) }
     }
 
     nonisolated static func hasStoredIdentity(

@@ -428,6 +428,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             state.isSignedElsewhere = nil
             try stateStore.save(state)
         }
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
         return true
     }
 
@@ -596,8 +597,13 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             return try await open()
         } catch WalletError.NotSigner where adopted == nil {
             do {
-                if let marker = try store.load(), marker.isFirst {
-                    try endRefused(marker)
+                if let marker = try store.load() {
+                    if marker.isFirst {
+                        try endRefused(marker)
+                    } else {
+                        // One that had an app before: Ring can manage the pubky by now, and then only Ring brings the next.
+                        try store.noteSigner(isElsewhere: true)
+                    }
                 }
             } catch {
                 // The next opening is refused again, and ends it then.

@@ -85,6 +85,14 @@ struct AuthorizedAppsView: View {
             return failed
         }
 
+        /// Whether the way to Pubky Ring is offered below the sentence: the Ring on this phone lists the apps.
+        @MainActor func offersRing(
+            publicKey: () -> String? = { PaykitWalletService.heldIdentity() },
+            isManagedByRing: @MainActor (String?) -> Bool = { PubkyProfileManager.isManagedByRing(publicKey: $0) }
+        ) -> Bool {
+            self == .otherSigner && isManagedByRing(publicKey())
+        }
+
         /// What the screen says instead of the apps, without a way to try again.
         var refusal: String? {
             switch self {
@@ -102,6 +110,7 @@ struct AuthorizedAppsView: View {
     var authorizedApps = PaykitAuthorizedApps()
 
     @State private var content = Content.loading
+    @State private var offersRing = false
     @State private var selectedApp: PaykitAuthorizedApp?
     @State private var disconnecting: Set<Data> = []
 
@@ -121,8 +130,7 @@ struct AuthorizedAppsView: View {
                 message(t("authorized_apps__empty"))
                     .accessibilityIdentifier("AuthorizedAppsEmpty")
             case .otherSigner:
-                message(t("authorized_apps__other_signer"))
-                    .accessibilityIdentifier("AuthorizedAppsOtherSigner")
+                otherSigner
             case .updateRequired:
                 message(t("profile__update_required"))
                     .accessibilityIdentifier("AuthorizedAppsUpdateRequired")
@@ -132,6 +140,11 @@ struct AuthorizedAppsView: View {
         }
         .background(Color.customBlack)
         .navigationBarHidden(true)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            // Back from Ring, which may have changed who signs.
+            guard content == .otherSigner else { return }
+            Task { await load() }
+        }
         .task {
             let changes = NotificationCenter.default.notifications(named: PaykitAuthorizedApps.changedNotification)
             await load()
@@ -172,6 +185,30 @@ struct AuthorizedAppsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var otherSigner: some View {
+        VStack(spacing: 16) {
+            BodyMText(t("authorized_apps__other_signer"), textColor: .white64)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("AuthorizedAppsOtherSigner")
+            if offersRing {
+                CustomButton(title: t("other__contact_restart__open_ring"), variant: .secondary) {
+                    await openRing()
+                }
+                .accessibilityIdentifier("AuthorizedAppsOpenRing")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func openRing() async {
+        guard let url = PaykitRingLink.app, await UIApplication.shared.open(url) else {
+            app.toast(type: .error, title: t("common__error"), description: t("other__try_again"))
+            return
+        }
+    }
+
     private var failure: some View {
         VStack(spacing: 8) {
             Spacer()
@@ -204,6 +241,7 @@ struct AuthorizedAppsView: View {
     /// The details that are open follow: they close with their app.
     private func show(_ newContent: Content) {
         content = newContent
+        offersRing = newContent.offersRing()
         guard let selectedApp else { return }
         self.selectedApp = if case let .apps(apps) = newContent {
             apps.first { $0.id == selectedApp.id }
