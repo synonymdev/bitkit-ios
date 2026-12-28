@@ -62,6 +62,30 @@ struct PaykitWalletWake {
         directory.appendingPathComponent("allowance-check-needed")
     }
 
+    /// The extension may acquire the wallet while the app finishes a read whose store was revoked.
+    /// Keep the comparison and removal together so that a later wake cannot lose its own check.
+    private static func withMarkerLock(at url: URL, _ body: () throws -> Void) throws {
+        let fd = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw POSIXError(.EAGAIN) }
+        defer { flock(fd, LOCK_UN) }
+        try body()
+    }
+
+    static func markWake(at url: URL) throws {
+        try withMarkerLock(at: url) {
+            try Data(UUID().uuidString.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    static func clearWake(at url: URL, checked: Data) {
+        try? withMarkerLock(at: url) {
+            guard try Data(contentsOf: url) == checked else { return }
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
     /// Whether Paykit may open at all: the flag is on and the network has a Dispatch.
     var isEnabled: () -> Bool = { PaykitFeatureFlags.isUIEnabled && Env.paykitDispatchOrigin != nil }
     /// The public key of the identity whose wallet is installed on this device, nil when none is.
@@ -129,7 +153,7 @@ struct PaykitWalletWake {
         }
         do {
             // Fail closed before receive can judge a request. Another wake, or a crash, must not erase the missed check.
-            try Data().write(to: Self.missedAllowanceCheck(in: directory), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try Self.markWake(at: Self.missedAllowanceCheck(in: directory))
             var hasLookedUp = false
             var complete = false
             for round in 1 ... Self.maxReceives {

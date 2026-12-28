@@ -1,6 +1,75 @@
 import Combine
 import Foundation
 
+/// That the homeserver refused Bitkit's session of a pubky made in Bitkit that Ring manages. Signing in with the own key would take
+/// that back, so only Ring's new approval does, or `forget`. The enrollment marker keeps it, and it counts only while Ring manages
+/// the pubky. The pubky stays signed in, without a session.
+enum PaykitSessionRefusal {
+    /// What keeps the own key from signing in while it stands.
+    struct Refused: Error {}
+
+    /// Whether only Ring's approval brings a session for `pubky` now.
+    static func stands(
+        for pubky: String?,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
+    ) async -> Bool {
+        guard let pubky, let marker = try? store.load(), marker.isSessionRefused == true,
+              PubkyPublicKeyFormat.matches(marker.identity, pubky)
+        else { return false }
+        let listed: [String]
+        do {
+            listed = try ringPubkys()
+        } catch {
+            // Nothing says that Ring is gone, so the own key waits.
+            Logger.warn("Pubky Ring's records can't be read: \(error)", context: "PaykitSessionRefusal")
+            return true
+        }
+        guard marker.waitsForRingAfterRefusal else { return false }
+        // By the records just read: a second read that fails would count as Ring gone.
+        return await PubkyProfileManager.isManagedByRing(publicKey: pubky, ringPubkys: { listed })
+    }
+
+    /// The pubky made in Bitkit that is signed in without a session: it was refused and none took its place yet. Nil otherwise.
+    static func waitingPubky() async -> String? {
+        guard AdoptedPubkyReference.current == nil, let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
+              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), isNoted(for: pubky)
+        else { return nil }
+        return pubky
+    }
+
+    /// Whether the session of `pubky` was refused and none took its place yet.
+    static func isNoted(for pubky: String, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) -> Bool {
+        guard let marker = try? store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky) else { return false }
+        return marker.isSessionRefused == true
+    }
+
+    static func note(store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws {
+        try store.changing {
+            guard var marker = try store.load() else { return }
+            marker.isSessionRefused = true
+            // Paykit's answer that another installation signs may only be in memory.
+            marker.isSignedElsewhere = true
+            marker.isApprovedSinceRefusal = nil
+            try store.save(marker)
+        }
+    }
+
+    /// The own key counts again: a new session is there, the pubky left this phone, or Bitkit manages it again.
+    static func forget(store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) {
+        do {
+            try store.changing {
+                guard var marker = try store.load(), marker.isSessionRefused != nil else { return }
+                marker.isSessionRefused = nil
+                marker.isApprovedSinceRefusal = nil
+                try store.save(marker)
+            }
+        } catch {
+            Logger.warn("Refused Pubky session not forgotten: \(error)", context: "PaykitSessionRefusal")
+        }
+    }
+}
+
 /// That Pubky Ring removed this app from a pubky it manages, or took back its access to that. The enrollment marker keeps it beside the
 /// App ID that ended, so it outlives a restart and a sign-out, and goes once a new approval replaces the marker.
 enum PaykitRingRemoval {
@@ -76,6 +145,11 @@ enum PaykitRingRemoval {
             PaykitMethodJournalFile.live.url, PaykitOutcomeLedgerFile.live.url, PaykitPaymentChecks.live.url,
             PaykitSentRequestFile.live.url, PaykitStateFile<PaykitAutomaticPaymentState>.live.url, PaykitStateFile<PaykitAllowanceState>.live.url,
         ].map(\.lastPathComponent)
+    }
+
+    /// Whether Bitkit keeps something beside the store, as an app of the pubky was here before.
+    static func hasOwnFiles(in storage: URL = Env.paykitStorage) -> Bool {
+        ownFiles.contains { FileManager.default.fileExists(atPath: storage.appendingPathComponent($0).path) }
     }
 
     /// Whether the store of the app `marker` names was moved to where it stays, as for the next app of its pubky.

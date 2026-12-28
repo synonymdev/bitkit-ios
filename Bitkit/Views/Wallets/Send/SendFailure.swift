@@ -19,6 +19,10 @@ func sendFailureMessage(for error: Error) -> String {
         return t("wallet__send_quickpay__already_paid")
     }
 
+    if error is LnurlPayInvoiceMismatchError {
+        return t("wallet__payment_request_mismatch")
+    }
+
     if let reason = (error as? AppError)?.paymentFailureReason {
         return PaymentFailureReason.userMessage(for: reason)
     }

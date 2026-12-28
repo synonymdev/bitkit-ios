@@ -1,4 +1,5 @@
 @testable import Bitkit
+import os
 import Security
 import XCTest
 
@@ -35,6 +36,114 @@ final class SharedPubkyKeychainTests: XCTestCase {
         let otherSecretKeyHex = String(repeating: "01", count: 32)
         XCTAssertNotEqual(try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: otherSecretKeyHex), pubky)
         XCTAssertFalse(SharedPubkyKeychain.isValidSecret(otherSecretKeyHex, pubky: pubky))
+    }
+
+    private func ownRecord(_ pubky: String) -> String? {
+        SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky)
+    }
+
+    /// The key goes before the records, so a record whose key was read already is out before they are removed.
+    func testARemovalWaitsForTheOwnRecordThatIsBeingPublished() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+        let removals: [(name: String, remove: @Sendable () -> Void)] = [
+            ("the one", { SharedPubkyKeychain.removeOwn(pubky: pubky) }),
+            ("all", { SharedPubkyKeychain.removeAllOwn() }),
+            ("all or throw", { try? SharedPubkyKeychain.removeAllOwnOrThrow() }),
+        ]
+        for (name, remove) in removals {
+            let key = OSAllocatedUnfairLock<String?>(initialState: secretKeyHex)
+            let removing = DispatchSemaphore(value: 0)
+            let removed = DispatchSemaphore(value: 0)
+
+            try SharedPubkyKeychain.publishOwn {
+                let read = key.withLock { $0 }
+                DispatchQueue.global().async {
+                    key.withLock { $0 = nil }
+                    removing.signal()
+                    remove()
+                    removed.signal()
+                }
+                // Only once the removal runs does its wait show that it is held back.
+                XCTAssertEqual(removing.wait(timeout: .now() + 10), .success, name)
+                XCTAssertEqual(removed.wait(timeout: .now() + 0.2), .timedOut, name)
+                return read
+            }
+            XCTAssertEqual(removed.wait(timeout: .now() + 10), .success, name)
+
+            XCTAssertNil(ownRecord(pubky), name)
+            try SharedPubkyKeychain.publishOwn { key.withLock { $0 } }
+            XCTAssertNil(ownRecord(pubky), "\(name): no key, no record")
+        }
+    }
+
+    func testTheOwnRecordStaysWhileItsKeyCantBeRead() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+        var reads = 0
+        let publish = {
+            try SharedPubkyKeychain.publishOwn {
+                reads += 1
+                guard reads == 1 else { throw Bitkit.KeychainError.failedToLoad }
+                return secretKeyHex
+            }
+        }
+
+        try publish()
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+
+        XCTAssertThrowsError(try publish())
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+    }
+
+    /// Such as one that a sign-out couldn't remove.
+    func testTheOwnRecordsGoWithoutAKeyToPublish() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+        for key in [nil, ""] {
+            SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+            XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+
+            try SharedPubkyKeychain.publishOwn { key }
+
+            XCTAssertTrue(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky))
+        }
+    }
+
+    /// As after a sign-out that couldn't remove its record.
+    func testPublishingAKeyLeavesNoOwnRecordOfAnotherPubky() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        let former = String(repeating: "y", count: 52)
+        defer {
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+            SharedPubkyKeychain.removeOwn(pubky: former)
+        }
+        SharedPubkyKeychain.publishOwn(pubky: former, secretKeyHex: String(repeating: "01", count: 32))
+        XCTAssertFalse(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: former))
+
+        try SharedPubkyKeychain.publishOwn { secretKeyHex }
+
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+        XCTAssertTrue(SharedPubkyKeychain.isDefinitelyMissing(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: former))
+    }
+
+    func testAKeyIsPublishedAlsoWhileAnotherRecordCantBeRemoved() throws {
+        let (secretKeyHex, pubky) = try makeSecretAndPubky()
+        let former = String(repeating: "y", count: 52)
+        defer {
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+            SharedPubkyKeychain.removeOwn(pubky: former)
+        }
+        SharedPubkyKeychain.publishOwn(pubky: former, secretKeyHex: String(repeating: "01", count: 32))
+        var refused: [String] = []
+
+        try SharedPubkyKeychain.publishOwn(delete: { query in
+            refused.append((query as NSDictionary)[kSecAttrAccount] as? String ?? "")
+            return errSecInteractionNotAllowed
+        }) { secretKeyHex }
+
+        XCTAssertEqual(ownRecord(pubky), secretKeyHex)
+        XCTAssertEqual(refused, ["\(SharedPubkyKeychain.ownSourceApp):\(former)"], "Never the one just published")
     }
 
     func testReadSecretDistinguishesMissingAndUnreadableRecords() throws {
@@ -187,13 +296,13 @@ final class SharedPubkyKeychainTests: XCTestCase {
     }
 
     func testStrictOwnCleanupPreservesForeignRecordsAndRequiresDeletionAcknowledgement() throws {
-        let own = "\(SharedPubkyKeychain.ownSourceApp):owned"
+        let own = ["owned", "earlier"].map { "\(SharedPubkyKeychain.ownSourceApp):\($0)" }
         let foreign = "\(SharedPubkyKeychain.ringSourceApp):foreign"
         for deletionStatus in [errSecSuccess, errSecItemNotFound, errSecInteractionNotAllowed] {
             var deleted: [String] = []
             let operation = {
                 try SharedPubkyKeychain.removeAllOwnOrThrow(copyMatching: { _, result in
-                    result?.pointee = [[kSecAttrAccount as String: own], [kSecAttrAccount as String: foreign]] as CFArray
+                    result?.pointee = (own + [foreign]).map { [kSecAttrAccount as String: $0] } as CFArray
                     return errSecSuccess
                 }, delete: { query in
                     deleted.append((query as NSDictionary)[kSecAttrAccount] as! String)
@@ -205,7 +314,7 @@ final class SharedPubkyKeychainTests: XCTestCase {
             } else {
                 XCTAssertNoThrow(try operation())
             }
-            XCTAssertEqual(deleted, [own])
+            XCTAssertEqual(deleted, own, "One that stays keeps no other")
         }
     }
 

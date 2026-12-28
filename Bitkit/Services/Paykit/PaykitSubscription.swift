@@ -28,8 +28,9 @@ struct PaykitSubscription: Identifiable, Hashable {
     let note: String?
     let proposalExpiresAt: Date?
     let recurrence: Recurrence
-    /// The endpoint identifiers its terms accept that Bitkit can pay each period to; empty for one the user created.
-    let acceptedPaymentEndpointIdentifiers: [String]
+    /// The endpoint identifiers its terms accept that Bitkit can pay each period to. For one the user created, those Paykit's
+    /// record names, empty while it isn't read.
+    private(set) var acceptedPaymentEndpointIdentifiers: [String]
     /// The payee may have canceled the proposal since the backup this wallet was restored from, which its review says.
     let isHeld: Bool
     /// Paykit pays nothing on it now, so it isn't active, though it never ended.
@@ -173,6 +174,20 @@ struct PaykitSubscription: Identifiable, Hashable {
         return subscription
     }
 
+    /// The one way the terms of one the user created accept, as the balance it is paid from; nil for several ways, and where
+    /// the terms aren't known here.
+    var onlyWay: PaykitPaymentOption? {
+        guard isCreatedByUser else { return nil }
+        let ways = Set(acceptedPaymentEndpointIdentifiers.map { PaykitPaymentOption(endpoint: $0) })
+        return ways.count == 1 ? ways.first ?? nil : nil
+    }
+
+    func accepting(_ identifiers: [String]) -> PaykitSubscription {
+        var subscription = self
+        subscription.acceptedPaymentEndpointIdentifiers = identifiers
+        return subscription
+    }
+
     /// Whether the user can accept it: its frequency and one of its payment methods are Bitkit's.
     func isProposalActionable(at date: Date) -> Bool {
         isPayer && isProposalVisible(at: date) && !hasProposalExpired(at: date) && recurrence.unit.isSupported
@@ -230,6 +245,42 @@ struct PaykitSubscription: Identifiable, Hashable {
     func isExpired(at date: Date) -> Bool {
         lifecycleState == .canceled || lifecycleState == .rejected || (!mayBeBehind && hasProposalExpired(at: date)) ||
             (recurrence.endDate.map { $0 <= date } ?? false)
+    }
+}
+
+/// A subscription that still runs, whichever side pays it, as the deletion of the profile looks at it, which has to end it.
+struct PaykitRunningSubscription: Equatable, Sendable {
+    let id: PaykitSubscription.ID
+    /// Its fixed end date, before which the user can't end it.
+    var endsAt: Date?
+    /// Whether the Subscriptions screen shows it as active: not one with a blocked contact, nor one just canceled.
+    var isShown = true
+    /// Whether a payment of it is under way here or may have gone out.
+    var mayBePaid = false
+}
+
+struct PaykitRunningSubscriptions: Equatable, Sendable {
+    let subscriptions: [PaykitRunningSubscription]
+    /// Whether each record could be read, as another one may be one more of them.
+    let isWhole: Bool
+}
+
+/// What has to end before the profile goes, and whether a contact still has to hear of an earlier cancel.
+struct PaykitBeforeProfileDeletion: Sendable {
+    let running: PaykitRunningSubscriptions
+    /// Whether the wallet can still record an end.
+    let canEnd: Bool
+    var isCancelOnItsWay = false
+
+    /// The subscriptions to end. One with a blocked contact counts too, as it goes on though no screen shows it. Where none can end
+    /// here it keeps no profile, as before. Throws before anything ends where one can't: with a fixed end date, with a payment that
+    /// may have gone out, or beside a record that can't be opened, as that can be of one more.
+    func toEnd() throws -> [PaykitRunningSubscription] {
+        let found = running.subscriptions.filter { $0.isShown || canEnd }
+        if !canEnd || !running.isWhole || found.contains(where: { $0.endsAt != nil || $0.mayBePaid }) {
+            try PaykitContactsError.requireNoActiveSubscription(found.map(\.endsAt))
+        }
+        return found
     }
 }
 

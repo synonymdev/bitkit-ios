@@ -19,7 +19,8 @@ extension AppViewModel {
         again: Bool = false,
         hwSend: HwSendCoordinator? = nil,
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
-        decodeInvoice: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+        detailsLimit: Duration = LnurlHelper.detailsLimit,
+        decodeInvoice: @escaping (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) async throws -> Bool {
         guard let context = contactPaymentContext, context.incomingPaymentRequest == nil else { return true }
         let asked = context.destinations.filter { $0.price?.asset == amount.asset }
@@ -27,7 +28,9 @@ extension AppViewModel {
         let paid = paykitDestination
         let generation = sendStateGeneration
         func checkCurrent() throws {
-            guard !Task.isCancelled, sendStateGeneration == generation, ownsContactPaymentContext(context) else { throw CancellationError() }
+            guard !Task.isCancelled, sendStateGeneration == generation, ownsContactPaymentContext(context), context.isPayerSignedIn else {
+                throw CancellationError()
+            }
         }
 
         func destinations(isPublic: Bool) async throws -> [PaykitDestination] {
@@ -40,10 +43,18 @@ extension AppViewModel {
         let fresh: [PaykitDestination]
         do {
             // A contact paid at its public details may have shared its own since.
-            fresh = try await PaykitContactPayment.privateFirst(
-                context.publicKey, sharedOwn: asked.first?.isPublic != true, host: host, destinations
-            )
-        } catch let error as WalletError {
+            fresh = try await PaykitDispatchWait.$isShown.withValue({ [weak self] in self?.sendStateGeneration == generation }) {
+                try await host.stoppingWaits {
+                    try await PaykitContactPayment.privateFirst(
+                        context.publicKey, sharedOwn: asked.first?.isPublic != true, host: host, destinations
+                    )
+                }
+            }
+        } catch {
+            let error = await PaykitContactPayment.checked(error, host: host)
+            // Nor is anything told of a payment the send no longer shows, or to another identity than the one that asked.
+            try checkCurrent()
+            guard let error = error as? WalletError else { throw error }
             throw PaykitSendRefused(
                 reason: PaykitWalletRequests.failure(of: error)?.code() ?? "no preview", message: t(PaykitContactPayment.messageKey(for: error))
             )
@@ -52,7 +63,15 @@ extension AppViewModel {
         var refreshed = context
         refreshed.destinations = fresh + context.destinations.filter { $0.price?.asset != amount.asset }
         if amount.asset == .btc {
-            let details = try await decodedDetails(of: fresh, amountSats: amount.atomic, decodeInvoice: decodeInvoice)
+            let details: ContactDetails
+            do {
+                details = try await decodedDetails(of: fresh, amountSats: amount.atomic) {
+                    try await LnurlHelper.decodeListed($0, within: detailsLimit, decodeInvoice)
+                }
+            } catch {
+                try checkCurrent()
+                throw error
+            }
             try checkCurrent()
             refreshed.destinations = refreshed.destinations.namingLnurl(details.lnurlPayload)
             show(details, of: refreshed, hwSend: hwSend)

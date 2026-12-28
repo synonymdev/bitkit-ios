@@ -29,8 +29,9 @@ final class SendAmountContinue {
         }
     }
 
-    /// The answer of `ask`, or a `CancellationError` once `endQuote` ended the wait for it.
-    func quote<Answer>(_ ask: () async throws -> Answer) async throws -> Answer {
+    /// The answer of `ask`, or a `CancellationError` once `endQuote` ended the wait for it or the identity that pays `context` left,
+    /// so nothing is told of the answer.
+    func quote<Answer>(for context: ContactPaymentContext? = nil, _ ask: () async throws -> Answer) async throws -> Answer {
         isQuoting = true
         let answer: Result<Answer, Error>
         do {
@@ -41,6 +42,7 @@ final class SendAmountContinue {
         // Checked first, as `isQuoting` may be about the next Continue by now.
         try Task.checkCancellation()
         isQuoting = false
+        guard context?.isPayerSignedIn != false else { throw CancellationError() }
         return try answer.get()
     }
 
@@ -506,7 +508,7 @@ struct SendAmountView: View {
                 } catch let error where !(error is CancellationError) {
                     Logger.error(error, context: "Failed to check the contact's payment details")
                     guard ownsVisit() else { return }
-                    app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
+                    PaymentNavigationHelper.tellContactNotOpened(.error, AppViewModel.toastDescription(for: error), in: app)
                     return
                 }
                 guard ownsVisit(), try enteredPaykitAmount() == entered else { return }
@@ -696,7 +698,7 @@ struct SendAmountView: View {
         let context = app.contactPaymentContext
         let quotedAmountSats = amountSats
         do {
-            let paykitRoute = try await continuing.quote {
+            let paykitRoute = try await continuing.quote(for: context) {
                 try await PubkySwapsRouteService.quote(
                     amountSats: quotedAmountSats,
                     endpoint: route.endpoint,
@@ -714,21 +716,21 @@ struct SendAmountView: View {
                 app.paykitSwapRoute = route.quoted(quote, contacts: contactsManager.contacts)
                 return true
             case let .none(reason):
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: reason)
+                PaymentNavigationHelper.tellContactNotOpened(.error, reason, in: app)
             case let .service(leg):
                 Logger.error("Unexpected service route \(leg.service)", context: "SendAmountView")
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("common__error_body"))
+                PaymentNavigationHelper.tellContactNotOpened(.error, t("common__error_body"), in: app)
             case .direct:
                 // Savings now covers the payment, so it goes on-chain directly.
                 app.paykitSwapRoute = nil
                 selectFundingSource(.savings)
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("common__error_body"))
+                PaymentNavigationHelper.tellContactNotOpened(.error, t("common__error_body"), in: app)
             }
         } catch is CancellationError {
             return false
         } catch {
             Logger.error("Failed to route Paykit payment through Pubky Swaps: \(error)", context: "SendAmountView")
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            PaymentNavigationHelper.tellContactNotOpened(.error, error.localizedDescription, in: app)
         }
         return false
     }

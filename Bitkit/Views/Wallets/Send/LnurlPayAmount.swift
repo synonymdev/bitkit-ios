@@ -8,10 +8,12 @@ struct LnurlPayAmount: View {
     @Binding var navigationPath: [SendRoute]
 
     @State private var amountViewModel: AmountInputViewModel
+    @State private var continuing: SendAmountContinue
 
-    init(navigationPath: Binding<[SendRoute]>, amountViewModel: AmountInputViewModel? = nil) {
+    init(navigationPath: Binding<[SendRoute]>, amountViewModel: AmountInputViewModel? = nil, continuing: SendAmountContinue? = nil) {
         _navigationPath = navigationPath
         _amountViewModel = State(initialValue: amountViewModel ?? AmountInputViewModel())
+        _continuing = State(initialValue: continuing ?? SendAmountContinue())
     }
 
     var maxAmount: UInt64 {
@@ -79,8 +81,8 @@ struct LnurlPayAmount: View {
                     amountViewModel.handleNumberPadInput(key, currency: currency)
                 }
 
-                CustomButton(title: t("common__continue"), isDisabled: !isValid) {
-                    await onContinue()
+                CustomButton(title: t("common__continue"), isDisabled: !isValid, isLoading: continuing.isRunning) {
+                    await continuing.run(onContinue)
                 }
                 .accessibilityIdentifier("ContinueAmount")
             }
@@ -88,6 +90,7 @@ struct LnurlPayAmount: View {
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .sheetBackground()
+        .onChange(of: amount) { continuing.endQuote(app) }
         .onChange(of: maxAmount, initial: true) { updateInputCap() }
         .onChange(of: amountViewModel.maxExceededCount) { showMaxExceededToast() }
     }
@@ -125,17 +128,19 @@ struct LnurlPayAmount: View {
 
         let entered = amount
         let path = navigationPath
+        let isCurrent = { app.lnurlPayData != nil && amount == entered && navigationPath == path }
         // Also what the contact's new review starts from, when it no longer takes an LNURL.
         wallet.sendAmountSats = entered
         do {
-            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: entered))
+            _ = try await continuing.quote { try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: entered)) }
         } catch is CancellationError {
             return
         } catch {
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
+            guard isCurrent() else { return }
+            PaymentNavigationHelper.tellContactNotOpened(.error, AppViewModel.toastDescription(for: error), in: app)
             return
         }
-        guard app.lnurlPayData != nil, amount == entered, navigationPath == path else { return }
+        guard isCurrent() else { return }
         navigationPath.append(.lnurlPayConfirm)
     }
 }

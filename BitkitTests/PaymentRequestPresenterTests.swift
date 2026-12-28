@@ -111,7 +111,9 @@ final class PaymentRequestPresenterTests: XCTestCase {
         }
 
         func decline(_: RequestId) async throws {}
-        func endSubscription(_: RequestId) async throws {}
+        func endSubscription(_: RequestId) async throws -> Bool {
+            false
+        }
 
         func sendRequest(
             to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
@@ -123,7 +125,9 @@ final class PaymentRequestPresenterTests: XCTestCase {
             []
         }
 
-        func cancelSentRequest(_: UUID) async throws {}
+        func cancelSentRequest(_: UUID) async throws -> Bool {
+            false
+        }
     }
 
     /// What each identity was shown, kept in memory as the keychain keeps it across launches.

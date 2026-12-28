@@ -91,6 +91,25 @@ final class SheetViewModelTests: XCTestCase {
         }
     }
 
+    func testPaymentRequestsAndReceivedPaymentsWaitWhileDeleteProfileAsks() {
+        let sheets = SheetViewModel()
+        XCTAssertTrue(sheets.canPresentPaymentRequest)
+
+        sheets.isProfileDeletionOpen = true
+
+        XCTAssertFalse(sheets.canPresentPaymentRequest)
+        XCTAssertFalse(sheets.canPresentReceivedTx)
+        sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: 1000))
+        XCTAssertNil(sheets.activeSheetConfiguration)
+
+        sheets.isProfileDeletionOpen = false
+
+        XCTAssertTrue(sheets.canPresentPaymentRequest)
+        XCTAssertTrue(sheets.canPresentReceivedTx)
+        sheets.showSheet(.receive)
+        XCTAssertFalse(sheets.canPresentPaymentRequest)
+    }
+
     func testLateDismissOfPreviousSheetKeepsNextSheetOpen() {
         let sheets = SheetViewModel()
 
@@ -204,29 +223,52 @@ final class SheetViewModelTests: XCTestCase {
     }
 
     func testReplacedSheetDismissKeepsNewerSheetWhicheverCallbackRunsFirst() throws {
-        for replacementAppearsFirst in [false, true] {
+        for (id, replacementAppearsFirst) in [
+            (SheetID.pubkyAuthApproval, false),
+            (.pubkyAuthApproval, true),
+            (.forceTransfer, false),
+            (.forceTransfer, true),
+        ] {
             let sheets = SheetViewModel()
 
-            sheets.showSheet(.pubkyAuthApproval)
+            sheets.showSheet(id)
             let replaced = try XCTUnwrap(sheets.activeSheetConfiguration)
-            sheets.markSheetShown(presentationID: replaced.presentationID)
+            sheets.markSheetShown(id, presentationID: replaced.presentationID)
             sheets.hideSheet(reason: "Same link handled again")
-            sheets.showSheet(.pubkyAuthApproval)
+            sheets.showSheet(id)
             let current = try XCTUnwrap(sheets.activeSheetConfiguration)
 
             if replacementAppearsFirst {
-                sheets.markSheetShown(presentationID: current.presentationID)
-                sheets.hideDismissedSheet(reason: "Replaced sheet dismissed")
+                sheets.markSheetShown(id, presentationID: current.presentationID)
+                sheets.hideDismissedSheet(id, reason: "Replaced sheet dismissed")
             } else {
-                sheets.hideDismissedSheet(reason: "Replaced sheet dismissed")
-                sheets.markSheetShown(presentationID: current.presentationID)
+                sheets.hideDismissedSheet(id, reason: "Replaced sheet dismissed")
+                sheets.markSheetShown(id, presentationID: current.presentationID)
             }
             XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, current.presentationID)
 
             // The current sheet appearing again, as after its PIN check closes, still dismisses once.
-            sheets.markSheetShown(presentationID: current.presentationID)
-            sheets.hideDismissedSheet(reason: "Current sheet dismissed")
+            sheets.markSheetShown(id, presentationID: current.presentationID)
+            sheets.hideDismissedSheet(id, reason: "Current sheet dismissed")
             XCTAssertNil(sheets.activeSheetConfiguration)
         }
+    }
+
+    func testASheetsDismissDoesNotCountForAnotherSheet() throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.pubkyAuthApproval)
+        try sheets.markSheetShown(.pubkyAuthApproval, presentationID: XCTUnwrap(sheets.activeSheetConfiguration).presentationID)
+        sheets.hideSheet(reason: "Its dismiss callback is still to come")
+        sheets.showSheet(.forceTransfer)
+        let prompt = try XCTUnwrap(sheets.activeSheetConfiguration)
+        sheets.markSheetShown(.forceTransfer, presentationID: prompt.presentationID)
+
+        sheets.hideDismissedSheet(.pubkyAuthApproval)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, prompt.presentationID)
+        sheets.hideDismissedSheet(.pubkyAuthApproval)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, prompt.presentationID)
+
+        sheets.hideDismissedSheet(.forceTransfer)
+        XCTAssertNil(sheets.activeSheetConfiguration)
     }
 }

@@ -193,7 +193,7 @@ struct PaykitShopConnection {
         return outcome
     }
 
-    /// Ring is asked only for a pubky linked from it that Bitkit may not sign for. What it approved isn't reviewed again.
+    /// Ring is asked only for a pubky it manages that Bitkit may not sign for. What it approved isn't reviewed again.
     private func approver(of link: String, seller: Seller, signer: PaykitAppSigner) async throws -> Approver {
         if let outcome = try ring.outcome(of: link, pubky: seller.pubky) {
             return .ring(outcome)

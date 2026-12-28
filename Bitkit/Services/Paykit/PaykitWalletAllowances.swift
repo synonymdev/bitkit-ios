@@ -15,6 +15,8 @@ protocol PaykitAllowancesWallet: Sendable {
     func resumeAllowanceExecutor(record: Data) async throws
     func allowanceResume(record: Data) async throws -> AllowanceResume
     func confirmAllowanceResume(token: AllowanceResumeToken, userConfirmed: Bool) async throws -> ResumeOutcome
+    /// Ends the wait of the call under way for the user's own Dispatch.
+    func stopWaitingForDispatch()
     func ledgerAlarm() async throws -> DispatchAlarm?
     /// Reads the feed once, so an Allowance that may have been sent shows.
     @discardableResult
@@ -237,10 +239,12 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private static let context = "PaykitWalletAllowances"
 
-    private static let events = PassthroughSubject<PaykitAllowanceEvent, Never>()
+    /// With the `paymentToastRemovals` as it was told, so that one still on its way when its identity leaves isn't told to the next.
+    private static let events = PassthroughSubject<(event: PaykitAllowanceEvent, removals: Int), Never>()
     /// Received on the main thread. One publisher for all: a view that names a new one each time it updates subscribes anew,
     /// and loses the event that is on its way to the main thread just then.
-    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main).eraseToAnyPublisher()
+    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main)
+        .filter { $0.removals == ToastWindowManager.paymentToastRemovals }.map(\.event).eraseToAnyPublisher()
 
     private let wallet: @Sendable () async -> PaykitAllowancesWallet?
     private let state: PaykitStateFile<PaykitAllowanceState>
@@ -273,6 +277,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// When a proposal last ended that may have been sent. The wallet can lack it until a read that began later got to the end.
     private var mayHaveSentAt: ContinuousClock.Instant?
     private let pendingChanges = PaykitPendingWork()
+    private let dispatchWait: PaykitDispatchWait
 
     init(
         wallet: @escaping @Sendable () async -> PaykitAllowancesWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -294,8 +299,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         wasReadWhole: @escaping @Sendable (_ wallet: PaykitAllowancesWallet, _ since: ContinuousClock.Instant?) -> Bool = {
             PaykitWalletRequests.shared.wasReadWhole($0, since: $1)
         },
-        isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
+        isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway },
+        dispatchWait: PaykitDispatchWait = PaykitDispatchWait()
     ) {
+        self.dispatchWait = dispatchWait
         self.isAway = isAway
         self.wallet = wallet
         self.state = state
@@ -311,7 +318,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
-        events.send(event)
+        events.send((event, ToastWindowManager.paymentToastRemovals))
     }
 
     /// Whether the wallet is closed only while the app is in the background, so the list stays as last read.
@@ -413,7 +420,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         try mutateState { $0.setOpenTry(current, of: identity, for: peer) }
         let sent: SentAllowance
         do {
-            sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
+            sent = try await reads.changing {
+                try await userWaits(on: wallet) {
+                    try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true)
+                }
+            }
         } catch where !Self.mayGoOut(error) {
             note { $0.setOpenTry(open, of: identity, for: peer) }
             throw error
@@ -450,7 +461,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         guard let identity = identity(), let peer = try? PaykitWalletContacts.peer(publicKey),
               let attempt = lock.withLock({ try? state.load() })?.openTry(of: identity, for: peer)
         else { return }
-        let isAnother = lock.withLock { lastShown.allowances }.contains { $0.record == record && !attempt.isOf($0) }
+        let isAnother = lastRead.contains { $0.record == record && !attempt.isOf($0) }
         guard attempt.record != nil || isAnother else { return }
         if let limits = attempt.limits, attempt.record == record, !keep(limits, for: record, identity) {
             return
@@ -587,14 +598,26 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
     }
 
+    /// Makes a call that the user waits for. Never for one made on its own. Unlike a payment, it is stopped also once its sheet is
+    /// closed: the action belongs to the app (`PaykitActionsUnderWay`), and the user then only hears sooner that nothing changed.
+    private func userWaits<T>(on wallet: PaykitAllowancesWallet, _ call: () async throws -> T) async rethrows -> T {
+        let stops = Task { [dispatchWait] in await dispatchWait.run { wallet.stopWaitingForDispatch() } }
+        defer { stops.cancel() }
+        return try await call()
+    }
+
     private func acceptNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
         do {
             if allowance.isAllower {
                 try await automaticPayments.leaveOpenRequests()
-                _ = try await sending { try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true) }
+                _ = try await sending {
+                    try await userWaits(on: wallet) {
+                        try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true)
+                    }
+                }
             } else {
-                _ = try await sending { try await wallet.acceptAllowance(record: allowance.record) }
+                _ = try await sending { try await userWaits(on: wallet) { try await wallet.acceptAllowance(record: allowance.record) } }
             }
         } catch let WalletError.NotSent(failure) where failure.code() == "already_accepted" {
             // An acceptance that landed earlier.
@@ -611,15 +634,17 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func rejectNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
-        _ = try await sending { try await wallet.rejectAllowance(record: allowance.record) }
+        _ = try await sending { try await userWaits(on: wallet) { try await wallet.rejectAllowance(record: allowance.record) } }
         notifyChanged()
     }
 
-    func end(_ allowance: PaykitAllowance) async throws {
+    /// Returns whether nothing confirms the end yet: it is kept here and goes out later.
+    @discardableResult
+    func end(_ allowance: PaykitAllowance) async throws -> Bool {
         try await pendingChanges.run { try await endNow(allowance) }
     }
 
-    private func endNow(_ allowance: PaykitAllowance) async throws {
+    private func endNow(_ allowance: PaykitAllowance) async throws -> Bool {
         let wasEnding = automaticPayments.isEnding(allowance.record.hex)
         automaticPayments.noteEnd(of: allowance.record)
         defer { notifyChanged() }
@@ -627,20 +652,35 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         do {
             let wallet = try await openWallet()
             asked = wallet
-            _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
+            _ = try await sending { try await userWaits(on: wallet) { try await wallet.endAllowance(record: allowance.record) } }
+            let list = try? await wallet.allowances()
             await automaticPayments.payWaiting()
+            return !Self.confirms(list, endOf: allowance)
         } catch {
             Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
             // Paykit keeps an end before it sends it, so a call that failed in between ended it all the same. The list says so.
             let listed = try? await asked?.allowances().entries.first { $0.record == allowance.record }
-            guard listed?.status != .ended else { return }
+            if let listed, listed.status == .ended {
+                return listed.endNotRecorded
+            }
             // The one before may have gone out.
             if !wasEnding, !Self.mayGoOut(error) {
                 automaticPayments.noteEndFailed(of: allowance.record)
             }
             // `endAgain` goes on with one that stays noted. Another app can still pay under it until then, which the user is told.
             guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else { throw error }
+            return true
         }
+    }
+
+    /// Whether `list`, read once Paykit answered the call that ended `allowance`, says that this is recorded. Paykit answers also when
+    /// it only kept the end. An offer that was taken back isn't listed any more.
+    private static func confirms(_ list: AllowanceList?, endOf allowance: PaykitAllowance) -> Bool {
+        guard let list else { return false }
+        guard let listed = list.entries.first(where: { $0.record == allowance.record }) else {
+            return allowance.isAwaitingAnswer && list.complete && list.leftOut == 0
+        }
+        return listed.status == .ended && !listed.endNotRecorded
     }
 
     /// Ends each of `allowances` that the user ended before Paykit had it, as when the app closed first, or that the contact accepted
@@ -724,7 +764,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 // A feed read since can have ended it.
                 let isPaused = try await wallet.allowances().listed().entries.contains { $0.record == record && Self.isPaused($0) }
                     && !automaticPayments.isEnding(record.hex)
-                let isResumed = try await isPaused ? confirm(offer, of: record, wallet: wallet) : false
+                var isResumed = false
+                if isPaused {
+                    isResumed = try await confirm(offer, of: record, wallet: wallet)
+                }
                 if isResumed {
                     automaticPayments.clearNotResumed(record)
                 } else {
@@ -749,7 +792,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     ) async throws -> Bool {
         switch offer {
         case let .resume(token):
-            switch try await wallet.confirmAllowanceResume(token: token, userConfirmed: true) {
+            // The one of these calls that waits for the user's Dispatch, so a stop for another would end someone else's wait.
+            switch try await userWaits(on: wallet, { try await wallet.confirmAllowanceResume(token: token, userConfirmed: true) }) {
             case .resumed: return true
             case .changed: return false
             }

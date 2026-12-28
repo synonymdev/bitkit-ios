@@ -84,14 +84,24 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(sent, 1)
     }
 
-    func testDeniedPermissionStopsWakesAndTapsEvenWhenTheWalletCannotOpenToWithdraw() async throws {
+    func testOptingOutStopsWakesAndTapsEvenWhenTheWalletCannotOpenToWithdraw() async throws {
+        try await checkOptOut(.denied, notificationsEnabled: true, paykitEnabled: true)
+        try await checkOptOut(.authorized, notificationsEnabled: false, paykitEnabled: true)
+        try await checkOptOut(.authorized, notificationsEnabled: true, paykitEnabled: false)
+    }
+
+    private func checkOptOut(_ status: UNAuthorizationStatus, notificationsEnabled: Bool, paykitEnabled: Bool) async throws {
         let registration = PaykitPushRegistration(store: store)
         let attempt = PaykitOpenAttempt()
         try await registration.register(context(), token: "token", attempt: attempt) {}
         let request = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
         let id = PaykitIncomingRequest.ID(request: request)
         XCTAssertEqual(store.claimFirst([id], for: context()), id)
-        registration.suspend()
+        let inputs = WakeRegistrationInputs(
+            isNodeReady: false, pushToken: nil, authorizationStatus: status,
+            notificationsEnabled: notificationsEnabled, pubkyPublicKey: nil
+        )
+        registration.applyPreferences(inputs, paykitEnabled: paykitEnabled)
         XCTAssertNil(store.load())
         XCTAssertNil(store.notified(PaykitShownRequests.text(id), identity: context().identity))
         let restarted = PaykitPushRegistration(store: .init(directory: store.directory))
@@ -136,6 +146,28 @@ final class PaykitPushRegistrationTests: XCTestCase {
         await leaving.value
         XCTAssertEqual(calls, ["registered", "withdrew"])
         XCTAssertNil(store.load())
+    }
+
+    func testOpeningTheAppKeepsOnlyClaimedRequestShortcutsWithoutAKnownResult() throws {
+        func request(_ hash: UInt8) -> PaykitIncomingRequest.ID {
+            PaykitIncomingRequest.ID(request: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: hash, count: 32)))
+        }
+        let wallet = context()
+        try store.save(wallet)
+        let paid = request(1)
+        let pending = request(2)
+        XCTAssertEqual(store.claimFirst([paid], for: wallet), paid)
+        XCTAssertEqual(store.claimFirst([pending], for: wallet), pending)
+        func keep(_ id: PaykitIncomingRequest.ID) -> Bool {
+            let info = [PaykitPushContext.requestKey: PaykitShownRequests.text(id), PaykitPushContext.identityKey: wallet.identity]
+            return PaykitPushTap.keepDelivered(info, settled: [paid], store: store)
+        }
+        XCTAssertTrue(keep(pending))
+        XCTAssertFalse(keep(paid))
+        XCTAssertFalse(keep(request(3)))
+        XCTAssertFalse(PaykitPushTap.keepDelivered([:], settled: [], store: store))
+        try store.suspend(wallet.installation)
+        XCTAssertFalse(keep(pending))
     }
 
     func testTapRequiresANotifiedRequestForThisInstallationAndSurvivesContactChanges() throws {

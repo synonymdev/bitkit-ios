@@ -209,18 +209,49 @@ extension EndpointCandidate {
     }
 }
 
+/// The Dispatch rule behind a failure, with no Rust object behind it.
+final class PaykitFakeDispatchRefusal: DispatchRefusal, @unchecked Sendable {
+    private let fakeKind: DispatchRefusalKind
+
+    init(_ kind: DispatchRefusalKind) {
+        fakeKind = kind
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+
+    override func kind() -> DispatchRefusalKind {
+        fakeKind
+    }
+}
+
 /// A wallet failure with no Rust object behind it: every method is overridden, so none reaches the FFI.
 final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     private let fakeCode: String
     private let fakeRefusal: PaymentRefusal?
     private let fakeKeptBatch: Data?
     private let fakeRetryAfterMs: UInt64?
+    private let fakeDispatchRefusal: DispatchRefusal?
 
-    init(code: String, refusal: PaymentRefusal? = nil, keptBatch: Data? = nil, retryAfterMs: UInt64? = nil) {
+    /// Of a call that sent and kept nothing, as what Paykit kept earlier couldn't be sent: `code` says why.
+    static func behindKept(code: String) -> PaykitFakeFailure {
+        PaykitFakeFailure(
+            code: code,
+            dispatchRefusal: PaykitFakeDispatchRefusal(.keptBatchesAhead(batchId: Data([1]), keptSinceMs: 1, answerUntilMs: 2, kept: 1))
+        )
+    }
+
+    init(
+        code: String, refusal: PaymentRefusal? = nil, keptBatch: Data? = nil, retryAfterMs: UInt64? = nil,
+        dispatchRefusal: DispatchRefusal? = nil
+    ) {
         fakeCode = code
         fakeRefusal = refusal
         fakeKeptBatch = keptBatch
         fakeRetryAfterMs = retryAfterMs
+        fakeDispatchRefusal = dispatchRefusal
         super.init(noPointer: NoPointer())
     }
 
@@ -237,7 +268,7 @@ final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     }
 
     override func dispatchRefusal() -> DispatchRefusal? {
-        nil
+        fakeDispatchRefusal
     }
 
     override func keptBatch() -> Data? {
@@ -465,12 +496,15 @@ extension PaykitUsdt.Proof {
 }
 
 extension PaykitLnurlPay {
-    /// Takes `limits` in millisats, or can't be read without any.
-    static func fake(limits: (min: UInt64, max: UInt64)?, invoice: @escaping @Sendable (UInt64, String?) throws -> String = { _, _ in
-        throw URLError(.badServerResponse)
-    }) -> PaykitLnurlPay {
+    /// Takes `limits` in millisats, or can't be read without any. Its service says so only after `delay`, whoever still waits.
+    static func fake(
+        limits: (min: UInt64, max: UInt64)?, delay: Duration = .zero, invoice: @escaping @Sendable (UInt64, String?) throws -> String = { _, _ in
+            throw URLError(.badServerResponse)
+        }
+    ) -> PaykitLnurlPay {
         PaykitLnurlPay(
             decode: { lnurl in
+                try await Task { try await Task.sleep(for: delay) }.value
                 guard let limits else { throw URLError(.badServerResponse) }
                 return .lnurlPay(data: LnurlPayData(
                     uri: lnurl, callback: "", minSendable: limits.min, maxSendable: limits.max, metadataStr: "", commentAllowed: 100,

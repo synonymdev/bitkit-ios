@@ -23,6 +23,65 @@ final class PaykitPushWakeTests: XCTestCase {
         ), payee: payee)
     }
 
+    func testExpiryRevokesTheStoreAndDeliversOnlyTheQuietAlert() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let wake = wake()
+        let store = try wake.store.open(in: directory)
+        let delivery = NotificationDelivery()
+        let content = UNMutableNotificationContent()
+        content.title = "New notification"
+        content.sound = .default
+        let started = expectation(description: "Reading")
+        let cancelled = expectation(description: "Cancelled")
+        let delivered = expectation(description: "Delivered once")
+        delivered.assertForOverFulfill = true
+        delivery.prepare(content: content) { notification in
+            XCTAssertTrue(store.isRevoked)
+            XCTAssertEqual(notification.title, "New notification")
+            XCTAssertEqual(notification.interruptionLevel, .passive)
+            XCTAssertNil(notification.sound)
+            delivered.fulfill()
+        }
+        delivery.start(wake) { _ in
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(30))
+                XCTFail("The read outlived the notification")
+            } catch is CancellationError {
+                cancelled.fulfill()
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+            return nil
+        }
+        await fulfillment(of: [started], timeout: 3)
+        delivery.deliver()
+        delivery.deliver { _ in XCTFail("A late read replaced the generic alert") }
+        await fulfillment(of: [delivered, cancelled], timeout: 3)
+    }
+
+    func testRelayAlertAfterWithdrawalStaysQuietAndDoesNotRead() {
+        let delivery = NotificationDelivery()
+        let content = UNMutableNotificationContent()
+        content.title = "New notification"
+        content.sound = .default
+        var calls = 0
+        delivery.prepare(content: content) { result in
+            calls += 1
+            XCTAssertEqual(result.title, content.title)
+            XCTAssertEqual(result.interruptionLevel, .passive)
+            XCTAssertNil(result.sound)
+            XCTAssertNil(result.userInfo[PaykitPushContext.requestKey])
+        }
+        delivery.start(nil) { _ in
+            XCTFail("A withdrawn installation must not read the wallet")
+            return nil
+        }
+        delivery.deliver()
+        XCTAssertEqual(calls, 1)
+    }
+
     func testOnlyTheExactRelayEnvelopeTriggersAWalletRead() {
         let alert = ["title": "New notification", "body": "Open the app to view."]
         let aps: [String: Any] = ["mutable-content": 1, "alert": alert]

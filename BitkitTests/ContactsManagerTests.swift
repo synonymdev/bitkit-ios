@@ -1842,6 +1842,18 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
     }
 
+    /// The wallet can be open before the identity is known.
+    func testADeletionIsToldAlsoWithoutAKnownOwner() async throws {
+        var leaving: [Bool] = []
+        let manager = makeManager(
+            host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in nil }, identity: nil, contactLeaving: { leaving.append($1) }
+        )
+
+        try await manager.removeContact(publicKey: aliceKey)
+
+        XCTAssertEqual(leaving, [true, false])
+    }
+
     func testADeletionIsNotedBeforeTheWalletRemovesTheContactAndNoLongerOnceThatFails() async throws {
         let deleted = DeletedContacts()
         // Another phone deleted Carol; this wallet still has her.
@@ -1941,6 +1953,30 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]])
     }
 
+    /// Also while the user's acceptance of one has no answer.
+    func testAContactWhoStaysForASubscriptionIsNotNotedThoughTheWalletCantTellIfItHasThem() async throws {
+        let refusals: [Error] = [PaykitContactsError.activeSubscription(endsAt: nil), PaykitRequestsError.walletUnavailable]
+        for refusal in refusals {
+            let host = FakeContactsHost(saved: [aliceKey])
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+            try await manager.loadContacts(for: ownerKey)
+            await host.failRemovals(of: [aliceKey], with: refusal, beforeRemoval: true)
+            await host.failReads(with: PaykitContactsError.walletUnavailable)
+            var changes = 0
+            let backup = DeletedContacts.changedPublisher.sink { changes += 1 }
+
+            do {
+                try await manager.removeContact(publicKey: aliceKey)
+                XCTFail("The contact stays: \(refusal)")
+            } catch {}
+
+            backup.cancel()
+            XCTAssertEqual(changes, 0, "\(refusal): never noted")
+            XCTAssertFalse(DeletedContacts().contains(aliceKey, of: ownerKey), "\(refusal)")
+            UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
+        }
+    }
+
     func testARemovalPaykitMaySendAgainStaysNotedThoughTheWalletHasTheContact() async throws {
         for error in [
             WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
@@ -2024,7 +2060,7 @@ final class ContactsManagerTests: XCTestCase {
     }
 
     func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {
-        storeEdits([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        storeEdits([bobKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         try await manager.loadContacts(for: ownerKey)
@@ -2039,6 +2075,102 @@ final class ContactsManagerTests: XCTestCase {
         await manager.deleteAllContactsBestEffort()
         XCTAssertTrue(manager.contacts.isEmpty)
         XCTAssertNil(savedEdits)
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "No import brings them back to a new profile")
+    }
+
+    /// As after a start with an account the server lost: nothing is listed, and only the names seen before are there.
+    func testBestEffortDeleteNotesTheContactsLastSeenWhenNoneCouldBeListedSinceTheStart() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let before = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await before.loadContacts(for: ownerKey)
+        await before.waitForProfileRefreshForTesting()
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        await manager.deleteAllContactsBestEffort()
+
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()])
+    }
+
+    func testBestEffortDeleteNotesTheContactsItCouldNotRemoveAsDeleted() async throws {
+        storeEdits([carolKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        await host.failRemovals(of: [bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+
+        await manager.deleteAllContactsBestEffort()
+
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey, carolKey].sorted()])
+    }
+
+    func testBestEffortDeleteEndsAlsoWhileARemovalIsNeverAnswered() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let ended = OSAllocatedUnfairLock(initialState: [String]())
+        let manager = makeManager(host: host, fetch: { _ in nil }, contactLeaving: { key, isLeaving in
+            if !isLeaving {
+                ended.withLock { $0.append(key) }
+            }
+        })
+        try await manager.loadContacts(for: ownerKey)
+        // The wallet has him, the screen doesn't list him yet.
+        try await host.saveContact(publicKey: bobKey, isStillCurrent: { true })
+        await host.holdRemovals()
+        await host.failRemovals(of: [aliceKey])
+
+        let deletion = Task { await manager.deleteAllContactsBestEffort(limit: .milliseconds(500)) }
+        await eventually("a removal is held", timeout: .seconds(30)) { await host.heldRemovals >= 1 }
+        // Only so late that the test fails rather than hangs.
+        let lateAnswer = Task {
+            try await Task.sleep(for: .seconds(30))
+            await host.releaseRemovals()
+        }
+        await deletion.value
+        lateAnswer.cancel()
+        let held = await host.heldRemovals
+        XCTAssertEqual(held, 1, "It ended without an answer")
+
+        XCTAssertTrue(manager.contacts.isEmpty)
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "Also the one whose removal never began")
+
+        await host.releaseRemovals()
+        await eventually("the removal ended", timeout: .seconds(30)) { ended.withLock { !$0.isEmpty } }
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()], "A late failure takes no note back")
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved.sorted(), [aliceKey, bobKey].sorted(), "Nothing is removed once it was given up")
+    }
+
+    func testBestEffortDeleteGoesOnWhileContactsAreRemovedAndEndsOnceOneStalls() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey, dianaKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+        await host.holdRemovals()
+
+        // Answers three removals after 2.5 s each and the last one not at all, or only so late that the test fails rather than
+        // hangs.
+        let answers = Task {
+            for _ in 1 ... 3 {
+                while await host.heldRemovals < 1 {
+                    try Task.checkCancellation()
+                    await Task.yield()
+                }
+                try await Task.sleep(for: .seconds(2.5))
+                await host.releaseNextRemoval()
+            }
+            try await Task.sleep(for: .seconds(30))
+            await host.releaseRemovals()
+        }
+        await manager.deleteAllContactsBestEffort(limit: .seconds(4.5))
+        answers.cancel()
+
+        let held = await host.heldRemovals
+        XCTAssertEqual(held, 1, "The last removal is not answered")
+        let saved = await host.savedKeys
+        // The third answer is after the end of the limit that the first one renewed.
+        XCTAssertEqual(saved, [dianaKey], "Each removal renews the limit")
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey, carolKey, dianaKey].sorted()])
+        await host.releaseRemovals()
     }
 
     // MARK: - Edit and tags
@@ -2501,7 +2633,7 @@ final class ContactsManagerTests: XCTestCase {
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         clock: TestClock = TestClock(),
-        identity: String = ownerKey,
+        identity: String? = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
         openWalletIdentity: @escaping () -> String? = { nil },
         signIn: TestSignIn? = nil,
@@ -2624,6 +2756,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private var failingSaves: Set<String> = []
     private var failingRemovals: Set<String> = []
     private var removalError: Error = TransportError()
+    private var failsBeforeRemoval = false
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
     private var staleRead: [String]?
@@ -2674,9 +2807,11 @@ private actor FakeContactsHost: PaykitContactsHost {
         failingSaves = keys
     }
 
-    func failRemovals(of keys: Set<String>, with error: Error = TransportError()) {
+    /// `beforeRemoval` is before the wallet would be asked to remove them.
+    func failRemovals(of keys: Set<String>, with error: Error = TransportError(), beforeRemoval: Bool = false) {
         failingRemovals = keys
         removalError = error
+        failsBeforeRemoval = beforeRemoval
     }
 
     func holdSaves() {
@@ -2745,7 +2880,13 @@ private actor FakeContactsHost: PaykitContactsHost {
         return true
     }
 
-    func removeContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
+    func removeContact(
+        publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool, willRemove: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        if failsBeforeRemoval, failingRemovals.contains(publicKey) {
+            throw removalError
+        }
+        try await willRemove()
         if isHoldingRemovals {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }

@@ -32,6 +32,7 @@ struct PaymentRequestCard: View {
     var status: String?
     var isHighlighted = true
     var paymentDirection: PaymentRequestEntry.Direction?
+    var onlyWay: PaykitPaymentOption?
     var amountStatus: String?
     var isActionDisabled = false
     var onOpen: (() -> Void)?
@@ -181,8 +182,8 @@ struct PaymentRequestCard: View {
         if let paymentDirection {
             CircularIcon(
                 icon: paymentDirection.icon,
-                iconColor: request.paymentColors.icon,
-                backgroundColor: request.paymentColors.background,
+                iconColor: request.paymentColors(onlyWay: onlyWay).icon,
+                backgroundColor: request.paymentColors(onlyWay: onlyWay).background,
                 size: 40
             )
         } else if let contact {
@@ -443,7 +444,7 @@ struct PaymentRequestsView: View {
                                 isHighlighted: false,
                                 paymentDirection: request.paymentDirection,
                                 amountStatus: request.amountStatus,
-                                onOpen: request.hasDetails ? { navigation.navigate(.paymentRequestDetail(request.id)) } : nil
+                                onOpen: { navigation.navigate(.paymentRequestDetail(request.id)) }
                             )
                         }
                     }
@@ -699,7 +700,8 @@ struct PaymentRequestDetailView: View {
     }
 
     private func details(_ request: PaymentRequestEntry, createdAt: Date) -> some View {
-        let iconColor: Color = request.paymentDirection != nil && request.paymentOption == .usdt ? .usdtAccent : .purpleAccent
+        // As the arrow of a paid one. One nothing was paid for yet is purple.
+        let iconColor = request.paymentDirection == nil ? Color.purpleAccent : request.paymentColors.icon
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
             LabeledDetailCell(
@@ -718,15 +720,16 @@ struct PaymentRequestDetailView: View {
     }
 
     private func counterparty(_ request: PaymentRequestEntry) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             CaptionMText(t("wallet__payment_request_contact").localizedUppercase, textColor: .white64)
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 if let contact {
-                    PubkyContactAvatar(contact: contact, size: 48)
+                    PubkyContactAvatar(contact: contact, size: 40)
                 } else {
-                    ContactAvatarLetter(source: request.counterparty, size: 48)
+                    ContactAvatarLetter(source: request.counterparty, size: 40)
                 }
                 BodyMSBText(contact?.displayName ?? PubkyPublicKeyFormat.displayTruncated(request.counterparty))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -734,6 +737,7 @@ struct PaymentRequestDetailView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .frame(maxWidth: .infinity, alignment: .leading)
             CustomDivider()
+                .padding(.top, 8)
         }
     }
 

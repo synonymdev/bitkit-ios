@@ -266,6 +266,39 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertEqual(app.paykitRoute?.lnurl, decoded, "a later pick reuses the decoded LNURL")
     }
 
+    /// Its service is asked only then, and can stay silent.
+    @MainActor
+    func testAnLnurlTheRouterPicksIsntWaitedForLongerThanItsLimit() async {
+        snapshotAppDefaultsDomain()
+        let app = AppViewModel()
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "contact")
+        app.selectedWalletToPayFrom = .lightning
+        let lightning = lightning
+        let data = lnurlData(minSendableMsats: 1000)
+        let start = ContinuousClock.now
+
+        let outcome = await app.routeContactPayment(
+            PaykitRouteUi(endpoints: [lightning, onchain], offersSparkLeg: true),
+            amountSats: 2000,
+            source: .spending,
+            lightningSpendableSats: 10000,
+            onchainSpendableSats: 0,
+            request: nil,
+            router: { _, _, _, _, _ in .direct(endpoint: lightning) },
+            detailsLimit: .milliseconds(50),
+            decodeEndpoint: { _ in
+                try await Task { try await Task.sleep(for: .seconds(10)) }.value
+                return .lnurlPay(data: data)
+            }
+        )
+
+        XCTAssertEqual(outcome, .refused)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("wallet__send_paykit_no_route__title"))
+        XCTAssertNil(app.lnurlPayData, "Nothing is there to pay")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+        ToastWindowManager.shared.hideToast()
+    }
+
     @MainActor
     func testTheRouterIsAskedWithTheLnurlItsLimitsComeFrom() async {
         snapshotAppDefaultsDomain()
@@ -978,6 +1011,40 @@ final class PaykitRouteTests: XCTestCase {
         router.answer(.success(.service(leg: sparkLeg(amountSats: 20000, feeSats: 300))))
         await first.value
         XCTAssertEqual(outcome, .leg)
+    }
+
+    @MainActor
+    func testAQuoteAnsweredAfterASignOutTellsNothing() async {
+        for leaves in [false, true] {
+            for fails in [false, true] {
+                let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+                let continuing = SendAmountContinue()
+                var answer: Result<Int, Error>?
+
+                await continuing.run {
+                    do {
+                        answer = try await .success(continuing.quote(for: context) {
+                            if leaves {
+                                ToastWindowManager.shared.removePaymentToasts()
+                            }
+                            if fails {
+                                throw URLError(.timedOut)
+                            }
+                            return 1
+                        })
+                    } catch {
+                        answer = .failure(error)
+                    }
+                }
+
+                let name = "signed out: \(leaves), fails: \(fails)"
+                switch answer {
+                case .success: XCTAssertFalse(leaves || fails, name)
+                case let .failure(error): XCTAssertEqual(error is CancellationError, leaves, name)
+                case nil: XCTFail(name)
+                }
+            }
+        }
     }
 
     @MainActor

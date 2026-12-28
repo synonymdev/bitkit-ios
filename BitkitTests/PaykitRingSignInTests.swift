@@ -34,6 +34,10 @@ final class PaykitRingSignInTests: XCTestCase {
         var requests: [Data: PaykitRingSignInState] = [:]
         var enrollment: PaykitEnrollmentState?
         var hasPendingStore = false
+        /// Whether the pubky asked about is one made in Bitkit, whose key the phone has.
+        var isOwnPubky = false
+        var isRingsPubky = false
+        var marker: PaykitEnrollmentState?
         var openedLinks: [URL] = []
         var steps: [Step] = []
         var grants: [Data: PubkyGrantSession] = [:]
@@ -167,7 +171,7 @@ final class PaykitRingSignInTests: XCTestCase {
 
         func calls(_ launch: Launch = Launch()) -> PaykitRingSignInCalls {
             var randoms: UInt8 = 0
-            return PaykitRingSignInCalls(
+            var calls = PaykitRingSignInCalls(
                 begin: { _ in
                     try self.step(.begin, launch) {
                         self.hasPendingStore = true
@@ -307,6 +311,10 @@ final class PaykitRingSignInTests: XCTestCase {
                 now: { self.now },
                 sleep: { duration in await self.wait(TimeInterval(duration.components.seconds)) }
             )
+            calls.isOwnPubky = { _ in self.lock.withLock { self.isOwnPubky } }
+            calls.isRingsPubky = { _ in self.lock.withLock { self.isRingsPubky } }
+            calls.loadMarker = { self.lock.withLock { self.marker ?? self.enrollment } }
+            return calls
         }
     }
 
@@ -1010,6 +1018,72 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertNil(resumed)
         let isOpen = await signIn.isOpen(for: Self.pubky)
         XCTAssertTrue(isOpen)
+    }
+
+    /// A sign-out cut short took the key: what Ring approves now would link the pubky from Ring.
+    func testARequestForBitkitsOwnPubkyEndsOnceThatPubkyIsGone() async throws {
+        world.isOwnPubky = true
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        await fulfillment(of: [left], timeout: 10)
+        try world.approve(XCTUnwrap(world.openedLinks.first))
+        world.isOwnPubky = false
+
+        let isOpen = await signIn.isOpen(for: Self.pubky)
+        let resumed = await signIn.resume()
+
+        XCTAssertFalse(isOpen)
+        XCTAssertNil(resumed)
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+        XCTAssertEqual(world.installs, 0)
+    }
+
+    /// A restart leaves no answer of Paykit's, and a refused enrollment no marker.
+    func testRingsApprovalOfBitkitsOwnPubkyIsTakenAfterARestartWhileRingStillSharesIt() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        await fulfillment(of: [left], timeout: 10)
+        try world.approve(XCTUnwrap(world.openedLinks.first))
+        world.mayTakeWallet = false
+
+        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+        XCTAssertEqual(resumed?.ending, .signedIn)
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    func testASavedRequestNeverReplacesAnAppBitkitSignsForItself() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        await fulfillment(of: [left], timeout: 10)
+        try world.approve(XCTUnwrap(world.openedLinks.first))
+        var marker = try PaykitEnrollmentState.fresh(identity: Self.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([0xB2])
+        world.marker = marker
+
+        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+        XCTAssertNil(resumed)
+        XCTAssertNil(world.saved)
+        XCTAssertNil(world.enrollment)
+        XCTAssertEqual(world.installs, 0)
+    }
+
+    /// The sign-out ended between the retry's check and its request.
+    func testARetryOfBitkitsOwnPubkyIsNeverSavedAsASignInOfRingsPubky() async {
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky, isOfOwnPubky: true)
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertNil(world.saved)
+        XCTAssertEqual(world.openedLinks, [])
     }
 
     func testLeavingBeforeTheWaitBeginsOpensNothingAndKeepsTheSavedRequest() async {

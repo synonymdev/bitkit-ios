@@ -319,6 +319,33 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testAPaymentSaysNothingOnceItsIdentityLeft() async throws {
+        host.whilePaying = { @MainActor in ToastWindowManager.shared.removePaymentToasts() }
+        let answers: [Result<PaykitPayment, Error>] = [
+            .success(PaykitPayment(result: .refused(code: "identity_unconfirmed"), attempt: nil)),
+            .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)),
+            .success(PaykitPayment(result: .outcome(.paid(attemptId: "a1", proofMessageId: nil)), attempt: nil)),
+            .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: nil)),
+            .failure(PaykitSendRefused(reason: "amount differs", message: t("wallet__contact_pay_refused"))),
+        ]
+        for answer in answers {
+            for context in [request, contact] {
+                host.answer = answer
+                let send = send(context)
+                let plan = try send.plan(rail: .onchain, sats: 1500, destination: context.destination(.onchain))
+
+                do {
+                    let gone = try await send.pay(plan, isShown: { false })
+                    XCTAssertNil(gone, "\(answer)")
+                } catch {
+                    XCTAssertTrue(error is CancellationError, "\(answer): \(error)")
+                }
+
+                XCTAssertEqual(notices.withLock { $0 }, [], "\(answer)")
+            }
+        }
+    }
+
     func testAPaymentThatTheWalletLeftSaysNothingOnceItsScreenIsGone() async throws {
         for error in [CancellationError(), WalletError.Closed] as [Error] {
             host.answer = .failure(error)
@@ -565,9 +592,9 @@ final class PaykitSendTests: XCTestCase {
 
     /// No screen of Send says it.
     func testAPaymentThatMayBePaidAlreadyIsToldAlsoWhileSendIsOpen() async throws {
-        let unwritten = PaymentOutcome.paidOutcomeUnwritten(attemptId: "a1")
+        let divergent = PaymentOutcome.recordDivergent(attemptId: "a1", record: Data([1]))
         let cases: [(outcome: PaymentOutcome, isShown: Bool)] = [
-            (.uncertain(attemptId: "a1"), true), (.uncertain(attemptId: "a1"), false), (unwritten, false),
+            (.uncertain(attemptId: "a1"), true), (.uncertain(attemptId: "a1"), false), (divergent, true), (divergent, false),
         ]
         var send = send(request)
         send.effects.isPaidInApp = { $0 == "a2" }
@@ -583,22 +610,32 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
-    /// Paykit can't write how a payment ended while its service is away. Send goes on to show one whose method said that it paid as sent.
     func testAPaymentTheAppSawSettleIsntDoubted() async throws {
-        let unwritten = PaymentOutcome.paidOutcomeUnwritten(attemptId: "a1")
-        let cases: [(outcome: PaymentOutcome, isShown: Bool, isKnown: Bool)] = [
-            (unwritten, true, false), (unwritten, false, true), (.uncertain(attemptId: "a1"), true, true),
-            (.uncertain(attemptId: "a1"), false, true),
-        ]
-        for (outcome, isShown, isKnown) in cases {
+        for isShown in [true, false] {
             notices.withLock { $0 = [] }
-            host.answer = .success(PaykitPayment(result: .outcome(outcome), attempt: attempt(.lightning)))
+            host.answer = .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: attempt(.lightning)))
             var send = send(request)
-            send.effects.isPaidInApp = { isKnown && $0 == "a1" }
+            send.effects.isPaidInApp = { $0 == "a1" }
 
             _ = try await send.pay(send.plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain)), isShown: { isShown })
 
-            XCTAssertEqual(notices.withLock { $0 }, [], "\(outcome), open: \(isShown)")
+            XCTAssertEqual(notices.withLock { $0 }, [], "open: \(isShown)")
+        }
+    }
+
+    /// Paykit can't write how a payment ended while its service is away, though the payment's method says that it paid.
+    func testAPaymentWhoseMethodPaidIsShownAsSentBeforePaykitHasWrittenIt() async throws {
+        for isShown in [true, false] {
+            notices.withLock { $0 = [] }
+            let unwritten = PaykitPayment(result: .outcome(.paidOutcomeUnwritten(attemptId: "a1")), attempt: attempt(.lightning))
+            host.answer = .success(unwritten)
+            let send = send(request)
+
+            _ = try await send.pay(send.plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain)), isShown: { isShown })
+
+            XCTAssertEqual(notices.withLock { $0 }, isShown ? [] : [.paid], "open: \(isShown)")
+            let route = await send.route(after: unwritten)
+            guard case .success = route else { return XCTFail("\(route)") }
         }
     }
 
@@ -653,6 +690,29 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    /// The end was left to the screen of Send, which closed only after the identity that paid had left.
+    func testAnEndItsPendingScreenDidNotShowIsNotToldAfterASignOut() async throws {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
+        let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+
+        for outcome in [paid, .failed(attemptId: "a1", reason: "refused")] {
+            ToastWindowManager.shared.hideToast()
+            let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+            let app = AppViewModel()
+            app.contactPaymentContext = context
+            let send = send(context)
+            await send.follow(PaykitPayment(result: .outcome(.pending(attemptId: "a1")), attempt: nil), to: onchain, in: app)
+            try await send.effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+            ToastWindowManager.shared.removePaymentToasts()
+
+            app.resetSendState()
+
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(outcome)")
+            XCTAssertEqual(app.isPaid(attempt: "a1"), outcome == paid, "\(outcome)")
+        }
+    }
+
     /// Paykit can tell the end before the pending screen finds out, and the user close Send in between.
     func testAnEndItsPendingScreenDidNotShowIsToldOnceSendCloses() async throws {
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
@@ -685,6 +745,35 @@ final class PaykitSendTests: XCTestCase {
             ToastWindowManager.shared.hideToast()
             app.resetSendState()
             XCTAssertNil(ToastWindowManager.shared.currentToast, "\(name): told once")
+        }
+    }
+
+    /// The toast names no one, but it is about a payment of the identity that left.
+    func testAPendingPaymentThatEndsAfterASignOutSaysNothing() async {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        // With Send still on the payment, its screen is told first and the toast comes once Send closes.
+        for (isOnScreen, leaves) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "on screen: \(isOnScreen), signed out: \(leaves)"
+            let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+            let app = AppViewModel()
+            app.contactPaymentContext = isOnScreen ? context : nil
+            await app.followPendingPayment("abcd", attemptId: "a1", context: context) { nil }
+            ToastWindowManager.shared.hideToast()
+
+            if isOnScreen {
+                app.failPendingPayment("abcd")
+            }
+            if leaves {
+                ToastWindowManager.shared.removePaymentToasts()
+            }
+            if isOnScreen {
+                app.resetSendState()
+            } else {
+                app.failPendingPayment("abcd")
+            }
+
+            XCTAssertEqual(ToastWindowManager.shared.currentToast == nil, leaves, name)
+            ToastWindowManager.shared.hideToast()
         }
     }
 
@@ -1070,7 +1159,7 @@ final class PaykitSendTests: XCTestCase {
                 "wallet__payment_request_waiting_for_details", "wallet__payment_request_waiting_for_details"
             ),
             (
-                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable"],
+                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended", "transport_no_answer"],
                 "wallet__payment_request_identity_unconfirmed", "wallet__payment_request_identity_unconfirmed"
             ),
             (
@@ -1191,6 +1280,19 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false, false])
     }
 
+    /// Paykit says that it waits for a list also when it couldn't ask for one, and none can arrive then.
+    func testAContactIsSaidToBeConnectingOnlyWhileTheFeedCanBeRead() async throws {
+        host.contacts = ["contact"]
+        host.listSenders = ["contact"]
+        host.isReadable = false
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+
+        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+
+        XCTAssertEqual(payment, .failure(messageKey: "wallet__payment_request_identity_unconfirmed"))
+        XCTAssertFalse(host.hasWaited)
+    }
+
     func testLeavingEndsTheWaitForASavedContactsList() async throws {
         let (arrivals, continuation) = AsyncStream<Void>.makeStream()
         host.contacts = ["contact"]
@@ -1234,6 +1336,8 @@ final class PaykitSendTests: XCTestCase {
             (.NeedsUser(failure: failure("identity_unconfirmed")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("identity_unavailable")), "wallet__payment_request_identity_unconfirmed"),
             (.RetryLater(failure: failure("dispatch_unavailable")), "wallet__payment_request_identity_unconfirmed"),
+            (.RetryLater(failure: failure("wait_ended")), "wallet__payment_request_identity_unconfirmed"),
+            (.OutcomeUnknown(failure: failure("transport_no_answer")), "wallet__payment_request_identity_unconfirmed"),
             (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
             (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
         ]
@@ -1257,6 +1361,23 @@ final class PaykitSendTests: XCTestCase {
 
         XCTAssertEqual(payment, .failure(messageKey: "other__try_again"))
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false])
+    }
+
+    /// Paykit isn't asked for the next currency then, as that would take as long again.
+    func testAContactWithoutAnAnswerForOneCurrencyIsPaidInTheOther() async throws {
+        let shown = destinations[0]
+        for answersBitcoin in [true, false] {
+            host.contactAsks = []
+            host.contactAnswer = { amount, _ in
+                guard answersBitcoin, amount.asset == PaykitBitcoin.asset else { throw PaykitSendRefused.noAnswer }
+                return [shown]
+            }
+
+            let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: true, host: host)
+
+            XCTAssertEqual(payment, answersBitcoin ? .open([shown]) : .failure(messageKey: "wallet__payment_request_identity_unconfirmed"))
+            XCTAssertEqual(host.contactAsks.count, answersBitcoin ? 2 : 1)
+        }
     }
 
     func testAPubkyThatIsNotSavedIsPaidAtItsPublicDetails() async throws {
@@ -1657,9 +1778,11 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
+    var duringContactAsk: () async -> Void = {}
     var contacts: Set<String> = []
     var contactsBeingPaid: Set<String> = []
     var listSenders: Set<String> = []
+    var isReadable = true
     /// What the host yields as the contact's lists arrive; the wait is over at once without it.
     var arrivals: AsyncStream<Void>?
     private(set) var waits: [Duration] = []
@@ -1674,7 +1797,12 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func destinations(ofContact _: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination] {
         contactAsks.append(ContactAsk(amount: amount, isEntered: isEntered, isPublic: isPublic))
+        await duringContactAsk()
         return try contactAnswer(amount, isPublic)
+    }
+
+    func isFeedReadable() async throws -> Bool {
+        isReadable
     }
 
     func isContact(_ publicKey: String) async throws -> Bool {
@@ -1714,7 +1842,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func decline(_: RequestId) async throws {}
-    func endSubscription(_: RequestId) async throws {}
+    func endSubscription(_: RequestId) async throws -> Bool {
+        false
+    }
 
     func sendRequest(
         to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?, as _: PaykitRequestSend
@@ -1726,7 +1856,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
         []
     }
 
-    func cancelSentRequest(_: UUID) async throws {}
+    func cancelSentRequest(_: UUID) async throws -> Bool {
+        false
+    }
 }
 
 private struct SentFollowup: OnchainSendLocalFollowupHandling {

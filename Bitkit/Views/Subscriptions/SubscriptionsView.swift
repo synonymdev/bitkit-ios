@@ -51,6 +51,7 @@ final class SubscriptionsModel {
     private let host: PaykitRequestsHost
     private let retryDelay: TimeInterval
     private let walletStarts: PaykitWalletStarts
+    private let now: () -> Date
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
     @ObservationIgnored private var nextLoad: Task<Void, Never>?
@@ -59,10 +60,11 @@ final class SubscriptionsModel {
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared, retryDelay: TimeInterval = 30, underWay: PaykitActionsUnderWay? = nil,
-        walletStarts: PaykitWalletStarts? = nil
+        walletStarts: PaykitWalletStarts? = nil, now: @escaping () -> Date = { Date() }
     ) {
         self.host = host
         self.retryDelay = retryDelay
+        self.now = now
         self.underWay = underWay ?? .shared
         self.walletStarts = walletStarts ?? .shared
     }
@@ -76,7 +78,7 @@ final class SubscriptionsModel {
     func load() async {
         loads += 1
         let load = loads
-        let started = Date()
+        let started = now()
         listRead.loadStarts()
         if let identity = host.identity {
             if let listedIdentity, listedIdentity != identity {
@@ -112,8 +114,10 @@ final class SubscriptionsModel {
         self.listRead = listRead
         nextLoad?.cancel()
         // A proposal expires only by a read since its deadline.
-        let deadline = subscriptions.filter(\.isProposal).compactMap(\.proposalExpiresAt).filter { $0 > started }.min()
-        let delays = [isRepeated ? retryDelay : nil, deadline.map { max(0, $0.timeIntervalSinceNow) }]
+        let date = now()
+        let readAt = started.readTime(endedAt: date)
+        let deadline = subscriptions.filter(\.isProposal).compactMap(\.proposalExpiresAt).filter { $0 > readAt }.min()
+        let delays = [isRepeated ? retryDelay : nil, deadline.map { max(0, $0.timeIntervalSince(date)) }]
         nextLoad = delays.compactMap(\.self).min().map { delay in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(delay))
@@ -123,12 +127,24 @@ final class SubscriptionsModel {
         }
     }
 
+    /// `opened`, or as listed once the list calls its proposal expired, which Paykit doesn't accept any more.
+    func reviewed(_ opened: PaykitSubscription) -> PaykitSubscription {
+        subscriptions.first { $0.id == opened.id && $0.lifecycleState == .proposalExpired } ?? opened
+    }
+
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription
-    /// runs then or Paykit kept the acceptance. It approves a payment of the amount its review showed, and no other.
-    func accept(_ proposal: PaykitSubscription) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
+    /// runs then or Paykit kept the acceptance, which `onKept` hears before anything else. It approves a payment of the amount its
+    /// review showed, and no other.
+    func accept(
+        _ proposal: PaykitSubscription, onKept: () -> Void = {}
+    ) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
         guard case let .incoming(request) = proposal.id else { throw PaykitRequestsError.unknownRequest }
         return try await underWay.run(.accept, on: .subscription(proposal.id)) {
-            try await acceptNow(proposal, request: request)
+            let acceptance = try await acceptNow(proposal, request: request)
+            if case .kept = acceptance {
+                onKept()
+            }
+            return acceptance
         } isListed: { acceptance in
             guard case .sent = acceptance else { return false }
             return true
@@ -139,6 +155,8 @@ final class SubscriptionsModel {
         _ proposal: PaykitSubscription, request: RequestId
     ) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
         guard case let .sent(approved) = try await host.acceptSubscription(request, isHoldShown: proposal.isHeld) else { return .kept }
+        // The lists can wait for the wallet, which may be busy for long.
+        underWay.wasConfirmed(.subscription(proposal.id))
         let accepted = try await host.incomingSubscriptions()
         guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
@@ -151,12 +169,15 @@ final class SubscriptionsModel {
     }
 
     /// Ends a subscription the user pays, or deletes one the user created. The other side is told and no later period is due.
-    /// The list shows it as ended from then on, also while Paykit keeps that.
-    func cancel(_ subscription: PaykitSubscription) async throws {
+    /// The list shows it as ended from then on, also while Paykit keeps that, which `onKept` hears as for `accept`.
+    func cancel(_ subscription: PaykitSubscription, onKept: () -> Void = {}) async throws {
         try await underWay.run(.end, on: .subscription(subscription.id)) {
-            switch subscription.id {
+            let isKept = switch subscription.id {
             case let .incoming(request): try await host.endSubscription(request)
             case let .sent(order): try await host.cancelSentRequest(order)
+            }
+            if isKept {
+                onKept()
             }
         }
     }
@@ -198,7 +219,7 @@ struct SubscriptionsView: View {
     }
 
     private var subscriptions: [PaykitSubscription] {
-        model.shown(before: paymentRequests.subscriptions)
+        model.shown(before: paymentRequests.subscriptionsOfIdentity)
     }
 
     private var proposals: [PaykitSubscription] {
@@ -607,7 +628,7 @@ struct SubscriptionDetailView: View {
     @State private var now = Date()
 
     private var subscription: PaykitSubscription? {
-        model.shown(before: paymentRequests.subscriptions).first { $0.id == id }
+        model.shown(before: paymentRequests.subscriptionsOfIdentity).first { $0.id == id }
     }
 
     var body: some View {
@@ -745,6 +766,7 @@ struct SubscriptionDetailView: View {
                         subtitleOverride: Self.dateFormatter.string(from: payment.period.startDate),
                         isHighlighted: false,
                         paymentDirection: payment.isPending ? nil : subscription.isCreatedByUser ? .outgoing : .incoming,
+                        onlyWay: subscription.onlyWay,
                         amountStatus: payment.isPending ? t("wallet__payment_request_status_pending").localizedLowercase : nil
                     )
                 }
@@ -778,8 +800,8 @@ struct SubscriptionSheet: View {
     @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     let config: SubscriptionSheetItem
-    /// How long it shows that Paykit still has to answer.
-    private let answerLimit: Duration
+    /// How long it shows that Paykit still has to answer, instead of `answerLimit(for:)`.
+    private let answerLimit: Duration?
     private let askAboutNotifications: () -> Void
     private let isInBackground: () -> Bool
 
@@ -800,7 +822,7 @@ struct SubscriptionSheet: View {
     init(
         config: SubscriptionSheetItem,
         allowances: PaykitAllowancesModel? = nil,
-        answerLimit: Duration = PaykitRequestSend.answerLimit,
+        answerLimit: Duration? = nil,
         askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() },
         isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }
     ) {
@@ -875,7 +897,7 @@ struct SubscriptionSheet: View {
             case let .allowanceReview(entry):
                 AllowanceReviewView(model: allowances, entry: entry, isAnswered: isAnswered) { close(reason: "Allowance review closed") }
             case let .allowanceDetail(entry):
-                AllowanceDetailView(model: allowances, entry: entry)
+                AllowanceDetailView(model: allowances, entry: entry) { tellUnconfirmed(.allowance(entry.record)) }
             }
         }
         .background {
@@ -921,10 +943,11 @@ struct SubscriptionSheet: View {
             }
         }
         .task(id: awaited) {
-            guard awaited != nil else { return }
-            try? await Task.sleep(for: answerLimit)
+            guard let subject = awaited else { return }
+            try? await Task.sleep(for: answerLimit ?? Self.answerLimit(for: subject))
             // The answer can have come just now.
             guard !Task.isCancelled, awaited != nil else { return }
+            tellUnconfirmed(subject)
             // As when the user closes it: Paykit's call goes on, and the list shows what it is about as it is.
             close(reason: "Paykit takes long to answer")
         }
@@ -941,6 +964,23 @@ struct SubscriptionSheet: View {
         case .create, .createAmount, .createRecipient, .proposalSent, .success, .details, .allowanceContact, .allowanceSet: nil
         }
         return subject.flatMap { model.underWay.action(on: $0) == nil ? nil : $0 }
+    }
+
+    /// Paykit is stopped from waiting for its server before an Allowance's sheet closes, so its own answer normally still shows there.
+    static func answerLimit(for subject: PaykitActionsUnderWay.Subject) -> Duration {
+        switch subject {
+        case .subscription: PaykitRequestSend.answerLimit
+        case .allowance, .contact: .seconds(8)
+        }
+    }
+
+    /// Says once that what the user asked for here isn't confirmed yet, unless they left.
+    private func tellUnconfirmed(_ subject: PaykitActionsUnderWay.Subject) {
+        guard isOpen, model.underWay.tellsUnconfirmed(subject) else { return }
+        app.toast(
+            type: .info, title: t("subscriptions__pending"), description: t("subscriptions__unanswered_description"),
+            accessibilityIdentifier: "PaymentRequestUnconfirmedToast"
+        )
     }
 
     /// Whether this sheet is still up. One that the user drags down can come back, so it has to show what was done meanwhile.
@@ -992,7 +1032,7 @@ struct SubscriptionSheet: View {
 
     private func review(_ subscription: PaykitSubscription) -> some View {
         SubscriptionReviewContent(
-            subscription: subscription,
+            subscription: model.reviewed(subscription),
             now: now,
             isLoading: isAccepting || model.underWay.action(on: .subscription(subscription.id)) != nil,
             onDetails: {
@@ -1015,7 +1055,8 @@ struct SubscriptionSheet: View {
         guard !isAccepting else { throw CancellationError() }
         isAccepting = true
         defer { isAccepting = false }
-        guard case let .sent(due) = try await model.accept(subscription), isOpen else {
+        let acceptance = try await model.accept(subscription) { tellUnconfirmed(.subscription(subscription.id)) }
+        guard case let .sent(due) = acceptance, isOpen else {
             // The user left, or nothing says yet that the subscription runs, so its proposal stays in the list.
             close(reason: "Subscription acceptance kept")
             return
@@ -1116,7 +1157,7 @@ struct SubscriptionSheet: View {
                 isLoading: model.underWay.action(on: .subscription(subscription.id)) != nil
             ) {
                 do {
-                    try await model.cancel(subscription)
+                    try await model.cancel(subscription) { tellUnconfirmed(.subscription(subscription.id)) }
                 } catch {
                     Self.report(error, app: app, close: close)
                     throw error

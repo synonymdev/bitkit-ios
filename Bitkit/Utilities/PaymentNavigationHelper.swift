@@ -283,13 +283,30 @@ struct PaymentNavigationHelper {
         return .usdt(recipient: usdt.value, amount: price.inputValue)
     }
 
-    /// True while the user is still where they picked a contact: on the same `visit` of its screen, under the same sheet and
-    /// with the app not locked since. Reads all three now.
+    /// True while the user is still where they picked a contact: on the same `visit` of its screen, under the same sheet, with the
+    /// app not locked and the identity not gone since. Reads all four now.
     static func contactPickCheck(app: AppViewModel, sheets: SheetViewModel, visit: @escaping () -> Int?) -> () -> Bool {
         let isBeforeLock = app.lockCheck()
         let pickedOn = visit()
         let presentationID = sheets.activeSheetConfiguration?.presentationID
-        return { isBeforeLock() && visit() == pickedOn && sheets.activeSheetConfiguration?.presentationID == presentationID }
+        let removals = ToastWindowManager.paymentToastRemovals
+        return {
+            isBeforeLock() && visit() == pickedOn && sheets.activeSheetConfiguration?.presentationID == presentationID
+                && ToastWindowManager.paymentToastRemovals == removals
+        }
+    }
+
+    /// Says why a contact can't be paid now. It goes with the identity, see `ToastWindowManager.removePaymentToasts`.
+    static func tellContactNotOpened(_ type: Toast.ToastType, _ description: String, in app: AppViewModel) {
+        app.toast(
+            type: type, title: t("slashtags__error_pay_title"), description: description,
+            accessibilityIdentifier: "PaymentRequestContactNotOpenedToast"
+        )
+    }
+
+    /// Says that what a contact lists couldn't be read, or that nothing says yet where it can be paid.
+    static func tellContactUnread(_ error: Error, in app: AppViewModel) {
+        tellContactNotOpened(.warning, (error as? PaykitSendRefused)?.message ?? t("slashtags__error_pay_not_opened_msg"), in: app)
     }
 
     static func openPrivateContactPayment(
@@ -308,7 +325,7 @@ struct PaymentNavigationHelper {
         guard canContinue() else { return }
 
         do {
-            let result = try await resolvePayment()
+            let result = try await PaykitDispatchWait.$isShown.withValue({ isCurrent() }) { try await resolvePayment() }
             guard canContinue() else { return }
             switch result {
             case let .open(destinations):
@@ -333,11 +350,7 @@ struct PaymentNavigationHelper {
                 } catch {
                     guard canContinue(), app.ownsContactPaymentContext(context) else { return }
                     Logger.warn("Failed to decode private contact payment request", context: "PaymentNavigationHelper")
-                    app.toast(
-                        type: .warning,
-                        title: t("slashtags__error_pay_title"),
-                        description: t("slashtags__error_pay_not_opened_msg")
-                    )
+                    tellContactUnread(error, in: app)
                     return
                 }
 
@@ -350,7 +363,7 @@ struct PaymentNavigationHelper {
                 present(route, context)
 
             case let .failure(messageKey):
-                app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t(messageKey))
+                tellContactNotOpened(.warning, t(messageKey), in: app)
             }
         } catch is CancellationError {
             return
@@ -361,7 +374,7 @@ struct PaymentNavigationHelper {
                 context: "PaymentNavigationHelper"
             )
             if !app.showWalletPaused(error), let description = contactPaymentErrorDescription(error) {
-                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
+                tellContactNotOpened(.error, description, in: app)
             }
         }
     }

@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import SwiftUI
 import UIKit
@@ -156,6 +157,7 @@ final class PaymentNavigationHelperTests: XCTestCase {
                 navigation.navigate(.contacts)
             }),
             ("another sheet", { _, sheets, _ in sheets.showSheet(.receive) }),
+            ("signed out", { _, _, _ in ToastWindowManager.shared.removePaymentToasts() }),
         ]
         defer { ToastWindowManager.shared.hideToast() }
 
@@ -180,6 +182,29 @@ final class PaymentNavigationHelperTests: XCTestCase {
                 XCTAssertNil(ToastWindowManager.shared.currentToast, name)
                 XCTAssertNil(app.contactPaymentContext, name)
             }
+        }
+    }
+
+    /// Also when it waits behind how an earlier payment ended.
+    func testWhyAContactCantBePaidGoesWithTheIdentity() async {
+        let app = contactPayApp(sheets: SheetViewModel()) { _ in self.contactPayInvoice }
+        for waits in [false, true] {
+            await hideToasts()
+            if waits {
+                PaykitAppOutcomeEffects.show(.contactPaymentFailed)
+            }
+            await openContactPayment(app: app) {
+                .failure(messageKey: "usdt__error_pending")
+            } present: { _, _ in
+                XCTFail("Opened Send")
+            }
+            let shown = ToastWindowManager.shared.currentToast?.description
+            XCTAssertEqual(shown, t(waits ? "wallet__payment_request_failed" : "usdt__error_pending"))
+
+            ToastWindowManager.shared.removePaymentToasts()
+
+            let left = await hideToasts()
+            XCTAssertEqual(left, [], "waits: \(waits)")
         }
     }
 
@@ -888,6 +913,43 @@ final class PaymentNavigationHelperTests: XCTestCase {
         )
     }
 
+    /// Paykit's waits are ended only for a user who still waits.
+    func testAContactsDetailsAreWaitedForOnlyWhileTheirScreenIsUp() async {
+        let isOpen = OSAllocatedUnfairLock(initialState: true)
+        var shown: [Bool] = []
+
+        await openContactPayment(app: AppViewModel(), isCurrent: { isOpen.withLock { $0 } }, resolvePayment: {
+            shown.append(PaykitDispatchWait.isShown())
+            isOpen.withLock { $0 = false }
+            shown.append(PaykitDispatchWait.isShown())
+            return .failure(messageKey: "wallet__contact_pay_refused")
+        }, present: { _, _ in XCTFail("The user left") })
+
+        XCTAssertEqual(shown, [true, false])
+    }
+
+    func testAContactWhoseLnurlGivesNoAnswerCantBeCheckedNow() async {
+        let lnurl = destination(PaykitBitcoin.lightningLnurl, "lnurl1xyz")
+        let data = LnurlPayData(
+            uri: "lnurl1xyz", callback: "", minSendable: 1000, maxSendable: 9_000_000, metadataStr: "", commentAllowed: nil,
+            allowsNostr: false, nostrPubkey: nil
+        )
+        let app = contactPayApp(sheets: SheetViewModel(), detailsLimit: .milliseconds(50)) { _ in
+            try await Task { try await Task.sleep(for: .seconds(10)) }.value
+            return .lnurlPay(data: data)
+        }
+        // With an address as well, each is read by itself where Spark can pay it.
+        for ways in [[lnurl], [lnurl, destination(onchainEndpoint, contactPayAddress)]] {
+            await hideToasts()
+
+            await openContactPayment(app: app) { .open(ways) } present: { _, _ in XCTFail("Opened Send") }
+
+            let toast = ToastWindowManager.shared.currentToast
+            XCTAssertEqual(toast?.description, t("wallet__payment_request_identity_unconfirmed"), "\(ways.count) ways")
+        }
+        await hideToasts()
+    }
+
     private func openContactPayment(
         app: AppViewModel,
         isCurrent: @escaping () -> Bool = { true },
@@ -916,7 +978,9 @@ final class PaymentNavigationHelperTests: XCTestCase {
         .onChain(invoice: OnChainInvoice(address: contactPayAddress, amountSatoshis: 0, label: nil, message: nil, params: nil))
     }
 
-    private func contactPayApp(sheets: SheetViewModel, decode: @escaping (String) async throws -> BitkitCore.Scanner) -> AppViewModel {
+    private func contactPayApp(
+        sheets: SheetViewModel, detailsLimit: Duration = LnurlHelper.detailsLimit, decode: @escaping (String) async throws -> BitkitCore.Scanner
+    ) -> AppViewModel {
         AppViewModel(
             sheetViewModel: sheets,
             navigationViewModel: NavigationViewModel(),
@@ -924,7 +988,9 @@ final class PaymentNavigationHelperTests: XCTestCase {
                 state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
                                           totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
                 canSendLightning: { _ in false },
-                decodeInvoice: decode
+                decodeInvoice: decode,
+                canRouteThroughSpark: { true },
+                detailsLimit: detailsLimit
             )
         )
     }

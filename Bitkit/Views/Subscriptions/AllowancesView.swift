@@ -139,10 +139,13 @@ final class PaykitAllowancesModel {
         try await change(.decline, on: .allowance(allowance.record)) { try await host.reject(allowance) } isListed: { isGone(allowance) }
     }
 
-    func end(_ allowance: PaykitAllowance) async throws {
+    /// `onKept` hears when nothing confirms the end yet, before the list shows it.
+    func end(_ allowance: PaykitAllowance, onKept: () -> Void = {}) async throws {
         // Paykit can have kept the end. Another app pays under it until that is sent, so the user can end it once more.
         try await change(.end, on: .allowance(allowance.record), busyUntilRead: !allowance.isPaidElsewhere) {
-            try await host.end(allowance)
+            if try await host.end(allowance) {
+                onKept()
+            }
         } isListed: {
             hasEntries && entry(id: allowance.id)?.canEnd != true
         }
@@ -165,8 +168,8 @@ final class PaykitAllowancesModel {
         do {
             try await host.resumeAutomaticPayments(paused)
         } catch {
-            // Part of it may have gone through, such as one Allowance of several resumed.
-            await load()
+            // Part of it may have gone through, such as one Allowance of several resumed. The error doesn't wait for that read.
+            Task { await load() }
             throw PaykitWalletService.openWalletIdentity == identity ? error : CancellationError()
         }
         await load()
@@ -1013,6 +1016,8 @@ struct AllowanceDetailView: View {
 
     let model: PaykitAllowancesModel
     let entry: PaykitAllowance
+    /// Hears when nothing confirms yet that the Allowance ended.
+    let onKept: () -> Void
 
     @State private var isShown = false
 
@@ -1078,7 +1083,7 @@ struct AllowanceDetailView: View {
             guard isShown, PaykitWalletService.openWalletIdentity == identity else { throw CancellationError() }
         }
         do {
-            try await model.end(reviewed)
+            try await model.end(reviewed, onKept: onKept)
         } catch {
             app.toastAllowanceFailure(error)
             throw error

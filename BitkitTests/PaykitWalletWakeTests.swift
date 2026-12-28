@@ -116,6 +116,19 @@ final class PaykitWalletWakeTests: XCTestCase {
         }
     }
 
+    func testFinishingAnEarlierReadCannotClearANewerWake() throws {
+        let marker = PaykitWalletWake.missedAllowanceCheck(in: directory)
+        try PaykitWalletWake.markWake(at: marker)
+        let checked = try Data(contentsOf: marker)
+        try PaykitWalletWake.markWake(at: marker)
+        let newer = try Data(contentsOf: marker)
+        XCTAssertNotEqual(checked, newer)
+        PaykitWalletWake.clearWake(at: marker, checked: checked)
+        XCTAssertEqual(try Data(contentsOf: marker), newer)
+        PaykitWalletWake.clearWake(at: marker, checked: newer)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     func testAnUnwritableMarkerPreventsTheReadAndClosesTheWallet() async throws {
         let marker = PaykitWalletWake.missedAllowanceCheck(in: directory)
         try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: true)

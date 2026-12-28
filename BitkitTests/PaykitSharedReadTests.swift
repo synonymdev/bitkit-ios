@@ -83,6 +83,42 @@ final class PaykitSharedReadTests: XCTestCase {
         }
     }
 
+    /// Nothing tells how long before that it began.
+    func testAnAnswerFromBeforeTheClockWasSetBackSaysNothingOfALaterDeadline() async throws {
+        let (shared, wallet) = (PaykitSharedRead<Int>(), Wallet())
+        func asked(at seconds: TimeInterval, since deadline: TimeInterval? = nil) async throws -> (value: Int, began: Date) {
+            try await shared.timed(
+                of: wallet, since: deadline.map(Date.init(timeIntervalSince1970:)), now: Date(timeIntervalSince1970: seconds)
+            ) { [self] in next() }
+        }
+        _ = try await asked(at: 1000)
+        for seconds in [500, 700, 1100] as [TimeInterval] {
+            let kept = try await asked(at: seconds)
+            XCTAssertEqual(kept.value, 1)
+            XCTAssertLessThan(kept.began, Date(timeIntervalSince1970: 500), "Asked at \(seconds)")
+        }
+
+        let new = try await asked(at: 1200, since: 400)
+        XCTAssertEqual(new.value, 2)
+        XCTAssertEqual(new.began, Date(timeIntervalSince1970: 1200))
+    }
+
+    func testAnAnswerWhoseReadTheClockWasSetBackDuringSaysNothingOfALaterDeadline() async throws {
+        let (shared, wallet) = (PaykitSharedRead<Int>(), Wallet())
+        let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1000))
+        for (end, began) in [(500, .distantPast), (600, Date(timeIntervalSince1970: 500))] as [(TimeInterval, Date)] {
+            let answer = try await shared.timed(of: wallet, now: clock.withLock { $0 }) { [self] in
+                clock.withLock { $0 = Date(timeIntervalSince1970: end) }
+                return next()
+            }
+            XCTAssertEqual(answer.began, began, "Ended at \(end)")
+            let later = try await shared.timed(of: wallet, now: Date(timeIntervalSince1970: 2000)) { [self] in next() }
+            XCTAssertEqual(later.value, answer.value)
+            XCTAssertEqual(later.began, began, "Ended at \(end), and asked for once the clock is past its beginning")
+            shared.expire()
+        }
+    }
+
     func testAnotherWalletNeverGetsAKeptAnswer() async throws {
         let shared = PaykitSharedRead<Int>()
         var wallet = Wallet()

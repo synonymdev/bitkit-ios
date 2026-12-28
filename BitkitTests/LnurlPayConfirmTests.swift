@@ -437,6 +437,46 @@ final class LnurlPayConfirmTests: XCTestCase {
         ), payee: "pubkycontact")), request: .init(request: requestId))
     }
 
+    func testWhyAContactCantBePaidGoesWithTheIdentity() async {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        await hideToasts()
+        let lnurl = "https://example.com/pay"
+        let app = AppViewModel()
+        app.lnurlPayData = LnurlPayData(
+            uri: lnurl, callback: lnurl, minSendable: 223_000, maxSendable: 223_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        // For another amount than the one to pay, so the contact's details are asked for again, and no wallet is open.
+        app.contactPaymentContext = ContactPaymentContext(
+            publicKey: "pubkycontact", destinations: requestContext(lnurl: lnurl, sats: 100).destinations
+        )
+        let view = LnurlPayConfirm(
+            navigationPath: .constant([]), isSubmittingPayment: .constant(false), requestPinCheck: { false }, routingCacheResetAttempted: false
+        )
+        .environmentObject(app)
+        .environmentObject(WalletViewModel())
+        .environmentObject(SheetViewModel())
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environmentObject(SettingsViewModel.shared)
+        .environmentObject(TagManager())
+        .environmentObject(ContactsManager())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.rootViewController?.view.layoutIfNeeded()
+        await eventually("the user hears why") { ToastWindowManager.shared.currentToast?.title == t("slashtags__error_pay_title") }
+
+        ToastWindowManager.shared.removePaymentToasts()
+
+        let left = await hideToasts()
+        XCTAssertEqual(left, [])
+    }
+
     func testAmountScreenSurvivesContextResetDuringDismissal() async {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -471,6 +511,56 @@ final class LnurlPayConfirmTests: XCTestCase {
         XCTAssertNil(app.lnurlPayData)
         XCTAssertNil(wallet.sendAmountSats)
         XCTAssertTrue(path.isEmpty)
+    }
+
+    /// A test can't tap Continue, so it runs `continuing` itself.
+    func testContinueLooksUpOneLnurlAmountAtATimeAndAnEditFreesIt() async {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let app = AppViewModel()
+        app.lnurlPayData = LnurlPayData(
+            uri: "https://example.com/pay", callback: "https://example.com/callback", minSendable: 1000, maxSendable: 5_000_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        let (continuing, amount) = (SendAmountContinue(), AmountInputViewModel())
+        let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
+        amount.updateFromSats(1500, currency: currency)
+        let view = LnurlPayAmount(navigationPath: .constant([]), amountViewModel: amount, continuing: continuing)
+            .environmentObject(app)
+            .environmentObject(WalletViewModel())
+            .environmentObject(currency)
+            .environmentObject(SettingsViewModel.shared)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.rootViewController?.view.layoutIfNeeded()
+        let hold = AsyncStream.makeStream(of: Void.self)
+        var end: Error?
+        let lookup = Task {
+            await continuing.run {
+                do {
+                    try await continuing.quote {
+                        for await _ in hold.stream {}
+                        throw URLError(.timedOut)
+                    }
+                } catch {
+                    end = error
+                }
+            }
+        }
+        await eventually("the first is under way") { continuing.isRunning }
+
+        await continuing.run { XCTFail("A second one began") }
+        amount.updateFromSats(1600, currency: currency)
+
+        await eventually("Continue is free") { !continuing.isRunning }
+        hold.continuation.finish()
+        await lookup.value
+        XCTAssertTrue(end is CancellationError, "\(String(describing: end))")
     }
 
     func testFixedLnurlLocksReviewedAmountAndPreservesMillisatoshis() {

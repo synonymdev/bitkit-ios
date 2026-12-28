@@ -81,7 +81,7 @@ struct PaykitPushWake: Sendable {
     }
 
     private func clearSettled(_ requests: [PaykitIncomingRequest]) async {
-        let settled = Set(requests.filter { [.paid, .cancelled, .declined, .expired].contains($0.status) }.map(\.id))
+        let settled = PaykitPushContext.settledIDs(requests)
         guard !settled.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
         let delivered = await center.deliveredNotifications()
@@ -127,5 +127,75 @@ struct PaykitPushWake: Sendable {
         content.userInfo[PaykitPushContext.requestKey] = PaykitShownRequests.text(id)
         content.interruptionLevel = .active
         content.sound = .default
+    }
+}
+
+/// Hands the content to the system once, whichever of the wake work and the expiry warning comes first.
+final class NotificationDelivery {
+    private let lock = NSLock()
+    private var contentHandler: ((UNNotificationContent) -> Void)?
+    private var content: UNNotificationContent?
+    private var wakeTask: Task<Void, Never>?
+    private var store: PaykitNotificationStore?
+
+    func prepare(content: UNNotificationContent, contentHandler: @escaping (UNNotificationContent) -> Void) {
+        lock.withLock {
+            self.content = content.mutableCopy() as? UNMutableNotificationContent ?? content
+            self.contentHandler = contentHandler
+        }
+    }
+
+    func start(
+        _ wake: PaykitPushWake?,
+        read: @escaping @Sendable (PaykitPushWake) async -> [PaykitIncomingRequest]? = { await $0.read() }
+    ) {
+        let started = lock.withLock {
+            guard let content = content as? UNMutableNotificationContent else { return false }
+            // Without the filtering entitlement, the relay's generic alert must still be delivered.
+            content.sound = nil
+            content.interruptionLevel = .passive
+            // An alert can still arrive after sign-out or while withdrawal is offline.
+            guard let wake else { return false }
+            store = wake.store
+            wakeTask = Task {
+                let requests = await read(wake)
+                self.deliver { content in
+                    if let requests {
+                        wake.present(requests, in: content)
+                    }
+                }
+            }
+            return true
+        }
+        if !started {
+            deliver()
+        }
+    }
+
+    func deliver(_ update: ((UNMutableNotificationContent) -> Void)? = nil) {
+        var cancel: Task<Void, Never>?
+        var closing: PaykitNotificationStore?
+        let pending: (handler: (UNNotificationContent) -> Void, content: UNNotificationContent)? = lock.withLock {
+            defer {
+                contentHandler = nil
+                content = nil
+                if update == nil {
+                    cancel = wakeTask
+                }
+                wakeTask = nil
+                closing = store
+                store = nil
+            }
+            guard let contentHandler, let content else { return nil }
+            return (contentHandler, content)
+        }
+        cancel?.cancel()
+        closing?.end()
+        if let pending {
+            if let content = pending.content as? UNMutableNotificationContent {
+                update?(content)
+            }
+            pending.handler(pending.content)
+        }
     }
 }

@@ -12,7 +12,8 @@ final class PaykitLightningRailTests: XCTestCase {
     private static let invoice = ChannelFreeRailTests.invoice
     /// The invoice's own amount.
     private static let sats: UInt64 = 20
-    private let context = ContactPaymentContext(publicKey: "contact", destinations: [])
+    /// Made in the test that uses it, as one made before another test signed out counts as of an identity that left.
+    private lazy var context = ContactPaymentContext(publicKey: "contact", destinations: [])
 
     private var spark: FakeSpark!
     private var plans: PaykitPaymentPlans!
@@ -706,9 +707,13 @@ final class PaykitLightningRailTests: XCTestCase {
                         case .quickPayEnds:
                             app.handleLdkNodeEvent(ended("quickpay", isPaid: isQuickPayPaid))
                         case .paykitAnswers:
-                            _ = await following(in: app)
+                            let send = PaykitSend(context: context, rails: rails)
+                            let payment = PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: admitted(on: .ldk))
+                            let route = await send.route(after: payment)
+                            XCTAssertEqual(route, .pending(paymentHash: invoiceHash, retryRoute: .confirm, paymentRequest: Self.invoice), name)
+                            await send.follow(payment, to: route, in: app)
                         case .paymentEnds:
-                            listNodePayment(isPaid ? .succeeded : .failed)
+                            listNodePayment(isPaid ? .succeeded : .failed, changedAt: 1)
                             app.handleLdkNodeEvent(ended(invoiceHash, isPaid: isPaid))
                         }
                         done.insert(step)

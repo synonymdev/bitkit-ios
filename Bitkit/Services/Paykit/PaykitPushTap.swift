@@ -20,6 +20,14 @@ struct PaykitPushTap: Equatable, Sendable {
         appId = context.appId
     }
 
+    /// A foreground refresh can run before the wallet has loaded. Only a known result ends a claimed shortcut.
+    static func keepDelivered(
+        _ info: [AnyHashable: Any], settled: Set<PaykitIncomingRequest.ID>, store: PaykitPushContext.Store = .live
+    ) -> Bool {
+        guard let tap = PaykitPushTap(userInfo: info, store: store) else { return false }
+        return !settled.contains(tap.id)
+    }
+
     func matches(_ context: PaykitPushContext?) -> Bool {
         context?.identity == identity && context?.appId == appId
     }

@@ -878,7 +878,7 @@ class BackupService {
                 // Another phone took over meanwhile, so the stored copy is its.
                 guard !PaykitWalletPause.shared.stands else { throw CancellationError() }
                 try $0.set(taken.store, of: taken.identity)
-                paykitStores.willStore(taken)
+                try paykitStores.willStore(taken)
             }
             paykitStores.stored(taken)
         } catch let refusal as PaykitStoreBackup.Refusal where [.newerVersion, .olderStore].contains(refusal) {

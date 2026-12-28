@@ -1625,6 +1625,10 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         return publish()
     }
 
+    func withdrawPublicEndpoints() async throws -> PublicationState {
+        try await setPublicEndpoints(endpoints: [], expiresAtMs: nil)
+    }
+
     func removePublicEndpoint(identifier: String) async throws -> PublicationState {
         try beginEdit()
         removed.append(identifier)

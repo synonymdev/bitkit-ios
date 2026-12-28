@@ -131,6 +131,8 @@ final class AppReset: WipeStepExecutor {
             }
             await removeV01Endpoints()
             try stopped.get()
+            // No payment ends any more, and the next wallet's user isn't to read of this one's.
+            ToastWindowManager.shared.removePaymentToasts()
             // As at a sign-out, swap work polling in the background stops with the wallet, before the node and the
             // databases it reaches go; a swap call that hangs fails the attempt rather than hold the wipe.
             try await bounded("swap work", timeout: timeout, stopSwapWork)

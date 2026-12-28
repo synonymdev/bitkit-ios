@@ -652,9 +652,9 @@
 "other__connection_back_title" = "Conexão com a Internet Restaurada.";
 "other__connection_back_msg" = "Bitkit se reconectou com sucesso.";
 "other__contact_restart__nav_title" = "Reiniciar pagamentos a contatos";
-"other__contact_restart__title" = "Pagamentos a contatos\n<accent>parados</accent>";
-"other__contact_restart__text" = "O servidor das suas solicitações de pagamento perdeu dados. Seu dinheiro, seus contatos e seu histórico estão seguros. Reinicie para voltar a pagar contatos e receber solicitações. Os pagamentos automáticos continuam desativados até você retomá-los. Talvez seja necessário conectar algumas lojas novamente.";
-"other__contact_restart__text_ring" = "O servidor das suas solicitações de pagamento perdeu dados. Seu dinheiro, seus contatos e seu histórico estão seguros. O Pubky Ring gerencia sua pubky: abra-a lá e toque em “Set up again”.";
+"other__contact_restart__title" = "Pagamentos a contatos <accent>parados</accent>";
+"other__contact_restart__text" = "Seu dinheiro, seus contatos e seu histórico estão seguros. Reinicie os pagamentos a contatos para continuar. Os pagamentos automáticos continuam desativados até você retomá-los.";
+"other__contact_restart__text_ring" = "Seu dinheiro, seus contatos e seu histórico estão seguros. O Pubky Ring gerencia sua pubky: abra-a lá e toque em “Set up again”.";
 "other__contact_restart__continue" = "Reiniciar";
 "other__contact_restart__open_ring" = "Abrir Pubky Ring";
 "other__contact_restart__success" = "Os pagamentos a contatos voltaram a funcionar";
@@ -1487,6 +1487,9 @@
 "profile__edit_public_note" = "Este é o seu perfil do pubky.app. Ele é público, e as alterações que você faz aqui também aparecem no pubky.app.";
 "profile__edit_tags_error" = "O Bitkit não conseguiu salvar suas tags. Suas outras alterações foram salvas, então tente as tags novamente.";
 "profile__delete_active_subscription" = "As assinaturas ativas impedem a remoção deste perfil.";
+"profile__delete_subscriptions_confirm" = "Confirmar";
+"profile__delete_subscriptions_description" = "Isso cancelará todas as suas assinaturas ativas e excluirá seu perfil.";
+"profile__manage_subscriptions" = "Gerenciar Assinaturas";
 "profile__edit_link_error" = "Corrija o link {label} para salvar seu perfil.";
 "profile__link_error_label_length" = "O rótulo deve ter no máximo 100 caracteres.";
 "profile__link_error_label_stored" = "Não é possível salvar o rótulo deste link. Remova o link e adicione-o novamente.";
@@ -1816,6 +1819,7 @@
 "wallet__payment_request_sent_description" = "Você enviou uma solicitação de pagamento";
 "wallet__payment_request_queued_description" = "Sua solicitação de pagamento está na fila e será enviada automaticamente";
 "wallet__payment_request_sending" = "Enviando solicitação";
+"wallet__payment_request_sending_headline" = "Enviando\n<accent>solicitação</accent>";
 "wallet__payment_request_waiting" = "Aguardando pagamento";
 "wallet__payment_request_note" = "Nota";
 "wallet__payment_request_for" = "Para";
@@ -1855,7 +1859,7 @@
 "subscriptions__description_placeholder" = "Para que é esta assinatura?";
 "subscriptions__empty_description" = "No momento, você não tem nenhuma assinatura ativa de nenhum provedor.";
 "subscriptions__empty_headline" = "Bem-vindo às\n<accent>Assinaturas</accent>";
-"subscriptions__ended_by_update" = "Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.";
+"subscriptions__ended_by_update" = "Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente.";
 "subscriptions__every_days" = "A cada {count} dias";
 "subscriptions__every_months" = "A cada {count} meses";
 "subscriptions__every_weeks" = "A cada {count} semanas";
@@ -1888,6 +1892,7 @@
 "subscriptions__proposal_queued_title" = "Na Fila";
 "subscriptions__proposal_queued_status" = "Proposta na fila";
 "subscriptions__proposal_sent_description" = "Você enviou uma proposta de assinatura para";
+"subscriptions__proposal_sending_headline" = "Enviando\n<accent>proposta</accent>";
 "subscriptions__proposal_sent_headline" = "Proposta\n<accent>Enviada</accent>";
 "subscriptions__proposal_sent_status" = "Proposta enviada";
 "subscriptions__propose_subscription" = "Propor Assinatura";
@@ -1907,6 +1912,7 @@
 "subscriptions__swipe_to_subscribe" = "Deslize para Assinar";
 "subscriptions__swipe_to_subscribe_and_pay" = "Deslize para Assinar e Pagar";
 "subscriptions__title" = "Assinaturas";
+"subscriptions__unanswered_description" = "Ainda não confirmamos isso. Ainda pode ser concluído. Confira a lista antes de tentar novamente.";
 "subscriptions__unavailable" = "Esta assinatura não está mais disponível.";
 "subscriptions__unsupported_description" = "Esta assinatura usa uma frequência de pagamento que a Bitkit ainda não suporta.";
 "subscriptions__unsupported_frequency" = "Frequência não suportada";

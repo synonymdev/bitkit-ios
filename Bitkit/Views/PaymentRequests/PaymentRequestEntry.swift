@@ -54,7 +54,7 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.note
         case let .sent(request): request.note
-        case .legacy: ""
+        case let .legacy(payment): payment.note
         }
     }
 
@@ -83,20 +83,13 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
-    /// Of a payment from Bitkit 3.2 there is nothing more to tell than its row does.
-    var hasDetails: Bool {
-        switch self {
-        case .incoming, .sent: true
-        case .legacy: false
-        }
-    }
-
     /// Whether this wallet paid it under an Allowance.
     var isAutoPaid: Bool {
-        if case let .incoming(request, _) = self {
-            return request.isAutoPaid
+        switch self {
+        case let .incoming(request, _): request.isAutoPaid
+        case .sent: false
+        case let .legacy(payment): payment.isAutoPaid
         }
-        return false
     }
 
     var isBeingPaidAutomatically: Bool {
@@ -112,9 +105,9 @@ enum PaymentRequestEntry: Identifiable {
         return request
     }
 
-    /// False for a USDT request on a build without USDT, which can only be dismissed.
+    /// False for a request past its expiry, and for a USDT one on a build without USDT, which can only be dismissed.
     var canPay: Bool {
-        actionable.map { !$0.isUsdt || Env.isUsdtEnabled } ?? false
+        actionable.map { !$0.isPastExpiry && (!$0.isUsdt || Env.isUsdtEnabled) } ?? false
     }
 
     /// Whether it still waits on someone: the user to pay an incoming one, the payer to pay a sent one.
@@ -204,11 +197,18 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
+    /// The color of a paid one's arrow, calendar and clock, by the way its money went. Where this wallet can't tell that way,
+    /// it is purple, so that it doesn't read as on-chain.
     var paymentColors: (icon: Color, background: Color) {
-        switch paymentOption {
+        paymentColors(onlyWay: nil)
+    }
+
+    /// `onlyWay` is the one way the terms of its subscription accept, which tells the way where the request doesn't.
+    func paymentColors(onlyWay: PaykitPaymentOption?) -> (icon: Color, background: Color) {
+        switch paymentOption ?? onlyWay {
         case .usdt: (.usdtAccent, .usdtAccent.opacity(0.16))
-        case .spending: (.purpleAccent, .purple16)
-        case .savings, nil: (.brandAccent, .brand16)
+        case .spending, nil: (.purpleAccent, .purple16)
+        case .savings: (.brandAccent, .brand16)
         }
     }
 }
@@ -306,7 +306,8 @@ enum PaymentRequestObstacle {
         case "waiting_for_list", "waiting_for_list_clock_behind", "records_unlisted", "records_not_listed", "read_again", "call_again",
              "client_not_now", "scope_keys_awaited", "value_awaits_key", "no_service_time":
             self = .waitingForDetails
-        case "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable": self = .contactUnchecked
+        case "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended", "transport_no_answer":
+            self = .contactUnchecked
         case "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet": self = .mayBePaid
         case "already_paid": self = .alreadyPaid
         case "deadline_passed", "payment_time_outside": self = .expired
@@ -327,6 +328,8 @@ enum PaymentRequestObstacle {
             self = .walletPaused
         } else if let refused = error as? PaykitSendRefused {
             self.init(refusal: refused.reason)
+        } else if let unsent = error as? PaykitWalletRequests.NothingSent {
+            self.init(refusal: unsent.code)
         } else {
             self.init(refusal: (error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code())
         }

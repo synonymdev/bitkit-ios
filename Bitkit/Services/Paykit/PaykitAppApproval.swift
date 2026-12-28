@@ -38,6 +38,8 @@ final class PaykitSigningWallet: Sendable {
         var startAccountAgain: @Sendable (_ identitySecret: Data, AccountLoss?, _ isFinishing: Bool) async throws -> Void
         /// Keeps whether another installation signs for the identity.
         var noteSigner: @Sendable (_ isElsewhere: Bool) throws -> Void
+        /// Whether an answer says that another installation signs, see `PaykitWalletService.saysSignedElsewhere`.
+        var saysElsewhere: @Sendable (Error) -> Bool = { PaykitWalletService.isManagedElsewhere($0) }
     }
 
     /// Without a connection a call can take minutes.
@@ -116,6 +118,10 @@ final class PaykitSigningWallet: Sendable {
         } catch {
             Logger.warn("The ID of the Paykit signer not kept: \(PaykitWalletService.describe(error))", context: "PaykitSigningWallet")
         }
+    }
+
+    func saysElsewhere(_ error: Error) -> Bool {
+        signerCare?.saysElsewhere(error) ?? PaykitWalletService.isManagedElsewhere(error)
     }
 
     func noteSigner(isElsewhere: Bool) {
@@ -599,7 +605,7 @@ struct PaykitAppApproval: Sendable {
         if let error = resumed.periodicWorkError {
             Logger.warn("Paykit signer work stopped: \(PaykitWalletService.describe(error))", context: Self.context)
             signer.wallet.progress.resumeSoon()
-            if PaykitWalletService.isManagedElsewhere(error) {
+            if signer.wallet.saysElsewhere(error) {
                 signer.wallet.noteSigner(isElsewhere: true)
                 accountLoss.signerIsElsewhere(at: version)
             } else if PaykitWalletService.isSignerStopped(error) {
@@ -677,7 +683,7 @@ struct PaykitAppApproval: Sendable {
                 try await restoreSigner(signer)
                 return try await run(again)
             }
-        } catch where PaykitWalletService.isManagedElsewhere(error) {
+        } catch where signer.wallet.saysElsewhere(error) {
             signer.wallet.noteSigner(isElsewhere: true)
             accountLoss.signerIsElsewhere(at: version)
             throw error

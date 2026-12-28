@@ -230,7 +230,23 @@ final class PaykitStoreBackups: @unchecked Sendable {
         let cursor: PaykitStoreBackup.Cursor
     }
 
+    /// The SHA-256 of each copy this phone may have stored last, or of the one it restored since.
+    private struct Last: Codable {
+        /// The App ID in hex of the app they belong to. Nil in the file of an earlier version of Bitkit, until the next copy is stored.
+        var appId: String?
+        var copies: [String] = []
+
+        /// Those that can be of `appId`: none once the file names another app.
+        func of(_ appId: String) -> Last {
+            self.appId == appId || self.appId == nil && !copies.isEmpty ? self : Last(appId: appId)
+        }
+    }
+
     private static let context = "PaykitStoreBackups"
+    /// How many copies are noted while no upload gets an answer, as without a connection.
+    private static let maxCopies = 50
+    /// How many of the deleted profiles are.
+    private static let maxDeletedCopies = 500
 
     private let savedUrl: URL
     private let lastUrl: URL
@@ -241,6 +257,10 @@ final class PaykitStoreBackups: @unchecked Sendable {
     /// Whether the open wallet's last copy was too large for the wallet backup, and no other one was asked for since.
     private var isTooLarge = false
     private var payScreenClosed: (@Sendable () -> Void)?
+    /// The App ID in hex of the wallet read or restored here last. An upload of the one before can still end.
+    private var lastApp: String?
+    /// By App ID in hex, the change before which a copy was taken that the deletion of its profile stops.
+    private var deletions: [String: UInt64] = [:]
     private let changedSubject = PassthroughSubject<Void, Never>()
 
     /// `directory` is the one of Paykit's store.
@@ -297,7 +317,10 @@ final class PaykitStoreBackups: @unchecked Sendable {
         } else {
             current = try await Open(wallet: wallet, identity: wallet.identity(), appId: wallet.appId(), cursor: cursor)
         }
-        lock.withLock { open = current }
+        lock.withLock {
+            open = current
+            lastApp = current.appId.hex
+        }
         // Told once: a state still waiting for its backup keeps the time it waits since.
         if known?.cursor != cursor, needsBackup {
             changed()
@@ -373,29 +396,84 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
-    /// `taken` is about to go to the wallet backup, which then has this copy or the one before when no answer comes.
-    func willStore(_ taken: Taken) {
+    /// The user deleted the profile of the app `appId`, which is over on this phone: nothing of its store is uploaded any more, and
+    /// what was, also without an answer, is never restored here, see `isOfDeletedProfile`.
+    func profileDeleted(appId: Data) {
         lock.withLock {
+            changes &+= 1
+            deletions[appId.hex] = changes
+            let last = last
+            guard last.appId == appId.hex, !last.copies.isEmpty else { return }
+            do {
+                let noted = try Self.deletedCopies()
+                let copies = (noted + last.copies.filter { !noted.contains($0) }).suffix(Self.maxDeletedCopies)
+                try Keychain.upsert(key: .paykitDeletedProfileBackups, data: JSONEncoder().encode(Array(copies)))
+            } catch {
+                // The deletion goes on without the note: the app then comes back from its backup.
+                Logger.warn("The backups of a deleted profile's Paykit app not noted: \(error)", context: Self.context)
+            }
+        }
+    }
+
+    /// Whether this phone stored `store` before the user deleted its profile here.
+    func isOfDeletedProfile(_ store: PaykitStoreBackup.Store) throws -> Bool {
+        try Self.digests(of: store).contains(where: Self.deletedCopies().contains)
+    }
+
+    /// Beside the keys, so the note outlasts the store and goes with a wipe: the wallet restored then has the app back.
+    private static func deletedCopies() throws -> [String] {
+        try Keychain.load(key: .paykitDeletedProfileBackups).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+    }
+
+    /// `taken` is about to go to the wallet backup, which then has this copy or the one before when no answer comes. Throws once the
+    /// user deleted its profile.
+    func willStore(_ taken: Taken) throws {
+        try lock.withLock {
+            guard taken.changes >= deletions[taken.store.appId, default: 0] else { throw CancellationError() }
+            guard lastApp == taken.store.appId else { return }
             let copy = Self.digest(of: taken.store.data)
-            last = last.filter { $0 != copy } + [copy]
+            var own = last.of(taken.store.appId)
+            own.copies = own.copies.filter { $0 != copy } + [copy]
+            if own.copies.count > Self.maxCopies {
+                // The first one is what the server is known to have.
+                own.copies = own.copies.prefix(1) + own.copies.suffix(Self.maxCopies - 1)
+            }
+            last = own
         }
     }
 
     func stored(_ taken: Taken) {
-        lock.withLock { last = [Self.digest(of: taken.store.data)] }
+        lock.withLock {
+            let copy = Self.digest(of: taken.store.data)
+            // Else another phone took over meanwhile, or another copy was restored here.
+            guard last.copies.contains(copy) else { return }
+            last = Last(appId: taken.store.appId, copies: [copy])
+        }
     }
 
-    /// Whether this phone stored `store`, and no other phone replaced it since. A cursor doesn't tell: that of another phone which
-    /// goes on with the app is the same until its feed brings something.
+    /// Whether `store` is the copy that this phone stored last, or restored since, and no other phone goes on with the app. A cursor
+    /// doesn't tell: that of another phone which does is the same until its feed brings something.
     func isLast(_ store: PaykitStoreBackup.Store) -> Bool {
-        // The second is for a copy of version 1.
-        let digests = [store.data, Data(base64Encoded: store.data)].compactMap { $0.map(Self.digest) }
-        return lock.withLock { digests.contains(where: last.contains) }
+        let digests = Self.digests(of: store)
+        return lock.withLock { digests.contains(where: last.of(store.appId).copies.contains) }
+    }
+
+    /// This phone goes on with the app of `store`, which it restored from the wallet backup.
+    func restored(_ store: PaykitStoreBackup.Store) {
+        lock.withLock {
+            last = Last(appId: store.appId, copies: [Self.digest(of: store.data)])
+            lastApp = store.appId
+        }
     }
 
     /// Another phone goes on with the wallet, so the stored copy is its from now on.
     func forgetLast() {
-        lock.withLock { last = [] }
+        lock.withLock { last = Last() }
+    }
+
+    /// The second is for a copy of version 1.
+    private static func digests(of store: PaykitStoreBackup.Store) -> [String] {
+        [store.data, Data(base64Encoded: store.data)].compactMap { $0.map(digest) }
     }
 
     private static func digest(of data: Data) -> String {
@@ -423,12 +501,17 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
-    /// The SHA-256 of each copy this phone may have stored last. Read and written under the lock.
-    private var last: [String] {
-        get { (try? Data(contentsOf: lastUrl)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [] }
+    /// Read and written under the lock.
+    private var last: Last {
+        get {
+            guard let data = try? Data(contentsOf: lastUrl) else { return Last() }
+            let decoder = JSONDecoder()
+            // Earlier versions of Bitkit wrote only the digests.
+            return (try? decoder.decode(Last.self, from: data)) ?? Last(copies: (try? decoder.decode([String].self, from: data)) ?? [])
+        }
         set {
             // Without the file no copy counts as this phone's, and the user is asked.
-            if !newValue.isEmpty, let data = try? JSONEncoder().encode(newValue) {
+            if !newValue.copies.isEmpty, let data = try? JSONEncoder().encode(newValue) {
                 try? data.write(to: lastUrl, options: .atomic)
             } else {
                 try? FileManager.default.removeItem(at: lastUrl)

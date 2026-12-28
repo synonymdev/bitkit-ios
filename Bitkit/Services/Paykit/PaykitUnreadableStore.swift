@@ -79,7 +79,7 @@ enum PaykitUnreadableStore {
             else { return nil }
             var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
             next.replaced = .init(reference: old.reference, appId: appId)
-            next.isSignedElsewhere = old.isManagedByRing ? true : nil
+            next.keepWhatIsKnown(ofPubkyIn: old)
             // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
             try marker.save(next)
             hasReplaced.withLock { $0 = true }

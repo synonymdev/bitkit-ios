@@ -1048,10 +1048,10 @@ struct PaymentRequestSentView: View {
     static func content(for request: PaykitSentRequest) -> Content {
         switch request.status {
         case .sending where !request.isWithPaykit:
-            Content(title: "wallet__payment_request", image: "hourglass", headline: "wallet__payment_request_sending", description: nil)
+            Content(title: "wallet__payment_request", image: "hourglass", headline: "wallet__payment_request_sending_headline", description: nil)
         case .sending:
             Content(
-                title: "subscriptions__proposal_queued_title", image: "check", headline: "wallet__payment_request_sent_headline",
+                title: "subscriptions__proposal_queued_title", image: "hourglass", headline: "wallet__payment_request_sent_headline",
                 description: "wallet__payment_request_queued_description"
             )
         case .failed:

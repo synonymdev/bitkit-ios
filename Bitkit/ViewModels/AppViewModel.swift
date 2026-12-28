@@ -39,6 +39,12 @@ struct ContactPaymentContext: Equatable {
     /// The wallet's first choice first. Each carries what it is paid: a request's price, or for a contact the amount asked for
     /// last, the smallest one until the user entered it.
     var destinations: [PaykitDestination]
+    private let toastRemovals = ToastWindowManager.paymentToastRemovals
+
+    /// Whether the identity that pays hasn't left since it chose to, after which nothing says how its payment ended any more.
+    var isPayerSignedIn: Bool {
+        toastRemovals == ToastWindowManager.paymentToastRemovals
+    }
 
     var requiresAssetSelection: Bool {
         destinations.contains { $0.kind == .usdt } || isPricedByRate
@@ -152,6 +158,7 @@ struct ScanPaymentOperations {
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
     /// A QuickPay already tracks this payment hash, so a rescan replays its status.
     var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
+    var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
     static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
@@ -812,9 +819,12 @@ extension AppViewModel {
     /// Says why an Allowance wasn't set, answered, ended or resumed. A wipe or sign-out that ended the call has nothing to report.
     func toastAllowanceFailure(_ error: Error) {
         guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
-        guard PaykitWalletService.lacksConnection(error) else { return toast(error) }
+        // The app ended the wait for the user's Dispatch, and nothing changed.
+        let isWaitEnded = (error as? WalletError).flatMap(PaykitWalletRequests.failure(of:))?.code() == "wait_ended"
+        guard isWaitEnded || PaykitWalletService.lacksConnection(error) else { return toast(error) }
         Logger.error("Allowance may not have changed: \(PaykitWalletService.describe(error))", context: "AppViewModel")
-        toast(type: .error, title: t("common__error"), description: t("pubky_auth__identity_unavailable_desc"))
+        let description = t(isWaitEnded ? "other__try_again" : "pubky_auth__identity_unavailable_desc")
+        toast(type: .error, title: t("common__error"), description: description)
     }
 
     /// Says that another phone took over the Paykit wallet when that is why it refused, and returns whether it was.
@@ -824,7 +834,17 @@ extension AppViewModel {
         return true
     }
 
-    /// As above, before the call: whether another phone goes on with the Paykit wallet as far as this one knows.
+    /// Says that a change of a contact may still go through when that is all that is known of it, and returns whether it was.
+    func showContactUnconfirmed(_ error: Error) -> Bool {
+        guard error as? PaykitContactsError == .unconfirmed else { return false }
+        toast(
+            type: .info, title: t("subscriptions__pending"), description: t("subscriptions__unanswered_description"),
+            accessibilityIdentifier: "ContactUnconfirmedToast"
+        )
+        return true
+    }
+
+    /// As `showWalletPaused(_:)`, before the call: whether another phone goes on with the Paykit wallet as far as this one knows.
     func showWalletPaused() -> Bool {
         guard PaykitWalletPause.shared.stands else { return false }
         toastWalletPaused()
@@ -1028,10 +1048,13 @@ extension AppViewModel {
             guard let isPaid = followed.unshownEnd else { continue }
             followedPayments[attemptId]?.unshownEnd = nil
             if followed.paymentHash != nil {
-                toastPaymentEnd(isPaid: isPaid)
+                if followed.context.isPayerSignedIn {
+                    toastPaymentEnd(isPaid: isPaid)
+                }
             } else if followed.isPaid == nil || (isPaid && followed.isPaid == false) {
                 // One shown as failed can still turn out paid, but not the other way round.
                 followedPayments[attemptId]?.isPaid = isPaid
+                guard followed.context.isPayerSignedIn else { continue }
                 let isContact = followed.context.incomingPaymentRequest == nil
                 PaykitAppOutcomeEffects.show(isPaid ? .paid : isContact ? .contactPaymentFailed : .failed)
             }
@@ -1058,6 +1081,7 @@ extension AppViewModel {
             return true
         }
         followedPayments[attemptId]?.isPaid = resolution.success
+        guard followed.context.isPayerSignedIn else { return false }
         guard ownsContactPaymentContext(followed.context) else { return true }
         followedPayments[attemptId]?.unshownEnd = resolution.success
         return false
@@ -1186,6 +1210,9 @@ extension AppViewModel {
                 scannedDataHandlingId = nil
             }
         }
+        func decodeListed(_ value: String) async throws -> BitkitCore.Scanner {
+            try await LnurlHelper.decodeListed(value, within: scanPaymentOperations.detailsLimit, scanPaymentOperations.decodeInvoice)
+        }
 
         if let context = claimedContactPaymentContext, scope != .onchainPayments,
            context.requiresAssetSelection || context.hasMixedBitcoinEndpoints && scanPaymentOperations.canRouteThroughSpark()
@@ -1198,7 +1225,7 @@ extension AppViewModel {
                 if let kind = destination.kind, !shownKinds.insert(kind).inserted {
                     continue
                 }
-                let data = try await scanPaymentOperations.decodeInvoice(destination.value)
+                let data = try await decodeListed(destination.value)
                 try ensureScannedDataHandlingOwnership(handlingId, claimedContactPaymentContext: context, isCurrentScan: isCurrentScanGeneration)
                 switch data {
                 case let .onChain(invoice): scannedOnchainInvoice = invoice
@@ -1313,7 +1340,7 @@ extension AppViewModel {
             data = prevalidatedPaymentRequest
         } else {
             guard !Self.isRefusedBeforeDecoding(uri, scope: scope) else { throw BitkitCore.DecodingError.InvalidAddress }
-            data = try await scanPaymentOperations.decodeInvoice(uri)
+            data = try await claimedContactPaymentContext == nil ? scanPaymentOperations.decodeInvoice(uri) : decodeListed(uri)
             try ensureScannedDataHandlingOwnership(
                 handlingId,
                 claimedContactPaymentContext: claimedContactPaymentContext,

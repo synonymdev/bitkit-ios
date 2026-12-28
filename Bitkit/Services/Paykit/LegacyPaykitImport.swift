@@ -154,7 +154,6 @@ final class LegacyPaykitImport {
 
     /// An empty list of payments says that there were none only once this is `over`. It is told to ask again when the wait ends.
     func progress() -> Progress {
-        endOfWait?.cancel()
         guard let publicKey = openIdentity().flatMap(PubkyPublicKeyFormat.normalized), !blocksIn.contains(publicKey), !finished.contains(publicKey),
               let identity = try? PaykitWalletContacts.peer(publicKey)
         else { return .over }
@@ -165,6 +164,7 @@ final class LegacyPaykitImport {
             // Damaged, no later try reads it. The keychain can be read again soon.
             return error is Swift.DecodingError ? .over : .unreached
         }
+        endOfWait?.cancel()
         if backup.isLegacyImportDone(of: identity) {
             blocksIn.insert(publicKey)
             return .over
@@ -468,8 +468,8 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// Whether `publicKey` had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it kept the
-    /// acceptance after a cancellation: better one notice too many than a subscription that ends unnoticed.
+    /// Whether `publicKey` had accepted a subscription, which no payment tells of before the first one. 3.2 also kept the acceptance
+    /// after a cancellation: better one notice too many than a subscription that ends unnoticed.
     private static func hasAcceptedSubscription(in state: [String: JSONValue], of publicKey: String) -> Bool {
         (state["subscriptions"]?.object ?? [:]).contains { identity, subscriptions in
             PubkyPublicKeyFormat.matches(publicKey, identity) && subscriptions.object?["acceptances"]?.array?.isEmpty == false

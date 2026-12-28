@@ -11,7 +11,7 @@ extension PaykitContactsHost {
     }
 
     func removeContact(publicKey: String) async throws {
-        try await removeContact(publicKey: publicKey) { true }
+        try await removeContact(publicKey: publicKey, isStillCurrent: { true }, willRemove: {})
     }
 }
 
@@ -28,8 +28,18 @@ final class PaykitWalletContactsTests: XCTestCase {
             list = AllowList(peers: peers, deny: deny, flagged: [], inviteCodes: [])
         }
 
+        private var whileListing: (@Sendable () async -> Void)?
+
+        /// `change` happens before the next list arrives, which doesn't show it.
+        func setWhileListing(_ change: @escaping @Sendable () async -> Void) {
+            whileListing = change
+        }
+
         func allowList() async throws -> AllowList {
             calls.append(.allowList)
+            let (list, change) = (list, whileListing)
+            whileListing = nil
+            await change?()
             return list
         }
 
@@ -154,7 +164,10 @@ final class PaykitWalletContactsTests: XCTestCase {
         let wallet = FakeWallet(peers: [removed, blocked].map { AllowedPeer(pubky: $0.bytes, kept: true, reply: nil) })
         let gone = OSAllocatedUnfairLock(initialState: [Data]())
         let contacts = PaykitWalletContacts(
-            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactGone: { peer in gone.withLock { $0.append(peer) } }
+            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactGone: { peer, isUnsent in
+                XCTAssertTrue(isUnsent)
+                gone.withLock { $0.append(peer) }
+            }
         )
         func removeBoth(failing error: WalletError) async {
             await wallet.set(removalError: error)
@@ -190,7 +203,10 @@ final class PaykitWalletContactsTests: XCTestCase {
         let told = OSAllocatedUnfairLock(initialState: [String]())
         let contacts = PaykitWalletContacts(
             wallet: { wallet }, subscriptionEnds: { _ in [] },
-            contactGone: { peer in told.withLock { $0.append("gone \(peer.hex)") } },
+            contactGone: { peer, isUnsent in
+                XCTAssertFalse(isUnsent)
+                told.withLock { $0.append("gone \(peer.hex)") }
+            },
             contactKept: { peer in told.withLock { $0.append("kept \(peer.hex)") } },
             requestsLeft: { publicKey in
                 let calls = await wallet.calls
@@ -200,7 +216,8 @@ final class PaykitWalletContactsTests: XCTestCase {
         )
 
         try await contacts.removeContact(publicKey: answered.publicKey)
-        XCTAssertEqual(told.withLock { $0 }, ["left \(answered.publicKey)", "gone \(answered.bytes.hex)"])
+        let gone = "gone \(answered.bytes.hex)"
+        XCTAssertEqual(told.withLock { $0 }, ["left \(answered.publicKey)", gone, gone], "Once the grant went, and at the end")
 
         told.withLock { $0 = [] }
         try await contacts.saveContact(publicKey: answered.publicKey)
@@ -696,13 +713,47 @@ final class PaykitWalletContactsTests: XCTestCase {
             deny: [denied.bytes]
         )
 
-        let entries = try await contacts(wallet).contacts()
+        let told = OSAllocatedUnfairLock(initialState: [Set<Data>]())
+        let contacts = PaykitWalletContacts(
+            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactsRead: { peers in told.withLock { $0.append(peers) } }
+        )
+
+        let entries = try await contacts.contacts()
 
         XCTAssertEqual(entries, [
             PaykitContactEntry(publicKey: first.publicKey, hasReplyGrant: false),
             PaykitContactEntry(publicKey: last.publicKey, hasReplyGrant: true),
         ])
+        XCTAssertEqual(told.withLock { $0 }, [[first.bytes, last.bytes]], "The automatic payments are told of the same")
         XCTAssertTrue(first.publicKey.hasPrefix("pubky"))
+    }
+
+    func testTheAutomaticPaymentsAreToldOnlyOfTheContactsThatAreThereNow() async throws {
+        let (contact, other) = try (key(1), key(2))
+        for isClosed in [false, true] {
+            let peers = [contact, other].map { AllowedPeer(pubky: $0.bytes, kept: true, reply: nil) }
+            let (wallet, next) = (FakeWallet(peers: peers), FakeWallet())
+            let open = OSAllocatedUnfairLock(initialState: wallet)
+            let told = OSAllocatedUnfairLock(initialState: [Set<Data>]())
+            let contacts = PaykitWalletContacts(
+                wallet: { open.withLock { $0 } }, subscriptionEnds: { _ in [] }, contactGone: { _, _ in },
+                contactsRead: { peers in told.withLock { $0.append(peers) } }, requestsLeft: { _ in }
+            )
+            await wallet.setWhileListing {
+                if isClosed {
+                    open.withLock { $0 = next }
+                } else {
+                    try? await contacts.removeContact(publicKey: contact.publicKey)
+                }
+            }
+
+            let entries = try await contacts.contacts()
+
+            XCTAssertEqual(entries.count, 2)
+            XCTAssertEqual(told.withLock { $0 }, [], "closed: \(isClosed)")
+            _ = try await contacts.contacts()
+            XCTAssertEqual(told.withLock { $0.count }, 1, "closed: \(isClosed)")
+        }
     }
 
     func testEveryCallNeedsTheOpenWallet() async throws {

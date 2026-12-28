@@ -40,6 +40,10 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         Store.live.claimFirst(ids, for: self)
     }
 
+    static func settledIDs(_ requests: [PaykitIncomingRequest]) -> Set<PaykitIncomingRequest.ID> {
+        Set(requests.compactMap { [.paid, .cancelled, .declined, .expired].contains($0.status) ? $0.id : nil })
+    }
+
     func forgetNotified(_ settled: Set<PaykitIncomingRequest.ID>) {
         Store.live.forgetNotified(settled, for: self)
     }

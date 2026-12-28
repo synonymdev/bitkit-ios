@@ -165,7 +165,54 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
             XCTAssertNil(underWay.action(on: subjects[0]), "It can be made again")
             XCTAssertEqual(told, count, "\(action), refused: \(isRefused)")
+
+            // The same when the list is what ends it.
+            told = 0
+            try await underWay.run(action, on: subjects[0]) {} isListed: {
+                if isRefused {
+                    self.underWay.keptWasRefused()
+                }
+                return true
+            }
+            XCTAssertNil(underWay.action(on: subjects[0]))
+            XCTAssertEqual(told, count, "\(action) in the list, refused: \(isRefused)")
         }
+    }
+
+    func testACallDuringWhichPaykitRefusedWhatItHadKeptTellsOnlyOfANewAllowance() async {
+        var told: [PaykitActionsUnderWay.Action] = []
+        let telling = underWay.wentThrough.sink { told.append($0.action) }
+        defer { telling.cancel() }
+        for (index, action) in [PaykitActionsUnderWay.Action.accept, .decline, .end, .propose].enumerated() {
+            let answering = start(action, on: subjects[0])
+            await call.waitForCall(index + 1)
+            underWay.keptWasRefused()
+            call.answer()
+            do {
+                try await answering.value
+                XCTAssertNotEqual(action, .end)
+            } catch {
+                XCTAssertTrue(action == .end && error is CancellationError, "\(action): \(error)")
+            }
+            XCTAssertNil(underWay.action(on: subjects[0]), "It can be made again")
+        }
+        XCTAssertEqual(told, [.propose, .propose])
+    }
+
+    /// A swipe goes back to its start for an error alone, and nothing else would free it in a sheet that stays.
+    func testASwipeWhoseEndPaykitMayHaveRefusedStartsAgainAndSaysNothing() async throws {
+        for isListed in [true, false] {
+            do {
+                try await underWay.run(.end, on: subjects[0]) { underWay.keptWasRefused() } isListed: { isListed }
+                XCTFail("The swipe stays at its end, listed: \(isListed)")
+            } catch {
+                XCTAssertTrue(PaykitRequestsError.isQuietEnd(error, isShown: true), "\(error)")
+            }
+            XCTAssertEqual(underWay.action(on: subjects[0]), isListed ? nil : .end)
+            underWay.reset()
+        }
+        // Its sheet closes.
+        try await underWay.run(.end, on: subjects[0]) {}
     }
 
     func testAnActionFromBeforeASignOutTouchesNoneAfterIt() async throws {
@@ -240,6 +287,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     /// Its call goes on as after a sheet that the user closed, so nothing is done twice, and the list shows how it ended.
     func testASheetClosesWhenPaykitTakesLongToAnswer() async throws {
         // Without a wallet the list says that a proposal is gone, unless one still opens.
+        ToastWindowManager.shared.hideToast()
         PaykitWalletStarts.shared.begin()
         defer { PaykitWalletStarts.shared.end() }
         let (underWay, call) = (PaykitActionsUnderWay.shared, call)
@@ -259,8 +307,14 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
             let answering = Task { try await underWay.run(action, on: subject) { try await call.make() } }
             await call.waitForCall(index + 1)
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(action)")
             try await waitUntil { !sheets.isAnySheetOpen }
 
+            let toast = ToastWindowManager.shared.currentToast
+            XCTAssertEqual(toast?.type, .info, "\(action)")
+            XCTAssertEqual(toast?.description, t("subscriptions__unanswered_description"), "\(action)")
+            ToastWindowManager.shared.removePaymentToasts()
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(action): it goes with the identity")
             XCTAssertEqual(underWay.action(on: subject), action, "It can't be made a second time")
             // One opened again shows that it is under way, and goes too.
             let (again, secondWindow) = try showSheet(route, answerLimit: .milliseconds(200))
@@ -268,6 +322,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
             XCTAssertTrue(again.isAnySheetOpen, "\(action)")
             try await waitUntil { !again.isAnySheetOpen }
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(action): the user knows")
 
             let fails = !index.isMultiple(of: 2)
             call.answer(fails ? .failure(Refused()) : .success(()))
@@ -282,6 +337,33 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             }
             XCTAssertNil(underWay.action(on: subject), "\(action)")
         }
+    }
+
+    func testTheUserHearsNothingOfAnUnconfirmedActionOnceTheyLeftItsSheet() async throws {
+        ToastWindowManager.shared.hideToast()
+        let allowance = try allowance()
+        let (sheets, sheet) = try Self.sheet(.allowanceReview(allowance), answerLimit: .milliseconds(300))
+        let hide = try await Self.present(sheet)
+        defer { hide() }
+        let call = call
+        let answering = Task {
+            try await PaykitActionsUnderWay.shared.run(.accept, on: .allowance(allowance.record)) { try await call.make() }
+        }
+        await call.waitForCall()
+        try await Task.sleep(for: .milliseconds(50))
+
+        sheet.dismiss(animated: true)
+        try await waitUntil { !sheets.isAnySheetOpen }
+
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        call.answer()
+        try await answering.value
+    }
+
+    /// Paykit is stopped from waiting from the fifth second on, and answers about an Allowance within the next one.
+    func testAnAllowancesSheetWaitsForPaykitsOwnAnswer() {
+        XCTAssertEqual(SubscriptionSheet.answerLimit(for: subjects[0]), .seconds(5))
+        XCTAssertEqual(SubscriptionSheet.answerLimit(for: subjects[1]), .seconds(8))
     }
 
     /// Nothing would show it: it is in no list yet.
@@ -443,7 +525,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     private func showSheet(
         _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
-        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {}
+        answerLimit: Duration? = nil, askAboutNotifications: @escaping () -> Void = {}
     ) throws -> (SheetViewModel, UIWindow) {
         let (sheets, sheet) = try Self.sheet(
             route, allowances: allowances, answerLimit: answerLimit, askAboutNotifications: askAboutNotifications
@@ -465,9 +547,21 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         window.rootViewController = root
         window.makeKeyAndVisible()
         sheet.modalPresentationStyle = .pageSheet
-        await withCheckedContinuation { shown in
-            root.present(sheet, animated: false) { shown.resume() }
+        var isShown = false
+        root.present(sheet, animated: false) { isShown = true }
+        // Also when the wait is cancelled.
+        defer {
+            if !isShown {
+                hide(window)
+                previousKeyWindow?.makeKey()
+            }
         }
+        // Only so that a stuck test ends: a slow machine takes some seconds for this.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while !isShown, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        _ = try XCTUnwrap(isShown ? true : nil, "The sheet didn't show")
         sheet.view.layoutIfNeeded()
         return {
             hide(window)
@@ -477,7 +571,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
 
     static func sheet(
         _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
-        answerLimit: Duration = PaykitRequestSend.answerLimit, askAboutNotifications: @escaping () -> Void = {},
+        answerLimit: Duration? = nil, askAboutNotifications: @escaping () -> Void = {},
         app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
@@ -503,7 +597,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while !condition() {
             guard ContinuousClock.now < deadline else { return XCTFail("Still open", line: line) }
             try await Task.sleep(for: .milliseconds(20))

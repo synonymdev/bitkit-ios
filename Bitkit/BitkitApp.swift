@@ -23,10 +23,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
         // Check notification authorization status at launch and re-register with APN if granted
         UNUserNotificationCenter.current().getNotificationSettings { settings in
-            if settings.authorizationStatus == .authorized {
-                DispatchQueue.main.async {
-                    UIApplication.shared.registerForRemoteNotifications()
-                }
+            DispatchQueue.main.async {
+                PushNotificationManager.registerIfEnabled(authorized: settings.authorizationStatus == .authorized)
             }
         }
 

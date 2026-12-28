@@ -141,7 +141,18 @@ final class PaykitMethodJournal: @unchecked Sendable {
     /// Told of each attempt that began or ended.
     private let changed: @Sendable (PaykitMethodAttempt) -> Void
     /// Whoever waits for an attempt to go through, by its ID.
-    private var waiting: [String: @Sendable (PaykitMethodAttempt) -> Void] = [:]
+    private(set) var waiting: [String: @Sendable (PaykitMethodAttempt) -> Void] = [:]
+    /// The method's `pay` calls of each attempt in this process, while one runs or somebody waits for how the attempt ends.
+    private(set) var payCounts: [String: PayCount] = [:]
+    /// Those of every attempt in this process.
+    private var allPays = PayCount()
+
+    struct PayCount {
+        var running = 0
+        /// How often one started or ended.
+        var changes = 0
+        var isAwaited = false
+    }
 
     init(store: PaykitMethodJournalStoring, changed: @escaping @Sendable (PaykitMethodAttempt) -> Void = { _ in }) {
         self.store = store
@@ -327,8 +338,55 @@ final class PaykitMethodJournal: @unchecked Sendable {
         return updated
     }
 
-    /// Runs `body` once the payment of the attempt just begun went through.
+    /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.
     func whenPaid(_ attemptId: String, _ body: @escaping @Sendable (PaykitMethodAttempt) -> Void) {
-        lock.withLock { waiting[attemptId] = body }
+        lock.withLock {
+            waiting[attemptId] = body
+            payCounts[attemptId, default: PayCount()].isAwaited = true
+        }
+    }
+
+    func stopWaiting(for attemptId: String) {
+        lock.withLock {
+            waiting[attemptId] = nil
+            payCounts[attemptId]?.isAwaited = false
+            forgetPays(of: attemptId)
+        }
+    }
+
+    func payStarted(_ attemptId: String) {
+        notePay(attemptId, running: 1)
+    }
+
+    func payEnded(_ attemptId: String) {
+        notePay(attemptId, running: -1)
+    }
+
+    func pays(of attemptId: String) -> (isRunning: Bool, changes: Int) {
+        lock.withLock {
+            let count = payCounts[attemptId] ?? PayCount()
+            return (count.running > 0, count.changes)
+        }
+    }
+
+    /// The same of every attempt.
+    var pays: (isRunning: Bool, changes: Int) {
+        lock.withLock { (allPays.running > 0, allPays.changes) }
+    }
+
+    private func notePay(_ attemptId: String, running: Int) {
+        lock.withLock {
+            allPays.running += running
+            allPays.changes += 1
+            payCounts[attemptId, default: PayCount()].running += running
+            payCounts[attemptId]?.changes += 1
+            forgetPays(of: attemptId)
+        }
+    }
+
+    /// Unless one of them runs or somebody still waits. Called with the lock held.
+    private func forgetPays(of attemptId: String) {
+        guard let count = payCounts[attemptId], count.running == 0, !count.isAwaited else { return }
+        payCounts[attemptId] = nil
     }
 }
