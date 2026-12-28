@@ -193,6 +193,7 @@ extension PaykitRingSignInCalls {
             deleteState: { try Keychain.delete(key: .paykitRingSignIn) },
             saveEnrollment: { next in
                 let marker = KeychainPaykitEnrollmentStateStore()
+                var givenUpSession: String?
                 try marker.changing {
                     let old = try marker.load()
                     let isNextIdentity = !PubkyPublicKeyFormat.matches(old?.identity, next.identity)
@@ -215,13 +216,21 @@ extension PaykitRingSignInCalls {
                     // For Bitkit's own pubky: Ring signs for the app it approved, until Paykit answers that this phone does.
                     var next = next
                     if PubkyProfileManager.isOwnPubky(next.identity) {
+                        next.keepWhatIsKnown(ofPubkyIn: old)
                         next.isSignedElsewhere = true
+                        // This is the new approval.
+                        next.isApprovedSinceRefusal = next.isSessionRefused
                     }
                     try marker.save(next)
                     if isNextIdentity {
                         PaykitAutomaticPayments.shared.forgetRemovals()
                     }
+                    // The marker no longer carries it, so nothing else would end it.
+                    if old?.reference != next.reference, old?.ringSession != next.ringSession {
+                        givenUpSession = old?.ringSession
+                    }
                 }
+                PaykitWalletService.endGivenUpSession(givenUpSession)
             }
         )
     }

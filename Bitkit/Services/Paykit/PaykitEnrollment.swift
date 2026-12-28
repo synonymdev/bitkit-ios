@@ -189,9 +189,15 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
         let state = try stateStore.changing {
-            let state = try savedState() ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
-            try stateStore.save(state)
-            return state
+            var current: PaykitEnrollmentState
+            if let saved = try savedState() {
+                current = saved
+            } else {
+                current = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
+                try current.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+            }
+            try stateStore.save(current)
+            return current
         }
 
         let info = try await steps.begin(reference: state.reference)
@@ -367,7 +373,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func restore(_ backup: PaykitStoreBackup.Store) async throws -> Steps.Wallet? {
         var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         state.appId = backup.appId.hexaData
-        state.isSignedElsewhere = try savedState()?.isSignedElsewhere
+        try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
         state.isRestoring = true
         state.restoredSignerId = try signerIds.load()
         let wallet: Steps.Wallet
@@ -378,7 +384,16 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             return nil
         }
         onRestored(backup)
-        try await save(state, opened: wallet)
+        do {
+            // What was learned of the pubky while Paykit restored stays.
+            try stateStore.changing {
+                try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+                try stateStore.save(state)
+            }
+        } catch {
+            await steps.close(wallet)
+            throw error
+        }
         return wallet
     }
 
@@ -397,7 +412,11 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         do {
             try await steps.close(steps.restore(appId: appId, bytes: backup.data))
         } catch {
-            try? stateStore.save(saved)
+            try? stateStore.changing {
+                var before = saved
+                try before.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+                try stateStore.save(before)
+            }
             throw error
         }
         onRestored(backup)

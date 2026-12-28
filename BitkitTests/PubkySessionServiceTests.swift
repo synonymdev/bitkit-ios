@@ -2816,7 +2816,7 @@ final class PubkySessionServiceTests: XCTestCase {
     }
 }
 
-private extension PubkySessionService.Backend {
+extension PubkySessionService.Backend {
     static func stub(
         configureClient: @escaping @Sendable () async throws -> Void = {},
         importSession: @escaping @Sendable (String, String?) async throws -> PubkyGrantSession = { _, _ in throw CancellationError() },

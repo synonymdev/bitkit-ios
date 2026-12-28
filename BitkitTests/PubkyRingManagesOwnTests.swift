@@ -1,4 +1,7 @@
 @testable import Bitkit
+import enum BitkitCore.PubkyError
+import struct BitkitCore.PubkyGrantSession
+import os
 import Paykit
 import Security
 import XCTest
@@ -21,7 +24,10 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         pubky = try PubkyProfileManager.publicKeyFromSecretKey(Self.secretKeyHex)
         savedReference = AdoptedPubkyReference.current
         AdoptedPubkyReference.current = nil
-        try isolateKeychain(.pubkySecretKey, .paykitEnrollment)
+        try isolateKeychain(.pubkySecretKey, .paykitEnrollment, .paykitSession, .paykitWalletBackup, .paykitDeletedProfileBackups)
+        // What a new or dropped marker moves and keeps.
+        try isolatePaykitStorage()
+        snapshotAppDefaultsDomain()
         try Keychain.upsert(key: .pubkySecretKey, data: Data(Self.secretKeyHex.utf8))
         SharedRingEntry.removeAll()
         removeRingRecord()
@@ -156,6 +162,362 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(SharedRingEntry.app.shared(for: pubky), "cd:\(PubkySessionService.clientID)")
     }
 
+    // MARK: A refused session
+
+    /// What the homeserver was asked, with the stored session "old".
+    private final class Homeserver: @unchecked Sendable {
+        var signIns = 0
+        var revoked: [String] = []
+        var importAnswer = PubkyError.Identity(reason: "restore Pubky grant session (HTTP 401)")
+        var revokeFailure: PubkyError?
+        /// The sessions that still stand.
+        var standing: Set<String> = []
+        var capabilities = ""
+    }
+
+    private func service(
+        _ server: Homeserver, ringPubkys: (@Sendable () throws -> [String])? = nil
+    ) -> PubkySessionService {
+        let publicKey = bare
+        var backend = PubkySessionService.Backend.stub(
+            importSession: { secret, _ in
+                guard server.standing.contains(secret) else { throw server.importAnswer }
+                return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: "")
+            },
+            signIn: { _ in
+                server.signIns += 1
+                return PubkyGrantSession(sessionSecret: "new", publicKey: publicKey, clientId: "", capabilities: server.capabilities)
+            },
+            revoke: {
+                if let failure = server.revokeFailure {
+                    throw failure
+                }
+                server.revoked.append($0)
+            }
+        )
+        if let ringPubkys {
+            backend.ringPubkys = ringPubkys
+        }
+        return PubkySessionService(backend: backend)
+    }
+
+    private func storedSession() throws -> String? {
+        try Keychain.loadString(key: .paykitSession)
+    }
+
+    private func saveRingManaged() throws {
+        try saveMarker(isSignedElsewhere: true)
+        try addRingRecord()
+        try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
+    }
+
+    func testARefusedSessionOfAPubkyRingManagesWaitsForRing() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+
+        let first = try await service(server).restorePersistedSession()
+        XCTAssertEqual(first, .awaitingRing(publicKey: pubky))
+        XCTAssertEqual(server.revoked, ["old"])
+        XCTAssertNil(try storedSession())
+        // And after the next start, without a stored session.
+        let next = service(server)
+        // A new process has no answer of Paykit's in memory.
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        let second = try await next.restorePersistedSession()
+        XCTAssertEqual(second, .awaitingRing(publicKey: pubky))
+        for call in [
+            { try await next.ensureDispatchSession(secretKeyHex: Self.secretKeyHex) },
+            { _ = try await next.signIn(secretKeyHex: Self.secretKeyHex) },
+            { _ = try await next.reauthenticate(expectedIdentity: self.pubky) { Self.secretKeyHex } },
+        ] {
+            do {
+                try await call()
+                XCTFail("Only Ring brings a session")
+            } catch is PaykitSessionRefusal.Refused {}
+        }
+        XCTAssertEqual(server.signIns, 0)
+        let needsRing = await PubkyProfileManager.needsRingApproval(publicKey: pubky)
+        XCTAssertTrue(needsRing)
+    }
+
+    func testARefusalKeepsAnAnswerAboutTheSignerThatWasOnlyInMemory() async throws {
+        try saveRingManaged()
+        try saveMarker(isSignedElsewhere: false)
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = self.pubky }
+        let server = Homeserver()
+        _ = try await service(server).restorePersistedSession()
+        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 0)
+    }
+
+    func testRingsRecordsThatCantBeReadDontCountAsRingGone() async throws {
+        struct Unreadable: Error {}
+        try saveMarker(isSignedElsewhere: true)
+        let unreadable: () throws -> [String] = { throw Unreadable() }
+        let without = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+        XCTAssertFalse(without, "Nothing changes where nothing was refused")
+
+        try PaykitSessionRefusal.note()
+        let noted = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+
+        XCTAssertTrue(noted)
+        try installRingsApproval()
+        let approved = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+        XCTAssertTrue(approved, "Also after an approval no session came of yet")
+    }
+
+    func testWithARefusalNotedOneReadOfRingsRecordsDecides() async throws {
+        try saveMarker(isSignedElsewhere: true)
+        try PaykitSessionRefusal.note()
+        // The read that works is the only one: the keychain has no record of Ring's, as a lookup that fails would answer.
+        let shared = [bare]
+
+        let stands = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: { shared })
+
+        XCTAssertTrue(stands)
+        try installRingsApproval()
+        let server = Homeserver()
+        let result = try await service(server, ringPubkys: { shared }).restorePersistedSession()
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky), "The approval's own session is checked")
+        XCTAssertEqual(server.signIns, 0)
+    }
+
+    func testAnApprovalWhoseGrantWentCountsNoMore() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try installRingsApproval()
+
+        // As a sign-out that was cut short after it dropped the grant.
+        XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().endRingSession(of: pubky), "ring")
+
+        let stands = await PaykitSessionRefusal.stands(for: pubky)
+        XCTAssertTrue(stands)
+    }
+
+    func testARemovalBetweenRingsApprovalAndTheSignInWaitsForRingAgain() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        _ = try await service(server).restorePersistedSession()
+        try installRingsApproval()
+
+        // Closed before Bitkit signed in, and Ring removed it again. The stub's import of the approved grant is refused.
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(server.revoked, ["old", "ring"])
+    }
+
+    /// After Ring's approval the marker carries Ring's session, and the wallet of a pubky made in Bitkit still writes with its own.
+    func testTheOpenWalletOfAPubkyMadeInBitkitHasItsOwnSessionCheckedAfterRingsApproval() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        server.capabilities = PubkySessionService.dispatchCapabilities
+        _ = try await service(server).restorePersistedSession()
+        func check() async throws -> Bool {
+            let state = try XCTUnwrap(KeychainPaykitEnrollmentStateStore().load())
+            let sessions = service(server)
+            return try await PaykitWalletService.hasSessionOfOpenWallet(state) {
+                try await sessions.ensureSessionOfOpenWallet(secretKeyHex: Self.secretKeyHex)
+            }
+        }
+        try installRingsApproval()
+        try PaykitSessionRefusal.note()
+
+        let hasRefusedSession = try await check()
+        XCTAssertFalse(hasRefusedSession, "The wallet stays open without one")
+        XCTAssertEqual(server.signIns, 0)
+
+        try installRingsApproval()
+        server.standing = ["ring"]
+        let hasSession = try await check()
+
+        XCTAssertTrue(hasSession)
+        XCTAssertEqual(server.signIns, 1)
+    }
+
+    @MainActor
+    func testAContactEditedWhileWaitingForRingIsKept() async throws {
+        try saveRingManaged()
+        _ = try await service(Homeserver()).restorePersistedSession()
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        let manager = ContactsManager()
+        func edit(_ name: String) async throws -> String? {
+            _ = try await manager.saveContactEdit(publicKey: contact, expectedIdentity: pubky, isSessionCurrent: { true }) {
+                ContactEdit(name: name, bio: "", imageUrl: nil, links: [], tags: ["friend"])
+            }
+            return ContactEdits().edits(of: pubky)[contact]?.profile.name
+        }
+
+        let waiting = try await edit("Renamed")
+        XCTAssertEqual(waiting, "Renamed")
+        XCTAssertEqual(ContactEdits().edits(of: pubky)[contact]?.profile.tags, ["friend"])
+        // Ring approved, and the sign-in hasn't succeeded yet, as without a connection.
+        try installRingsApproval()
+        let approved = try await edit("Renamed again")
+        XCTAssertEqual(approved, "Renamed again")
+    }
+
+    func testTheOwnKeyCountsAgainOnceRingIsGone() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        _ = try await service(server).restorePersistedSession()
+        await MainActor.run { PaykitRingLink.isInstalled = { false } }
+
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .restored(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 1)
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+    }
+
+    func testAnotherSignerWithoutRingKeepsSigningInWithItsKey() async throws {
+        try saveMarker(isSignedElsewhere: true)
+        try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
+        let server = Homeserver()
+
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .restored(publicKey: pubky))
+        XCTAssertEqual(server.revoked, [])
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+    }
+
+    func testARevokeThatGotNoAnswerChangesNothing() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        server.revokeFailure = PubkyError.Transport(reason: "offline")
+
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .restorationDeferred)
+        XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(try storedSession(), "old")
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+    }
+
+    func testARunningBitkitNotesTheRefusalOnTheTap() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+
+        let isRefused = await service(server).isSessionRefused()
+
+        XCTAssertTrue(isRefused)
+        XCTAssertTrue(PaykitSessionRefusal.isNoted(for: pubky))
+        XCTAssertNil(try storedSession())
+    }
+
+    func testAfterRingApprovedAgainTheOwnKeySignsInAndTheNoteGoes() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        let service = service(server)
+        _ = try await service.restorePersistedSession()
+
+        try installRingsApproval()
+        server.standing = ["ring"]
+        XCTAssertTrue(PaykitSessionRefusal.isNoted(for: pubky), "Until the new session is there")
+        _ = try await service.reauthenticate(expectedIdentity: pubky) { Self.secretKeyHex }
+
+        XCTAssertEqual(server.signIns, 1)
+        XCTAssertEqual(try storedSession(), "new")
+        XCTAssertFalse(PaykitSessionRefusal.isNoted(for: pubky))
+    }
+
+    /// Each way a marker is made or dropped after a refusal, each followed by a new start.
+    func testTheRefusalOutlastsTheMarkersThatComeAfterIt() async throws {
+        try saveRingManaged()
+        let server = Homeserver()
+        _ = try await service(server).restorePersistedSession()
+        let store = KeychainPaykitEnrollmentStateStore()
+        func startsWaiting(_ step: String) async throws {
+            let result = try await service(server).restorePersistedSession()
+            XCTAssertEqual(result, .awaitingRing(publicKey: pubky), step)
+            XCTAssertEqual(server.signIns, 0, step)
+            let needsRing = await PubkyProfileManager.needsRingApproval(publicKey: pubky)
+            XCTAssertTrue(needsRing, step)
+        }
+
+        try PaykitWalletService.endRefusedEnrollment(XCTUnwrap(store.load()), attempt: PaykitOpenAttempt())
+        try await startsWaiting("A refused enrollment")
+        try PaykitWalletService.endRefusedEnrollment(XCTUnwrap(store.load()), attempt: PaykitOpenAttempt())
+        try await startsWaiting("Once more")
+
+        var enrolled = try XCTUnwrap(store.load())
+        enrolled.appId = Data([4])
+        try store.save(enrolled)
+        let setAside = PaykitWalletService.StoreReset(dropMarker: true, enrollsAnew: true)
+        try PaykitWalletService.clear(setAside, of: enrolled, attempt: PaykitOpenAttempt())
+        try await startsWaiting("A store set aside")
+
+        await MainActor.run { PaykitRingLink.isInstalled = { false } }
+        let result = try await service(server).restorePersistedSession()
+        XCTAssertEqual(result, .restored(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 1)
+    }
+
+    func testEveryNewMarkerOfAPubkyKeepsWhatIsKnownOfIt() throws {
+        var old = try PaykitEnrollmentState.fresh(identity: pubky, scopes: "old")
+        old.appId = Data([4])
+        old.ringSession = "ring"
+        old.isSessionRefused = true
+        var next = try PaykitEnrollmentState.fresh(identity: bare, scopes: "new")
+
+        next.keepWhatIsKnown(ofPubkyIn: old)
+
+        XCTAssertEqual(next.isSignedElsewhere, true)
+        XCTAssertEqual(next.isSessionRefused, true)
+        XCTAssertNil(next.appId)
+        var other = try PaykitEnrollmentState.fresh(identity: "pubky" + String(repeating: "y", count: 52), scopes: "new")
+        other.keepWhatIsKnown(ofPubkyIn: old)
+        XCTAssertNil(other.isSessionRefused)
+    }
+
+    func testTheRefusalStaysWithAPubkyThatGetsANewApp() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try installRingsApproval()
+
+        XCTAssertTrue(try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: Data([5])))
+
+        let stands = await PaykitSessionRefusal.stands(for: pubky)
+        XCTAssertTrue(stands)
+
+        // And with the marker that takes the place of one whose store was set aside.
+        try installRingsApproval()
+        let approved = try XCTUnwrap(KeychainPaykitEnrollmentStateStore().load())
+        let setAside = PaykitWalletService.StoreReset(dropMarker: true, enrollsAnew: true)
+        try PaykitWalletService.clear(setAside, of: approved, attempt: PaykitOpenAttempt())
+        let standsAgain = await PaykitSessionRefusal.stands(for: pubky)
+        XCTAssertTrue(standsAgain)
+    }
+
+    @MainActor
+    func testARetryAsksRingWhereTheSessionWasRefused() async throws {
+        let savedRenew = PubkyProfileManager.renewSession
+        defer { PubkyProfileManager.renewSession = savedRenew }
+        PubkyProfileManager.renewSession = { _ in }
+        let manager = PubkyProfileManager()
+        manager.publicKey = pubky
+        try saveRingManaged()
+        var asked = 0
+
+        // The open wallet starts fine.
+        try await manager.retryPaykitWallet(
+            start: { nil },
+            askRing: { _ in
+                asked += 1
+                return .signedIn
+            },
+            isSessionRefused: { true }
+        )
+
+        XCTAssertEqual(asked, 1)
+    }
+
     // MARK: Signing in through Ring
 
     @MainActor
@@ -221,6 +583,26 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             XCTAssertEqual(try Keychain.loadString(key: .pubkySecretKey), Self.secretKeyHex)
         }
         XCTAssertEqual(starts, 2)
+    }
+
+    func testAnApprovalThatReplacesAnotherEndsTheSessionRingGrantedWithThatOne() async throws {
+        let revoke = PaykitWalletService.revokeRingSession
+        defer { PaykitWalletService.revokeRingSession = revoke }
+        let ended = OSAllocatedUnfairLock(initialState: [String]())
+        let first = expectation(description: "Ended")
+        PaykitWalletService.revokeRingSession = { session in
+            ended.withLock { $0.append(session) }
+            first.fulfill()
+        }
+        try installRingsApproval(session: "first")
+
+        try installRingsApproval(session: "second")
+        // The same session on a newer marker stays.
+        try installRingsApproval(session: "second")
+
+        await fulfillment(of: [first], timeout: 5)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(ended.withLock { $0 }, ["first"])
     }
 
     @MainActor
@@ -326,6 +708,9 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         _ = await start(refused: true)
 
         XCTAssertTrue(PubkyProfileManager.needsRingApproval(publicKey: pubky))
+        XCTAssertTrue(ContactsListView.showsOwnProfileWithError(needsRingApproval: true, isSearching: false))
+        XCTAssertFalse(ContactsListView.showsOwnProfileWithError(needsRingApproval: true, isSearching: true))
+        XCTAssertFalse(ContactsListView.showsOwnProfileWithError(needsRingApproval: false, isSearching: false))
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: false, needsRingApproval: true), .start)
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: true), .reopenRing)
         XCTAssertEqual(ContactsListView.retryTap(isRetrying: true, needsRingApproval: false), .ignore)

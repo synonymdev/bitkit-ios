@@ -40,10 +40,19 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var wasRefusedWithoutApp: Bool?
     /// Set with an app Pubky Ring approved until its store, which has what Bitkit itself keeps too, took the place of the one before.
     var awaitsStore: Bool?
+    /// Set once the homeserver refused Bitkit's session of a pubky made in Bitkit that Ring manages, see `PaykitSessionRefusal`.
+    var isSessionRefused: Bool?
+    /// Set once Ring approved Bitkit again after that, so the own key may sign in for the new session.
+    var isApprovedSinceRefusal: Bool?
 
     struct ReplacedApp: Codable, Equatable {
         let reference: Data
         let appId: Data
+    }
+
+    /// Whether nothing but a new approval in Ring brings a session again.
+    var waitsForRingAfterRefusal: Bool {
+        isSessionRefused == true && isApprovedSinceRefusal != true
     }
 
     /// Whether Pubky Ring approved the app, so Ring signs for its identity.
@@ -82,6 +91,14 @@ struct PaykitEnrollmentState: Codable, Equatable {
         )
     }
 
+    /// Every new marker takes over from `old`, of the same pubky, what is known of the pubky rather than of one app.
+    mutating func keepWhatIsKnown(ofPubkyIn old: Self?) {
+        guard let old, PubkyPublicKeyFormat.matches(old.identity, identity) else { return }
+        isSignedElsewhere = old.isManagedByRing ? true : nil
+        // Not that Ring approved since: the new marker has neither that app nor its grant.
+        isSessionRefused = old.isSessionRefused
+    }
+
     /// Whether another app came in the place of `old`, or can come only with Pubky Ring's approval.
     func hasReplaced(_ old: ReplacedApp) -> Bool {
         replaced == nil && (appId != old.appId || isRemoved)
@@ -95,6 +112,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
         guard ringSession != nil else { return }
         ringSession = nil
         ringSessionEnded = true
+        // Without its grant, the approval can't be checked any more.
+        isApprovedSinceRefusal = nil
     }
 
     static func secureRandom(_ count: Int) throws -> Data {
@@ -126,6 +145,7 @@ extension PaykitEnrollmentStateStore {
             // Its reference would open the removed app again.
             var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
             next.removedAppId = appId
+            next.keepWhatIsKnown(ofPubkyIn: state)
             try save(next)
             return true
         }

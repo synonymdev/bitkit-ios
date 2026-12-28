@@ -32,7 +32,9 @@ struct ContactsListView: View {
             Group {
                 if contactsManager.isAwaitingFirstLoad || (isRetrying && !needsRingApproval && contactsManager.contacts.isEmpty) {
                     loadingContent
-                } else if !isRetrying || needsRingApproval, let errorMessage = contactsManager.listLoadError {
+                } else if !isRetrying || needsRingApproval, !(needsRingApproval && !contactsManager.contacts.isEmpty),
+                          let errorMessage = contactsManager.listLoadError
+                {
                     errorContent(message: errorMessage)
                 } else if contactsManager.contacts.isEmpty && !contactsManager.isLoading && !isSearching {
                     emptyContent
@@ -249,8 +251,22 @@ struct ContactsListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// While Ring's approval is missing the own profile stays, as above a list.
+    static func showsOwnProfileWithError(needsRingApproval: Bool, isSearching: Bool) -> Bool {
+        needsRingApproval && !isSearching
+    }
+
     private func errorContent(message: String) -> some View {
         VStack(spacing: 16) {
+            if Self.showsOwnProfileWithError(needsRingApproval: needsRingApproval, isSearching: isSearching),
+               pubkyProfile.isAuthenticated, let profile = pubkyProfile.profile
+            {
+                VStack(alignment: .leading, spacing: 0) {
+                    myProfileSection(profile)
+                }
+                .padding(.horizontal, -16)
+            }
+
             Spacer()
 
             BodyMText(t("contacts__error_loading"))

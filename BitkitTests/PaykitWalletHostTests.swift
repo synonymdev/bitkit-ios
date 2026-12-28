@@ -539,6 +539,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         /// What the restored app's reads of the feed tell, in order.
         var feed: [PaykitRestoredFeed] = []
         var onRead: () -> Void = {}
+        var onRestore: () -> Void = {}
         var onRestoreSigner: () -> Void = {}
         var onApprove: () -> Void = {}
         var onComplete: () async -> Void = {}
@@ -676,6 +677,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         func restore(appId: Data, bytes: Data) async throws -> String {
             XCTAssertEqual(appId, Data([0xC1]))
             restored.append(bytes)
+            onRestore()
             try run(.restore)
             openWallet = "restored"
             return openWallet
@@ -758,10 +760,35 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
                     backup.signerIds, attempt: PaykitOpenAttempt(), adopted: nil, identity: pubkyA
                 ) { try await self.open(enrolling) }
                 XCTFail("Another installation signs")
-            } catch {}
+            } catch {
+                guard case WalletError.SignerRestoreRequired = error else {
+                    XCTFail("Unexpected error \(error)")
+                    return nil
+                }
+            }
+            return PaykitWalletService.signedElsewherePubky.withLock { $0 }
+        }
+        // With a signer ID kept, the same answer says that the repair didn't happen.
+        func answeredWithAnId() async -> String? {
+            PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+            let backup = Backup()
+            backup.signerId = Data([9])
+            do {
+                try await PaykitWalletService.sharingSignerId(
+                    backup.signerIds, attempt: PaykitOpenAttempt(), adopted: nil, identity: pubkyA
+                ) { throw WalletError.SignerRestoreRequired }
+                XCTFail("The answer is thrown on")
+            } catch {
+                guard case WalletError.SignerRestoreRequired = error else {
+                    XCTFail("Unexpected error \(error)")
+                    return nil
+                }
+            }
             return PaykitWalletService.signedElsewherePubky.withLock { $0 }
         }
 
+        let kept = await answeredWithAnId()
+        XCTAssertNil(kept)
         let without = await answered(signerId: nil)
         XCTAssertEqual(without, pubkyA)
         PaykitWalletPause.shared.set(true)
@@ -1116,6 +1143,27 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertTrue(steps.isSigner, "It signs for the identity again")
         XCTAssertEqual(stateStore.state?.isRestoring, nil)
         XCTAssertEqual(stateStore.state?.appId, Data([0xC1]))
+    }
+
+    func testARestoreAndATakeBackKeepARefusalNotedMeanwhile() async throws {
+        let steps = FakeSteps()
+        let stateStore = inUse(ringSession: false)
+        steps.onRestore = {
+            stateStore.state?.isSessionRefused = true
+            stateStore.state?.isSignedElsewhere = true
+        }
+
+        _ = try await flow(steps, stateStore).restore(stored)
+
+        XCTAssertEqual(stateStore.state?.isSessionRefused, true)
+        stateStore.state = inUse(ringSession: false).state
+        steps.killAt = .restore
+        do {
+            try await flow(steps, stateStore).takeBack(stored)
+            XCTFail("expected the failure")
+        } catch is Killed {}
+        XCTAssertEqual(stateStore.state?.isSessionRefused, true)
+        XCTAssertNil(stateStore.state?.isRestoring)
     }
 
     func testATakeBackThatFailsLeavesTheWalletAsItWas() async throws {
@@ -3147,6 +3195,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             (KeychainError.failedToLoad, false),
             (URLError(.timedOut), false),
             (CancellationError(), false),
+            // Of a pubky made in Bitkit that waits for Ring: what the wallet holds stays readable.
+            (PaykitSessionRefusal.Refused(), false),
             (PubkyServiceError.identityChanged, true),
             (PubkyError.Identity(reason: "signed out"), true),
             (PubkyError.AuthFailed(reason: "signed out"), true),

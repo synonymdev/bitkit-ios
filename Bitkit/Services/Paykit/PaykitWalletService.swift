@@ -275,17 +275,28 @@ final class PaykitWalletService: Sendable {
     @discardableResult
     private func checkSession() async -> Error? {
         await lifecycle.check {
-            // Pubky Ring granted the session of the others, which open with that one. The session of an identity signed in since
-            // says nothing about this wallet, which that one's start closes.
-            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), state.ringSession == nil, !Self.isOfAnother(),
+            // The session of an identity signed in since says nothing about this wallet, which that one's start closes.
+            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), !Self.isOfAnother(),
                   let secretKeyHex = Self.heldSecretKeyHex(),
-                  try await Self.hasSession({ try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }),
+                  try await Self.hasSessionOfOpenWallet(state, {
+                      try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex)
+                  }),
                   Self.feedReads.takeMissingSession()
             else { return }
             // Whatever failed without the session is tried again, as when the wallet opens.
             Self.feedWaker.wake()
             NotificationCenter.default.post(name: Self.walletOpenedNotification, object: nil)
         }
+    }
+
+    /// `hasSession` for the open wallet of `state`, false where it writes with the session Pubky Ring granted: a pubky linked from Ring
+    /// does. One made in Bitkit writes with its own, also after Ring's approval.
+    static func hasSessionOfOpenWallet(
+        _ state: PaykitEnrollmentState, isLinkedFromRing: Bool = AdoptedPubkyReference.current != nil,
+        _ ensure: () async throws -> Void
+    ) async throws -> Bool {
+        guard state.ringSession == nil || !isLinkedFromRing else { return false }
+        return try await hasSession(ensure)
     }
 
     /// Opens the wallet at launch if this phone enrolled it for the identity it holds, without waiting for the session.
@@ -310,7 +321,8 @@ final class PaykitWalletService: Sendable {
 
     /// Whether `ensure` found the session. Throws only an answer that there is none: it is another identity's, was refused or signed
     /// out, or can't do what the Dispatch needs. Anything else, such as no connection, a homeserver in trouble or a locked keychain,
-    /// says nothing about it, so the wallet stays open and the next start asks again.
+    /// says nothing about it, so the wallet stays open and the next start asks again. So does `PaykitSessionRefusal.Refused`, of a pubky
+    /// made in Bitkit: its app stays, and the wallet reads what it holds until Ring approved again.
     static func hasSession(_ ensure: () async throws -> Void) async throws -> Bool {
         do {
             try await ensure()
@@ -1276,7 +1288,11 @@ final class PaykitWalletService: Sendable {
                 var next: PaykitEnrollmentState?
                 if reset.enrollsAnew, let marker, let identity = marker.identity {
                     next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
-                    next?.isSignedElsewhere = marker.isManagedByRing ? true : nil
+                    next?.keepWhatIsKnown(ofPubkyIn: marker)
+                } else if reset.dropMarker, let marker, marker.isSessionRefused == true, let identity = marker.identity {
+                    // Without it, the next start would sign in with the own key again.
+                    next = try .fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+                    next?.keepWhatIsKnown(ofPubkyIn: marker)
                 }
                 // Also without a store, which a start that was cut short can have set aside already.
                 if reset.removeStore || next != nil {
@@ -1309,7 +1325,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Ends, on the server, the session Ring granted an app of Bitkit's own pubky that another one replaces.
-    private static func endGivenUpSession(_ session: String?) {
+    static func endGivenUpSession(_ session: String?) {
         guard let session else { return }
         let revoke = revokeRingSession
         Task.detached { await endOnServer(session, revoke) }
@@ -1434,17 +1450,20 @@ final class PaykitWalletService: Sendable {
                 }
             }
             return wallet
-        } catch WalletError.NotSigner {
+        } catch let error as WalletError where saysSignedElsewhere(error, signerIds, adopted: adopted) {
             noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
-            throw WalletError.NotSigner
-        } catch WalletError.SignerRestoreRequired where adopted == nil && !PaykitWalletPause.shared.stands && hasNoSignerId(signerIds) {
-            // What Paykit answers for an account whose signer this store never was, as on a Bitkit updated after Ring took over.
-            noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
-            throw WalletError.SignerRestoreRequired
+            throw error
         }
     }
 
-    private static func hasNoSignerId(_ signerIds: PaykitSignerIdStore) -> Bool {
+    /// Whether `error` says that another installation signs for the identity. `SignerRestoreRequired` says so only of a pubky made in
+    /// Bitkit whose signer this store never was, as on a Bitkit updated after Ring took over. With a signer ID kept, or while the
+    /// wallet is paused, it says that the repair didn't happen.
+    static func saysSignedElsewhere(
+        _ error: Error, _ signerIds: PaykitSignerIdStore, adopted: (sourceApp: String, pubky: String)?
+    ) -> Bool {
+        guard case WalletError.SignerRestoreRequired = error else { return isManagedElsewhere(error) }
+        guard adopted == nil, !PaykitWalletPause.shared.stands else { return false }
         do {
             return try signerIds.load() == nil
         } catch {
@@ -1657,7 +1676,8 @@ final class PaykitWalletService: Sendable {
                     guard adopted == nil else { throw WalletError.NotSigner }
                     try await flow.startAccountAgain(identitySecret: identitySecret, loss: loss, isFinishing: isFinishing)
                 },
-                noteSigner: { try noteSigner(isElsewhere: $0, of: identity, attempt: attempt, store: flow.stateStore) }
+                noteSigner: { try noteSigner(isElsewhere: $0, of: identity, attempt: attempt, store: flow.stateStore) },
+                saysElsewhere: { saysSignedElsewhere($0, flow.signerIds, adopted: adopted) }
             )
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store

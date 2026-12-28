@@ -235,7 +235,13 @@ class ContactsManager: ObservableObject {
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
         hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { try await PubkyService.hasDispatchApp(publicKey: $0) },
-        currentIdentity: @escaping @Sendable () async -> String? = { await PubkyService.currentPublicKey() },
+        // Also the pubky that waits for Ring without a session: what Bitkit keeps about contacts on this phone needs none.
+        currentIdentity: @escaping @Sendable () async -> String? = {
+            if let publicKey = await PubkyService.currentPublicKey() {
+                return publicKey
+            }
+            return await PaykitSessionRefusal.waitingPubky()
+        },
         currentDate: @escaping @Sendable () -> Date = { Date() },
         shopContactImporter: ShopContactImporter? = nil,
         legacyPaykitImport: LegacyPaykitImport? = nil,
