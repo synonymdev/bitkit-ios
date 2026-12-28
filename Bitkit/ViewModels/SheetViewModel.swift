@@ -82,7 +82,17 @@ class SheetViewModel: ObservableObject {
     var onSendRequested: ((SendPresentationState, UUID) -> Void)?
 
     /// Whether Delete Profile checks, asks or deletes. No payment request, proposal or received payment opens beside its questions.
-    @Published var isProfileDeletionOpen = false
+    @Published var isProfileDeletionOpen = false {
+        didSet {
+            guard !isProfileDeletionOpen, let receipt = waitingReceipt else { return }
+            waitingReceipt = nil
+            showSheet(.receivedTx, data: receipt)
+        }
+    }
+
+    /// The payment received last while Delete Profile was open. It counts as seen, so nothing else shows it later.
+    private var waitingReceipt: Any?
+
     @Published var hardwareConnectHandlesPairing = false
     @Published private(set) var isReplacingSheet = false
     @Published private var pendingSheet: SheetConfiguration?
@@ -132,8 +142,12 @@ class SheetViewModel: ObservableObject {
     /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it) and no wallet wipe
     /// started meanwhile, whichever scan, deep link or screen asked for it.
     func showSheet(_ id: SheetID, data: Any? = nil, isCurrent: @escaping () -> Bool = { true }) {
-        if activeSheetConfiguration?.id == .send || isProfileDeletionOpen, id == .receivedTx {
-            Logger.debug("Skipping received-transaction sheet while send or a profile deletion is active", context: "SheetViewModel")
+        if isProfileDeletionOpen, id == .receivedTx {
+            waitingReceipt = data
+            return
+        }
+        if activeSheetConfiguration?.id == .send, id == .receivedTx {
+            Logger.debug("Skipping received-transaction sheet while send is active", context: "SheetViewModel")
             return
         }
         let configuration = SheetConfiguration(id: id, data: data)

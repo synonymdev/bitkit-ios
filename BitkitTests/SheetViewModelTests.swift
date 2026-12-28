@@ -91,7 +91,7 @@ final class SheetViewModelTests: XCTestCase {
         }
     }
 
-    func testPaymentRequestsAndReceivedPaymentsWaitWhileDeleteProfileAsks() {
+    func testPaymentRequestsWaitWhileDeleteProfileAsks() {
         let sheets = SheetViewModel()
         XCTAssertTrue(sheets.canPresentPaymentRequest)
 
@@ -99,8 +99,6 @@ final class SheetViewModelTests: XCTestCase {
 
         XCTAssertFalse(sheets.canPresentPaymentRequest)
         XCTAssertFalse(sheets.canPresentReceivedTx)
-        sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: 1000))
-        XCTAssertNil(sheets.activeSheetConfiguration)
 
         sheets.isProfileDeletionOpen = false
 
@@ -108,6 +106,25 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertTrue(sheets.canPresentReceivedTx)
         sheets.showSheet(.receive)
         XCTAssertFalse(sheets.canPresentPaymentRequest)
+    }
+
+    /// The payment counts as seen by then, so nothing shows it later.
+    func testAPaymentReceivedWhileDeleteProfileAsksShowsAfterThat() {
+        let sheets = SheetViewModel()
+        sheets.isProfileDeletionOpen = true
+        for sats: UInt64 in [1000, 2000] {
+            sheets.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .lightning, sats: sats))
+            XCTAssertNil(sheets.activeSheetConfiguration)
+        }
+
+        sheets.isProfileDeletionOpen = false
+
+        XCTAssertEqual(sheets.receivedTxSheetItem?.details.sats, 2000, "The last one, as at any other time")
+        XCTAssertFalse(sheets.canPresentPaymentRequest, "A payment request waits for it")
+        sheets.hideSheet()
+        sheets.isProfileDeletionOpen = true
+        sheets.isProfileDeletionOpen = false
+        XCTAssertNil(sheets.activeSheetConfiguration, "It shows once")
     }
 
     func testLateDismissOfPreviousSheetKeepsNextSheetOpen() {
