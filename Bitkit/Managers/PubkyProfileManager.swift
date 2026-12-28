@@ -2799,7 +2799,7 @@ class PubkyProfileManager: ObservableObject {
 
     private nonisolated static func isTemporarySessionRestorationError(_ error: Error) -> Bool {
         switch error {
-        case is CancellationError, PubkyError.ConcurrentUpdate, PubkyError.Transport:
+        case is CancellationError, is PaykitSessionRefusal.Unread, PubkyError.ConcurrentUpdate, PubkyError.Transport:
             return true
         default:
             return false

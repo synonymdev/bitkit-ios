@@ -605,6 +605,147 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky())
     }
 
+    func testTheGateReadsTheNoteOnce() throws {
+        struct Locked: Error {}
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        let refused = try Keychain.load(key: .paykitRingNote)
+        try KeychainPaykitEnrollmentStateStore().save(
+            .fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        )
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+
+        PaykitRingNote.$stored.withValue({
+            let read = reads.withLock { $0 += 1; return $0 }
+            guard read == 1 else { throw Locked() }
+            return refused
+        }) {
+            XCTAssertTrue(PaykitSessionRefusal.isNotedForOwnPubky())
+        }
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+    }
+
+    func testAnUnreadableNoteKeepsTheOwnKeyBackWhileRingHasThePubky() async throws {
+        struct Locked: Error {}
+        try saveRingManaged()
+        let server = Homeserver()
+        let session = service(server)
+
+        try await PaykitRingNote.$stored.withValue({ throw Locked() }) {
+            let result = try await session.restorePersistedSession()
+            XCTAssertEqual(result, .restorationDeferred)
+            do {
+                _ = try await session.signIn(secretKeyHex: Self.secretKeyHex)
+                XCTFail("The own key signed in")
+            } catch {
+                XCTAssertTrue(error is PaykitSessionRefusal.Unread, "\(error)")
+            }
+        }
+        XCTAssertEqual(server.signIns, 0)
+        XCTAssertEqual(server.revoked, [])
+        XCTAssertEqual(try storedSession(), "old")
+
+        server.standing = ["old"]
+        let next = try await service(server).restorePersistedSession()
+        XCTAssertEqual(next, .restored(publicKey: pubky))
+    }
+
+    /// It reads the same every time, so waiting would never end. The note still counts.
+    func testADamagedEnrollmentCountsAsNoneForTheSignIn() async throws {
+        try addRingRecord()
+        try Keychain.upsert(key: .paykitEnrollment, data: Data("damaged".utf8))
+        let server = Homeserver()
+
+        _ = try await service(server).signIn(secretKeyHex: Self.secretKeyHex)
+        XCTAssertEqual(server.signIns, 1)
+
+        try PaykitSessionRefusal.note(of: pubky)
+        XCTAssertEqual(PaykitRingNote.load(), PaykitRingNote(pubky: pubky, isSignedElsewhere: true, isSessionRefused: true))
+        let stands = try await PaykitSessionRefusal.stands(for: pubky)
+        XCTAssertTrue(stands)
+    }
+
+    func testWhatADroppedEnrollmentSaidIsKnownFromTheNoteItLeft() throws {
+        struct Dropping: PaykitEnrollmentStateStore {
+            let pubky: String
+
+            func load() throws -> PaykitEnrollmentState? {
+                try PaykitRingNote.save(pubky) { $0.isSignedElsewhere = true }
+                return nil
+            }
+
+            func save(_: PaykitEnrollmentState) throws {}
+        }
+
+        XCTAssertTrue(try PaykitRingKnowledge.of(pubky, store: Dropping(pubky: pubky)).isSignedElsewhere)
+    }
+
+    func testNoReadThatFailsAfterTheFirstLetsTheOwnKeyCount() async throws {
+        struct Locked: Error {}
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        let refused = try Keychain.load(key: .paykitRingNote)
+        try KeychainPaykitEnrollmentStateStore().save(
+            .fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        )
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+
+        try await PaykitRingNote.$stored.withValue({
+            let read = reads.withLock { $0 += 1; return $0 }
+            guard read == 1 else { throw Locked() }
+            return refused
+        }) {
+            let stands = try await PaykitSessionRefusal.stands(for: pubky)
+            XCTAssertTrue(stands)
+        }
+        XCTAssertEqual(reads.withLock { $0 }, 1)
+    }
+
+    func testAnUnreadableNoteDoesNotKeepTheOwnKeyFromSomebodyWithoutRing() async throws {
+        struct Locked: Error {}
+        // Ring shares nothing, and then it is deleted with what it shared still there.
+        for isInstalled in [true, false] {
+            removeRingRecord()
+            if !isInstalled {
+                try addRingRecord()
+            }
+            await MainActor.run { PaykitRingLink.isInstalled = { isInstalled } }
+            let server = Homeserver()
+
+            try await PaykitRingNote.$stored.withValue({ throw Locked() }) {
+                _ = try await service(server).signIn(secretKeyHex: Self.secretKeyHex)
+            }
+            XCTAssertEqual(server.signIns, 1)
+        }
+    }
+
+    func testAnOwnKeyTheKeychainDoesNotGiveOutHoldsItBackAndNoKeyDoesNot() {
+        struct Locked: Error {}
+
+        XCTAssertTrue(PaykitSessionRefusal.isNotedForOwnPubky(loadKey: { _ in throw Locked() }))
+        XCTAssertFalse(PaykitSessionRefusal.isNotedForOwnPubky(loadKey: { _ in nil }))
+    }
+
+    func testARefusedEnrollmentThatCannotBeNotedStillKeepsTheOwnKeyFromReplacingARefusedSession() async throws {
+        struct Full: Error {}
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote, .paykitWalletBackup, .paykitSession)
+        try isolatePaykitStorage()
+        let marker = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        try addRingRecord()
+        try Keychain.upsert(key: .paykitSession, data: Data("old".utf8))
+        try PaykitRingNote.$write.withValue({ _ in throw Full() }) {
+            XCTAssertThrowsError(try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt()))
+        }
+        let server = Homeserver()
+
+        // Ring removed Bitkit before the enrollment was tried again.
+        let result = try await service(server).restorePersistedSession()
+
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky))
+        XCTAssertEqual(server.signIns, 0)
+    }
+
     func testAnOpenWalletResumesAndFinishesNothingWhileARefusalIsNoted() async throws {
         try saveRingManaged()
         try PaykitSessionRefusal.note()
@@ -686,15 +827,15 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         struct Unreadable: Error {}
         try saveMarker(isSignedElsewhere: true)
         let unreadable: () throws -> [String] = { throw Unreadable() }
-        let without = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+        let without = try await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
         XCTAssertFalse(without, "Nothing changes where nothing was refused")
 
         try PaykitSessionRefusal.note()
-        let noted = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+        let noted = try await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
 
         XCTAssertTrue(noted)
         try installRingsApproval()
-        let approved = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+        let approved = try await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
         XCTAssertTrue(approved, "Also after an approval no session came of yet")
     }
 
@@ -714,7 +855,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
             return shared
         }
 
-        let stands = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: once)
+        let stands = try await PaykitSessionRefusal.stands(for: pubky, ringPubkys: once)
 
         XCTAssertTrue(stands)
         XCTAssertEqual(reads.withLock { $0 }, 1)
@@ -735,7 +876,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         // As a sign-out that was cut short after it dropped the grant.
         XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().endRingSession(of: pubky), "ring")
 
-        let stands = await PaykitSessionRefusal.stands(for: pubky)
+        let stands = try await PaykitSessionRefusal.stands(for: pubky)
         XCTAssertTrue(stands)
     }
 
@@ -924,7 +1065,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
 
         XCTAssertTrue(try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: Data([5])))
 
-        let stands = await PaykitSessionRefusal.stands(for: pubky)
+        let stands = try await PaykitSessionRefusal.stands(for: pubky)
         XCTAssertTrue(stands)
 
         // And with the marker that takes the place of one whose store was set aside.
@@ -932,7 +1073,7 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         let approved = try XCTUnwrap(KeychainPaykitEnrollmentStateStore().load())
         let setAside = PaykitWalletService.StoreReset(dropMarker: true, enrollsAnew: true)
         try PaykitWalletService.clear(setAside, of: approved, attempt: PaykitOpenAttempt())
-        let standsAgain = await PaykitSessionRefusal.stands(for: pubky)
+        let standsAgain = try await PaykitSessionRefusal.stands(for: pubky)
         XCTAssertTrue(standsAgain)
     }
 

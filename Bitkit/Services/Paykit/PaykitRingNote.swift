@@ -104,10 +104,13 @@ struct PaykitRingKnowledge {
     var waitsForRing = false
 
     static func of(
-        _ pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(), note: PaykitRingNote? = PaykitRingNote.load()
+        _ pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
+        note: () throws -> PaykitRingNote? = { PaykitRingNote.load() }, damagedCountsAsNone: Bool = false
     ) throws -> Self {
-        let marker = try store.load().flatMap { PubkyPublicKeyFormat.matches($0.identity, pubky) ? $0 : nil }
-        let note = note.flatMap { PubkyPublicKeyFormat.matches($0.pubky, pubky) ? $0 : nil }
+        // Before the note: one that is dropped meanwhile has left there what it said.
+        let saved = try damagedCountsAsNone ? store.loadUndamaged() : store.load()
+        let marker = saved.flatMap { PubkyPublicKeyFormat.matches($0.identity, pubky) ? $0 : nil }
+        let note = try note().flatMap { PubkyPublicKeyFormat.matches($0.pubky, pubky) ? $0 : nil }
         return Self(
             marker: marker,
             isSignedElsewhere: marker?.isSignedElsewhere == true || note?.isSignedElsewhere == true,
