@@ -47,11 +47,15 @@ struct BoostFee {
     }
 
     mutating func lower() {
-        if canLower { edited = rate - 1 }
+        if canLower {
+            edited = rate - 1
+        }
     }
 
     mutating func raise() {
-        if canRaise { edited = rate + 1 }
+        if canRaise {
+            edited = rate + 1
+        }
     }
 
     mutating func useRecommended() {

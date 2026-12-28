@@ -3480,7 +3480,9 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
 
     func calculateCpfpFeeRate(parentTxid: String, urgent: Bool, destinationAddress _: String?) async throws -> OnchainFeeRate {
         try call("cpfpRate \(parentTxid) \(urgent ? "urgent" : "normal")") { _ in
-            if let cpfpRateError { throw cpfpRateError }
+            if let cpfpRateError {
+                throw cpfpRateError
+            }
             return OnchainFeeRate(satPerKwu: 501)
         }
     }
