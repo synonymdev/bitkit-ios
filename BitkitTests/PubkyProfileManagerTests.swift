@@ -1383,6 +1383,212 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// Pubky Ring can have the pubky the wallet's seed gives, as after its recovery words were put into Ring.
+    @MainActor
+    func testTheRingRowOfTheWalletsOwnPubkySignsInWithItsOwnKeyAndLinksNothing() async throws {
+        try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, seed, signIn in
+            // Ring signs for it, which ends a sign-in with a pubky of Ring's.
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = { true }
+
+            _ = try await manager.adoptRingIdentity(
+                pubky: pubky, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+            )
+
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertEqual(manager.authState, .authenticated)
+            XCTAssertFalse(manager.isRingAdoptedIdentity)
+            // Which is what Authorized Apps offers "Manage this pubky in Bitkit" with.
+            XCTAssertEqual(PaykitManageHere.ownSecretKeyHex(), secretKeyHex)
+        }
+    }
+
+    @MainActor
+    func testRingIsAskedAfterTheOwnPubkyIsSignedInAndAnyAnswerLeavesItSignedIn() async throws {
+        for ending: PaykitRingSignIn.Ending in [.signedIn, .cancelled, .failed] {
+            try await withRowOfTheOwnPubky { manager, pubky, _, seed, signIn in
+                var asked: [String] = []
+
+                _ = try await manager.signInWithRingIdentity(
+                    pubky: pubky,
+                    askRing: { _ in
+                        XCTFail("Ring is asked only once the pubky is signed in")
+                        return .cancelled
+                    },
+                    adopt: {
+                        try await manager.adoptRingIdentity(
+                            pubky: $0, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                        )
+                    },
+                    ownSecretKey: seed,
+                    askAsOwn: {
+                        try await manager.retryPaykitWallet(
+                            start: { WalletError.NotSigner },
+                            askRing: {
+                                asked.append($0)
+                                return ending
+                            },
+                            isManagedByRing: { _ in true },
+                            isSessionRefused: { false }
+                        )
+                    }
+                )
+                await manager.ownRingAsk?.value
+
+                XCTAssertEqual(asked, [manager.publicKey], "\(ending)")
+                XCTAssertEqual(manager.authState, .authenticated, "\(ending)")
+                XCTAssertNil(AdoptedPubkyReference.current, "\(ending)")
+                XCTAssertFalse(manager.isRingAdoptedIdentity, "\(ending)")
+            }
+        }
+    }
+
+    /// As linked by an earlier version. Nothing kept of it may hold the own key back once it is unlinked.
+    @MainActor
+    func testAfterUnlinkingItTheRowSignsInWithTheOwnKey() async throws {
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote)
+        try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, seed, signIn in
+            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+            manager.publicKey = pubky
+            manager.authState = .authenticated
+            PaykitRingNote.update(pubky) {
+                $0.isSignedElsewhere = true
+                $0.isSessionRefused = true
+            }
+
+            // What a sign-out clears, which the suite leaves out.
+            let savedClear = PubkyProfileManager.clearAppStateAfterSignOut
+            PubkyProfileManager.clearAppStateAfterSignOut = { await PubkyProfileManager.clearLocalAppState() }
+            defer { PubkyProfileManager.clearAppStateAfterSignOut = savedClear }
+            try await manager.signOut(performSessionCleanup: {})
+
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertNil(PaykitRingNote.load())
+            _ = try await manager.signInWithRingIdentity(
+                pubky: pubky,
+                adopt: {
+                    try await manager.adoptRingIdentity(
+                        pubky: $0, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                    )
+                },
+                ownSecretKey: seed,
+                askAsOwn: {}
+            )
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertEqual(PaykitManageHere.ownSecretKeyHex(), secretKeyHex)
+        }
+    }
+
+    @MainActor
+    func testTheRingRowOfAPubkyTheSeedDoesNotGiveLinksItFromRing() async throws {
+        try await withRowOfTheOwnPubky { manager, _, _, seed, _ in
+            let other = String(repeating: "02", count: 32)
+            let pubky = try PubkyProfileManager.publicKeyFromSecretKey(other)
+            let signedInWith = OSAllocatedUnfairLock(initialState: [String]())
+
+            _ = try await manager.adoptRingIdentity(
+                pubky: pubky, loadSecret: { _, _ in other },
+                signIn: { key in signedInWith.withLock { $0.append(key) } }, fetchProfile: { _ in nil }, ownSecretKey: seed
+            )
+
+            XCTAssertEqual(signedInWith.withLock { $0 }, [other])
+            XCTAssertEqual(AdoptedPubkyReference.current?.pubky, pubky)
+            XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        }
+    }
+
+    /// Its restore could still be under way with its key, which without its reference would be kept as Bitkit's own.
+    @MainActor
+    func testTheOwnPubkyIsLinkedFromRingWhileAnotherOneIsLinked() async throws {
+        try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, seed, signIn in
+            let other = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
+            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, other)
+            var adopted: [String] = []
+
+            _ = try await manager.signInWithRingIdentity(
+                pubky: pubky, isRequestOpen: { _ in false }, needsApproval: { _ in false },
+                adopt: {
+                    adopted.append($0)
+                    return try await manager.adoptRingIdentity(
+                        pubky: $0, loadSecret: { _, _ in secretKeyHex }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                    )
+                },
+                ownSecretKey: seed,
+                askAsOwn: { XCTFail("It isn't signed in as Bitkit's own") }
+            )
+
+            XCTAssertEqual(adopted, [pubky])
+            XCTAssertNil(manager.ownRingAsk)
+            XCTAssertEqual(AdoptedPubkyReference.current?.pubky, pubky)
+            XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        }
+    }
+
+    @MainActor
+    func testAFailedSignInWithTheOwnKeyLinksNothing() async throws {
+        struct Offline: Error {}
+        try await withRowOfTheOwnPubky { manager, pubky, _, seed, _ in
+            do {
+                _ = try await manager.adoptRingIdentity(
+                    pubky: pubky, loadSecret: { _, _ in nil }, signIn: { _ in throw Offline() }, fetchProfile: { _ in nil }, ownSecretKey: seed
+                )
+                XCTFail("The sign-in failed")
+            } catch is Offline {}
+
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertNil(manager.publicKey)
+        }
+    }
+
+    @MainActor
+    func testARingRowFailsWhileTheSeedCannotBeReadAndNeverLinksByMistake() async throws {
+        struct Locked: Error {}
+        let unreadable: [(Bitkit.KeychainEntryType) throws -> String?] = [{ _ in throw Locked() }, { _ in nil }]
+        for loadKeychainString in unreadable {
+            try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, _, signIn in
+                do {
+                    _ = try await manager.adoptRingIdentity(
+                        pubky: pubky, loadSecret: { _, _ in secretKeyHex }, signIn: signIn, fetchProfile: { _ in nil },
+                        ownSecretKey: { try PubkyProfileManager.walletSeedSecretKey(of: $0, loadKeychainString: loadKeychainString) }
+                    )
+                    XCTFail("Nothing says whose pubky it is")
+                } catch {}
+
+                XCTAssertNil(AdoptedPubkyReference.current)
+                XCTAssertNil(manager.publicKey)
+                XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+            }
+        }
+    }
+
+    /// No identity, and a wallet whose seed gives `pubky`. `signIn` keeps the key as a real sign-in does for one not linked from Ring.
+    @MainActor
+    private func withRowOfTheOwnPubky(
+        _ body: @MainActor (
+            _ manager: PubkyProfileManager, _ pubky: String, _ secretKeyHex: String,
+            _ seed: @escaping (String) throws -> String?, _ signIn: @escaping @Sendable (String) async throws -> Void
+        ) async throws -> Void
+    ) async throws {
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        let secretKeyHex = try PubkyService.derivePubkySecretKey(mnemonic: mnemonic)
+        let pubky = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
+        PubkyProfileManager.isAdoptedIdentityManagedElsewhere = { false }
+        defer {
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+            SharedPubkyKeychain.removeAllOwn()
+        }
+        try await withEmptyIdentityStorage {
+            try await body(
+                RecoveryProfileManager(), pubky, secretKeyHex,
+                { try PubkyProfileManager.walletSeedSecretKey(of: $0) { _ in mnemonic } },
+                {
+                    guard AdoptedPubkyReference.current == nil else { return }
+                    try Keychain.upsert(key: .pubkySecretKey, data: Data($0.utf8))
+                }
+            )
+        }
+    }
+
     /// Signed in with a pubky of Pubky Ring, whose `body` runs with the app's Pubky state set back after it.
     @MainActor
     private func withRingIdentity(_ body: @MainActor (_ manager: PubkyProfileManager, _ publicKey: String) async throws -> Void) async throws {

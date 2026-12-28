@@ -36,12 +36,6 @@ struct PaykitEmptyList<Empty: View>: View {
 
     @EnvironmentObject private var app: AppViewModel
 
-    /// Only Ring's approval opens the wallet, as after it removed Bitkit from a pubky made here, or brings the open one a session again,
-    /// as after it ended Bitkit's: that one reads only what it holds.
-    private var needsRingApproval: Bool {
-        PubkyProfileManager.needsRingApproval(publicKey: pubkyProfile.publicKey)
-    }
-
     /// While the profile can't be signed in, nothing is imported, and nothing opens a wallet that isn't set up on this phone yet. One
     /// that is opens without it.
     private var isUnreached: Bool {
@@ -62,7 +56,8 @@ struct PaykitEmptyList<Empty: View>: View {
         // One view through all three, so only leaving the list ends the wait for Ring.
         ZStack {
             switch PaykitEmptyListContent.of(
-                isUnreached: isUnreached, needsRingApproval: needsRingApproval, isLoaded: hasLoaded && !awaitsImport
+                // As after Ring removed Bitkit, or ended its session: a wallet that is open then reads only what it holds.
+                isUnreached: isUnreached, needsRingApproval: pubkyProfile.listsNeedRing, isLoaded: hasLoaded && !awaitsImport
             ) {
             case .unreached: WalletUnreachedView(askRing: askRing)
             case .empty: empty
@@ -96,7 +91,12 @@ struct PaykitEmptyList<Empty: View>: View {
                 }
             }
             do {
-                try await pubkyProfile.retryPaykitWallet(visit: visit)
+                // A pubky of Ring's that it removed Bitkit from is signed out, so the tap is the profile's.
+                if pubkyProfile.isRemovedByRing {
+                    try await pubkyProfile.reconnectRemovedIdentity(visit: visit)
+                } else {
+                    try await pubkyProfile.retryPaykitWallet(visit: visit)
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -106,7 +106,7 @@ struct PaykitEmptyList<Empty: View>: View {
     }
 
     private func reopenRing() {
-        guard let pubky = pubkyProfile.publicKey else { return }
+        guard let pubky = pubkyProfile.publicKey ?? AdoptedPubkyReference.current?.pubky else { return }
         Task {
             do {
                 try await PaykitWalletService.shared.ringSignIn.reopenRing(for: pubky)
@@ -153,7 +153,7 @@ private struct WalletUnreachedView: View {
             CustomButton(title: t("common__try_again"), variant: .secondary, isLoading: starts.isAsked) {
                 contactsManager.legacyPaykitImport.retryNow(startContactImport)
                 // No spinner for Ring, so someone who comes back without approving can open it again.
-                guard !PubkyProfileManager.needsRingApproval(publicKey: pubkyProfile.publicKey) else { return askRing() }
+                guard !pubkyProfile.listsNeedRing else { return askRing() }
                 await starts.tryAgain { await pubkyProfile.openUnreachedWallet() }
             }
             .accessibilityIdentifier("WalletUnreachedTryAgain")
