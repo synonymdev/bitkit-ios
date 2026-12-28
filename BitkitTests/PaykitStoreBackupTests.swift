@@ -1211,6 +1211,39 @@ final class PaykitStoreUploadTests: XCTestCase {
         XCTAssertFalse(try stores.isOfDeletedProfile(copy(8)))
     }
 
+    /// As without a connection, where the store changes from try to try.
+    func testOfManyUploadsWithoutAnAnswerTheFirstAndTheNewestCount() async throws {
+        let copies = (100 ..< 150).map { copy(UInt8($0)) }
+        let note = PaykitWalletStore.lastBackupUrl(in: directory)
+        try JSONSerialization.data(withJSONObject: [
+            "appId": Data([0xC1]).hex, "copies": copies.map { Data(SHA256.hash(data: $0.data)).hex },
+        ]).write(to: note)
+        let stores = try await open()
+        XCTAssertEqual(copies.filter(stores.isLast).count, 50)
+        server.writeError = URLError(.networkConnectionLost)
+
+        _ = await service(stores).triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual((copies + [copy(1)]).map(stores.isLast), [true, false] + Array(repeating: true, count: 49))
+        let noted = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: note)) as? [String: Any])
+        XCTAssertEqual((noted["copies"] as? [String])?.count, 50)
+    }
+
+    func testOnlyTheNewestCopiesOfDeletedProfilesAreNoted() async throws {
+        try isolateKeychain(.paykitDeletedProfileBackups)
+        let earlier = (0 ..< 500).map { "\($0)" }
+        try Keychain.upsert(key: .paykitDeletedProfileBackups, data: JSONEncoder().encode(earlier))
+        let stores = try await open()
+        _ = await service(stores).triggerBackup(category: .paykitStore)
+
+        stores.profileDeleted(appId: Data([0xC1]))
+
+        let noted = try JSONDecoder().decode([String].self, from: XCTUnwrap(Keychain.load(key: .paykitDeletedProfileBackups)))
+        XCTAssertEqual(noted.count, 500)
+        XCTAssertEqual(noted.dropLast(), earlier.dropFirst())
+        XCTAssertTrue(try stores.isOfDeletedProfile(copy(1)))
+    }
+
     /// As after a sign-out, once the wallet of the next identity is restored.
     func testAnUploadThatEndsAfterARestoreStillCountsButLeavesWhichCopyIsThisPhones() async throws {
         let restored = PaykitStoreBackup.Store(appId: Data([0xD1]), cursor: .init(generation: 1, sequence: 5), data: Data([8]))

@@ -1255,6 +1255,9 @@
 "profile__edit_public_note" = "هذا هو ملفك الشخصي على pubky.app. إنه عام، والتغييرات التي تجريها هنا تظهر أيضًا على pubky.app.";
 "profile__edit_tags_error" = "تعذّر على Bitkit حفظ وسومك. حُفظت تغييراتك الأخرى، لذا حاول حفظ الوسوم مرة أخرى.";
 "profile__delete_active_subscription" = "تمنع الاشتراكات النشطة إزالة هذا الملف الشخصي.";
+"profile__delete_subscriptions_confirm" = "تأكيد";
+"profile__delete_subscriptions_description" = "سيؤدي هذا إلى إلغاء جميع اشتراكاتك النشطة وحذف ملفك الشخصي.";
+"profile__manage_subscriptions" = "إدارة الاشتراكات";
 "profile__edit_link_error" = "أصلح رابط {label} لحفظ ملفك الشخصي.";
 "profile__link_error_label_length" = "يجب ألا يزيد التصنيف عن 100 حرفًا.";
 "profile__link_error_label_stored" = "لا يمكن حفظ تصنيف هذا الرابط. احذف الرابط وأضفه مرة أخرى.";

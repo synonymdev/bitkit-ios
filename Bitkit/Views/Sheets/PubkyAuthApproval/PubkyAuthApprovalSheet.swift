@@ -175,7 +175,7 @@ struct PubkyAuthShopAuthorization {
     var patience: Duration = .seconds(5)
     /// Nil once Pubky Ring has the shop's link: its return starts the approval again.
     let approve: @MainActor () async throws -> AppApprovalOutcome?
-    /// Has Pubky Ring approve Bitkit itself; nil for a pubky that isn't linked from Ring.
+    /// Has Pubky Ring approve Bitkit itself; nil for a pubky Ring doesn't manage.
     var signIn: (@MainActor () async throws -> Void)?
     /// Whether Pubky Ring approved the shop before `approve` returned.
     var isApprovedByRing: @MainActor () -> Bool = { false }
@@ -1023,7 +1023,7 @@ struct PubkyAuthApprovalSheet: View {
         hasChosen ? .authorize : Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing)
     }
 
-    /// Has Ring approve Bitkit itself, as the contacts do; nil for a pubky that isn't linked from Ring.
+    /// Has Ring approve Bitkit itself, as the contacts do; nil for a pubky Ring doesn't manage.
     private func ringSignIn(_ tap: AuthorizeTap, visit: PaykitOpenAttempt) -> (@MainActor () async throws -> Void)? {
         guard let pubky = tap.publicKey, ring.isLinked(pubky) else { return nil }
         return { [ring, pubkyProfile, link = config.request.rawUrl] in

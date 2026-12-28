@@ -1480,6 +1480,9 @@
 "profile__edit_public_note" = "This is your pubky.app profile. It is public, and changes you make here also show on pubky.app.";
 "profile__edit_tags_error" = "Bitkit could not save your tags. Your other changes were saved, so try the tags again.";
 "profile__delete_active_subscription" = "Active subscriptions prevent removing this profile.";
+"profile__delete_subscriptions_confirm" = "Confirm";
+"profile__delete_subscriptions_description" = "This will cancel all your active subscriptions and delete your profile.";
+"profile__manage_subscriptions" = "Manage Subscriptions";
 "profile__edit_link_error" = "Fix the {label} link to save your profile.";
 "profile__link_error_label_length" = "Label must be 100 characters or fewer.";
 "profile__link_error_label_stored" = "This link's label can't be saved. Remove the link and add it again.";

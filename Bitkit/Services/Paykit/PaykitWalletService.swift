@@ -404,6 +404,7 @@ final class PaykitWalletService: Sendable {
 
     /// The app came back to the front or online, where payments may have ended meanwhile and contacts can be reached again.
     static func returned() {
+        PaykitWalletRequests.shared.returned()
         PaykitPaymentResumes.shared.returned()
         sendPasses.ask()
         // Pubky Ring may have started the account again, which only a read tells.
@@ -615,6 +616,7 @@ final class PaykitWalletService: Sendable {
         }
         PaykitAccountLoss.shared.reset()
         leavesLostAccount.withLock { $0 = false }
+        signedElsewherePubky.withLock { $0 = nil }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -730,25 +732,119 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// When each subscription that still runs ends, for the deletion of the profile: by a read of the feed made for it, and none
-    /// where this phone can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end in
-    /// time, or stands still as another phone took over.
-    static func subscriptionEndsBeforeProfileDeletion(
+    /// Whether deleting the profile ends subscriptions, by what this phone read last, for what the user is asked before. Not where one
+    /// keeps the profile, which `requireDeletableProfile` refuses then.
+    static func hasSubscriptionsToEnd(
+        within timeout: Duration = .seconds(2),
+        isOfRing: @escaping () -> Bool = { AdoptedPubkyReference.current != nil },
+        requests: PaykitWalletRequests = .shared
+    ) async -> Bool {
+        await withDeadline(timeout) {
+            do {
+                return try await !PaykitBeforeProfileDeletion(running: requests.runningSubscriptions(), canEnd: !isOfRing()).toEnd().isEmpty
+            } catch {
+                Logger.info("Found no Paykit subscriptions to end: \(describe(error))", context: context)
+                return false
+            }
+        } ?? false
+    }
+
+    /// Refuses the deletion of the profile while a subscription runs. With `endsSubscriptions`, as the user was told, those end first,
+    /// and it returns only once each did and the contacts know. Where the user wasn't told of any it ends none, and throws
+    /// `subscriptionsToEnd`. None ends either where one can't, as for a pubky of Pubky Ring, which stays.
+    static func requireDeletableProfile(
+        endsSubscriptions: Bool,
+        within timeout: Duration = deletionLimit,
+        found: () async throws -> PaykitBeforeProfileDeletion? = { try await subscriptionsBeforeProfileDeletion() },
+        requests: PaykitWalletRequests = .shared,
+        flush: @escaping @Sendable () async -> Void = {
+            guard let wallet = await shared.nativeWallet else { return }
+            await sendWaiting(wallet)
+        }
+    ) async throws {
+        guard let found = try await found() else { return }
+        let toEnd = try found.toEnd()
+        guard toEnd.isEmpty || endsSubscriptions else { throw PaykitContactsError.subscriptionsToEnd }
+        guard !toEnd.isEmpty || found.isCancelOnItsWay else { return }
+        // Tasks of their own, so what began to end does also when nobody waits for it any more. All beside each other, and so are the
+        // messages to the contacts: one whose server stays silent holds up no other.
+        let ends = toEnd.map { subscription in
+            Task { () -> String? in
+                do {
+                    return try await requests.end(subscription)
+                } catch {
+                    Logger.warn("A Paykit subscription not ended: \(describe(error))", context: context)
+                    return nil
+                }
+            }
+        }
+        let areOver = OSAllocatedUnfairLock(initialState: false)
+        let ended: Result<Void, Error>? = await withDeadline(timeout) {
+            do {
+                var sent: Set<String> = []
+                for end in ends {
+                    if let msgId = await end.value {
+                        sent.insert(msgId)
+                    }
+                }
+                areOver.withLock { $0 = true }
+                try await requireAllEnded(requests, canEnd: found.canEnd)
+                try await awaitCancels(sent, requests, flush)
+                try await requireAllEnded(requests, canEnd: found.canEnd)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let ended else {
+            throw areOver.withLock { $0 } ? PaykitRequestsError.walletUnavailable : PaykitContactsError.activeSubscription(endsAt: nil)
+        }
+        try ended.get()
+    }
+
+    private static func requireAllEnded(_ requests: PaykitWalletRequests, canEnd: Bool) async throws {
+        try await requests.requireNotPaused()
+        guard try await PaykitBeforeProfileDeletion(running: requests.runningSubscriptions(), canEnd: canEnd).toEnd().isEmpty else {
+            throw PaykitContactsError.activeSubscription(endsAt: nil)
+        }
+    }
+
+    /// Returns once no payer still has to hear of a cancel. Throws once each message was tried and one didn't arrive.
+    private static func awaitCancels(
+        _ sent: Set<String>, _ requests: PaykitWalletRequests, _ flush: @escaping @Sendable () async -> Void
+    ) async throws {
+        guard try await requests.isCancelOnItsWay(justSent: sent) else { return }
+        let sending = Task { await flush() }
+        while true {
+            let isTried = await withDeadline(.seconds(1)) { await sending.value } != nil
+            guard try await requests.isCancelOnItsWay(justSent: sent) else { return }
+            try Task.checkCancellation()
+            guard !isTried else { throw PaykitRequestsError.walletUnavailable }
+        }
+    }
+
+    /// The subscriptions still running, for the deletion of the profile: by a read of the feed made for it, and nil where this phone
+    /// can't have a wallet. Throws while the one it has or may still get is closed, can't be read to its end in time, or stands still
+    /// as another phone took over.
+    static func subscriptionsBeforeProfileDeletion(
         isOpen: () async -> Bool = { await shared.nativeWallet != nil },
         hasWallet: () async throws -> Bool = { try await mayHaveWallet() },
         isOfRing: () -> Bool = { AdoptedPubkyReference.current != nil },
         within timeout: Duration = deletionLimit,
-        readNow: @escaping () async throws -> [Date?] = { try await PaykitWalletRequests.shared.activeSubscriptionEndsNow() },
-        held: () async throws -> [Date?] = { try await PaykitWalletRequests.shared.activeSubscriptionEnds() },
+        readNow: @escaping (_ canEnd: Bool) async throws -> PaykitBeforeProfileDeletion = {
+            try await PaykitWalletRequests.shared.readBeforeProfileDeletion(canEnd: $0)
+        },
+        held: () async throws -> PaykitRunningSubscriptions = { try await PaykitWalletRequests.shared.runningSubscriptions() },
         wakeFeed: () -> Void = { feedWaker.wake() }
-    ) async throws -> [Date?] {
+    ) async throws -> PaykitBeforeProfileDeletion? {
         guard await isOpen() else {
             guard try await !hasWallet() else { throw PaykitRequestsError.walletUnavailable }
-            return []
+            return nil
         }
-        let read: Result<[Date?], Error>? = await withDeadline(timeout) {
+        let canEnd = !isOfRing()
+        let read: Result<PaykitBeforeProfileDeletion, Error>? = await withDeadline(timeout) {
             do {
-                return try await .success(readNow())
+                return try await .success(readNow(canEnd))
             } catch {
                 return .failure(error)
             }
@@ -757,9 +853,9 @@ final class PaykitWalletService: Sendable {
         do {
             return try read.get()
         } catch where isRemoved(error) {
-            if isOfRing() {
+            if !canEnd {
                 // Pubky Ring removed the app, so no read gets further. The feed isn't woken, as its next read closes the wallet.
-                return try await held()
+                return try await PaykitBeforeProfileDeletion(running: held(), canEnd: false)
             }
             // A pubky made in Bitkit gets a new app, which reads on, once the feed's next read ends this one.
             wakeFeed()
@@ -1172,6 +1268,7 @@ final class PaykitWalletService: Sendable {
     static func clear(_ reset: StoreReset, of state: PaykitEnrollmentState?, endedApp: Data? = nil, attempt: PaykitOpenAttempt) throws {
         guard reset != StoreReset() else { return }
         let store = KeychainPaykitEnrollmentStateStore()
+        var givenUpSession: String?
         try attempt.write {
             try store.changing {
                 let marker = try store.load()
@@ -1203,8 +1300,19 @@ final class PaykitWalletService: Sendable {
                 } else if reset.dropMarker {
                     try Keychain.delete(key: .paykitEnrollment)
                 }
+                if AdoptedPubkyReference.current == nil, next != nil || reset.dropMarker {
+                    givenUpSession = marker?.ringSession
+                }
             }
         }
+        endGivenUpSession(givenUpSession)
+    }
+
+    /// Ends, on the server, the session Ring granted an app of Bitkit's own pubky that another one replaces.
+    private static func endGivenUpSession(_ session: String?) {
+        guard let session else { return }
+        let revoke = revokeRingSession
+        Task.detached { await endOnServer(session, revoke) }
     }
 
     /// Forgets the enrollment of `marker`, whose store goes with the next opening. It stays where Bitkit keeps something beside that
@@ -1297,34 +1405,91 @@ final class PaykitWalletService: Sendable {
         return heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
     }
 
-    /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
-    /// another installation signs for it. A pubky made in Bitkit shares none.
+    /// The pubky made in Bitkit that another installation signs for, as Paykit answered last in this run of the app. The marker can't
+    /// always say so, as a refused first enrollment drops it.
+    static let signedElsewherePubky = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    /// Where Pubky Ring finds the ID Bitkit signs a pubky's account with, after a call that opens the wallet or signs: shared once
+    /// it succeeds, taken back when Paykit answers that another installation signs. Any other answer doesn't say, so the entry stays.
+    /// A pubky made in Bitkit keeps none while that answer is noted, as its wallet opens without signing.
     static func sharingSignerId<Wallet>(
-        _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt,
-        adopted: (sourceApp: String, pubky: String)?, open: () async throws -> Wallet
+        _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?, identity: String,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(), open: () async throws -> Wallet
     ) async throws -> Wallet {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return try await open() }
+        guard let pubky = sharingPubky(adopted: adopted, identity: identity) else { return try await open() }
         do {
             let wallet = try await open()
             // Not once a sign-out or wipe ended the attempt: the entry goes with the identity.
             try? attempt.write {
-                if let signerId = try signerIds.load() {
-                    SharedRingEntry.signerId.share(signerId.hex, for: adopted.pubky)
+                let marker = adopted == nil ? try store.load() : nil
+                if let marker, marker.isSignedElsewhere == true, PubkyPublicKeyFormat.matches(marker.identity, pubky) {
+                    SharedRingEntry.signerId.remove(for: pubky)
+                } else {
+                    if adopted == nil {
+                        signedElsewherePubky.withLock { $0 = nil }
+                    }
+                    if let signerId = try signerIds.load() {
+                        SharedRingEntry.signerId.share(signerId.hex, for: pubky)
+                    }
                 }
             }
             return wallet
         } catch WalletError.NotSigner {
-            // As above: the entry of a sign-in made since stays.
-            try? attempt.write { SharedRingEntry.signerId.remove(for: adopted.pubky) }
+            noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
             throw WalletError.NotSigner
+        } catch WalletError.SignerRestoreRequired where adopted == nil && !PaykitWalletPause.shared.stands && hasNoSignerId(signerIds) {
+            // What Paykit answers for an account whose signer this store never was, as on a Bitkit updated after Ring took over.
+            noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
+            throw WalletError.SignerRestoreRequired
         }
     }
 
-    /// Shares the app of a pubky linked from Pubky Ring with Ring, whoever manages the pubky. A pubky made in Bitkit shares none.
-    static func shareApp(_ appId: Data, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?) {
-        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return }
+    private static func hasNoSignerId(_ signerIds: PaykitSignerIdStore) -> Bool {
+        do {
+            return try signerIds.load() == nil
+        } catch {
+            return false
+        }
+    }
+
+    /// Paykit answered that another installation signs for `pubky`.
+    private static func noteRefusal(of pubky: String, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?) {
+        // As above: the entry of a sign-in made since stays.
+        try? attempt.write {
+            SharedRingEntry.signerId.remove(for: pubky)
+            if adopted == nil {
+                signedElsewherePubky.withLock { $0 = pubky }
+            }
+        }
+    }
+
+    /// Keeps who signs for `identity`, as Paykit answered last. The signer ID goes back where another installation does.
+    static func noteSigner(
+        isElsewhere: Bool, of identity: String, attempt: PaykitOpenAttempt,
+        store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    ) throws {
+        try? attempt.write {
+            if isElsewhere {
+                SharedRingEntry.signerId.remove(for: identity)
+            }
+            if AdoptedPubkyReference.current == nil {
+                signedElsewherePubky.withLock { $0 = isElsewhere ? identity : nil }
+            }
+        }
+        try store.noteSigner(isElsewhere: isElsewhere)
+    }
+
+    /// The pubky Bitkit tells Ring about: the one linked from it, or its own.
+    private static func sharingPubky(adopted: (sourceApp: String, pubky: String)?, identity: String) -> String? {
+        guard let adopted else { return identity }
+        return adopted.sourceApp == SharedPubkyKeychain.ringSourceApp ? adopted.pubky : nil
+    }
+
+    /// Shares the app of a pubky with Ring, whoever manages the pubky.
+    static func shareApp(_ appId: Data, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?, identity: String) {
+        guard let pubky = sharingPubky(adopted: adopted, identity: identity) else { return }
         // Not once a sign-out or wipe ended the attempt: the entry goes with the identity.
-        try? attempt.write { SharedRingEntry.app.share("\(appId.hex):\(PubkySessionService.clientID)", for: adopted.pubky) }
+        try? attempt.write { SharedRingEntry.app.share("\(appId.hex):\(PubkySessionService.clientID)", for: pubky) }
     }
 
     /// The host of the app's wallet, which pays with `method`.
@@ -1386,7 +1551,10 @@ final class PaykitWalletService: Sendable {
         if try PaykitRingRemoval.stands(for: adopted?.pubky) {
             throw PaykitRingRemoval.RemovedByRing()
         }
-        if let marker = try KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(marker.identity, adopted?.pubky),
+        if let marker = try KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(
+               marker.identity,
+               adopted?.pubky ?? heldIdentity()
+           ),
            try await !shared.ringSignIn.bringStore(of: marker, attempt: attempt)
         {
             return nil
@@ -1457,7 +1625,7 @@ final class PaykitWalletService: Sendable {
                 )
             }
         )
-        let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
+        let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted, identity: identity) {
             do {
                 return try await opening.open(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
             } catch let unreadable as PaykitUnreadableStore.Unreadable {
@@ -1474,20 +1642,22 @@ final class PaykitWalletService: Sendable {
                 restore: { identitySecret in
                     // Where another phone took over, it signs too.
                     guard !PaykitWalletPause.shared.stands else { throw WalletError.SignerRestoreRequired }
-                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) {
+                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted, identity: identity) {
                         try await flow.repairSigner(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                     }
                 },
                 keepId: { signerId in
                     guard try flow.signerIds.load() != signerId else { return }
-                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) { try flow.signerIds.save(signerId) }
+                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted, identity: identity) {
+                        try flow.signerIds.save(signerId)
+                    }
                 },
                 startAccountAgain: { identitySecret, loss, isFinishing in
                     // Pubky Ring does it for a pubky it manages.
                     guard adopted == nil else { throw WalletError.NotSigner }
                     try await flow.startAccountAgain(identitySecret: identitySecret, loss: loss, isFinishing: isFinishing)
                 },
-                noteSigner: { try flow.stateStore.noteSigner(isElsewhere: $0) }
+                noteSigner: { try noteSigner(isElsewhere: $0, of: identity, attempt: attempt, store: flow.stateStore) }
             )
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store
@@ -1558,7 +1728,7 @@ final class PaykitWalletService: Sendable {
     ) async {
         feedReads.opened(identity: identity)
         do {
-            try await shareApp(wallet.appId(), attempt: attempt, adopted: adopted)
+            try await shareApp(wallet.appId(), attempt: attempt, adopted: adopted, identity: identity)
         } catch {
             Logger.warn("Bitkit's app not shared with Pubky Ring: \(describe(error))", context: context)
         }
@@ -1576,7 +1746,7 @@ final class PaykitWalletService: Sendable {
         let version = PaykitAccountLoss.shared.version
         do {
             guard let loss = try await wallet.accountLoss() else { return }
-            PaykitAccountLoss.shared.found(state(of: loss), at: version)
+            await PaykitAccountLoss.shared.found(state(of: loss), at: version)
         } catch {
             Logger.warn("Not read whether the Paykit account is lost: \(describe(error))", context: context)
         }
@@ -2032,8 +2202,9 @@ final class PaykitWalletService: Sendable {
             let contactChanges = await PaykitContactLists.shared.contactChanges
             do {
                 var wholeRead: Int?
-                let report = try await PaykitWalletRequests.shared.reading(wallet) {
+                let report = try await PaykitWalletRequests.shared.reading(wallet) { onAnswer in
                     try await wallet.readFeed { report in
+                        onAnswer(report)
                         if feedStep(of: report) == .waitForMore, !report.hasDeferred {
                             wholeRead = resumes.feedAnswered()
                         }
@@ -2173,11 +2344,11 @@ final class PaykitWalletService: Sendable {
     private static func lookForLoss(of wallet: NativeWallet, after error: Error? = nil, at version: Int) async {
         do {
             if let loss = try await wallet.accountLoss() {
-                PaykitAccountLoss.shared.found(state(of: loss), at: version)
+                await PaykitAccountLoss.shared.found(state(of: loss), at: version)
             } else if let error {
                 // Any other failure, as without a connection, tells nothing of the account.
                 if isAccountUnknown(error) {
-                    PaykitAccountLoss.shared.found(state(of: nil), at: version)
+                    await PaykitAccountLoss.shared.found(state(of: nil), at: version)
                 }
             } else {
                 PaykitAccountLoss.shared.found(.none, at: version)
@@ -2190,8 +2361,8 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    private static func state(of loss: AccountLoss?) -> PaykitAccountLoss.State {
-        AdoptedPubkyReference.current == nil ? .lost(loss) : .inRing(loss)
+    @MainActor static func state(of loss: AccountLoss?) -> PaykitAccountLoss.State {
+        AdoptedPubkyReference.current != nil || PubkyProfileManager.isManagedByRing(publicKey: heldIdentity()) ? .inRing(loss) : .lost(loss)
     }
 
     /// Whether the server answered that it doesn't know the account.
@@ -2256,7 +2427,14 @@ final class PaykitWalletService: Sendable {
         let adopted = adopted ?? AdoptedPubkyReference.current
         PaykitWalletRequests.shared.appWasRemoved(appId, endsSent: !mayBeListed)
         if !mayBeListed, adopted == nil {
-            guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
+            let store = KeychainPaykitEnrollmentStateStore()
+            let (isAnew, ringSession) = try store.changing {
+                let ringSession = try store.load()?.ringSession
+                return try (store.enrollAnew(insteadOf: appId), ringSession)
+            }
+            guard isAnew else { return false }
+            // The next app's marker doesn't carry it, so nothing else would end it.
+            endGivenUpSession(ringSession)
             Logger.warn("This app was removed from its identity, enrolling a new one", context: context)
             await PaykitActionsUnderWay.shared.reset()
             // Not awaited: the close waits for the feed.
@@ -2326,7 +2504,9 @@ final class PaykitWalletService: Sendable {
     /// Keeps that Pubky Ring took back Bitkit's access to `pubky`, as the homeserver said of an approval that waited here. The app before
     /// it ended with that too, also where nobody is signed in now.
     static func keepEndedApproval(for pubky: String, close: (PaykitEnrollmentState) -> Void = PaykitWalletService.closeRemoved) async throws {
-        guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
+        // Bitkit keeps its own pubky whatever Ring takes back.
+        guard !PubkyProfileManager.isOwnPubky(pubky),
+              let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
               PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return }
         // The sign-in that asks goes on to end by itself.

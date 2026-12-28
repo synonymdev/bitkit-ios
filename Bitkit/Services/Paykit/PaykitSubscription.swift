@@ -248,6 +248,42 @@ struct PaykitSubscription: Identifiable, Hashable {
     }
 }
 
+/// A subscription that still runs, whichever side pays it, as the deletion of the profile looks at it, which has to end it.
+struct PaykitRunningSubscription: Equatable, Sendable {
+    let id: PaykitSubscription.ID
+    /// Its fixed end date, before which the user can't end it.
+    var endsAt: Date?
+    /// Whether the Subscriptions screen shows it as active: not one with a blocked contact, nor one just canceled.
+    var isShown = true
+    /// Whether a payment of it is under way here or may have gone out.
+    var mayBePaid = false
+}
+
+struct PaykitRunningSubscriptions: Equatable, Sendable {
+    let subscriptions: [PaykitRunningSubscription]
+    /// Whether each record could be read, as another one may be one more of them.
+    let isWhole: Bool
+}
+
+/// What has to end before the profile goes, and whether a contact still has to hear of an earlier cancel.
+struct PaykitBeforeProfileDeletion: Sendable {
+    let running: PaykitRunningSubscriptions
+    /// Whether the wallet can still record an end.
+    let canEnd: Bool
+    var isCancelOnItsWay = false
+
+    /// The subscriptions to end. One with a blocked contact counts too, as it goes on though no screen shows it. Where none can end
+    /// here it keeps no profile, as before. Throws before anything ends where one can't: with a fixed end date, with a payment that
+    /// may have gone out, or beside a record that can't be opened, as that can be of one more.
+    func toEnd() throws -> [PaykitRunningSubscription] {
+        let found = running.subscriptions.filter { $0.isShown || canEnd }
+        if !canEnd || !running.isWhole || found.contains(where: { $0.endsAt != nil || $0.mayBePaid }) {
+            try PaykitContactsError.requireNoActiveSubscription(found.map(\.endsAt))
+        }
+        return found
+    }
+}
+
 /// What a subscription's terms say about it beyond its name. The other side wrote it, so it is untrusted text.
 struct PaykitSubscriptionMetadata: Hashable {
     let description: String?
