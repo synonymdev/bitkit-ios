@@ -168,6 +168,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isSignedIn: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
     private let isStoreLost: @Sendable () -> Bool
+    /// While Ring's approval is missing for Bitkit's own pubky, nothing is paid by itself. Not part of `isEnabled`, as switching off
+    /// hands requests back.
+    private let isOwnKeyHeldBack: @Sendable () -> Bool
     /// Whether they are on the list of contacts the user deleted.
     private let isListedDeleted: @Sendable (_ peer: Data) -> Bool
     /// Whether the last read of the feed got to its end, with what the user's other devices changed.
@@ -245,6 +248,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isSignedIn: @escaping @Sendable () async -> Bool = { @MainActor in PaykitAutomaticPayments.isSignedIn },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         isStoreLost: @escaping @Sendable () -> Bool = { PaykitWalletService.isStoreLost },
+        isOwnKeyHeldBack: @escaping @Sendable () -> Bool = { PaykitSessionRefusal.isNotedForOwnPubky() },
         isListedDeleted: @escaping @Sendable (_ peer: Data) -> Bool = { peer in
             // The wallet closes, as for a sign-out, so only it can tell.
             guard let owner = PaykitWalletService.openWalletIdentity else { return true }
@@ -268,6 +272,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isSignedIn = isSignedIn
         self.canPay = canPay
         self.isStoreLost = isStoreLost
+        self.isOwnKeyHeldBack = isOwnKeyHeldBack
         self.isListedDeleted = isListedDeleted
         self.wasReadToEnd = wasReadToEnd
         self.pay = pay
@@ -492,7 +497,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if candidate.allowances.isEmpty {
                 // Above what one payment may ever be, the user is asked at once rather than when the node is ready.
                 await reachLimit(candidate)
-            } else if isUserHere, isReconciled, !candidate.usable.isEmpty, await canPay(candidate.sats) {
+            } else if isUserHere, isReconciled, !isOwnKeyHeldBack(), !candidate.usable.isEmpty, await canPay(candidate.sats) {
                 payable.append(candidate)
             } else {
                 Logger.info("A covered request waits until this wallet can pay it", context: Self.context)
@@ -667,7 +672,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// needs: whether the Allowance `record` may still pay the request, as both are now, the wallet can, and the user doesn't
     /// have its payment sheet open.
     private func isDue(_ id: RequestId, sats: UInt64, under record: Data) async -> Bool {
-        guard isEnabled(), await canPay(sats), let wallet = await wallet() else { return false }
+        guard isEnabled(), !isOwnKeyHeldBack(), await canPay(sats), let wallet = await wallet() else { return false }
         do {
             let paying = try await payingAllowances(wallet).allowances
             guard let request = try await wallet.requestNow(id), await openRequest() != id else { return false }

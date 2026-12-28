@@ -2043,7 +2043,7 @@ class PubkyProfileManager: ObservableObject {
         SharedRingEntry.removeAll()
         AdoptedPubkyReference.current = nil
         PaykitSessionRefusal.forget()
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        PaykitRingNote.remove()
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
@@ -2520,33 +2520,30 @@ class PubkyProfileManager: ObservableObject {
     ) -> Bool {
         guard AdoptedPubkyReference.current == nil, isManagedByRing(publicKey: publicKey) else { return false }
         do {
-            guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, publicKey) else { return true }
-            return marker.appId == nil || marker.waitsForRingAfterRefusal
+            let known = try PaykitRingKnowledge.of(publicKey, store: store)
+            guard let marker = known.marker else { return true }
+            return marker.appId == nil || known.waitsForRing
         } catch {
             return false
         }
     }
 
     /// Whether `publicKey` is linked from Ring, or it was made in Bitkit, Paykit answered last that another installation signs for it, and
-    /// Ring shares the same pubky. The marker keeps that answer, or this run of the app does. Ring shares none that it only refers to, so a pubky
+    /// Ring shares the same pubky. The marker keeps that answer, or `PaykitRingNote` does. Ring shares none that it only refers to, so a pubky
     /// another phone signs for stays Bitkit's to say.
     nonisolated static func isSharedByRing(
         publicKey: String?,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore(),
         storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
-        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities,
-        answered: String? = PaykitWalletService.signedElsewherePubky.withLock { $0 }
+        ringPubkys: () -> [String] = SharedPubkyKeychain.listRingIdentities
     ) -> Bool {
         if let adopted {
             return adopted.sourceApp == SharedPubkyKeychain.ringSourceApp && PubkyPublicKeyFormat.matches(adopted.pubky, publicKey)
         }
-        guard isOwnPubky(publicKey, adopted: nil, storedKey: storedKey) else { return false }
-        if !PubkyPublicKeyFormat.matches(answered, publicKey) {
-            guard let marker = try? store.load(), marker.isSignedElsewhere == true,
-                  PubkyPublicKeyFormat.matches(marker.identity, publicKey)
-            else { return false }
-        }
+        guard isOwnPubky(publicKey, adopted: nil, storedKey: storedKey),
+              (try? PaykitRingKnowledge.of(publicKey, store: store))?.isSignedElsewhere == true
+        else { return false }
         return ringPubkys().contains { PubkyPublicKeyFormat.matches($0, publicKey) }
     }
 

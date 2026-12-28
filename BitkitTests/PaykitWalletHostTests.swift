@@ -746,13 +746,13 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     func testAnAccountAnotherInstallationSignsIsNotedAlsoWithoutASignerId() async throws {
         let account = Account()
         _ = try await open(flow(FakeSteps(account: account), MemoryStateStore()))
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        PaykitRingNote.remove()
         defer {
-            PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+            PaykitRingNote.remove()
             PaykitWalletPause.shared.set(false)
         }
         func answered(signerId: Data?) async -> String? {
-            PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+            PaykitRingNote.remove()
             let backup = Backup()
             backup.signerId = signerId
             let enrolling = opening(FakeSteps(account: account), MemoryStateStore(), backup) { nil }
@@ -767,11 +767,11 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
                     return nil
                 }
             }
-            return PaykitWalletService.signedElsewherePubky.withLock { $0 }
+            return PaykitRingNote.load().flatMap { $0.isSignedElsewhere ? $0.pubky : nil }
         }
         // With a signer ID kept, the same answer says that the repair didn't happen.
         func answeredWithAnId() async -> String? {
-            PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+            PaykitRingNote.remove()
             let backup = Backup()
             backup.signerId = Data([9])
             do {
@@ -785,7 +785,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
                     return nil
                 }
             }
-            return PaykitWalletService.signedElsewherePubky.withLock { $0 }
+            return PaykitRingNote.load().flatMap { $0.isSignedElsewhere ? $0.pubky : nil }
         }
 
         let kept = await answeredWithAnId()
@@ -823,8 +823,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let backup = Backup()
         var enrolling = flow(steps, stateStore, backup)
         enrolling.takeOver = takeOver()
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = pubkyA }
-        defer { PaykitWalletService.signedElsewherePubky.withLock { $0 = nil } }
+        PaykitRingNote.update(pubkyA) { $0.isSignedElsewhere = true }
+        defer { PaykitRingNote.remove() }
 
         _ = try await open(enrolling)
 
@@ -834,7 +834,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
         XCTAssertNil(stateStore.state?.isSignedElsewhere)
         XCTAssertEqual(stateStore.state?.isRingApproved, false, "The app is Bitkit's own")
-        XCTAssertNil(PaykitWalletService.signedElsewherePubky.withLock { $0 })
+        XCTAssertNil(PaykitRingNote.load().flatMap { $0.isSignedElsewhere ? $0.pubky : nil })
     }
 
     func testATakeoverThatFailsApprovesNothingAndIsNotMadeAgainForTheSameTap() async throws {
@@ -905,14 +905,41 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         var state = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
         state.restoredSignerId = steps.account.signerId
         stateStore.state = state
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = pubkyA }
-        defer { PaykitWalletService.signedElsewherePubky.withLock { $0 = nil } }
+        PaykitRingNote.update(pubkyA) { $0.isSignedElsewhere = true }
+        defer { PaykitRingNote.remove() }
 
         let signsHere = try await flow(steps, stateStore)
             .signsHere(identitySecret: Data([9]), restoringSigner: PaykitOpenAttempt().restoringSigner)
 
         XCTAssertTrue(signsHere)
-        XCTAssertNil(PaykitWalletService.signedElsewherePubky.withLock { $0 })
+        XCTAssertNil(PaykitRingNote.load().flatMap { $0.isSignedElsewhere ? $0.pubky : nil })
+    }
+
+    /// A restore's detached end can ask with the old signer ID after "Manage this pubky in Bitkit" got another.
+    func testARefusalOfAnOldSignerIdSaysNothingOnceBitkitHasTakenOver() async throws {
+        try isolateKeychain(.paykitRingNote)
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+        let (steps, stateStore) = (FakeSteps(), MemoryStateStore())
+        var state = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        state.restoredSignerId = steps.account.signerId
+        stateStore.state = state
+
+        var signsHere = try await flow(steps, stateStore).signsHere(identitySecret: Data([9])) { _ in
+            stateStore.state?.restoredSignerId = Data([7])
+            throw WalletError.NotSigner
+        }
+
+        XCTAssertFalse(signsHere)
+        XCTAssertNil(stateStore.state?.isSignedElsewhere)
+        XCTAssertNil(PaykitRingNote.load())
+
+        signsHere = try await flow(steps, stateStore).signsHere(identitySecret: Data([9])) { _ in throw WalletError.NotSigner }
+
+        XCTAssertFalse(signsHere)
+        XCTAssertEqual(stateStore.state?.isSignedElsewhere, true)
+        XCTAssertEqual(PaykitRingNote.load()?.isSignedElsewhere, true)
     }
 
     private func flow(
@@ -1077,6 +1104,87 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         } catch let thrown {
             XCTAssertEqual(PaykitWalletService.isManagedElsewhere(thrown), PaykitWalletService.isManagedElsewhere(error), line: line)
         }
+    }
+
+    /// The enrollment goes, so who signs is noted before that: Bitkit can be closed before anything else hears the answer.
+    func testAFirstRefusalIsNotedBeforeItsEnrollmentIsDropped() async throws {
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+        let (steps, store) = (FakeSteps(), KeychainPaykitEnrollmentStateStore())
+        (steps.killAt, steps.killWith) = (.approve, WalletError.NotSigner)
+        let opening = PaykitWalletOpening<FakeSteps>(
+            adopted: nil, flow: { self.flow(steps, store) }, backup: { nil }, keepsRemoval: { _, _ in false },
+            endRefused: { try PaykitWalletService.endRefusedEnrollment($0, attempt: PaykitOpenAttempt()) }, removeStore: { _ in }
+        )
+
+        try await PaykitRingNote.$write.withValue({ data in
+            XCTAssertNotNil(try KeychainPaykitEnrollmentStateStore().load(), "Noted while the enrollment is still there")
+            try Keychain.upsert(key: .paykitRingNote, data: XCTUnwrap(data))
+        }) {
+            do {
+                _ = try await open(opening)
+                XCTFail("Another installation signs")
+            } catch WalletError.NotSigner {}
+        }
+
+        XCTAssertNil(try store.load())
+        XCTAssertEqual(PaykitRingNote.load()?.isSignedElsewhere, true)
+    }
+
+    func testARefusedEnrollmentStaysWhileWhoSignsCannotBeSaved() throws {
+        struct Full: Error {}
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote, .paykitWalletBackup)
+        try isolatePaykitStorage()
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+        let store = KeychainPaykitEnrollmentStateStore()
+        let marker = try PaykitEnrollmentState.fresh(identity: pubkyA, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        try store.save(marker)
+
+        try PaykitRingNote.$write.withValue({ _ in throw Full() }) {
+            XCTAssertThrowsError(try PaykitWalletService.endRefusedEnrollment(marker, attempt: PaykitOpenAttempt()))
+        }
+
+        XCTAssertEqual(try store.load(), marker)
+    }
+
+    /// Without a marker the note is all that says who signs, so a restore doesn't go on as if there were none.
+    func testARestoreFailsWhileTheNoteCannotBeRead() async throws {
+        struct Locked: Error {}
+        try isolateKeychain(.paykitRingNote)
+        PaykitRingNote.update(pubkyA) { $0.isSignedElsewhere = true }
+        let (steps, stateStore) = (FakeSteps(), MemoryStateStore())
+
+        await PaykitRingNote.$stored.withValue({ throw Locked() }) {
+            do {
+                _ = try await flow(steps, stateStore).restore(stored)
+                XCTFail("Expected the keychain's error")
+            } catch {
+                XCTAssertTrue(error is Locked)
+            }
+        }
+
+        XCTAssertNil(stateStore.state)
+        XCTAssertEqual(steps.calls, [])
+        XCTAssertEqual(PaykitRingNote.load()?.isSignedElsewhere, true)
+    }
+
+    /// Opening a restored wallet doesn't show that Bitkit signs, so the marker it comes with says what the note did.
+    func testARestoreWithoutAMarkerTakesWhoSignsFromTheNote() async throws {
+        try isolateKeychain(.paykitRingNote)
+        PaykitRingNote.update(pubkyA) { $0.isSignedElsewhere = true }
+        let stateStore = MemoryStateStore()
+
+        _ = try await flow(FakeSteps(), stateStore).restore(stored)
+
+        XCTAssertEqual(stateStore.state?.isSignedElsewhere, true)
+        let fresh = MemoryStateStore()
+        _ = try await open(flow(FakeSteps(), fresh))
+        XCTAssertNil(fresh.state?.isSignedElsewhere, "A fresh enrollment asks Paykit")
     }
 
     /// That copy is stored a while after the other phone signs. The one of a profile deleted on this phone counts as none.

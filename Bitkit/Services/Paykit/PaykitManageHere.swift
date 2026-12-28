@@ -167,7 +167,7 @@ struct PaykitManageHere {
     }
 
     private static func finished() {
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        PaykitRingNote.forget(\.isSignedElsewhere)
         let lost = PaykitAccountLoss.shared
         lost.signerFound(isStopped: false, at: lost.version)
         PaykitWalletService.readFeedNow(alsoAfterFailure: true)

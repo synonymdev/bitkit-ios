@@ -618,6 +618,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     // MARK: What is paid
 
+    /// Ring took back its approval of a pubky made in Bitkit, so nothing happens by the own key until it approves again.
+    func testNothingIsPaidByItselfWhileARefusalIsNoted() async throws {
+        try isolateKeychain(.pubkySecretKey, .paykitEnrollment, .paykitRingNote)
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+        let secretKeyHex = String(repeating: "11", count: 32)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+        let pubky = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        var marker = try PaykitEnrollmentState.fresh(identity: pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([4])
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        try PaykitSessionRefusal.note()
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+
+        await read([request], by: service)
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments, [])
+
+        PaykitSessionRefusal.forget()
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments, [Payment(request: request.id, allowance: 1, sats: 1500)])
+    }
+
     func testARequestTheAllowanceCoversIsPaidOnce() async throws {
         let service = try await service(paying: [allowance()])
         let request = try request()

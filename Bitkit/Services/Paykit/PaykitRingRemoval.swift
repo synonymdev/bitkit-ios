@@ -2,8 +2,8 @@ import Combine
 import Foundation
 
 /// That the homeserver refused Bitkit's session of a pubky made in Bitkit that Ring manages. Signing in with the own key would take
-/// that back, so only Ring's new approval does, or `forget`. The enrollment marker keeps it, and it counts only while Ring manages
-/// the pubky. The pubky stays signed in, without a session.
+/// that back, so only Ring's new approval does, or `forget`. The enrollment marker keeps it, and `PaykitRingNote` for when that is
+/// dropped. It counts only while Ring manages the pubky. The pubky stays signed in, without a session.
 enum PaykitSessionRefusal {
     /// What keeps the own key from signing in while it stands.
     struct Refused: Error {}
@@ -15,9 +15,7 @@ enum PaykitSessionRefusal {
         storedKey: @escaping @Sendable () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
         ringPubkys: () throws -> [String] = SharedPubkyKeychain.readRingIdentities
     ) async -> Bool {
-        guard let pubky, let marker = try? store.load(), marker.isSessionRefused == true,
-              PubkyPublicKeyFormat.matches(marker.identity, pubky)
-        else { return false }
+        guard let pubky, let known = try? PaykitRingKnowledge.of(pubky, store: store), known.isSessionRefused else { return false }
         let listed: [String]
         do {
             listed = try ringPubkys()
@@ -26,33 +24,64 @@ enum PaykitSessionRefusal {
             Logger.warn("Pubky Ring's records can't be read: \(error)", context: "PaykitSessionRefusal")
             return true
         }
-        guard marker.waitsForRingAfterRefusal else { return false }
+        guard known.waitsForRing else { return false }
         // By the records just read: a second read that fails would count as Ring gone.
         return await PubkyProfileManager.isManagedByRing(publicKey: pubky, storedKey: storedKey, ringPubkys: { listed })
     }
 
     /// The pubky made in Bitkit that is signed in without a session: it was refused and none took its place yet. Nil otherwise.
     static func waitingPubky() async -> String? {
-        guard AdoptedPubkyReference.current == nil, let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
-              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex), isNoted(for: pubky)
-        else { return nil }
+        notedOwnPubky()
+    }
+
+    private static func notedOwnPubky() -> String? {
+        guard let pubky = ownPubky(), isNoted(for: pubky) else { return nil }
         return pubky
+    }
+
+    /// The pubky made in Bitkit that is signed in.
+    private static func ownPubky() -> String? {
+        guard AdoptedPubkyReference.current == nil, let secretKeyHex = PubkyProfileManager.activeSecretKeyHex() else { return nil }
+        return try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
     }
 
     /// Whether the session of `pubky` was refused and none took its place yet.
     static func isNoted(for pubky: String, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) -> Bool {
-        guard let marker = try? store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky) else { return false }
-        return marker.isSessionRefused == true
+        (try? PaykitRingKnowledge.of(pubky, store: store))?.isSessionRefused == true
     }
 
-    static func note(store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws {
+    /// `isNoted` of the pubky made in Bitkit that is signed in. While it is, nothing happens by the own key, and neither while the note or
+    /// the marker can't be read, as waiting costs nothing.
+    static func isNotedForOwnPubky(store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) -> Bool {
+        guard let pubky = ownPubky() else { return false }
+        do {
+            return try PaykitRingKnowledge.of(pubky, store: store, note: PaykitRingNote.kept()).isSessionRefused
+        } catch {
+            return true
+        }
+    }
+
+    /// Keeps that the session of `pubky` was refused, by default that of the pubky the marker names.
+    static func note(of pubky: String? = nil, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws {
         try store.changing {
-            guard var marker = try store.load() else { return }
-            marker.isSessionRefused = true
-            // Paykit's answer that another installation signs may only be in memory.
-            marker.isSignedElsewhere = true
-            marker.isApprovedSinceRefusal = nil
-            try store.save(marker)
+            let kept = try store.load()
+            guard let pubky = pubky ?? kept?.identity else { return }
+            // First, and its failure is told: without it nothing may be given up.
+            let noted = Result {
+                try PaykitRingNote.save(pubky) {
+                    $0.isSignedElsewhere = true
+                    $0.isSessionRefused = true
+                }
+            }
+            // The marker keeps it, too, when the note can't.
+            if var marker = kept, PubkyPublicKeyFormat.matches(marker.identity, pubky) {
+                marker.isSessionRefused = true
+                // Paykit's answer that another installation signs may only be in memory.
+                marker.isSignedElsewhere = true
+                marker.isApprovedSinceRefusal = nil
+                try store.save(marker)
+            }
+            try noted.get()
         }
     }
 
@@ -60,6 +89,7 @@ enum PaykitSessionRefusal {
     static func forget(store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) {
         do {
             try store.changing {
+                PaykitRingNote.forget(\.isSessionRefused)
                 guard var marker = try store.load(), marker.isSessionRefused != nil else { return }
                 marker.isSessionRefused = nil
                 marker.isApprovedSinceRefusal = nil
