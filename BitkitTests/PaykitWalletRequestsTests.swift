@@ -11167,6 +11167,49 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Also once its subscription no longer runs, or runs where only Pubky Ring could end it.
+    func testAPaymentOfABillingPeriodThatPaykitHasntAnsweredKeepsTheProfile() async throws {
+        let contact = try key(3)
+        let cases: [(name: String, isOfRing: Bool, change: (inout RecurringRequest) -> Void)] = [
+            ("running", false, { _ in }),
+            ("canceled by its payee", false, { ($0.status, $0.stoppedBy) = (.cancelled, .payee) }),
+            ("past its end date", false, { $0.recurrence.endsAt = Date().paykitMs - 1 }),
+            ("with a blocked contact", true, { $0.status = .blocked }),
+            ("whose cancel isn't recorded", true, { $0.status = .cancelled }),
+        ]
+        for (name, isOfRing, change) in cases {
+            wallet = FakeWallet(plans: plans, orders: orders)
+            let wallet = try XCTUnwrap(wallet)
+            await wallet.set(activity: [[]])
+            var subscription = recurring(status: .subscribed, payee: contact.bytes, startsAt: Date().paykitMs - dayMs / 2)
+            await wallet.set(recurring: [subscription])
+            await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: []))
+            let isAsked = OSAllocatedUnfairLock(initialState: false)
+            let (unanswered, answer) = AsyncStream<Void>.makeStream()
+            await wallet.set(beforePaying: {
+                isAsked.withLock { $0 = true }
+                for await _ in unanswered {}
+            })
+            let host = host()
+            let due = try await host.incomingRequests()
+            let request = try XCTUnwrap(due.first { $0.period != nil }, name)
+            let payment = Task { try await host.pay(request, plan: self.lightningPlan) }
+            await eventually("Paykit is asked to pay one \(name)") { isAsked.withLock { $0 } }
+            change(&subscription)
+            await wallet.set(recurring: [subscription])
+            PaykitWalletReads.shared.expire()
+
+            let error = await refusal { try await Self.requireDeletable(host, endsSubscriptions: true, isOfRing: isOfRing) }
+
+            XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable, "\(name): \(String(describing: error))")
+            let cancelled = await wallet.cancelledRequests
+            XCTAssertEqual(cancelled, [], "Nothing ends for one \(name)")
+            answer.finish()
+            let result = try await payment.value.result
+            XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")), name)
+        }
+    }
+
     @MainActor
     func testNoPaymentStartsWhileTheProfileIsDeleted() async throws {
         let wallet = try XCTUnwrap(wallet)
@@ -11507,8 +11550,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.holdPay()
         let payment = Task { try await host.pay(request, plan: self.lightningPlan) }
         await eventually("Paykit pays") { await wallet.isPaying }
-        let isUnderWay = try await mayBePaid(paid: [0])
-        XCTAssertEqual(isUnderWay, true)
+        let underWay = await refusal { _ = try await mayBePaid(paid: [0]) }
+        XCTAssertEqual(underWay as? PaykitRequestsError, .walletUnavailable)
 
         await wallet.endPay()
         _ = try await payment.value

@@ -906,11 +906,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The subscriptions still running, whichever side pays them, for the deletion of the profile, which has to end each. Unlike
     /// `activeSubscriptionEnds` it has those with a blocked contact too, as they go on, and one whose cancel isn't recorded yet:
     /// until then another app of the user pays it. Throws while the user's acceptance of one is under way, as that can begin to run
-    /// at any time, and until Paykit answered each payment of a one-time request or without a request.
+    /// at any time, and until Paykit answered each payment made here, also one of a subscription that no longer runs.
     func runningSubscriptions() async throws -> PaykitRunningSubscriptions {
-        let isBusy = lock.withLock {
-            !acceptancesUnderWay.isEmpty || !contactsBeingPaid.isEmpty || paymentsInFlight.keys.contains { $0.periodStart == nil }
-        }
+        let isBusy = lock.withLock { !acceptancesUnderWay.isEmpty || !contactsBeingPaid.isEmpty || !paymentsInFlight.isEmpty }
         guard !isBusy else { throw PaykitRequestsError.walletUnavailable }
         let wallet = try await openWallet()
         let blocked = try await reads.blockedCounterparties(of: wallet)
