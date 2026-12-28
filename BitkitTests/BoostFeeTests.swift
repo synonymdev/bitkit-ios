@@ -64,6 +64,21 @@ final class BoostFeeTests: XCTestCase {
         XCTAssertFalse(fee.canRaise)
     }
 
+    func testASentPaymentWithoutAFastRateGets10() async throws {
+        let rate = try await BoostFee.recommendation(for: makeFee(.sent, value: 1000).activity, fastRate: nil, wallet: ObservingBackend())
+        XCTAssertEqual(rate, 10)
+    }
+
+    func testAnEditedRateStaysWhenTheRecommendationIsLoadedAgain() {
+        var fee = makeFee(.received, value: 1_000_000)
+        fee.recommend(20)
+        fee.raise()
+        fee.recommend(30)
+        XCTAssertEqual(fee.rate, 21)
+        fee.useRecommended()
+        XCTAssertEqual(fee.rate, 30)
+    }
+
     func testWithoutARateNothingIsRecommended() async {
         let wallet = ObservingBackend()
         wallet.cpfpRate = { _, own in
