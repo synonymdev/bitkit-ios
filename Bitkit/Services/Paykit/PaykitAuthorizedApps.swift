@@ -112,7 +112,13 @@ struct PaykitAuthorizedApps {
     func load(now: Date = Date()) async throws -> [PaykitAuthorizedApp] {
         let signer = try await approval.open()
         let ownAppId = try await ownAppId()
-        let apps = try await summaries(signer)
+        let summaries: [AppSummaryView]
+        do {
+            summaries = try await self.summaries(signer)
+        } catch where signer.wallet.saysElsewhere(error) || PaykitWalletService.isStartUnfinished(error) {
+            throw WalletError.NotSigner
+        }
+        let apps = summaries
             .filter { !hasEnded($0, identity: signer.wallet.publicKey) }
             .map { app in
                 let expiresAt = app.expiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }

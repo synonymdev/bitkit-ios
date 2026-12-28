@@ -125,6 +125,24 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
     // MARK: - Disconnect
 
+    /// So the screen with the button that finishes a takeover shows, not a list that fails for good.
+    func testASignerThatCantGoOnWithoutATakeoverShowsAsOneElsewhere() async {
+        let unfinished = WalletError.Recovery(failure: PaykitFakeFailure(code: "account_start_unfinished"))
+        for failures in [[unfinished, unfinished], [WalletError.SignerRestoreRequired, .SignerRestoreRequired]] {
+            let host = FakeAppHost()
+            host.appsErrors = failures
+            host.startErrors = [WalletError.SignerRestoreRequired]
+            host.signerRestore = .failure(WalletError.SignerRestoreRequired)
+
+            do {
+                _ = try await authorizedApps(host).load()
+                XCTFail("expected a failure")
+            } catch WalletError.NotSigner {} catch {
+                XCTFail("Unexpected error \(error)")
+            }
+        }
+    }
+
     func testDisconnectRemovesTheAppAndThenEndsItsGrants() async throws {
         let host = FakeAppHost()
         host.apps = [summary(ownAppId), summary(shopAppId)]
