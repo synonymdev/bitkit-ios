@@ -3732,7 +3732,7 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     /// Completes a sign-up through a link.
     @MainActor
-    private func signUp(_ manager: PubkyProfileManager, as publicKey: String) async throws {
+    private func signUp(_ manager: PubkyProfileManager, as publicKey: String, activate: () async throws -> Void = {}) async throws {
         try await manager.completeSignupAuthenticationForTesting(
             publicKey: publicKey,
             registerIdentity: {
@@ -3742,7 +3742,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 )
             },
             approveAuth: {},
-            activateIdentity: { _ in }
+            activateIdentity: { _ in try await activate() }
         )
     }
 
@@ -4086,8 +4086,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             } catch is CancellationError {}
             XCTAssertNil(manager.publicKey)
             XCTAssertEqual(manager.authState, .idle)
-            XCTAssertFalse(manager.isProfileSetupPending)
-            XCTAssertFalse(UserDefaults.standard.bool(forKey: "pubky_profile_setup_pending"))
+            // The app starts over with a new one after a reset.
+            XCTAssertFalse(PubkyProfileManager().isProfileSetupPending)
         }
         let manager = KeyDerivationProbeProfileManager()
         manager.deriveKeysOperation = {
@@ -4142,6 +4142,41 @@ final class PubkyProfileManagerTests: XCTestCase {
 
                 XCTAssertEqual(registrations, isRegistered ? 1 : 0)
                 XCTAssertNil(manager.publicKey)
+            }
+        }
+    }
+
+    /// The sign-out and the next sign-in, whose profile isn't stored yet, come during the activation.
+    @MainActor
+    func testASignupThroughALinkThatEndsLateLeavesTheNextSignInsSetupPending() async throws {
+        for activates in [true, false] {
+            try await withEmptyIdentityStorage {
+                let publications = ProfilePublications()
+                await publications.hold()
+                let manager = PubkyProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                var creation: Task<Void, Error>?
+
+                await XCTAssertThrowsErrorAsync {
+                    try await self.signUp(manager, as: ringKeyA) {
+                        try await manager.signOut(performSessionCleanup: {})
+                        creation = Task {
+                            try await manager.createIdentity(
+                                name: "Bob", bio: "", links: [], loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyB }
+                            )
+                        }
+                        await publications.waitUntilHeld(1)
+                        if !activates {
+                            throw PubkyServiceError.identityChanged
+                        }
+                    }
+                }
+
+                XCTAssertTrue(manager.isProfileSetupPending)
+                XCTAssertTrue(PubkyProfileManager.isStoredProfileSetupPending)
+                await publications.release()
+                try await creation?.value
+                XCTAssertEqual(manager.publicKey, ringKeyB)
+                XCTAssertFalse(manager.isProfileSetupPending)
             }
         }
     }

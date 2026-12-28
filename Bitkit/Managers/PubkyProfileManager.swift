@@ -1369,7 +1369,9 @@ class PubkyProfileManager: ObservableObject {
             try await activateIdentity(registeredSession)
             guard revision == Self.sessionRevision else { throw CancellationError() }
         } catch {
-            setProfileSetupPending(false)
+            if revision == Self.sessionRevision {
+                setProfileSetupPending(false)
+            }
             throw error
         }
 
