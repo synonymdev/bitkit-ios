@@ -1607,10 +1607,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func isContact(_ publicKey: String) async throws -> Bool {
+        let call = Task { [isSavedContact] in try await isSavedContact(publicKey) }
+        defer { call.cancel() }
         // The wallet can be busy for long, and no answer doesn't say that it isn't one.
-        guard let answer = try await endUnlessSilent(Task { [isSavedContact] in try await isSavedContact(publicKey) }) else {
-            throw PaykitSendRefused.noAnswer
-        }
+        guard let answer = try await endUnlessSilent(call) else { throw PaykitSendRefused.noAnswer }
         return try answer.get()
     }
 

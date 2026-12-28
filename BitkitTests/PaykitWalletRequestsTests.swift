@@ -5032,6 +5032,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(asks, 1, "Not for the public details")
     }
 
+    func testNoContactIsLookedUpOnceNobodyWaitsForThat() async throws {
+        let contact = try key(1)
+        for isSilent in [true, false] {
+            let (isAsked, isOver) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
+            let host = host(answerWait: isSilent ? .milliseconds(50) : .seconds(9), beforeContacts: {
+                isAsked.withLock { $0 = true }
+                // Until it is cancelled.
+                try? await Task.sleep(for: .seconds(5))
+                isOver.withLock { $0 = Task.isCancelled }
+            })
+            let lookup = Task { try await host.isContact(contact.publicKey) }
+            await eventually("the contact is looked up") { isAsked.withLock { $0 } }
+            if !isSilent {
+                lookup.cancel()
+            }
+
+            let error = await refusal { _ = try await lookup.value }
+
+            if isSilent {
+                XCTAssertEqual(error as? PaykitSendRefused, .noAnswer)
+            } else {
+                XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
+            }
+            await eventually("the lookup ends, silent: \(isSilent)") { isOver.withLock { $0 } }
+        }
+    }
+
     func testAContactSavedSinceTheReviewIsNotPaidWithoutAnAnswer() async throws {
         let contact = try key(1)
         let destinations = try FakeDestinations([destination("btc-regtest-p2wpkh")], plans: XCTUnwrap(plans))
