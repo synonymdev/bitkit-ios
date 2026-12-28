@@ -283,7 +283,7 @@ actor OnchainWalletService: OnchainBackend {
                 unsettled = view.aheadOfScan.filter { !scanned.contains($0) }
             }
         }
-        try await recordSync(open, view, unsettled: unsettled, mayRepeat: mayRepeat)
+        try await recordSync(open, view, tip: result.tipHeight, unsettled: unsettled, mayRepeat: mayRepeat)
         return mayRepeat && !unsettled.isEmpty
     }
 
@@ -315,7 +315,9 @@ actor OnchainWalletService: OnchainBackend {
         }
     }
 
-    private func recordSync(_ open: OpenedWallet, _ view: SyncView, unsettled: [OnchainAccount], mayRepeat: Bool) async throws {
+    private func recordSync(
+        _ open: OpenedWallet, _ view: SyncView, tip: UInt32, unsettled: [OnchainAccount], mayRepeat: Bool
+    ) async throws {
         try await storeTurn.withTurn {
             // An import that raised a floor during the sync added addresses it did not ask for
             let isWhole = view.isWhole && view.importRaises == opened?.importRaises
@@ -327,6 +329,7 @@ actor OnchainWalletService: OnchainBackend {
                 if isWhole, !view.accounts.contains(where: floors.isImportOwed) {
                     floors.completeOnce = true
                 }
+                floors = floors.withRestoreTip(tip)
                 for account in unsettled where floors.isAheadOfScan(account) {
                     // Without an end the scan has to tell
                     floors = mayRepeat ? floors.oweSync(account) : floors.unindexed(account)
@@ -418,7 +421,7 @@ actor OnchainWalletService: OnchainBackend {
                 if !loaded.contains(where: floors.isScanOwed) {
                     floors.completeOnce = true
                 }
-                return floors
+                return floors.withRestoreTip(result.tipHeight)
             }
             Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
         }
@@ -491,7 +494,9 @@ actor OnchainWalletService: OnchainBackend {
     @discardableResult
     func drainEvents() async throws -> OnchainEventDrainResult {
         let open = try requireOpen()
-        return try await pump.drain(open.wallet, walletIndex: open.walletIndex) { [weak self] in await self?.isOpen(open.wallet) == true }
+        return try await pump.drain(open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight) { [weak self] in
+            await self?.isOpen(open.wallet) == true
+        }
     }
 
     private func isOpen(_ wallet: any OnchainWalletHandle) -> Bool {

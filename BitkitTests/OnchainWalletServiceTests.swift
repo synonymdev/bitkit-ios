@@ -3194,7 +3194,8 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
                 state.revealed[account] = max(state.revealed[account] ?? 0, last)
             }
             return OnchainSyncResult(
-                syncedAccounts: [OnchainAccountSyncResult(account: account, kind: isFirst ? .fullScan : .incremental)], tipHeight: 0, joined: false
+                syncedAccounts: [OnchainAccountSyncResult(account: account, kind: isFirst ? .fullScan : .incremental)], tipHeight: tipHeight,
+                joined: false
             )
         }
     }
@@ -3221,7 +3222,7 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
             let synced = planned.filter { !scanSkips.contains($0) }.map {
                 OnchainAccountSyncResult(account: $0, kind: scanSyncsOnly.contains($0) ? .incremental : .fullScan)
             }
-            return OnchainSyncResult(syncedAccounts: synced, tipHeight: 0, joined: false)
+            return OnchainSyncResult(syncedAccounts: synced, tipHeight: tipHeight, joined: false)
         }
     }
 
