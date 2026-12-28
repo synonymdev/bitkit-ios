@@ -619,13 +619,15 @@ actor PubkySessionService {
 
     /// The user's tap to have Bitkit manage its own pubky: the one sign-in with the own key that a refused session of a pubky Ring
     /// manages doesn't keep away. Its new session ends the note of the refusal. A session that serves is kept, and one Ring ended
-    /// meanwhile is replaced.
+    /// meanwhile is replaced. One that is only stored, as after a start without a connection, is asked about too, and without an
+    /// answer nothing replaces it.
     func signInToManage(secretKeyHex: String) async throws {
         let epoch = try admit()
         try await oneAtATime {
             try self.check(epoch)
             guard AdoptedPubkyReference.current == nil else { throw PubkyServiceError.identityChanged }
             let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            var ended: String?
             if let session = self.session {
                 guard PubkyPublicKeyFormat.matches(session.publicKey, identity) else { throw PubkyServiceError.identityChanged }
                 if !PaykitSessionRefusal.isNoted(for: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
@@ -645,9 +647,27 @@ actor PubkySessionService {
                 }
             } else {
                 guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
+                if !PaykitSessionRefusal.isNoted(for: identity), let stored = try Keychain.loadString(key: .paykitSession), !stored.isEmpty {
+                    do {
+                        try await self.configureClient()
+                        let restored = try await self.backend.importSession(stored, secretKeyHex)
+                        guard PubkyPublicKeyFormat.matches(restored.publicKey, identity) else { throw PubkyServiceError.identityChanged }
+                        try await self.activate(restored, epoch: epoch, startsPaykitWallet: false)
+                        if Self.holdsEach(of: Self.dispatchCapabilities, in: restored.capabilities) {
+                            return
+                        }
+                    } catch let refusal as PubkyError where Self.isUnauthorized(refusal) {
+                        ended = stored
+                    }
+                }
             }
             self.askedForEnd = nil
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false, despiteRefusal: true)
+            if let ended {
+                await self.revokeReplaced(ended)
+                // As in `signInNow`: after a teardown during the revoke, the tap never reports done.
+                try self.check(epoch)
+            }
         }
     }
 
@@ -1030,8 +1050,12 @@ actor PubkySessionService {
         guard let replaced, lastActivated == Self.digest(of: newSession), replaced.sessionSecret != newSession.sessionSecret,
               PubkyPublicKeyFormat.matches(replaced.publicKey, newSession.publicKey)
         else { return }
+        await revokeReplaced(replaced.sessionSecret)
+    }
+
+    private func revokeReplaced(_ sessionSecret: String) async {
         do {
-            try await backend.revoke(replaced.sessionSecret)
+            try await backend.revoke(sessionSecret)
         } catch {
             Logger.warn("Failed to revoke the replaced Pubky grant: \(error)", context: "PubkySessionService")
         }

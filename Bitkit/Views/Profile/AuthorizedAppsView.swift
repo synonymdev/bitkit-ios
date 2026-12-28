@@ -119,6 +119,7 @@ struct AuthorizedAppsView: View {
     @State private var offersRing = false
     @State private var offersManageHere = false
     @State private var isManaging = false
+    @State private var isAskingBiometrics = false
     @State private var isCheckingPin = false
     @State private var isShown = false
     @State private var selectedApp: PaykitAuthorizedApp?
@@ -157,8 +158,11 @@ struct AuthorizedAppsView: View {
         }
         .task {
             let changes = NotificationCenter.default.notifications(named: PaykitAuthorizedApps.changedNotification)
-            await waitForManaging()
-            await load()
+            if let running = PaykitManageHere.current {
+                await load(after: running)
+            } else {
+                await load()
+            }
             for await _ in changes {
                 await load(keepsList: true)
             }
@@ -239,14 +243,17 @@ struct AuthorizedAppsView: View {
 
     /// The app's own check comes first, where one is on.
     private func onManageHere() async {
-        guard !isManaging, !isCheckingPin else { return }
+        guard !isManaging, !isCheckingPin, !isAskingBiometrics else { return }
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled, isBiometricEnabled: settings.useBiometrics, isBiometrySupported: BiometricAuth.isAvailable
         ) {
         case .authCheck:
             isCheckingPin = true
         case .biometrics:
-            switch await BiometricAuth.authenticate() {
+            isAskingBiometrics = true
+            let result = await BiometricAuth.authenticate()
+            isAskingBiometrics = false
+            switch result {
             case .success: await manageHere()
             case .cancelled: return
             case let .failed(message): app.toast(type: .error, title: t("pubky_auth__biometric_failed"), description: message)
@@ -260,6 +267,7 @@ struct AuthorizedAppsView: View {
     private func manageHere() async {
         guard !isManaging else { return }
         isManaging = true
+        defer { isManaging = false }
         do {
             try await PaykitManageHere.follow(PaykitManageHere.start()) {
                 guard isShown else { return }
@@ -274,17 +282,16 @@ struct AuthorizedAppsView: View {
             }
             app.toast(type: .error, title: t("common__error"), description: description)
         }
-        isManaging = false
         // Also after a failure, as signing can have come here before it.
         await load()
     }
 
     /// A screen that comes back while the takeover runs loads nothing until it is over.
-    private func waitForManaging() async {
-        guard let running = PaykitManageHere.current else { return }
+    private func load(after running: Task<Void, Error>) async {
         (content, offersManageHere, isManaging) = (.otherSigner, true, true)
+        defer { isManaging = false }
         _ = await running.result
-        isManaging = false
+        await load()
     }
 
     private var failure: some View {
