@@ -596,6 +596,17 @@ actor OnchainWalletService: OnchainBackend {
         try await core.addressBalanceSats(address, wallet().status().electrumUrl)
     }
 
+    /// The server the wallet has now.
+    func serverUrl() async throws -> String {
+        try await wallet().status().electrumUrl
+    }
+
+    /// As `addressBalanceSats(address:)`, asked of the server the caller names.
+    func addressBalanceSats(address: String, electrumUrl: String) async throws -> UInt64 {
+        _ = try wallet()
+        return try await core.addressBalanceSats(address, electrumUrl)
+    }
+
     // MARK: - Addresses
 
     /// Fails with `OnchainWalletScanOwed` while the account may not hand one out, see `OnchainWalletFloors.mayHandOut`.

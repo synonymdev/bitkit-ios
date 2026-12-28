@@ -844,6 +844,10 @@ final class OnchainWalletServiceTests: XCTestCase {
 
         XCTAssertEqual(sats, 4321)
         XCTAssertTrue(log.entries.contains("balance of someone at \(settings.electrumUrl)"), "\(log.entries)")
+        let server = try await service.serverUrl()
+        XCTAssertEqual(server, settings.electrumUrl)
+        _ = try await service.addressBalanceSats(address: "someone", electrumUrl: "tcp://other:50001")
+        XCTAssertTrue(log.entries.contains("balance of someone at tcp://other:50001"), "\(log.entries)")
     }
 
     // MARK: - Accounts and reveals around a scan

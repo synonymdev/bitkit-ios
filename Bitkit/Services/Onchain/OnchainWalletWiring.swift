@@ -48,6 +48,7 @@ final class OnchainWalletWiring {
             releaseScan: { [weak starter] in starter?.releaseScan($0) },
             addressShown: { OnchainShownAddresses.shared.setLastShown($0) },
             watchAddress: { [weak starter] in await starter?.watchAddress($0, onBalance: $1) },
+            isSyncLong: { [weak starter] in starter?.isSyncLong ?? false },
             tellShown: tellShown
         )
         following = starter.$readiness.sink { [weak source] readiness in

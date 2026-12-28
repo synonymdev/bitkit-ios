@@ -177,7 +177,11 @@ private final class WiredWallet: OnchainStarterWallet, @unchecked Sendable {
     func applyReservations() {}
     func extendWatchOnlyLookAhead() {}
 
-    func addressBalanceSats(address _: String) -> UInt64 {
+    func serverUrl() -> String {
+        "tcp://first:50001"
+    }
+
+    func addressBalanceSats(address _: String, electrumUrl _: String) -> UInt64 {
         0
     }
 
