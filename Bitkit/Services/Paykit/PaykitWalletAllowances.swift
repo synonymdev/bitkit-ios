@@ -654,11 +654,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             let wallet = try await openWallet()
             asked = wallet
             let message = try await sending { try await userWaits(on: wallet) { try await wallet.endAllowance(record: allowance.record) } }
-            // Paykit names the message also of an end that it only kept.
-            let delivery = try? await wallet.messageDelivery(msgId: message)
+            let isUnconfirmed = await mayOnlyBeKept(message, in: wallet)
             await automaticPayments.payWaiting()
-            guard case .kept = delivery else { return false }
-            return true
+            return isUnconfirmed
         } catch {
             Logger.warn("Allowance may not have ended yet: \(PaykitWalletService.describe(error))", context: Self.context)
             // Paykit keeps an end before it sends it, so a call that failed in between ended it all the same. The list says so.
@@ -674,6 +672,16 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard automaticPayments.endingAllowances.contains(allowance.record.hex), !allowance.isPaidElsewhere else { throw error }
             return true
         }
+    }
+
+    /// Whether nothing says that an end went out: Paykit names its `message` also when it only kept that, and an error says nothing.
+    private func mayOnlyBeKept(_ message: String, in wallet: PaykitAllowancesWallet) async -> Bool {
+        do {
+            guard case .kept = try await wallet.messageDelivery(msgId: message) else { return false }
+        } catch {
+            Logger.warn("The end of an Allowance not followed: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        return true
     }
 
     /// Ends each of `allowances` that the user ended before Paykit had it, as when the app closed first, or that the contact accepted

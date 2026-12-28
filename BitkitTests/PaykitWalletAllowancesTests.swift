@@ -276,14 +276,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             return "m"
         }
 
-        private var endDelivery: MessageDelivery?
+        private var endDelivery = Result<MessageDelivery?, Error>.success(nil)
 
-        func set(endDelivery: MessageDelivery?) {
+        func set(endDelivery: Result<MessageDelivery?, Error>) {
             self.endDelivery = endDelivery
         }
 
         func messageDelivery(msgId _: String) async throws -> MessageDelivery? {
-            endDelivery
+            try endDelivery.get()
         }
 
         private var confirmError: Error?
@@ -3192,11 +3192,16 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     @MainActor
     func testTheUserHearsThatAnEndIsntConfirmedYetUnlessItIs() async throws {
         let noAnswer = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
-        let kept = MessageDelivery.kept(batchId: Data([1]))
-        let cases: [(name: String, delivery: MessageDelivery?, error: Error?, status: AllowanceStatus, isRecorded: Bool, isTold: Bool)] = [
-            ("sent", .queued(tries: 0, lastError: nil), nil, .ended, true, false), ("kept", kept, nil, .ended, false, true),
-            ("kept before the error", nil, noAnswer, .ended, false, true), ("not kept", nil, noAnswer, .accepted, true, true),
-            ("ended before", nil, noAnswer, .ended, true, false),
+        let unknown = Result<MessageDelivery?, Error>.success(nil)
+        let cases: [(
+            name: String, delivery: Result<MessageDelivery?, Error>, error: Error?, status: AllowanceStatus, isRecorded: Bool, isTold: Bool
+        )] = [
+            ("sent", .success(.queued(tries: 0, lastError: nil)), nil, .ended, true, false),
+            ("not known any more", unknown, nil, .ended, true, false),
+            ("kept", .success(.kept(batchId: Data([1]))), nil, .ended, false, true),
+            ("kept or not can't be read", .failure(WalletError.Storage(failure: .Unknown)), nil, .ended, false, true),
+            ("kept before the error", unknown, noAnswer, .ended, false, true), ("not kept", unknown, noAnswer, .accepted, true, true),
+            ("ended before", unknown, noAnswer, .ended, true, false),
         ]
         for (name, delivery, error, status, isRecorded, isTold) in cases {
             await wallet.reset()
