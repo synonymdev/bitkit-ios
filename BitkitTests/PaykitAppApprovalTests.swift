@@ -1128,6 +1128,18 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(other.isSignedElsewhere, true)
     }
 
+    func testARepairThatDidNotHappenDoesNotNoteAnotherSigner() async {
+        let host = FakeAppHost()
+        host.saysElsewhere = { _ in false }
+        host.periodicWorkErrors = [.SignerRestoreRequired, .SignerRestoreRequired]
+        _ = await approval(host).resume()
+        XCTAssertNil(host.isSignedElsewhere)
+
+        host.reviewErrors = [WalletError.SignerRestoreRequired, WalletError.SignerRestoreRequired]
+        _ = try? await approval(host).approve(shop, link: link())
+        XCTAssertNil(host.isSignedElsewhere)
+    }
+
     func testAnApprovalResumedBeforeTheRepairFailedStillCounts() async {
         let host = FakeAppHost()
         host.periodicWorkErrors = [.SignerRestoreRequired]
@@ -1353,6 +1365,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     private(set) var keptSignerIds: [Data] = []
     /// Who signs, as noted last.
     private(set) var isSignedElsewhere: Bool?
+    var saysElsewhere: @Sendable (Error) -> Bool = { PaykitWalletService.isManagedElsewhere($0) }
     var resumed: [ResumedAppApproval] = []
     var apps: [AppSummaryView] = []
     var appsErrors: [Error] = []
@@ -1415,7 +1428,8 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
                             throw self.startErrors.removeFirst()
                         }
                     },
-                    noteSigner: { self.isSignedElsewhere = $0 }
+                    noteSigner: { self.isSignedElsewhere = $0 },
+                    saysElsewhere: saysElsewhere
                 ),
                 sign: { try await self.sign($0, $1) }, revokeStore: {}
             )

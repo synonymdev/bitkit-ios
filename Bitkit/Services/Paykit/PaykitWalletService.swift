@@ -1339,17 +1339,20 @@ final class PaykitWalletService: Sendable {
                 }
             }
             return wallet
-        } catch WalletError.NotSigner {
+        } catch let error as WalletError where saysSignedElsewhere(error, signerIds, adopted: adopted) {
             noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
-            throw WalletError.NotSigner
-        } catch WalletError.SignerRestoreRequired where adopted == nil && !PaykitWalletPause.shared.stands && hasNoSignerId(signerIds) {
-            // What Paykit answers for an account whose signer this store never was, as on a Bitkit updated after Ring took over.
-            noteRefusal(of: pubky, attempt: attempt, adopted: adopted)
-            throw WalletError.SignerRestoreRequired
+            throw error
         }
     }
 
-    private static func hasNoSignerId(_ signerIds: PaykitSignerIdStore) -> Bool {
+    /// Whether `error` says that another installation signs for the identity. `SignerRestoreRequired` says so only of a pubky made in
+    /// Bitkit whose signer this store never was, as on a Bitkit updated after Ring took over. With a signer ID kept, or while the
+    /// wallet is paused, it says that the repair didn't happen.
+    static func saysSignedElsewhere(
+        _ error: Error, _ signerIds: PaykitSignerIdStore, adopted: (sourceApp: String, pubky: String)?
+    ) -> Bool {
+        guard case WalletError.SignerRestoreRequired = error else { return isManagedElsewhere(error) }
+        guard adopted == nil, !PaykitWalletPause.shared.stands else { return false }
         do {
             return try signerIds.load() == nil
         } catch {
@@ -1562,7 +1565,8 @@ final class PaykitWalletService: Sendable {
                     guard adopted == nil else { throw WalletError.NotSigner }
                     try await flow.startAccountAgain(identitySecret: identitySecret, loss: loss, isFinishing: isFinishing)
                 },
-                noteSigner: { try noteSigner(isElsewhere: $0, of: identity, attempt: attempt, store: flow.stateStore) }
+                noteSigner: { try noteSigner(isElsewhere: $0, of: identity, attempt: attempt, store: flow.stateStore) },
+                saysElsewhere: { saysSignedElsewhere($0, flow.signerIds, adopted: adopted) }
             )
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store

@@ -758,10 +758,35 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
                     backup.signerIds, attempt: PaykitOpenAttempt(), adopted: nil, identity: pubkyA
                 ) { try await self.open(enrolling) }
                 XCTFail("Another installation signs")
-            } catch {}
+            } catch {
+                guard case WalletError.SignerRestoreRequired = error else {
+                    XCTFail("Unexpected error \(error)")
+                    return nil
+                }
+            }
+            return PaykitWalletService.signedElsewherePubky.withLock { $0 }
+        }
+        // With a signer ID kept, the same answer says that the repair didn't happen.
+        func answeredWithAnId() async -> String? {
+            PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+            let backup = Backup()
+            backup.signerId = Data([9])
+            do {
+                try await PaykitWalletService.sharingSignerId(
+                    backup.signerIds, attempt: PaykitOpenAttempt(), adopted: nil, identity: pubkyA
+                ) { throw WalletError.SignerRestoreRequired }
+                XCTFail("The answer is thrown on")
+            } catch {
+                guard case WalletError.SignerRestoreRequired = error else {
+                    XCTFail("Unexpected error \(error)")
+                    return nil
+                }
+            }
             return PaykitWalletService.signedElsewherePubky.withLock { $0 }
         }
 
+        let kept = await answeredWithAnId()
+        XCTAssertNil(kept)
         let without = await answered(signerId: nil)
         XCTAssertEqual(without, pubkyA)
         PaykitWalletPause.shared.set(true)
