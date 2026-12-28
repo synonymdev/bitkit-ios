@@ -5529,11 +5529,15 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testTryAgainEndsWithTheSecondReadAfterItWhereWhomTheUserBlockedStaysUnknown() async throws {
         let starts = PaykitWalletStarts.shared
         for isWhole in [true, false] {
+            // The feed of the pass before says that nothing is unreached only a turn of the run loop after it ended.
+            try await waitUntil { !starts.isUnreached }
             forgetWaits()
             try KeychainPaykitEnrollmentStateStore().save(markerThatAwaitsFirstRead())
             let wallet = FeedWallet()
             wallet.holdsAllowList = true
-            wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+            // With a wait the server asks for, both of Try Again's wakes of the feed come before the next read. Without one the second
+            // can come after it, and then has another read follow by itself.
+            wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: 1000))
             defer { wallet.releaseAllowList() }
 
             var isOver = false
