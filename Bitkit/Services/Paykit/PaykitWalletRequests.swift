@@ -904,9 +904,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The subscriptions still running, whichever side pays them, for the deletion of the profile, which has to end each. Unlike
     /// `activeSubscriptionEnds` it has those with a blocked contact too, as they go on, and one whose cancel isn't recorded yet:
     /// until then another app of the user pays it. Throws while the user's acceptance of one is under way, as that can begin to run
-    /// at any time.
+    /// at any time, and until Paykit answered each payment of a one-time request or without a request.
     func runningSubscriptions() async throws -> PaykitRunningSubscriptions {
-        guard lock.withLock({ acceptancesUnderWay == 0 }) else { throw PaykitRequestsError.walletUnavailable }
+        let isBusy = lock.withLock {
+            acceptancesUnderWay > 0 || !contactsBeingPaid.isEmpty || paymentsInFlight.keys.contains { $0.periodStart == nil }
+        }
+        guard !isBusy else { throw PaykitRequestsError.walletUnavailable }
         let wallet = try await openWallet()
         let blocked = try await reads.blockedCounterparties(of: wallet)
         let listed = try await recurringRequests(wallet).list.listed()
@@ -1218,6 +1221,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paymentsInFlight[id, default: 0] += 1 }
         return try await untilPaid { [self] hasBegun in
             try await following(id) {
+                try await requireProfileStays(payingRequest: true)
                 automaticPayments().leaveToUser(id.request)
                 return try await payNow(id, plan: plan, hasBegun: hasBegun)
             }
@@ -1229,11 +1233,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paymentsInFlight[request.id, default: 0] += 1 }
         return try await untilPaid { [self] hasBegun in
             let payment = try await following(request.id) {
-                try await payNow(request.id, period: period, plan: plan, hasBegun: hasBegun)
+                try await requireProfileStays(payingRequest: true)
+                return try await payNow(request.id, period: period, plan: plan, hasBegun: hasBegun)
             }
             // They ask the wallet too, which the user who paid doesn't wait for.
             Task { await refreshReminders() }
             return payment
+        }
+    }
+
+    /// Refuses a payment while the profile is being deleted. Asked once the payment counts as under way, so a deletion that begins later
+    /// finds it.
+    private func requireProfileStays(payingRequest: Bool) async throws {
+        guard await !PubkyProfileManager.isProfileDeletionInFlight else {
+            throw PaykitSendRefused(
+                reason: "profile being deleted", message: t(payingRequest ? "wallet__payment_request_refused" : "wallet__contact_pay_refused")
+            )
         }
     }
 
@@ -1293,7 +1308,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard isFree else { return nil }
         do {
             return try await following(id) {
-                try await payNow(request, allowance: record, sats: sats, isDue: isDue)
+                guard await !PubkyProfileManager.isProfileDeletionInFlight else { throw NotStarted.notDue }
+                return try await payNow(request, allowance: record, sats: sats, isDue: isDue)
             }.result
         } catch NotStarted.notDue {
             return nil
@@ -1526,6 +1542,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var isPaid = false
             var warningKept: Task<Void, Never>?
             defer { free(payee, after: payment, isPaid: isPaid, once: warningKept) }
+            try await requireProfileStays(payingRequest: false)
             let answer = try await orderWork {
                 try await payNow(payee, publicKey: publicKey, plan: plan, hasBegun: hasBegun, isUnanswered: { warningKept = $0 })
             }
