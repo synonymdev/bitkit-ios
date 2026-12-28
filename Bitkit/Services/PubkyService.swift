@@ -354,6 +354,8 @@ actor PubkySessionService {
             try await PaykitWalletService.keepEndedSession(of: $0)
         }
 
+        /// The pubkys Pubky Ring shares, throwing where its records can't be read; a test seam.
+        var ringPubkys: @Sendable () throws -> [String] = SharedPubkyKeychain.readRingIdentities
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
@@ -730,10 +732,14 @@ actor PubkySessionService {
         guard let pubky = PubkyProfileManager.activeSecretKeyHex().flatMap({ try? PubkyProfileManager.publicKeyFromSecretKey($0) }),
               let marker = try? store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return }
-        if await PaykitSessionRefusal.stands(for: pubky) {
+        // Where a refusal is noted, one read of Ring's records decides the whole check: a later one that fails would count as Ring gone.
+        let records = marker.isSessionRefused == true ? Result { try backend.ringPubkys() } : nil
+        if await PaykitSessionRefusal.stands(for: pubky, ringPubkys: { try records?.get() ?? backend.ringPubkys() }) {
             throw PaykitSessionRefusal.Refused()
         }
-        guard await PubkyProfileManager.isManagedByRing(publicKey: pubky) else { return }
+        let listed = try? records?.get()
+        guard await PubkyProfileManager.isManagedByRing(publicKey: pubky, ringPubkys: { listed ?? SharedPubkyKeychain.listRingIdentities() })
+        else { return }
         try check(epoch)
         guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else {
             // Ring approved after a refusal and Bitkit hasn't signed in since. It may have removed that approval again.

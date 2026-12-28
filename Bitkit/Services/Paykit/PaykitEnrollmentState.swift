@@ -112,6 +112,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
         guard ringSession != nil else { return }
         ringSession = nil
         ringSessionEnded = true
+        // Without its grant, the approval can't be checked any more.
+        isApprovedSinceRefusal = nil
     }
 
     static func secureRandom(_ count: Int) throws -> Data {

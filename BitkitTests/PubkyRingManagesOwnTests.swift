@@ -175,9 +175,11 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         var capabilities = ""
     }
 
-    private func service(_ server: Homeserver) -> PubkySessionService {
+    private func service(
+        _ server: Homeserver, ringPubkys: (@Sendable () throws -> [String])? = nil
+    ) -> PubkySessionService {
         let publicKey = bare
-        return PubkySessionService(backend: .stub(
+        var backend = PubkySessionService.Backend.stub(
             importSession: { secret, _ in
                 guard server.standing.contains(secret) else { throw server.importAnswer }
                 return PubkyGrantSession(sessionSecret: secret, publicKey: publicKey, clientId: "", capabilities: "")
@@ -192,7 +194,11 @@ final class PubkyRingManagesOwnTests: XCTestCase {
                 }
                 server.revoked.append($0)
             }
-        ))
+        )
+        if let ringPubkys {
+            backend.ringPubkys = ringPubkys
+        }
+        return PubkySessionService(backend: backend)
     }
 
     private func storedSession() throws -> String? {
@@ -259,6 +265,37 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         let noted = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
 
         XCTAssertTrue(noted)
+        try installRingsApproval()
+        let approved = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: unreadable)
+        XCTAssertTrue(approved, "Also after an approval no session came of yet")
+    }
+
+    func testWithARefusalNotedOneReadOfRingsRecordsDecides() async throws {
+        try saveMarker(isSignedElsewhere: true)
+        try PaykitSessionRefusal.note()
+        // The read that works is the only one: the keychain has no record of Ring's, as a lookup that fails would answer.
+        let shared = [bare]
+
+        let stands = await PaykitSessionRefusal.stands(for: pubky, ringPubkys: { shared })
+
+        XCTAssertTrue(stands)
+        try installRingsApproval()
+        let server = Homeserver()
+        let result = try await service(server, ringPubkys: { shared }).restorePersistedSession()
+        XCTAssertEqual(result, .awaitingRing(publicKey: pubky), "The approval's own session is checked")
+        XCTAssertEqual(server.signIns, 0)
+    }
+
+    func testAnApprovalWhoseGrantWentCountsNoMore() async throws {
+        try saveRingManaged()
+        try PaykitSessionRefusal.note()
+        try installRingsApproval()
+
+        // As a sign-out that was cut short after it dropped the grant.
+        XCTAssertEqual(try KeychainPaykitEnrollmentStateStore().endRingSession(of: pubky), "ring")
+
+        let stands = await PaykitSessionRefusal.stands(for: pubky)
+        XCTAssertTrue(stands)
     }
 
     func testARemovalBetweenRingsApprovalAndTheSignInWaitsForRingAgain() async throws {
@@ -450,6 +487,14 @@ final class PubkyRingManagesOwnTests: XCTestCase {
 
         let stands = await PaykitSessionRefusal.stands(for: pubky)
         XCTAssertTrue(stands)
+
+        // And with the marker that takes the place of one whose store was set aside.
+        try installRingsApproval()
+        let approved = try XCTUnwrap(KeychainPaykitEnrollmentStateStore().load())
+        let setAside = PaykitWalletService.StoreReset(dropMarker: true, enrollsAnew: true)
+        try PaykitWalletService.clear(setAside, of: approved, attempt: PaykitOpenAttempt())
+        let standsAgain = await PaykitSessionRefusal.stands(for: pubky)
+        XCTAssertTrue(standsAgain)
     }
 
     @MainActor

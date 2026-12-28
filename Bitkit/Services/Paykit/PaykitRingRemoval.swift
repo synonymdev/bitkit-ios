@@ -17,15 +17,17 @@ enum PaykitSessionRefusal {
         guard let pubky, let marker = try? store.load(), marker.isSessionRefused == true,
               PubkyPublicKeyFormat.matches(marker.identity, pubky)
         else { return false }
+        let listed: [String]
         do {
-            _ = try ringPubkys()
+            listed = try ringPubkys()
         } catch {
             // Nothing says that Ring is gone, so the own key waits.
             Logger.warn("Pubky Ring's records can't be read: \(error)", context: "PaykitSessionRefusal")
             return true
         }
         guard marker.waitsForRingAfterRefusal else { return false }
-        return await PubkyProfileManager.isManagedByRing(publicKey: pubky)
+        // By the records just read: a second read that fails would count as Ring gone.
+        return await PubkyProfileManager.isManagedByRing(publicKey: pubky, ringPubkys: { listed })
     }
 
     /// The pubky made in Bitkit that is signed in without a session: it was refused and none took its place yet. Nil otherwise.
