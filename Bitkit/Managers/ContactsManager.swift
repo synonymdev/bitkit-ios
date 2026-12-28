@@ -103,22 +103,11 @@ struct PubkyContact: Identifiable, Hashable, Sendable {
         profile.name
     }
 
-    var sortLetter: String {
-        let firstChar = displayName.first.map { String($0).uppercased() } ?? "#"
-        return firstChar.first?.isLetter == true ? firstChar : "#"
-    }
-
     init(publicKey: String, profile: PubkyProfile) {
         id = publicKey
         self.publicKey = publicKey
         self.profile = profile
     }
-}
-
-struct ContactSection: Identifiable {
-    let id: String
-    let letter: String
-    let contacts: [PubkyContact]
 }
 
 /// The fields an edit on a contact's edit screen saves.
@@ -360,13 +349,6 @@ class ContactsManager: ObservableObject {
             } catch {
                 Logger.warn("Failed to reload contacts after the Paykit wallet opened: \(error)", context: "ContactsManager")
             }
-        }
-    }
-
-    var groupedContacts: [ContactSection] {
-        let grouped = Dictionary(grouping: contacts) { $0.sortLetter }
-        return grouped.keys.sorted().map { letter in
-            ContactSection(id: letter, letter: letter, contacts: grouped[letter] ?? [])
         }
     }
 
