@@ -607,16 +607,16 @@ struct AppScene: View {
 
     private var configuredContent: some View {
         mainContent
-            .sheet(
-                item: $sheets.forgotPinSheetItem,
-                onDismiss: { sheets.hideSheetIfActive(.forgotPin, reason: "Forgot PIN sheet dismissed") }
+            .appSheet(
+                sheets, item: $sheets.forgotPinSheetItem,
+                onDismiss: { sheets.hideDismissedSheet(reason: "Forgot PIN sheet dismissed") }
             ) {
                 config in ForgotPinSheet(config: config)
             }
-            .sheet(
-                item: $sheets.appUpdateSheetItem,
+            .appSheet(
+                sheets, item: $sheets.appUpdateSheetItem,
                 onDismiss: {
-                    sheets.hideSheetIfActive(.appUpdate, reason: "App update sheet dismissed")
+                    sheets.hideDismissedSheet(reason: "App update sheet dismissed")
                     app.ignoreAppUpdate()
                 }
             ) {
@@ -1430,7 +1430,7 @@ struct AppScene: View {
 
         do {
             try await migrations.migrateFromReactNative { mnemonic, passphrase in
-                try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase)
+                try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true)
             }
         } catch WalletSeedError.refused {
             // A wipe is asked for: nothing was imported, and the next launch looks again

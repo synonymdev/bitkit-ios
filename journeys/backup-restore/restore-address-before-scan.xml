@@ -1,0 +1,20 @@
+<journey name="a restored wallet shows an on-chain address before its scan ends">
+  <description>
+    After a restore the wallet looks once for earlier payments far past the last known address (stop gap 1000), which can
+    take minutes. Receive does not wait for that when VSS has the address index ldk-node stored: it shows the address after
+    the first sync that followed the read of that index, for up to 20 new addresses per address type. A wallet whose
+    seed has no such index keeps waiting for the scan.
+
+    Precondition: a regtest build, and the recovery phrase of a wallet that ran the released app (3.2.1 or older), handed out
+    on-chain addresses there and was backed up. The wallet is not open on another phone. The scan must take long enough to see
+    the order: monitor all address types, which a restore does.
+  </description>
+  <actions>
+    <action>On the onboarding screen tap "Restore" (id "RestoreWallet"), tap "Understood" (id "MultipleDevices-button"), enter the words (id "Word-0" onwards) and tap Restore (id "RestoreButton")</action>
+    <action>Wait for the restore to finish and tap "Get Started" (id "GetStartedButton")</action>
+    <action>Tap Receive (id "Receive"), tap the "Savings" receive tab (id "Tab-savings") and wait on that screen, without leaving it, until the address is there; tap "Show Details" (id "ShowDetails") and read it from id "ReceiveOnchainAddress"</action>
+    <action>Verify the app log has no `Ran full scan with stop gap` line yet, and that the address is not one the wallet showed or was paid on before the restore</action>
+    <action>Pay 50 000 sats to that address while the scan still runs, close Receive, and verify the payment appears on Home once</action>
+    <action>Wait for the `Ran full scan with stop gap` line, open Receive again and verify a new address is shown that differs from the paid one; the balance includes all earlier payments and the 50 000 sats</action>
+  </actions>
+</journey>

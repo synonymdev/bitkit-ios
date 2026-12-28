@@ -173,8 +173,8 @@ class TimedSheetManager: ObservableObject {
             return
         }
 
-        // Don't show if any sheet is already open
-        guard !sheetViewModel.isAnySheetOpen else {
+        // Don't show if any sheet is already open, or waits for another one to close
+        guard !sheetViewModel.isAnySheetOpen, !sheetViewModel.isReplacingSheet else {
             Logger.debug("Sheet already open, skipping timed sheet check")
             return
         }

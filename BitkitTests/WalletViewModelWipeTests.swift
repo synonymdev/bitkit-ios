@@ -367,7 +367,8 @@ final class WalletViewModelWipeTests: XCTestCase {
             createdMark: settings.createdMark
         )
         let writer = WalletSeedWriter(
-            stopOnchainWallet: { try await service.stop() }, replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0) },
+            stopOnchainWallet: { try await service.stop() },
+            replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0, isRestore: $1) },
             markCreated: { try settings.createdMark.write(walletIndex: $0, mnemonic: $1, passphrase: $2) },
             openOnchainWallet: { _ = try? await service.open(walletIndex: $0) }
         )
@@ -392,11 +393,11 @@ final class WalletViewModelWipeTests: XCTestCase {
         try await wallet.wipe()
         try Keychain.delete(key: seed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: markUrl.path))
-        for (index, monitorsAll) in [true, false].enumerated() {
+        for (index, isImport) in [false, true].enumerated() {
             // The second one is what the import from React Native runs
             _ = core.willOpen()
             try await StartupHandler.restoreWallet(
-                mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, monitorsAllAddressTypes: monitorsAll, writer: writer
+                mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: isImport, writer: writer
             )
             XCTAssertEqual(core.opens.count, index + 1, "The start opens it, after the restore of the backup")
             XCTAssertFalse(FileManager.default.fileExists(atPath: markUrl.path))

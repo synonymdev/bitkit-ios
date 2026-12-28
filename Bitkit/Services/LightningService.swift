@@ -480,6 +480,10 @@ class LightningService: NodeLifecycleService {
     /// (`WalletViewModel`); the notification extension has no server settings and keeps the defaults.
     var savedServerUrls: () -> (electrum: String?, rgs: String?) = { (nil, nil) }
 
+    /// Right before every start of a node, which may write to VSS. The app sets it (`WalletViewModel`); the notification
+    /// extension never opens the on-chain wallet and leaves it out.
+    var beforeNodeStarts: (_ walletIndex: Int) async -> Void = { _ in }
+
     /// Restarts the node with the previous stored configuration (recovery method)
     /// This is called when a config change fails to restore the node to a working state
     private func restartWithPreviousConfig(stopsBefore: Int) async throws {
@@ -571,6 +575,8 @@ class LightningService: NodeLifecycleService {
     /// Pass onEvent when being used in the background to listen for payments, channels, closes, etc
     /// - Parameter onEvent: Triggered on any LDK node event
     func start(onEvent: (@MainActor (NodeEvent) -> Void)? = nil) async throws {
+        // It can take seconds, so the node is asked for after it
+        await beforeNodeStarts(currentWalletIndex)
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }

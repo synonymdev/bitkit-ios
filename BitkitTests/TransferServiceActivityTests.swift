@@ -1656,6 +1656,10 @@ final class ObservingBackend: TestSendWallet, OnchainBackend, @unchecked Sendabl
         throw OnchainSendAttemptError.retryUnavailable
     }
 
+    func newContactAddress(account _: OnchainAccount, isCurrent _: @escaping @Sendable () -> Bool) async throws -> OnchainAddress {
+        throw OnchainSendAttemptError.retryUnavailable
+    }
+
     func revealReceiveAddresses(account _: OnchainAccount, toIndex _: UInt32, isCurrent _: @escaping @Sendable () -> Bool) async throws {}
 
     /// What the wallet monitors. Nil when it cannot say.

@@ -52,8 +52,8 @@ struct WalletSeedWriter: Sendable {
         await OnchainWalletStarter.shared.reset()
     }
 
-    var replaceOnchainWallet: @Sendable (_ walletIndex: Int) async throws -> Void = {
-        try await OnchainWalletService.shared.wipeForUsedSeed(walletIndex: $0)
+    var replaceOnchainWallet: @Sendable (_ walletIndex: Int, _ isRestore: Bool) async throws -> Void = {
+        try await OnchainWalletService.shared.wipeForUsedSeed(walletIndex: $0, isRestore: $1)
         await OnchainWalletStarter.shared.reset()
     }
 
@@ -101,12 +101,13 @@ struct WalletSeedWriter: Sendable {
     }
 
     /// For a seed that was used before: what is left of an earlier wallet here must not pass for its own.
+    /// `isImport`: the seed is the one of the React Native app on this phone and not one the user restores.
     func restore(
-        walletIndex: Int, mnemonic: String, passphrase: String?, prepare: () -> Void = {}, whenSaved: () async -> Void
+        walletIndex: Int, mnemonic: String, passphrase: String?, isImport: Bool, prepare: () -> Void = {}, whenSaved: () async -> Void
     ) async throws {
         try await turn.withTurn {
             try await refuseUnlessFree(walletIndex)
-            try await replaceOnchainWallet(walletIndex)
+            try await replaceOnchainWallet(walletIndex, !isImport)
             // A wipe asked for meanwhile waits for this turn, and there is nothing to wait for
             guard await allowsWork() else { throw WalletSeedError.refused }
             prepare()

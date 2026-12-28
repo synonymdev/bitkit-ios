@@ -115,6 +115,9 @@ final class OnchainWalletStarter: ObservableObject {
     /// Each of its own: when a screen moves on to another address the hold for that one can come before the first is
     /// given back.
     private var holds: [UUID: Hold] = [:]
+    /// The receive screen of a restored wallet holds no scan back: it shows an address before the scan, and money can be
+    /// missing until the scan ended.
+    private var isRestoredWallet = false
     private var heldSince: Date?
     private var heldBefore: TimeInterval = 0
     private var holdTimer: Task<Void, Never>?
@@ -584,6 +587,7 @@ final class OnchainWalletStarter: ObservableObject {
         next.importOwed = facts.importOwed
         next.syncOwed = facts.syncOwed
         next.isOpen = true
+        isRestoredWallet = facts.isRestored
         if next != readiness {
             readiness = next
         }
@@ -691,7 +695,7 @@ final class OnchainWalletStarter: ObservableObject {
     /// Only the time counts in which a scan that could start is held back.
     private func isHeldBack() -> Bool {
         // Without a complete wallet no cancel is offered: the scan is what makes it possible
-        guard holds.values.contains(.receive) || holds.values.contains(.cancel) && readiness.state == .ready else {
+        guard !isRestoredWallet && holds.values.contains(.receive) || holds.values.contains(.cancel) && readiness.state == .ready else {
             stopHoldClock()
             return false
         }

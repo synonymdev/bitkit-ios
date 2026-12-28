@@ -23,6 +23,36 @@ final class WalletPaykitPostSyncTests: XCTestCase {
         wallet = nil
     }
 
+    /// A contact, or the public profile, that got no address before the scan of a restored wallet gets one when it ended.
+    func testTheEndOfAnOwedScanPublishesAddressesAgain() async {
+        let source = OnchainReadinessSource()
+        let wallet = WalletViewModel(
+            transferService: TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            onchainReadiness: source
+        )
+        var publications = 0
+        wallet.publishAfterScanForTesting = { publications += 1 }
+        var readiness = OnchainReadiness()
+        readiness.isOpen = true
+        readiness.scanOwed = true
+        source.current = readiness
+        // The wallet was stopped: nothing ended
+        source.current = OnchainReadiness()
+        source.current = readiness
+        readiness.scanRunning = true
+        source.current = readiness
+        readiness.scanRunning = false
+        readiness.scanOwed = false
+        source.current = readiness
+        await waitUntil { publications == 1 }
+        readiness.lastScanFailed = true
+        source.current = readiness
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(publications, 1)
+    }
+
     func testSyncsDuringARunningPassQueueOneMorePass() async {
         wallet.schedulePaykitPostSync(isSessionCurrent: { true })
         await waitUntil { self.passCount == 1 }

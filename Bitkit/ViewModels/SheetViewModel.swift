@@ -99,9 +99,19 @@ class SheetViewModel: ObservableObject {
             Logger.debug("Skipping received-transaction sheet while send is active", context: "SheetViewModel")
             return
         }
+        if id == .receivedTx, let pendingSheet, pendingSheet.id != .receivedTx {
+            // Something the user asked for: opened now, the received sheet would be replaced by it a moment later
+            Logger.debug("Skipping received-transaction sheet while \(pendingSheet.id.rawValue) waits to open", context: "SheetViewModel")
+            return
+        }
         let configuration = SheetConfiguration(id: id, data: data)
         var replacement: Int?
-        if isAnySheetOpen {
+        if pendingSheet?.id == .receivedTx, !isAnySheetOpen, id != .send, let latestReplacementID {
+            // Only a received sheet gives way to a newer one while it waits for another sheet to close
+            cancelReplacement(latestReplacementID)
+            pendingSheet = configuration
+            replacement = beginReplacement()
+        } else if isAnySheetOpen {
             // If any other sheet is open, close it and delay before showing the new sheet
             // to prevent the new sheet from closing immediately (bug)
             isReplacingSheet = true
@@ -118,8 +128,8 @@ class SheetViewModel: ObservableObject {
         if let replacement {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.replacementDelaySeconds) { [weak self] in
                 guard let self else { return }
-                // An earlier Send must not replace a newer payment after the dismiss animation.
-                if ordinarySend, pendingSheet?.presentationID != configuration.presentationID {
+                // An earlier Send or received sheet must not replace a newer one after the dismiss animation.
+                if ordinarySend || id == .receivedTx, pendingSheet?.presentationID != configuration.presentationID {
                     pendingReplacements.remove(replacement)
                     return
                 }
@@ -143,7 +153,7 @@ class SheetViewModel: ObservableObject {
                 }
             }
         } else {
-            if id == .send, pendingSheet?.id == .send {
+            if id == .send, pendingSheet?.id == .send || pendingSheet?.id == .receivedTx {
                 pendingSheet = nil
             }
             isReplacingSheet = false
@@ -505,7 +515,7 @@ class SheetViewModel: ObservableObject {
             guard let config = activeSheetConfiguration, config.id == .receivedTx else { return nil }
             let receivedTxConfig = config.data as? ReceivedTxSheetDetails
             guard let details = receivedTxConfig else { return nil }
-            return ReceivedTxSheetItem(details: details)
+            return ReceivedTxSheetItem(id: config.presentationID, details: details)
         }
         set {
             if newValue == nil {

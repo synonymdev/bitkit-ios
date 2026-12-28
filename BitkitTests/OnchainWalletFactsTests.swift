@@ -298,17 +298,22 @@ final class OnchainWalletFactsTests: XCTestCase {
         await assertHandsOut(0)
     }
 
-    func testALostStoreClearsAllFourFields() throws {
-        var floors = OnchainWalletFloors()
-        floors.nodeIndexCurrent = true
+    func testALostStoreClearsWhatTheRecordKnewOfIt() throws {
+        var floors = OnchainWalletFloors(requiredGap: 1000)
+        floors.isRestored = true
         floors.syncedOnce = true
         floors.completeOnce = true
-        floors = floors.imported(nativeSegwit, isIndexed: true)
+        floors = floors.imported(nativeSegwit, isIndexed: true).handedOut(nativeSegwit, count: 3)
+        floors.nodeIndexCurrent = true
+        floors.nodeStarted = true
         XCTAssertEqual(floors.indexed, [nativeSegwit.floorKey])
+        XCTAssertEqual(floors.handedOutEarly, [nativeSegwit.floorKey: 3])
         try floorStore.update(walletIndex: 0) { _ in floors }
-        XCTAssertEqual(try record(), floors, "all four are stored")
+        XCTAssertEqual(try record(), floors, "all of it is stored")
         for lost in [floors.withLostStore(), floors.withLostRecord()] {
             XCTAssertFalse(lost.nodeIndexCurrent)
+            XCTAssertFalse(lost.isRestored)
+            XCTAssertEqual(lost.handedOutEarly, [:])
             XCTAssertFalse(lost.syncedOnce)
             XCTAssertFalse(lost.completeOnce)
             XCTAssertEqual(lost.indexed, [])
@@ -360,7 +365,7 @@ final class OnchainWalletFactsTests: XCTestCase {
     func testNoOtherWalletHandsOutAnAddressBeforeItsScan() async throws {
         settings.ldkIndexes = [index("native_segwit", 30)]
         let cases: [(String, () throws -> Void)] = [
-            ("restored, with an index in VSS", { try self.floorStore.update(walletIndex: 0) { _ in OnchainWalletFloors() } }),
+            ("imported from React Native, with an index in VSS", { try self.floorStore.update(walletIndex: 0) { _ in OnchainWalletFloors() } }),
             ("reinstalled", { self.settings.ldkNodeRan = false }),
             ("lost store", { try self.floorStore.seed(floors: [self.nativeSegwit: 3], requiredGap: 1000, importOwed: true) }),
             ("lost record", { self.core.storeExists = true }),
@@ -432,6 +437,9 @@ final class OnchainWalletFactsTests: XCTestCase {
             let isCreated = ldkIndex == nil && random.next(2) == 0
             if isCreated {
                 try settings.markCreated()
+            }
+            if !isCreated, random.next(2) == 0 {
+                try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
             }
             var handedOut: Set<UInt32> = []
             var recordWasLost = false

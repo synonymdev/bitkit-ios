@@ -15,6 +15,8 @@ protocol OnchainBackend: OnchainSendWallet, OnchainAddressTypeWallet {
     /// A new receive address of `account`. `isCurrent` is asked right before the address is revealed: when it says
     /// no, `CancellationError` is thrown and no address is used up.
     func newAddress(account: OnchainAccount, isCurrent: @escaping @Sendable () -> Bool) async throws -> OnchainAddress
+    /// As `newAddress(account:isCurrent:)`, for an address a contact gets.
+    func newContactAddress(account: OnchainAccount, isCurrent: @escaping @Sendable () -> Bool) async throws -> OnchainAddress
     func addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt32) async throws -> OnchainAddress
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws
     /// `isCurrent` is asked right before the addresses are revealed, as in `newAddress`.

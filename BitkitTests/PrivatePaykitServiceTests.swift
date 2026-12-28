@@ -1356,6 +1356,58 @@ final class PrivatePaykitServiceTests: XCTestCase {
         XCTAssertEqual(published, [publicKey])
     }
 
+    /// The contact was refused an address in the batch that still runs when the scan ends.
+    @MainActor
+    func testAContactRefusedBeforeTheScanEndedGetsItsOnchainAddressAfterIt() async throws {
+        PrivatePaykitService.setContactSharingCleanupPending(false)
+        let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let onchain = PublicPaykitService.Endpoint(
+            methodId: .regtestOnchainP2wpkh, value: "bcrt1qendpoint", min: nil, max: nil, rawPayload: #"{"value":"bcrt1qendpoint"}"#
+        )
+        let lightning = PublicPaykitService.Endpoint(
+            methodId: .bitcoinLightningBolt11, value: "lnbcrt1", min: nil, max: nil, rawPayload: #"{"value":"lnbcrt1"}"#
+        )
+        var hasScanEnded = false
+        var isFirst = true
+        var built = [[PublicPaykitService.MethodId]]()
+        var published = 0
+        let refused = expectation(description: "The contact was refused an address")
+        let (resume, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let service = PrivatePaykitService(publicationOperations: .init(
+            currentPublicKey: { "pubkylocal" },
+            ensureLink: { _ in .linked },
+            buildEndpoints: { _ in
+                let endpoints = hasScanEnded ? [onchain, lightning] : [lightning]
+                built.append(endpoints.map(\.methodId))
+                if isFirst {
+                    isFirst = false
+                    refused.fulfill()
+                    for await _ in resume {
+                        break
+                    }
+                }
+                return endpoints
+            },
+            syncPaymentLists: { updates in
+                published += updates.count
+                return .init(queued: [], cleared: [], acknowledged: [], failedToQueue: [], failedToDeliver: [])
+            }
+        ))
+        _ = await service.rememberSavedContacts([publicKey], replacing: true)
+        let wallet = WalletViewModel()
+        await service.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "test")
+        await fulfillment(of: [refused], timeout: 2)
+
+        hasScanEnded = true
+        await service.refreshContactEndpointsAfterScan(wallet: wallet)
+        continuation.finish()
+        try await service.awaitContactPreparation()
+
+        XCTAssertEqual(built.last, [.regtestOnchainP2wpkh, .bitcoinLightningBolt11])
+        XCTAssertGreaterThanOrEqual(published, 2)
+    }
+
     func testCancellingPreparationWaitLeavesSharedPreparationRunning() async throws {
         let service = PrivatePaykitService()
         let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"

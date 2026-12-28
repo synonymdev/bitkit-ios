@@ -65,8 +65,8 @@ private final class RecordingPhone: @unchecked Sendable {
                 try self.step("stop")
                 await self.pause()
             },
-            replaceOnchainWallet: { _ in
-                try self.step("replace")
+            replaceOnchainWallet: { _, isRestore in
+                try self.step(isRestore ? "replace" : "replace for an import")
                 await self.pause()
             },
             markCreated: { _, mnemonic, passphrase in try self.step("mark") { $0.marked = "\(mnemonic) \(passphrase ?? "")" } },
@@ -98,11 +98,23 @@ final class WalletSeedWriterTests: XCTestCase {
 
     func testRestoreReplacesTheOnchainWalletBeforeItSavesAnything() async throws {
         let phone = RecordingPhone(passphrase: "left behind")
-        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: "mine", prepare: { try? phone.step("prepare") }) {
+        try await phone.writer().restore(
+            walletIndex: 0,
+            mnemonic: "words",
+            passphrase: "mine",
+            isImport: false,
+            prepare: { try? phone.step("prepare") }
+        ) {
             try? phone.step("saved")
         }
         XCTAssertEqual(phone.steps, ["replace", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
         XCTAssertEqual(phone.passphrase, "mine")
+    }
+
+    func testAnImportIsNoRestore() async throws {
+        let phone = RecordingPhone()
+        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: true) {}
+        XCTAssertEqual(phone.steps.first, "replace for an import")
     }
 
     func testAWalletWhoseMarkCannotBeWrittenIsCreatedAnyway() async throws {
@@ -135,7 +147,7 @@ final class WalletSeedWriterTests: XCTestCase {
             try await created.writer().create(walletIndex: 0, mnemonic: "words", passphrase: passphrase) {}
             XCTAssertNil(created.passphrase)
             let restored = RecordingPhone(passphrase: "left behind")
-            try await restored.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: passphrase) {}
+            try await restored.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: passphrase, isImport: false) {}
             XCTAssertNil(restored.passphrase)
         }
     }
@@ -143,12 +155,15 @@ final class WalletSeedWriterTests: XCTestCase {
     func testAPhoneWithAWalletIsLeftAsItIs() async throws {
         let phone = RecordingPhone(seed: "first", passphrase: "mine")
         await expectError(.walletExists) { try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") } }
-        await expectError(.walletExists) { try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") }
+        await expectError(.walletExists) {
+            try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil, isImport: false) { XCTFail("saved") }
         }
 
         phone.allowsWork = false
         await expectError(.refused) { try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") } }
-        await expectError(.refused) { try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil) { XCTFail("saved") } }
+        await expectError(.refused) {
+            try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil, isImport: false) { XCTFail("saved") }
+        }
 
         // A keychain that cannot be read may hold a wallet
         phone.allowsWork = true
@@ -172,14 +187,14 @@ final class WalletSeedWriterTests: XCTestCase {
             try? await phone.writer().create(walletIndex: 0, mnemonic: "first", passphrase: "first") { XCTFail("saved") }
             XCTAssertNil(phone.seed, step)
             phone.diesBefore = nil
-            try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil) {}
+            try await phone.writer().restore(walletIndex: 0, mnemonic: "second", passphrase: nil, isImport: false) {}
             XCTAssertEqual(phone.seed, "second")
             XCTAssertNil(phone.passphrase, step)
         }
         for step in ["replace", "delete passphrase", "save passphrase", "save seed"] {
             let phone = RecordingPhone()
             phone.diesBefore = step
-            try? await phone.writer().restore(walletIndex: 0, mnemonic: "first", passphrase: "first") { XCTFail("saved") }
+            try? await phone.writer().restore(walletIndex: 0, mnemonic: "first", passphrase: "first", isImport: false) { XCTFail("saved") }
             XCTAssertNil(phone.seed, step)
             phone.diesBefore = nil
             try await phone.writer().create(walletIndex: 0, mnemonic: "second", passphrase: nil) {}
@@ -198,7 +213,9 @@ final class WalletSeedWriterTests: XCTestCase {
             await expectError(.refused) {
                 if isRestore {
                     try await writer
-                        .restore(walletIndex: 0, mnemonic: "words", passphrase: nil, prepare: { XCTFail("prepared") }) { XCTFail("saved") }
+                        .restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: false, prepare: { XCTFail("prepared") }) {
+                            XCTFail("saved")
+                        }
                 } else {
                     try await writer.create(walletIndex: 0, mnemonic: "words", passphrase: nil, prepare: { XCTFail("prepared") }) { XCTFail("saved") }
                 }
@@ -216,7 +233,7 @@ final class WalletSeedWriterTests: XCTestCase {
         let hold = Hold()
         phone.pause = { await hold.wait() }
         let writer = phone.writer(turn: turn)
-        let flow = Task { try await writer.restore(walletIndex: 0, mnemonic: "words", passphrase: nil) {} }
+        let flow = Task { try await writer.restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: false) {} }
         await hold.waitUntilReached()
         do {
             try await turn.withTurn(within: .milliseconds(20)) { XCTFail("wiped beside a restore") }
@@ -248,8 +265,8 @@ final class WalletSeedWriterTests: XCTestCase {
             let writer = phone.writer(turn: turn)
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { try? await writer.create(walletIndex: 0, mnemonic: "create", passphrase: "create") {} }
-                group.addTask { try? await writer.restore(walletIndex: 0, mnemonic: "restore", passphrase: nil) {} }
-                group.addTask { try? await writer.restore(walletIndex: 0, mnemonic: "import", passphrase: "import") {} }
+                group.addTask { try? await writer.restore(walletIndex: 0, mnemonic: "restore", passphrase: nil, isImport: false) {} }
+                group.addTask { try? await writer.restore(walletIndex: 0, mnemonic: "import", passphrase: "import", isImport: true) {} }
                 group.addTask { try? await turn.withTurn { try phone.wipe() } }
             }
             // Each seed has its own passphrase, and a flow that was refused left no step

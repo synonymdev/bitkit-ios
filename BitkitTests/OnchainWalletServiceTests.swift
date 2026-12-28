@@ -2954,6 +2954,15 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
     var failsScanWhenCancelled = false
     /// The highest paid index a full scan finds for native segwit, and reveals up to.
     var scanReveals: UInt32?
+    /// The paid indexes of native segwit, found by a sync as far as bitkit-core asks: the first one until 20 addresses past
+    /// the last revealed or paid one are unused, a later one the 25 past the last revealed one, once.
+    var paid: Set<UInt32> = []
+    private var foundPaid: Set<UInt32> = []
+    /// The number of a sync that fails with the connection.
+    var failingSync: Int?
+    private var syncs = 0
+    /// The highest paid index of native segwit a sync finds within its gap.
+    var syncReveals: UInt32?
     var fullScanHold: Hold?
     /// Holds the listing of the accounts for the callers that run under this `TestCaller.name`.
     var listHolds: [String: Hold] = [:]
@@ -3154,11 +3163,35 @@ final class FakeOnchainWallet: OnchainWalletHandle, @unchecked Sendable {
         // What a sync finds is stored with its events, also when the sync fails after that
         addEvents(syncEvents)
         syncEvents = []
-        return try call("sync") { _ in
+        return try call("sync") { state in
             if let syncError {
                 throw syncError
             }
-            return OnchainSyncResult(syncedAccounts: [], tipHeight: 0, joined: false)
+            if let syncReveals {
+                let account = OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0)
+                state.revealed[account] = max(state.revealed[account] ?? 0, syncReveals)
+            }
+            syncs += 1
+            if syncs == failingSync {
+                throw OnchainWalletError.Connection(reason: "")
+            }
+            let account = OnchainWalletAccount(addressType: .nativeSegwit, accountIndex: 0)
+            let isFirst = syncs == 1
+            var reach = state.revealed[account].map { $0 + (isFirst ? 20 : 25) } ?? (isFirst ? 19 : 24)
+            if isFirst {
+                while let last = paid.filter({ $0 <= reach }).max(), last + 20 > reach {
+                    reach = last + 20
+                }
+            }
+            let found = paid.filter { $0 <= reach }.subtracting(foundPaid)
+            foundPaid.formUnion(found)
+            listedTxids += found.sorted().map { "paid-\($0)" }
+            if let last = found.max() {
+                state.revealed[account] = max(state.revealed[account] ?? 0, last)
+            }
+            return OnchainSyncResult(
+                syncedAccounts: [OnchainAccountSyncResult(account: account, kind: isFirst ? .fullScan : .incremental)], tipHeight: 0, joined: false
+            )
         }
     }
 

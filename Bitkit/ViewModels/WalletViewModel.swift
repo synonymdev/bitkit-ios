@@ -306,6 +306,7 @@ class WalletViewModel: ObservableObject {
         self.coreService = coreService
         self.electrumConfigService = electrumConfigService
         self.rgsConfigService = rgsConfigService
+        lightningService.beforeNodeStarts = { await OnchainWalletService.shared.nodeStarts(walletIndex: $0) }
         lightningService.savedServerUrls = {
             (electrumConfigService.getCurrentServer().fullUrl, rgsConfigService.getCurrentServerUrl())
         }
@@ -329,6 +330,15 @@ class WalletViewModel: ObservableObject {
                 Logger.warn("Accepted order local follow-up remains guarded: \(error)", context: "WalletViewModel")
             }
         }
+        onchainReadiness.$current
+            .scan((OnchainReadiness(), OnchainReadiness())) { ($0.1, $1) }
+            .filter { previous, current in previous.scanOwed && !current.scanOwed && current.isOpen }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                Task { await self.publishAddressesAfterScan() }
+            }
+            .store(in: &cancellables)
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
@@ -2374,6 +2384,19 @@ class WalletViewModel: ObservableObject {
                 Logger.warn("Failed to refresh public Paykit endpoints on foreground: \(error)", context: "WalletViewModel")
             }
         }
+    }
+
+    var publishAfterScanForTesting: (@MainActor () async -> Void)?
+
+    /// Before the scan of a restored wallet there are few addresses or none, so the public endpoints and those of contacts
+    /// may have been published without one.
+    private func publishAddressesAfterScan() async {
+        if let publishAfterScanForTesting {
+            return await publishAfterScanForTesting()
+        }
+        guard isPaykitUIActive, await !PrivatePaykitService.shared.isDeletingProfile else { return }
+        await refreshPublicPaykitEndpointsOnForeground(isSessionCurrent: publicPaykitPublicationAdmission())
+        await PrivatePaykitService.shared.refreshContactEndpointsAfterScan(wallet: self)
     }
 
     func refreshPaykitEndpointsAfterChannelAvailabilityChanged(reason: String, forceRefreshLightning: Bool = false) async {

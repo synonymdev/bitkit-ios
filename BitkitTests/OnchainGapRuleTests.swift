@@ -390,7 +390,7 @@ final class OnchainGapRuleTests: XCTestCase {
         // What a restore leaves before it saves the seed. ldk-node's files say nothing about a restored seed.
         try settings.markCreated()
         core.storeExists = true
-        try await service.wipeForUsedSeed(walletIndex: 0)
+        try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
         XCTAssertFalse(core.storeExists)
         XCTAssertFalse(markExists)
         XCTAssertTrue(FileManager.default.fileExists(atPath: floorsUrl.path))
