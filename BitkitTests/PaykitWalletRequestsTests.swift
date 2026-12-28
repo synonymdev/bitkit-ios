@@ -5038,7 +5038,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let (isAsked, isOver) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
             let host = host(answerWait: isSilent ? .milliseconds(50) : .seconds(9), beforeContacts: {
                 isAsked.withLock { $0 = true }
-                // Until it is cancelled.
+                // As while the wallet opens, until it is cancelled.
                 try? await Task.sleep(for: .seconds(5))
                 isOver.withLock { $0 = Task.isCancelled }
             })
