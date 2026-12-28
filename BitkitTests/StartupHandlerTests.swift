@@ -31,7 +31,7 @@ final class StartupHandlerTests: XCTestCase {
             await SparkManager.shared.forgetDeposits()
         }
         let writer = WalletSeedWriter(
-            stopOnchainWallet: {}, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
+            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
         )
         for isRestore in [false, true] {
             try Keychain.delete(key: seed)
@@ -89,7 +89,7 @@ final class StartupHandlerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let atSeed = OSAllocatedUnfairLock<[String]>(initialState: [])
         let writer = WalletSeedWriter(
-            hasSeed: { _ in false }, stopOnchainWallet: {}, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in },
+            hasSeed: { _ in false }, stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in }, markCreated: { _, _, _ in },
             openOnchainWallet: { _ in XCTFail("Opened without a seed") }, deletePassphrase: { _ in },
             savePassphrase: { _, _ in }, saveSeed: { _, _ in
                 atSeed.withLock {
@@ -115,9 +115,43 @@ final class StartupHandlerTests: XCTestCase {
         XCTAssertEqual(atSeed.withLock { $0 }, ["nativeSegwit", "", "0"])
     }
 
+    /// A restore monitors every address type, and one that gave up must not leave that to the wallet created next.
+    @MainActor
+    func testAWalletCreatedAfterARestoreThatGaveUpStartsAsANewOne() async throws {
+        let walletIndex = 97
+        let seed = KeychainEntryType.bip39Mnemonic(index: walletIndex)
+        snapshotAppDefaultsDomain()
+        try Keychain.delete(key: seed)
+        addTeardownBlock { try? Keychain.delete(key: seed) }
+        UserDefaults.standard.removeObject(forKey: "addressTypesToMonitor")
+        let writer = WalletSeedWriter(
+            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in throw OnchainTurnGate.TimedOut() }, markCreated: { _, _, _ in },
+            openOnchainWallet: { _ in }
+        )
+        let wallet = WalletViewModel()
+        do {
+            try await wallet.restoreSeed {
+                XCTAssertTrue(wallet.isRestoringWallet)
+                try await StartupHandler.restoreWallet(
+                    mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: false, walletIndex: walletIndex, writer: writer
+                )
+            }
+            XCTFail("Restored")
+        } catch {
+            XCTAssertEqual(error as? WalletSeedError, .refused)
+        }
+        XCTAssertFalse(wallet.isRestoringWallet)
+        XCTAssertNil(UserDefaults.standard.string(forKey: "addressTypesToMonitor"))
+        XCTAssertFalse(try Keychain.exists(key: seed))
+
+        _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex, writer: writer)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "addressTypesToMonitor"), "nativeSegwit")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "selectedAddressType"), "nativeSegwit")
+    }
+
     func testARestoreRefusesAWrongNumberOfWordsBeforeItTouchesAnything() async {
         let writer = WalletSeedWriter(
-            replaceOnchainWallet: { _, _ in XCTFail("Replaced the on-chain wallet") },
+            replaceOnchainWallet: { _, _, _ in XCTFail("Replaced the on-chain wallet") },
             deletePassphrase: { _ in XCTFail("Deleted the passphrase") }
         )
         do {

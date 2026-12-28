@@ -367,8 +367,8 @@ final class WalletViewModelWipeTests: XCTestCase {
             createdMark: settings.createdMark
         )
         let writer = WalletSeedWriter(
-            stopOnchainWallet: { try await service.stop() },
-            replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0, isRestore: $1) },
+            stopOnchainWallet: { try await service.stop(within: $0) },
+            replaceOnchainWallet: { try await service.wipeForUsedSeed(walletIndex: $0, isRestore: $1, within: $2) },
             markCreated: { try settings.createdMark.write(walletIndex: $0, mnemonic: $1, passphrase: $2) },
             openOnchainWallet: { _ = try? await service.open(walletIndex: $0) }
         )

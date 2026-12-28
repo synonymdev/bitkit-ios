@@ -283,9 +283,10 @@ actor OnchainEventPump {
     }
 
     /// For a wallet whose store was deleted: a new store counts its events from the start again. Waits for a batch
-    /// that is being applied, which could otherwise write the record back.
-    func forgetFailures(walletIndex: Int) async {
-        await turn.withTurn {
+    /// that is being applied, which could otherwise write the record back, for no longer than `limit`: then this throws
+    /// `OnchainTurnGate.TimedOut` and forgets nothing.
+    func forgetFailures(walletIndex: Int, within limit: Duration? = nil) async throws {
+        try await turn.withTurn(within: limit) {
             _ = environment.saveFailures(walletIndex, OnchainEventFailures())
             counted = counted.filter { $0.key.walletIndex != walletIndex }
         }

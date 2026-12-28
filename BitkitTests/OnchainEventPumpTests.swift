@@ -413,12 +413,12 @@ final class OnchainEventPumpTests: XCTestCase {
         XCTAssertTrue(wallet.pendingEvents.isEmpty)
     }
 
-    func testAWipedWalletCountsFromTheStartAgainInTheSameLaunch() async {
+    func testAWipedWalletCountsFromTheStartAgainInTheSameLaunch() async throws {
         wallet.addEvents([Self.received(1)])
         activities.poison = [Self.txid(1)]
         await drainFails()
 
-        await pump.forgetFailures(walletIndex: 0)
+        try await pump.forgetFailures(walletIndex: 0)
         XCTAssertEqual(activities.failures[0], OnchainEventFailures())
         await drainFails()
 
@@ -459,13 +459,13 @@ final class OnchainEventPumpTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let draining = Task { try await pump.drain(wallet, walletIndex: 0) }
         await hold.waitUntilReached()
-        let waiting = Task { await pump.forgetFailures(walletIndex: 0) }
+        let waiting = Task { try await pump.forgetFailures(walletIndex: 0) }
         try await Task.sleep(nanoseconds: 50_000_000)
         // The second batch waits at its acknowledgement; the waiter got its turn between the two
         wallet.acknowledgeHold = Hold()
         let second = try XCTUnwrap(wallet.acknowledgeHold)
         hold.release()
-        await waiting.value
+        try await waiting.value
         XCTAssertTrue(wallet.pendingEvents.count >= 500)
         await second.waitUntilReached()
         wallet.acknowledgeHold = nil
@@ -1145,11 +1145,11 @@ final class OnchainEventPumpTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let draining = Task { try await pump.drain(wallet, walletIndex: 0) }
         await hold.waitUntilReached()
-        let forgetting = Task { await pump.forgetFailures(walletIndex: 0) }
+        let forgetting = Task { try await pump.forgetFailures(walletIndex: 0) }
         try await Task.sleep(nanoseconds: 100_000_000)
         hold.release()
         _ = try? await draining.value
-        await forgetting.value
+        try await forgetting.value
 
         // The drain counted its failure first, and that count is gone
         XCTAssertEqual(activities.failures[0], OnchainEventFailures())

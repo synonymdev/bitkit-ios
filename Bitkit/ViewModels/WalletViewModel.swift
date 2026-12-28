@@ -403,6 +403,29 @@ class WalletViewModel: ObservableObject {
         )
     }
 
+    /// Runs `save`, which stores the seed the user restores. When it fails there is no restore: a wallet created next must
+    /// not start as a restored one.
+    func restoreSeed(_ save: () async throws -> Void) async throws {
+        nodeLifecycleState = .initializing
+        isRestoringWallet = true
+
+        // Prevent settings changes from triggering backups before the actual restore runs
+        BackupService.shared.setRestoring(true)
+
+        // No backup keeps which invoices Spark paid, so node sends of older invoices wait for Spark's list.
+        LightningService.shared.markSparkHistoryUnseeded()
+
+        do {
+            try await save()
+            try setWalletExistsState()
+        } catch {
+            isRestoringWallet = false
+            LightningService.shared.clearSparkRestore()
+            BackupService.shared.setRestoring(false)
+            throw error
+        }
+    }
+
     func setWalletExistsState() throws {
         walletExists = try Keychain.exists(key: .bip39Mnemonic(index: 0))
     }
@@ -768,7 +791,11 @@ class WalletViewModel: ObservableObject {
     /// What is known of the wallet is forgotten only once its store is gone: a wipe that gives up before leaves it, and
     /// the next start opens the wallet again either way.
     static func wipeOnchainWallet(_ walletIndex: Int, service: OnchainWalletService, starter: OnchainWalletStarter) async throws {
-        try await service.wipe(walletIndex: walletIndex)
+        do {
+            try await service.wipe(walletIndex: walletIndex, within: AppReset.waitTimeout)
+        } catch is OnchainTurnGate.TimedOut {
+            throw WipeWaitTimeoutError(wait: "on-chain wallet")
+        }
         starter.reset()
     }
 

@@ -61,11 +61,11 @@ private final class RecordingPhone: @unchecked Sendable {
                 }
                 return self.seed != nil
             },
-            stopOnchainWallet: {
+            stopOnchainWallet: { _ in
                 try self.step("stop")
                 await self.pause()
             },
-            replaceOnchainWallet: { _, isRestore in
+            replaceOnchainWallet: { _, isRestore, _ in
                 try self.step(isRestore ? "replace" : "replace for an import")
                 await self.pause()
             },
@@ -247,6 +247,121 @@ final class WalletSeedWriterTests: XCTestCase {
         var didWipe = false
         try await turn.withTurn(within: .seconds(5)) { didWipe = true }
         XCTAssertTrue(didWipe)
+    }
+
+    // MARK: - Waits that end
+
+    private func flows(_ writer: WalletSeedWriter, saved: @escaping () -> Void = {}) -> [(String, () async throws -> Void)] {
+        [
+            ("create", { try await writer.create(walletIndex: 0, mnemonic: "words", passphrase: nil) { saved() } }),
+            ("restore", { try await writer.restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: false) { saved() } }),
+        ]
+    }
+
+    func testAFlowGivesUpOnATurnThatNeverComesAndTheNextTryWorks() async throws {
+        for index in 0 ..< 2 {
+            let phone = RecordingPhone(passphrase: "left behind")
+            let turn = WalletIdentityTurn()
+            var writer = phone.writer(turn: turn)
+            writer.waitLimit = .milliseconds(50)
+            let (name, flow) = flows(writer)[index]
+            let hold = Hold()
+            let holder = Task { await turn.withTurn { await hold.wait() } }
+            await hold.waitUntilReached()
+
+            await expectError(.refused, flow)
+            XCTAssertEqual(phone.steps, [], name)
+            XCTAssertEqual(phone.passphrase, "left behind", name)
+
+            hold.release()
+            await holder.value
+            try await flow()
+            XCTAssertEqual(phone.seed, "words", name)
+        }
+    }
+
+    func testATurnThatComesJustInTimeRunsTheFlowOnce() async throws {
+        for index in 0 ..< 2 {
+            let phone = RecordingPhone()
+            let turn = WalletIdentityTurn()
+            var writer = phone.writer(turn: turn)
+            writer.waitLimit = .seconds(5)
+            var saves = 0
+            let (name, flow) = flows(writer) { saves += 1 }[index]
+            let hold = Hold()
+            let holder = Task { await turn.withTurn { await hold.wait() } }
+            await hold.waitUntilReached()
+            let running = Task { try await flow() }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(phone.steps, [], name)
+            hold.release()
+            await holder.value
+            try await running.value
+            XCTAssertEqual(saves, 1, name)
+            XCTAssertEqual(phone.steps.filter { $0 == "save seed" }.count, 1, name)
+        }
+    }
+
+    /// The store or the events are held, which the service says with this error before it deletes anything.
+    func testAFlowSavesNothingWhenTheWalletIsNotLetGo() async throws {
+        for index in 0 ..< 2 {
+            let phone = RecordingPhone()
+            var writer = phone.writer()
+            writer.waitLimit = .seconds(7)
+            writer.stopOnchainWallet = { limit in
+                XCTAssertEqual(limit, .seconds(7))
+                throw OnchainTurnGate.TimedOut()
+            }
+            writer.replaceOnchainWallet = { _, _, limit in
+                XCTAssertEqual(limit, .seconds(7))
+                throw OnchainTurnGate.TimedOut()
+            }
+            await expectError(.refused, flows(writer)[index].1)
+            XCTAssertEqual(phone.steps, [])
+            try await flows(phone.writer())[index].1()
+            XCTAssertEqual(phone.seed, "words")
+        }
+    }
+
+    func testTheImportFromReactNativeWaitsAsLongAsItTakes() async throws {
+        let phone = RecordingPhone()
+        let turn = WalletIdentityTurn()
+        var writer = phone.writer(turn: turn)
+        writer.waitLimit = .milliseconds(20)
+        let replace = writer.replaceOnchainWallet
+        writer.replaceOnchainWallet = {
+            XCTAssertNil($2)
+            try await replace($0, $1, $2)
+        }
+        let hold = Hold()
+        let holder = Task { await turn.withTurn { await hold.wait() } }
+        await hold.waitUntilReached()
+        let importing = Task { [writer] in
+            try await writer.restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: true) {}
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(phone.steps, [])
+        hold.release()
+        await holder.value
+        try await importing.value
+        XCTAssertEqual(phone.seed, "words")
+    }
+
+    func testAFirstOpenThatHangsGoesOnWithoutTheFlow() async throws {
+        let phone = RecordingPhone()
+        let hold = Hold()
+        let ended = expectation(description: "the open went on to its end")
+        var writer = phone.writer()
+        writer.waitLimit = .milliseconds(50)
+        writer.openOnchainWallet = { _ in
+            await hold.wait()
+            XCTAssertFalse(Task.isCancelled)
+            ended.fulfill()
+        }
+        try await writer.create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
+        XCTAssertEqual(phone.seed, "words")
+        hold.release()
+        await fulfillment(of: [ended], timeout: 5)
     }
 
     func testTheRefusalsAreInTheStringFiles() {
