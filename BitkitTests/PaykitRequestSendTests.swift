@@ -85,14 +85,14 @@ final class PaykitRequestSendTests: XCTestCase {
     /// Some invoice services refuse a text with characters that don't print, so the invoice gets the note without them.
     func testTheInvoiceDescriptionIsTheNoteWithoutCharactersThatDontPrint() async throws {
         let cases = [
-            ("Lunch\r\nand\ncoffee\there", "Lunch and coffee here"),
+            ("Lunch\r\nand\ncoffee\there", "Lunch  and coffee here"),
             ("Family 👨\u{200D}👩\u{200D}👧", "Family 👨👩👧"),
             ("full\u{3000}width and no\u{A0}break", "full width and no break"),
             ("own\u{E000}use", "ownuse"),
             ("Lunch at 8, Café 👍🏽 🇨🇭", "Lunch at 8, Café 👍🏽 🇨🇭"),
-            // Over the invoice's limit only as typed.
-            (String(repeating: "a", count: 636) + "\u{200D}\u{200D}", String(repeating: "a", count: 636)),
-            (String(repeating: "a", count: 640), ""),
+            // A note the field can hold that is over the invoice's limit only before it is cleaned.
+            (String(repeating: "€", count: 213) + "\u{200D}", String(repeating: "€", count: 213)),
+            (String(repeating: "€", count: 214), ""),
         ]
 
         for (note, expected) in cases {
@@ -111,6 +111,11 @@ final class PaykitRequestSendTests: XCTestCase {
     }
 
     func testTheInvoiceTextShowsBesideTheNoteOnlyWhereItSaysSomethingElse() {
+        // The note a request keeps still has its joined emoji.
+        let family = "Family 👨\u{200D}👩\u{200D}👧"
+        let kept = PaykitPaymentReference.make(note: PaykitPaymentReference.entered(family), orderId: UUID())
+        XCTAssertEqual(Array(kept.unicodeScalars), Array(family.unicodeScalars))
+
         for note in ["Family 👨\u{200D}👩\u{200D}👧", "Lunch\nand coffee", "full\u{3000}width", "Lunch"] {
             for description in [note, PaymentRequestEndpoints.invoiceText(note)] {
                 XCTAssertFalse(PaymentRequestEndpoints.saysSomethingElse(description, than: note), description)

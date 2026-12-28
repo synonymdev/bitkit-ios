@@ -115,12 +115,12 @@ enum PaymentRequestEndpoints {
         return endpoints
     }
 
-    /// `note` as the request's invoice describes it: some invoice services refuse a text with characters that don't print. A line
-    /// break or other control character and every kind of space become an ordinary space; invisible ones are left out, so an emoji
+    /// `note` as the request's invoice describes it: some invoice services refuse a text with characters that don't print. Each
+    /// control character, line break and space of any kind becomes an ordinary space; invisible ones are left out, so an emoji
     /// joined from several shows as those.
     static func invoiceText(_ note: String) -> String {
         var text = String.UnicodeScalarView()
-        for scalar in note.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars {
+        for scalar in note.unicodeScalars {
             switch scalar.properties.generalCategory {
             case .control, .spaceSeparator, .lineSeparator, .paragraphSeparator: text.append(" ")
             case .format, .privateUse, .unassigned: continue
