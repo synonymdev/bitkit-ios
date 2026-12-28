@@ -281,7 +281,7 @@ struct RestoreWalletView: View {
 
         do {
             _ = try await StartupHandler.restoreWallet(
-                mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase, monitorsAllAddressTypes: true
+                mnemonic: bip39Mnemonic, bip39Passphrase: bip39Passphrase, isImport: false
             )
             try wallet.setWalletExistsState()
         } catch {

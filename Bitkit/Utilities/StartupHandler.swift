@@ -37,11 +37,11 @@ class StartupHandler {
     /// - Parameters:
     ///   - mnemonic: 12 or 24 word mnemonic
     ///   - bip39Passphrase: optional bip39 passphrase
-    ///   - monitorsAllAddressTypes: the wallet can have been paid at any address type. False for an import, which brings
-    ///     its own settings
+    ///   - isImport: the seed comes from the React Native app on this phone, which brings its own settings. A seed the user
+    ///     restores can have been paid at any address type, so all of them are monitored
     ///   - walletIndex: wallet index, defaults to zero for first
     static func restoreWallet(
-        mnemonic: String, bip39Passphrase: String?, monitorsAllAddressTypes: Bool = false, walletIndex: Int = 0,
+        mnemonic: String, bip39Passphrase: String?, isImport: Bool, walletIndex: Int = 0,
         writer: WalletSeedWriter = WalletSeedWriter()
     ) async throws {
         let words = mnemonic.split(separator: " ")
@@ -49,9 +49,9 @@ class StartupHandler {
             throw AppError(message: "Mnemonic must be either 12 or 24 words", debugMessage: nil)
         }
 
-        try await writer.restore(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, prepare: {
+        try await writer.restore(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, isImport: isImport, prepare: {
             SavedOnchainDisplay.clear()
-            if monitorsAllAddressTypes {
+            if !isImport {
                 let types = AddressScriptType.allAddressTypes.map(\.stringValue).joined(separator: ",")
                 UserDefaults.standard.set(types, forKey: "addressTypesToMonitor")
             }

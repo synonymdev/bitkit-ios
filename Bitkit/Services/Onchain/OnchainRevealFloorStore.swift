@@ -40,9 +40,18 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// Set when this record began beside ldk-node's files, without a store and without a created mark: the app was
     /// updated in place, and only ldk-node handed out addresses of the seed until then.
     var nodeIndexCurrent = false
-    /// The accounts whose floor covers the index ldk-node stored, while `nodeIndexCurrent` was set. The address after
-    /// that floor is the one ldk-node would have given next, so they hand out addresses before their scan.
+    /// Set by a restore from a recovery phrase, until the store or the record is lost. Not set by the import from React
+    /// Native, whose addresses ldk-node knows nothing of, nor for a wallet that is found without a record.
+    var isRestored = false
+    /// ldk-node started on this phone. The index in VSS can be one it wrote here, and not the last one of the phones
+    /// before a restore.
+    var nodeStarted = false
+    /// The accounts whose floor covers the index ldk-node stored, while `nodeIndexCurrent` was set, or after a restore
+    /// before `nodeStarted` was. The address after that floor is the one ldk-node would have given next, so they hand out
+    /// addresses before their scan. After a restore there are limits to it, see `mayHandOut`.
     var indexed: Set<String> = []
+    /// How many addresses an account of a restored wallet handed out before its scan.
+    var handedOutEarly: [String: UInt32] = [:]
     /// Set once a sync ended without an error, or nothing was owed at the open. Until then the store may know less
     /// than the balance the app saved.
     var syncedOnce = false
@@ -56,6 +65,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts whose stored index of ldk-node was refused and that owed a scan for it. The index is read again at
     /// each start of the node, and the same refusal must not cost a scan each time.
     var refusedIndex: Set<String> = []
+
+    /// As many unused addresses after the known index as the first sync asks for.
+    static let maxHandedOutEarly: UInt32 = 20
 
     /// False for the record written before a wallet's first store exists.
     var isOfAStore: Bool {
@@ -123,8 +135,37 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The one test for a new address of `account`. An owed import comes with an owed scan, so it needs no test of its
     /// own: when the scan is done first, the next address is the one after the last that was paid. A floor that rose
     /// needs a sync first: another phone may have been paid on the addresses after it.
-    func mayHandOut(_ account: OnchainAccount) -> Bool {
-        (!isScanOwed(account) || indexed.contains(account.floorKey)) && !isSyncOwed(account)
+    ///
+    /// After a restore the index in VSS can be older than the last address that was paid. So a whole sync after the import
+    /// comes first, and only as many addresses go out before the scan as that sync asked for. `count`: how many are to be
+    /// handed out now. `leaving`: how many must be left after that.
+    func mayHandOut(_ account: OnchainAccount, count: UInt32 = 1, leaving left: UInt32 = 0) -> Bool {
+        guard !isSyncOwed(account) else { return false }
+        guard isScanOwed(account) else { return true }
+        guard indexed.contains(account.floorKey) else { return false }
+        guard !nodeIndexCurrent else { return true }
+        let early = handedOutEarly[account.floorKey] ?? 0
+        return completeOnce && early <= Self.maxHandedOutEarly && count + left <= Self.maxHandedOutEarly - early
+    }
+
+    /// Whether `account` needs no scan for its next address. What it hands out then rests on the syncs alone.
+    func isAheadOfScan(_ account: OnchainAccount) -> Bool {
+        isScanOwed(account) && indexed.contains(account.floorKey)
+    }
+
+    /// The account hands out nothing before another sync.
+    func oweSync(_ account: OnchainAccount) -> OnchainWalletFloors {
+        var copy = self
+        copy.syncOwed.insert(account.floorKey)
+        return copy
+    }
+
+    /// Written together with the floor of the addresses that were handed out.
+    func handedOut(_ account: OnchainAccount, count: UInt32) -> OnchainWalletFloors {
+        guard !nodeIndexCurrent, isAheadOfScan(account) else { return self }
+        var copy = self
+        copy.handedOutEarly[account.floorKey, default: 0] += count
+        return copy
     }
 
     /// Nothing is owed, so a new wallet has everything there is.
@@ -158,7 +199,10 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.scanned = []
         copy.unlistedHidden = false
         copy.nodeIndexCurrent = false
+        copy.isRestored = false
+        copy.nodeStarted = false
         copy.indexed = []
+        copy.handedOutEarly = [:]
         copy.syncedOnce = false
         copy.completeOnce = false
         return copy
@@ -187,10 +231,13 @@ struct OnchainWalletFloors: Codable, Equatable {
 
     /// What ldk-node revealed of `account` is in the floors, or is left to the scan the record owes. `isIndexed` when
     /// it is in the floors and all of it is known.
+    ///
+    /// After a restore only main accounts count: a watch-only one can be added when the wallet is complete, and its floor
+    /// owes a scan and no sync, so nothing would make it wait for a sync.
     func imported(_ account: OnchainAccount, isIndexed: Bool = false) -> OnchainWalletFloors {
         var copy = self
         copy.imported.insert(account.floorKey)
-        if isIndexed, nodeIndexCurrent {
+        if isIndexed, nodeIndexCurrent || isRestored && !nodeStarted && account.accountIndex == 0 {
             copy.indexed.insert(account.floorKey)
         }
         return copy
@@ -331,7 +378,10 @@ extension OnchainWalletFloors {
         )
         unlistedHidden = try container.decodeIfPresent(Bool.self, forKey: .unlistedHidden) ?? false
         nodeIndexCurrent = try container.decodeIfPresent(Bool.self, forKey: .nodeIndexCurrent) ?? false
+        isRestored = try container.decodeIfPresent(Bool.self, forKey: .isRestored) ?? false
+        nodeStarted = try container.decodeIfPresent(Bool.self, forKey: .nodeStarted) ?? false
         indexed = try container.decodeIfPresent(Set<String>.self, forKey: .indexed) ?? []
+        handedOutEarly = try container.decodeIfPresent([String: UInt32].self, forKey: .handedOutEarly) ?? [:]
         syncedOnce = try container.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
         completeOnce = try container.decodeIfPresent(Bool.self, forKey: .completeOnce) ?? false
         syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []

@@ -17,7 +17,9 @@ import Foundation
 ///
 /// A seed that was used before may have been run by ldk-node, which handed out addresses this store knows nothing of.
 /// The indexes ldk-node revealed are read from VSS and become floors, see `importLdkIndexes`. On a phone that was
-/// updated in place an account with such an index hands out addresses again at once; elsewhere it waits for its scan.
+/// updated in place an account with such an index hands out addresses again at once. After a restore from a recovery
+/// phrase it hands out a few after the first whole sync, see `OnchainWalletFloors.mayHandOut`. Elsewhere it waits for its
+/// scan.
 ///
 /// Until the wallet has looked everywhere it can have been paid once, it sends nothing, see
 /// `OnchainWalletFloors.completeOnce`.
@@ -42,6 +44,10 @@ actor OnchainWalletService: OnchainBackend {
     /// How far released versions revealed a watch-only account in advance. Its floor when ldk-node's index for it
     /// cannot be had.
     static let watchOnlyPreReveal: UInt32 = 999
+    /// How often a sync is repeated at once because it found payments, see `syncAndRecord`.
+    static let maxSyncRepeats = 10
+    /// How many of the addresses a restored wallet hands out before its scan contacts leave for the receive screen.
+    static let leftForReceive: UInt32 = 1
     /// A watch-only account with fewer revealed addresses than this above its highest paid one gets more.
     static let watchOnlyLookAheadLeft: UInt32 = 500
 
@@ -49,6 +55,8 @@ actor OnchainWalletService: OnchainBackend {
     private let environment: OnchainWalletEnvironment
     private let floorStore: OnchainRevealFloorStore
     private let createdMark: OnchainCreatedMark
+    /// The wallets whose ldk-node was started since the app was, see `OnchainWalletFloors.nodeStarted`.
+    private var startedNodes: Set<Int> = []
     /// The one reader of the wallet's events. Nothing else lists, applies or acknowledges them.
     private let pump: OnchainEventPump
 
@@ -133,8 +141,8 @@ actor OnchainWalletService: OnchainBackend {
         opened?.walletIndex
     }
 
-    /// `handler` runs each time an account's floor rose to an index known from elsewhere: the account hands out no
-    /// address before the next sync. It is called in the store turn, so it returns at once and calls nothing here.
+    /// `handler` runs each time an account's floor rose to an index known from elsewhere, and when a sync has to be
+    /// repeated: the account hands out no address before the next sync. It is called in the store turn, so it returns at once and calls nothing here.
     func setSyncOwedHandler(_ handler: @escaping @Sendable () -> Void) {
         onSyncOwed = handler
     }
@@ -169,10 +177,14 @@ actor OnchainWalletService: OnchainBackend {
 
     /// Before a seed is saved that was used before: a wipe, and an empty record. The wallet then owes the scan and the
     /// import, and ldk-node's files, which say nothing about this seed, never make it pass for one updated in place.
-    func wipeForUsedSeed(walletIndex: Int) async throws {
+    /// `isRestore`: the user restores it from its recovery phrase, see `OnchainWalletFloors.isRestored`.
+    func wipeForUsedSeed(walletIndex: Int, isRestore: Bool) async throws {
         try await storeTurn.withTurn {
             try await wipeLocked(walletIndex: walletIndex)
-            try floorStore.update(walletIndex: walletIndex) { _ in OnchainWalletFloors() }
+            var floors = OnchainWalletFloors()
+            floors.isRestored = isRestore
+            startedNodes.remove(walletIndex)
+            try floorStore.update(walletIndex: walletIndex) { _ in floors }
         }
         Logger.info("Wiped on-chain wallet \(walletIndex) for a restored seed", context: Self.context)
     }
@@ -236,10 +248,39 @@ actor OnchainWalletService: OnchainBackend {
 
     /// The one place that calls bitkit-core's sync, so that every sync records what it found out about the wallet.
     private func syncCore(_ open: OpenedWallet) async throws {
+        var repeats = 0
+        while try await syncAndRecord(open, mayRepeat: repeats < Self.maxSyncRepeats) {
+            repeats += 1
+        }
+    }
+
+    /// Answers whether another sync has to follow. bitkit-core's first sync goes on until 20 addresses in a row are unused.
+    /// Every later one asks for the revealed addresses and 25 more, once. When that finds payments there can be more
+    /// behind them, so an account that hands out addresses ahead of its scan needs one that finds none.
+    private func syncAndRecord(_ open: OpenedWallet, mayRepeat: Bool) async throws -> Bool {
         let view = try await viewBeforeSync(open)
+        let syncId = UUID()
+        if !view.aheadOfScan.isEmpty {
+            open.work.txidsBeforeSync[syncId] = view.txids ?? []
+        }
+        defer { open.work.txidsBeforeSync[syncId] = nil }
         pump.refreshSweeps()
-        _ = try await open.wallet.sync()
-        try await recordSync(open, view)
+        let result = try await open.wallet.sync()
+        let scanned = Set(result.syncedAccounts.filter { $0.kind == .fullScan }.map { OnchainAccount(core: $0.account) })
+        var unsettled: [OnchainAccount] = []
+        if !view.aheadOfScan.isEmpty {
+            let txids = await Self.txids(open.wallet)
+            if txids == nil || txids != view.txids {
+                unsettled = view.aheadOfScan.filter { !scanned.contains($0) }
+            }
+        }
+        try await recordSync(open, view, unsettled: unsettled, mayRepeat: mayRepeat)
+        return mayRepeat && !unsettled.isEmpty
+    }
+
+    /// bitkit-core does not tell the last revealed index. It moves only with a new transaction.
+    private static func txids(_ wallet: any OnchainWalletHandle) async -> Set<String>? {
+        await (try? wallet.listTransactions()).map { Set($0.map(\.txid)) }
     }
 
     /// Tries again to reveal the accounts below their floor. Returns what the sync that follows covers.
@@ -257,11 +298,15 @@ actor OnchainWalletService: OnchainBackend {
                 }
             }
             let isWhole = atFloor.count == accounts.count && !accounts.contains(where: floors.isImportOwed)
-            return SyncView(accounts: accounts, atFloor: atFloor, isWhole: isWhole, importRaises: opened?.importRaises ?? 0)
+            let aheadOfScan = accounts.filter(floors.isAheadOfScan)
+            return await SyncView(
+                accounts: accounts, atFloor: atFloor, isWhole: isWhole, importRaises: opened?.importRaises ?? 0,
+                aheadOfScan: aheadOfScan, txids: aheadOfScan.isEmpty ? nil : Self.txids(open.wallet)
+            )
         }
     }
 
-    private func recordSync(_ open: OpenedWallet, _ view: SyncView) async throws {
+    private func recordSync(_ open: OpenedWallet, _ view: SyncView, unsettled: [OnchainAccount], mayRepeat: Bool) async throws {
         try await storeTurn.withTurn {
             // An import that raised a floor during the sync added addresses it did not ask for
             let isWhole = view.isWhole && view.importRaises == opened?.importRaises
@@ -273,7 +318,15 @@ actor OnchainWalletService: OnchainBackend {
                 if isWhole, !view.accounts.contains(where: floors.isImportOwed) {
                     floors.completeOnce = true
                 }
+                for account in unsettled where floors.isAheadOfScan(account) {
+                    // Without an end the scan has to tell
+                    floors = mayRepeat ? floors.oweSync(account) : floors.unindexed(account)
+                }
                 return floors
+            }
+            if mayRepeat, !unsettled.isEmpty {
+                // An address refused until the repeat ended is asked for again
+                onSyncOwed()
             }
         }
     }
@@ -557,7 +610,14 @@ actor OnchainWalletService: OnchainBackend {
         try await nextAddress(of: account, isCurrent: isCurrent)
     }
 
-    private func nextAddress(of account: OnchainAccount?, isCurrent: (@Sendable () -> Bool)?) async throws -> OnchainAddress {
+    /// Of the few addresses a restored wallet hands out before its scan, contacts leave one for the receive screen.
+    func newContactAddress(account: OnchainAccount, isCurrent: @escaping @Sendable () -> Bool) async throws -> OnchainAddress {
+        try await nextAddress(of: account, leaving: Self.leftForReceive, isCurrent: isCurrent)
+    }
+
+    private func nextAddress(of account: OnchainAccount?, leaving left: UInt32 = 0,
+                             isCurrent: (@Sendable () -> Bool)?) async throws -> OnchainAddress
+    {
         try await storeTurn.withTurn {
             let open = try requireOpen()
             // Named, so that the floor is written for the account the address came from
@@ -569,7 +629,7 @@ actor OnchainWalletService: OnchainBackend {
             // Read here too: another device's reservations can arrive while the wallet is open
             try applyReservedIndexes(open, [target])
             let floors = try floors(open)
-            guard floors.mayHandOut(target) else { throw OnchainWalletScanOwed(refusesSends: !floors.completeOnce) }
+            guard floors.mayHandOut(target, leaving: left) else { throw OnchainWalletScanOwed(refusesSends: !floors.completeOnce) }
             // The reveal at the open or at the account's load may have failed. bitkit-core does nothing when the
             // store is there already.
             try await Self.revealToFloor(open.wallet, floors, target)
@@ -579,11 +639,23 @@ actor OnchainWalletService: OnchainBackend {
             let info = try await open.wallet.newAddressInfoForAccount(
                 addressType: target.addressType.core, accountIndex: target.accountIndex
             )
+            if floors.isAheadOfScan(target), await hasMovedInSync(open) {
+                // It can be from the middle of what a second phone was paid on
+                try raiseMainFloor(open, target, to: info.index)
+                throw OnchainWalletScanOwed(refusesSends: !floors.completeOnce)
+            }
             // No address leaves without its floor on disk. Neither call here ends early when the caller is cancelled,
             // so a revealed address is not left without its floor that way either.
-            try updateFloors(open) { $0.raise(target, to: info.index) }
+            try updateFloors(open) { $0.raise(target, to: info.index).handedOut(target, count: 1) }
             return OnchainAddress(core: info)
         }
+    }
+
+    /// bitkit-core moves an account as soon as it has the answer of a sync, and the record learns of it a moment later.
+    private func hasMovedInSync(_ open: OpenedWallet) async -> Bool {
+        guard !open.work.txidsBeforeSync.isEmpty else { return false }
+        let txids = await Self.txids(open.wallet)
+        return txids == nil || open.work.txidsBeforeSync.values.contains { $0 != txids }
     }
 
     func addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt32) async throws -> OnchainAddress {
@@ -626,9 +698,10 @@ actor OnchainWalletService: OnchainBackend {
             if let floor = current.floorOf(account), toIndex <= floor {
                 return
             }
-            guard current.mayHandOut(account) else { throw OnchainWalletScanOwed(refusesSends: !current.completeOnce) }
+            let count = current.floorOf(account).map { toIndex - $0 } ?? toIndex + 1
+            guard current.mayHandOut(account, count: count) else { throw OnchainWalletScanOwed(refusesSends: !current.completeOnce) }
             guard isCurrent() else { throw CancellationError() }
-            try await raiseFloor(open, account, to: toIndex, isLoaded: true) { $0 }
+            try await raiseFloor(open, account, to: toIndex, isLoaded: true) { $0.handedOut(account, count: count) }
         }
     }
 
@@ -781,6 +854,34 @@ actor OnchainWalletService: OnchainBackend {
         try await open.importTurn.withTurn { try await importPending(open, reread: reread) }
     }
 
+    /// Before each start of ldk-node, which may write an index of its own: what the import reads after this is no longer the
+    /// index of a restored wallet. An import that is still owed after a restore gets `ldkImportGrace` to end first.
+    func nodeStarts(walletIndex: Int) async {
+        if let floors = try? floorStore.load(walletIndex: walletIndex), floors.isRestored, !floors.nodeStarted,
+           opened?.walletIndex == walletIndex
+        {
+            let task = Task { try await importLdkIndexes() }
+            _ = try? await OnchainLdkIndexImport.withDeadline(environment.ldkImportGrace) { try await task.value }
+        }
+        // Also when it cannot be written: every later write of the record brings it along
+        startedNodes.insert(walletIndex)
+        do {
+            // Also for a wallet that did not open. In a turn, so not between the steps of an answer that is applied
+            _ = try await storeTurn.withTurn {
+                try floorStore.update(walletIndex: walletIndex) { $0.map { nodeStarted($0, walletIndex) } }
+            }
+        } catch {
+            Logger.error("Failed to record the start of the node: \(Self.redacted(error))", context: Self.context)
+        }
+    }
+
+    private func nodeStarted(_ floors: OnchainWalletFloors, _ walletIndex: Int) -> OnchainWalletFloors {
+        guard startedNodes.contains(walletIndex) else { return floors }
+        var copy = floors
+        copy.nodeStarted = true
+        return copy
+    }
+
     /// Waits for an import that is running, and answers whether one was. No scan starts beside it.
     func waitForRunningImport() async -> Bool {
         guard let open = opened, open.work.imports > 0 else { return false }
@@ -806,7 +907,8 @@ actor OnchainWalletService: OnchainBackend {
             completeOnce: floors.completeOnce,
             scanOwed: accounts.contains(where: floors.isScanOwed),
             importOwed: accounts.contains(where: floors.isImportOwed),
-            syncOwed: accounts.contains(where: floors.isSyncOwed)
+            syncOwed: accounts.contains(where: floors.isSyncOwed),
+            isRestored: floors.isRestored
         )
     }
 
@@ -1517,6 +1619,8 @@ actor OnchainWalletService: OnchainBackend {
             // Nothing else in a record that no open of this wallet adopted is taken over
             var used = OnchainWalletFloors(walletTag: tag)
             used.nodeIndexCurrent = kept.nodeIndexCurrent
+            used.isRestored = kept.isRestored
+            used.nodeStarted = kept.nodeStarted
             return used.requireGap(requestedGap).oweImport()
         }
         return adopted ?? .lost
@@ -1538,7 +1642,7 @@ actor OnchainWalletService: OnchainBackend {
             var floors = $0 ?? .lost
             floors.floors.merge(opened?.floors ?? [:]) { max($0, $1) }
             floors.walletTag = open.walletTag
-            return transform(floors)
+            return transform(nodeStarted(floors, open.walletIndex))
         } ?? .lost
         opened?.floors = updated.floors
         return updated
@@ -1778,6 +1882,8 @@ struct OnchainWalletFacts: Equatable, Sendable {
     let importOwed: Bool
     /// The floor of a loaded account rose, and it hands out no address before the next sync.
     let syncOwed: Bool
+    /// The wallet was restored from its recovery phrase on this phone.
+    var isRestored = false
 }
 
 /// The index is further than `revealReceiveAddresses` takes, or the wallet did not get closer to it.
@@ -1830,6 +1936,8 @@ private final class NetworkWork: @unchecked Sendable {
     /// Syncs that began and did not end, also those that wait for the import.
     var syncs = 0
     var serverChanges = 0
+    /// The transactions known when each running sync began, while an account hands out addresses ahead of its scan.
+    var txidsBeforeSync: [UUID: Set<String>] = [:]
     /// Imports that read ldk-node's indexes, also after the sync that began one went on without it.
     var imports = 0
 }
@@ -1842,6 +1950,9 @@ private struct SyncView {
     /// No account stayed below its floor or owed the import.
     let isWhole: Bool
     let importRaises: Int
+    /// Those that hand out addresses before their scan, and the transactions of the wallet when there are any.
+    let aheadOfScan: [OnchainAccount]
+    let txids: Set<String>?
 }
 
 /// The counts of an account that was at its floor when a scan began.

@@ -892,6 +892,46 @@ final class OnchainWalletStarterTests: XCTestCase {
 
     // MARK: - Holds
 
+    /// It shows an address before its scan, and money can be missing until the scan ended. A cancel holds it back still.
+    func testTheReceiveScreenOfARestoredWalletHoldsNoScanBack() async {
+        wallet.current = .starter(scanOwed: true, isRestored: true)
+        let starter = makeStarter()
+        _ = starter.holdScan(.receive)
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        await clock.settle()
+        XCTAssertEqual(wallet.count("scan"), 1)
+
+        wallet.current = .starter(scanOwed: true, isRestored: true)
+        let cancel = starter.holdScan(.cancel)
+        await clock.advance(30)
+        XCTAssertEqual(wallet.count("scan"), 1)
+        starter.releaseScan(cancel)
+        await clock.settle()
+        XCTAssertEqual(wallet.count("scan"), 2)
+    }
+
+    /// Its address comes with the first whole sync, while the scan is still owed and the screen holds it back.
+    func testTheReceiveScreenOfAWalletUpdatedInPlaceAsksAgainWhenTheWalletIsReady() async {
+        wallet.current = .starter(syncedOnce: false, completeOnce: false, scanOwed: true)
+        let hold = Hold()
+        wallet.syncHold = hold
+        let starter = makeStarter()
+        _ = starter.holdScan(.receive)
+        starter.setInFront(true)
+        await starter.ensureOpen()
+        await hold.waitUntilReached()
+        let waiting = starter.readiness
+        XCTAssertNotEqual(waiting.state, .ready)
+        wallet.current = .starter(scanOwed: true)
+        wallet.syncHold = nil
+        hold.release()
+        await clock.settle()
+        XCTAssertTrue(starter.readiness.scanOwed)
+        XCTAssertTrue(ReceiveQr.mayBringAddress(from: waiting, to: starter.readiness))
+        XCTAssertEqual(wallet.count("scan"), 0)
+    }
+
     func testAScreenHoldsTheScanBackForTenMinutesPerStartOfTheApp() async {
         wallet.current = .starter(scanOwed: true)
         let starter = makeStarter()
@@ -1028,9 +1068,13 @@ private final class SeenBalances {
 
 private extension OnchainWalletFacts {
     static func starter(
-        syncedOnce: Bool = true, completeOnce: Bool = true, scanOwed: Bool = false, importOwed: Bool = false, syncOwed: Bool = false
+        syncedOnce: Bool = true, completeOnce: Bool = true, scanOwed: Bool = false, importOwed: Bool = false, syncOwed: Bool = false,
+        isRestored: Bool = false
     ) -> Self {
-        Self(syncedOnce: syncedOnce, completeOnce: completeOnce, scanOwed: scanOwed, importOwed: importOwed, syncOwed: syncOwed)
+        Self(
+            syncedOnce: syncedOnce, completeOnce: completeOnce, scanOwed: scanOwed, importOwed: importOwed, syncOwed: syncOwed,
+            isRestored: isRestored
+        )
     }
 }
 
@@ -1176,7 +1220,8 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         }
         current = .starter(
             completeOnce: current.completeOnce || !current.scanOwed, scanOwed: current.scanOwed, importOwed: current.importOwed,
-            syncOwed: current.syncOwed && !syncPays
+            syncOwed: current.syncOwed && !syncPays,
+            isRestored: current.isRestored
         )
         onSyncEnd?()
     }
@@ -1191,7 +1236,7 @@ private final class FakeStarterWallet: OnchainStarterWallet {
         }
         guard scanRuns else { return false }
         if scanPays {
-            current = .starter(importOwed: current.importOwed, syncOwed: current.syncOwed)
+            current = .starter(importOwed: current.importOwed, syncOwed: current.syncOwed, isRestored: current.isRestored)
         }
         return true
     }

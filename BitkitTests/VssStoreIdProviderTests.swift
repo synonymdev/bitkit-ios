@@ -210,7 +210,7 @@ final class VssStoreIdProviderTests: XCTestCase {
 
         try await StartupHandler.restoreWallet(
             mnemonic: "legal winner thank year wave sausage worth useful legal winner thank yellow",
-            bip39Passphrase: "passphrase"
+            bip39Passphrase: "passphrase", isImport: false
         )
         let restoredId = try await provider.getVssStoreId(walletIndex: 0)
         let clientResetsAfter = await Bitkit.VssBackupClient.shared.setupGeneration
@@ -282,7 +282,7 @@ final class VssStoreIdProviderTests: XCTestCase {
         let clientResetsBefore = await Bitkit.VssBackupClient.shared.setupGeneration
 
         try await migrations.migrateFromReactNative { mnemonic, passphrase in
-            try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase)
+            try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true)
         }
         let importedId = try await provider.getVssStoreId(walletIndex: 0)
         let clientResetsAfter = await Bitkit.VssBackupClient.shared.setupGeneration

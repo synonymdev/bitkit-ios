@@ -31,7 +31,7 @@ final class StartupHandlerTests: XCTestCase {
             await SparkManager.shared.forgetDeposits()
         }
         let writer = WalletSeedWriter(
-            stopOnchainWallet: {}, replaceOnchainWallet: { _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
+            stopOnchainWallet: {}, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
         )
         for isRestore in [false, true] {
             try Keychain.delete(key: seed)
@@ -45,7 +45,7 @@ final class StartupHandlerTests: XCTestCase {
 
             if isRestore {
                 try await StartupHandler.restoreWallet(
-                    mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, walletIndex: walletIndex, writer: writer
+                    mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: false, walletIndex: walletIndex, writer: writer
                 )
             } else {
                 _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex, writer: writer)
@@ -89,7 +89,7 @@ final class StartupHandlerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let atSeed = OSAllocatedUnfairLock<[String]>(initialState: [])
         let writer = WalletSeedWriter(
-            hasSeed: { _ in false }, stopOnchainWallet: {}, replaceOnchainWallet: { _ in }, markCreated: { _, _, _ in },
+            hasSeed: { _ in false }, stopOnchainWallet: {}, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in },
             openOnchainWallet: { _ in XCTFail("Opened without a seed") }, deletePassphrase: { _ in },
             savePassphrase: { _, _ in }, saveSeed: { _, _ in
                 atSeed.withLock {
@@ -106,7 +106,7 @@ final class StartupHandlerTests: XCTestCase {
 
         leaveAnEarlierWallet()
         try? await StartupHandler.restoreWallet(
-            mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, monitorsAllAddressTypes: true, walletIndex: 97, writer: writer
+            mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: false, walletIndex: 97, writer: writer
         )
         XCTAssertEqual(atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0"])
 
@@ -117,11 +117,11 @@ final class StartupHandlerTests: XCTestCase {
 
     func testARestoreRefusesAWrongNumberOfWordsBeforeItTouchesAnything() async {
         let writer = WalletSeedWriter(
-            replaceOnchainWallet: { _ in XCTFail("Replaced the on-chain wallet") },
+            replaceOnchainWallet: { _, _ in XCTFail("Replaced the on-chain wallet") },
             deletePassphrase: { _ in XCTFail("Deleted the passphrase") }
         )
         do {
-            try await StartupHandler.restoreWallet(mnemonic: "one two three", bip39Passphrase: nil, walletIndex: 97, writer: writer)
+            try await StartupHandler.restoreWallet(mnemonic: "one two three", bip39Passphrase: nil, isImport: false, walletIndex: 97, writer: writer)
             XCTFail("Restored three words")
         } catch {
             XCTAssertTrue(error is Bitkit.AppError)

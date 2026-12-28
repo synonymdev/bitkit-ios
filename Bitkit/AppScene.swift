@@ -1430,7 +1430,7 @@ struct AppScene: View {
 
         do {
             try await migrations.migrateFromReactNative { mnemonic, passphrase in
-                try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase)
+                try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true)
             }
         } catch WalletSeedError.refused {
             // A wipe is asked for: nothing was imported, and the next launch looks again

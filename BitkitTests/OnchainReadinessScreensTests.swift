@@ -47,6 +47,12 @@ final class OnchainReadinessScreensTests: XCTestCase {
         var synced = OnchainReadiness.ready
         synced.syncOwed = true
         XCTAssertTrue(ReceiveQr.mayBringAddress(from: synced, to: .ready))
+        // A restored wallet hands out addresses once it is complete, while its scan is still owed
+        let catchingUp = OnchainReadiness(state: .catchingUp, scanOwed: true)
+        var complete = catchingUp
+        complete.state = .ready
+        XCTAssertTrue(ReceiveQr.mayBringAddress(from: catchingUp, to: complete))
+        XCTAssertFalse(ReceiveQr.mayBringAddress(from: complete, to: catchingUp))
     }
 
     func testARefusedRetryNeverSaysThatNothingWasSent() {

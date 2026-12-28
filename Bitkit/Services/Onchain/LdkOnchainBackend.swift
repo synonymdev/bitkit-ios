@@ -41,6 +41,10 @@ final class LdkOnchainBackend: OnchainBackend, @unchecked Sendable {
         return OnchainAddress(address: info.address, index: info.index, keychain: keychain)
     }
 
+    func newContactAddress(account: OnchainAccount, isCurrent: @escaping @Sendable () -> Bool) async throws -> OnchainAddress {
+        try await newAddress(account: account, isCurrent: isCurrent)
+    }
+
     func revealReceiveAddresses(account: OnchainAccount, toIndex: UInt32) async throws {
         try await revealReceiveAddresses(account: account, toIndex: toIndex, isCurrent: { true })
     }
