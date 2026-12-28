@@ -454,17 +454,23 @@ struct PaykitAppApproval: Sendable {
     /// What signs for the identity, with the Paykit wallet open.
     func open(checking check: (_ publicKey: String) throws -> Void = { _ in }) async throws -> PaykitAppSigner {
         guard let secretKeyHex = secretKeyHex() else { throw PaykitAppApprovalError.walletUnavailable }
-        try check(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
-        if let signer = await openSigner(secretKeyHex) {
-            return signer
+        let publicKey = try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)
+        try check(publicKey)
+        var signer = await openSigner(secretKeyHex)
+        var failure: Error?
+        if signer == nil {
+            failure = await openWallet()
+            signer = await openSigner(secretKeyHex)
         }
-        let failure = await openWallet()
-        guard let signer = await openSigner(secretKeyHex) else {
+        // While Ring's approval is missing, Ring signs for the pubky, also where the wallet is open.
+        guard !PaykitSessionRefusal.isNoted(for: publicKey) else { throw WalletError.NotSigner }
+        guard let signer else {
             if case WalletError.UpdateRequired? = failure {
                 throw WalletError.UpdateRequired
             }
             // A takeover that was cut short is finished by the same button, which another signer's screen has.
-            let isElsewhere = PaykitWalletService.isManagedElsewhere(failure) || failure.map(PaykitWalletService.isStartUnfinished) == true
+            let isElsewhere = PaykitWalletService.isManagedElsewhere(failure) || failure is PaykitSessionRefusal.Refused
+                || failure.map(PaykitWalletService.isStartUnfinished) == true
             throw isElsewhere ? WalletError.NotSigner : PaykitAppApprovalError.walletUnavailable
         }
         return signer

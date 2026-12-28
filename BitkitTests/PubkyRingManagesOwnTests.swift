@@ -276,6 +276,40 @@ final class PubkyRingManagesOwnTests: XCTestCase {
         XCTAssertEqual(server.signIns, 1)
     }
 
+    /// The button is on the screen of a pubky that another installation signs for, so the list has to say that.
+    func testAfterANotedRefusalTheAppsShowAsSignedForElsewhere() async throws {
+        try saveRingManaged()
+        let host = FakeAppHost()
+        let approval = host.approval(secretKeyHex: Self.secretKeyHex)
+
+        // A wallet that stays closed because of the refusal, also before anything kept it.
+        for isNoted in [false, true] {
+            if isNoted {
+                try PaykitSessionRefusal.note()
+            }
+            host.isOpen = false
+            host.opensWith = false
+            host.openFailure = PaykitSessionRefusal.Refused()
+            do {
+                _ = try await approval.open()
+                XCTFail("expected a failure")
+            } catch WalletError.NotSigner {} catch {
+                XCTFail("Unexpected error \(error)")
+            }
+        }
+
+        // One that is open.
+        host.isOpen = true
+        do {
+            _ = try await approval.open()
+            XCTFail("expected a failure")
+        } catch WalletError.NotSigner {} catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        PaykitSessionRefusal.forget()
+        _ = try await approval.open()
+    }
+
     func testTheTapNeverSignsInWithTheKeyOfAPubkyLinkedFromRing() async throws {
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
         let server = Homeserver()
