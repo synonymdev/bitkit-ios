@@ -1480,7 +1480,7 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testTheRingRowOfAPubkyTheSeedDoesNotGiveLinksItFromRing() async throws {
-        try await withRowOfTheOwnPubky { manager, _, _, seed, signIn in
+        try await withRowOfTheOwnPubky { manager, _, _, seed, _ in
             let other = String(repeating: "02", count: 32)
             let pubky = try PubkyProfileManager.publicKeyFromSecretKey(other)
             let signedInWith = OSAllocatedUnfairLock(initialState: [String]())
