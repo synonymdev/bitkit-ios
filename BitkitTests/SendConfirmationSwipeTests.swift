@@ -4,6 +4,20 @@ import SwiftUI
 import XCTest
 
 final class SendConfirmationSwipeTests: XCTestCase {
+    /// Far enough, on a button that is on, over what the finger came down on.
+    @MainActor
+    func testASwipeCompletesOnlyOverWhatItBeganOn() {
+        let completes = { (way: CGFloat, isBusy: Bool, now: AnyHashable?) in
+            SwipeButton.completes(way: way, width: 100, isBusy: isBusy, began: AnyHashable(1), now: now)
+        }
+
+        XCTAssertTrue(completes(71, false, AnyHashable(1)))
+        XCTAssertFalse(completes(70, false, AnyHashable(1)))
+        XCTAssertFalse(completes(71, true, AnyHashable(1)), "Off as the finger lifts")
+        XCTAssertFalse(completes(71, false, AnyHashable(2)), "Another amount or fee by then")
+        XCTAssertTrue(SwipeButton.completes(way: 71, width: 100, isBusy: false, began: nil, now: nil))
+    }
+
     @MainActor
     func testASwipeHiddenByTheOverlayStillHoldsItsSource() {
         let lock = ConfirmSwipeLock()

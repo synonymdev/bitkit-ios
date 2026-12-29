@@ -161,12 +161,23 @@ struct LnurlPayConfirm: View {
                 isDisabled: isPreviewingContact,
                 isLoading: isSubmittingPayment,
                 resetCount: swipeLock.idleReturns,
+                confirms: swipeConfirms,
                 onComplete: paySwiped
             )
         }
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .sheetBackground()
+    }
+
+    /// What a swipe on this review approves, as shown.
+    private var swipeConfirms: AnyHashable {
+        let terms: [AnyHashable?] = [
+            wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat,
+            app.contactPaymentContext?.id,
+            app.lnurlPayData?.callback,
+        ]
+        return AnyHashable(terms)
     }
 
     private func paySwiped() async throws {
