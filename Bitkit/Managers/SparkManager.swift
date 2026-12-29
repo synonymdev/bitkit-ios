@@ -2356,6 +2356,8 @@ final class SparkManager: ChannelFreeLightningRail {
             onStateChanged?()
         }
         for payment in Self.paymentsToRecordAgain(payments, unsaved: unsavedPayments, recordedWithoutFee: sendsRecordedWithoutFee) {
+            // A wipe during an earlier write leaves the rest out of the next wallet's activity.
+            guard self.sdk === sdk else { return }
             await recordActivity(payment)
         }
         let contactWithdrawals = Self.contactWithdrawalTxIds

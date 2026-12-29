@@ -215,6 +215,56 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(next.syncsAsked, 0)
     }
 
+    func testAWipeWhilePaymentsAreWrittenAgainKeepsTheRestOutOfActivity() async throws {
+        let activity = CoreService.shared.activity
+        // Fresh ones, as the activity store outlives a test run.
+        let hashes = (0 ..< 2).map { _ in (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased() }
+        let previous = ActivityService.swapHoldActivity
+        addTeardownBlock {
+            ActivityService.swapHoldActivity = previous
+            for hash in hashes {
+                _ = try? await activity.delete(id: hash)
+            }
+        }
+        // Written before Spark knew their fees, so the next read writes them again.
+        for hash in hashes {
+            await spark.onSdkEvent(.paymentPending(payment: sent(hash, fees: 0)))
+        }
+        sdk.payments = hashes.map { sent($0, fees: 2) }
+        let (writing, goOn) = (expectation(description: "The first payment is being written"), DispatchSemaphore(value: 0))
+        ActivityService.swapHoldActivity = { row in
+            if row.id == hashes[0] {
+                writing.fulfill()
+                _ = goOn.wait(timeout: .now() + 10)
+            }
+            return nil
+        }
+
+        let read = Task { await spark.refreshState() }
+        await fulfillment(of: [writing], timeout: 10)
+        try await spark.wipe(walletIndex: 97)
+        for hash in hashes {
+            _ = try await activity.delete(id: hash)
+        }
+        goOn.signal()
+        await read.value
+
+        let row = try await activity.getActivity(id: hashes[1])
+        XCTAssertNil(row, "A payment of the wiped wallet was written")
+    }
+
+    private func sent(_ hash: String, fees: U128) -> Payment {
+        Payment(
+            id: hash, paymentType: .send, status: fees == 0 ? .pending : .completed, amount: 1000, fees: fees, timestamp: 100, method: .lightning,
+            details: .lightning(
+                description: nil, invoice: "lnbcrt1", destinationPubkey: "02",
+                htlcDetails: SparkHtlcDetails(paymentHash: hash, preimage: nil, expiryTime: 0, status: .waitingForPreimage),
+                lnurlPayInfo: nil, lnurlWithdrawInfo: nil, lnurlReceiveMetadata: nil, conversionInfo: nil
+            ),
+            conversionDetails: nil
+        )
+    }
+
     private func nextSecond() async {
         let second = now()
         while now() == second {
@@ -765,6 +815,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     private let lock = NSLock()
     private var _balanceSats: UInt64 = 0
     private var _deposits: [DepositInfo] = []
+    private var _payments: [Payment] = []
     private var reads = 0
     private var held: CheckedContinuation<Void, Never>?
     /// The reads, counted from one, that fail and that wait for `release()`.
@@ -815,6 +866,11 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
         set { lock.withLock { _deposits = newValue } }
     }
 
+    var payments: [Payment] {
+        get { lock.withLock { _payments } }
+        set { lock.withLock { _payments = newValue } }
+    }
+
     init() {
         super.init(noPointer: NoPointer())
     }
@@ -846,7 +902,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     }
 
     override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
-        ListPaymentsResponse(payments: [])
+        ListPaymentsResponse(payments: payments)
     }
 
     override func syncWallet(request _: SyncWalletRequest) async throws -> SyncWalletResponse {
