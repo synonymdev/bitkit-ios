@@ -13,6 +13,8 @@ final class PaymentRequestPreparation {
     let firstPayment: SubscriptionFirstPayment?
     var paymentContext: ContactPaymentContext?
     var isSuspendedForAppLock = false
+    /// The user closed Send, not the app.
+    var isClosedByUser = false
 
     init(
         request: PaykitIncomingRequest,

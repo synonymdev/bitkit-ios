@@ -1715,7 +1715,12 @@ struct AppScene: View {
         sheets.showSheet(.send, data: SendConfig(
             view: .confirm,
             preparation: preparation,
-            onDismiss: { preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed) }
+            onDismiss: {
+                if preparation.isClosedByUser, isCurrent(preparation) {
+                    paymentRequestPresenter.openingFailed(request.id)
+                }
+                preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
+            }
         ))
         Task {
             let obstacle = await prepare(request, for: preparation) { try await opening?.destinations.value ?? destinations }
@@ -1756,7 +1761,8 @@ struct AppScene: View {
             try await app.handleScannedData(
                 PaykitDestination.paymentRequest(from: destinations),
                 claimedContactPaymentContext: context,
-                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
+                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                isCurrentScan: { isCurrent(preparation) }
             )
             // Leaving Send cancels the reading, so what was read isn't a payment and took Send's place.
             guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return .unavailable }

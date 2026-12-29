@@ -1129,14 +1129,51 @@ final class SendSheetLifecycleTests: XCTestCase {
         try await Task.sleep(for: .seconds(2))
         XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, next, "The next request stays open")
 
-        let sheet = try XCTUnwrap(window.rootViewController?.presentedViewController, "Send is on screen")
-        let presentation = try XCTUnwrap(sheet.presentationController)
-        sheet.dismiss(animated: true)
-        presentation.delegate?.presentationControllerDidDismiss?(presentation)
+        try swipeAwaySheet(of: window)
         await eventually("the user's swipe closes it") { sheets.activeSheetConfiguration == nil }
         try await Task.sleep(for: .seconds(1))
         XCTAssertNil(sheets.activeSheetConfiguration)
         XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
+    /// Closed by the user while its details are read, a request waits in the list. One that the app closed opens again.
+    func testOnlyTheUsersOwnClosingOfARequestCountsAsTheirs() async throws {
+        let (_, sheets, _, window, _) = makeHost()
+        defer { close(sheets, window) }
+        // Sheets slide only in a window of the scene.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        try await Task.sleep(for: .milliseconds(300))
+        // Send isn't told when another sheet takes its place.
+        let closings: [(name: String, isUsers: Bool, told: Bool?, close: () throws -> Void)] = [
+            ("the app closes it", false, false, { sheets.hideSheet(reason: "The request ended") }),
+            ("another sheet takes its place", false, nil, { sheets.showSheet(.receive) }),
+            ("the user swipes it away", true, true, { try self.swipeAwaySheet(of: window) }),
+        ]
+        for (index, (name, isUsers, told, close)) in closings.enumerated() {
+            let preparation = PaymentRequestPreparation(request: oneTimeRequest(hash: UInt8(index + 1)), identity: "payer")
+            var toldAsUsers: Bool?
+            sheets.showSheet(.send, data: SendConfig(
+                view: .confirm, preparation: preparation, onDismiss: { toldAsUsers = preparation.isClosedByUser }
+            ))
+            await eventually("\(name): Send is on screen") { window.rootViewController?.presentedViewController != nil }
+            try await Task.sleep(for: .seconds(1))
+
+            try close()
+
+            await eventually("\(name): Send is gone") { window.rootViewController?.presentedViewController == nil }
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(preparation.isClosedByUser, isUsers, name)
+            XCTAssertEqual(toldAsUsers, told, name)
+            sheets.hideSheet(reason: "Next one")
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
+    private func swipeAwaySheet(of window: UIWindow) throws {
+        let sheet = try XCTUnwrap(window.rootViewController?.presentedViewController, "Send is on screen")
+        let presentation = try XCTUnwrap(sheet.presentationController)
+        sheet.dismiss(animated: true)
+        presentation.delegate?.presentationControllerDidDismiss?(presentation)
     }
 
     /// The way to pay it can take long to find, and the user can close Send before that.

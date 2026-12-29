@@ -678,6 +678,8 @@ class SheetViewModel: ObservableObject {
         }
         set {
             if newValue == nil {
+                // The app hides a sheet itself, so a Send that is still active here was closed by the user.
+                MainActor.assumeIsolated { activeSheetConfiguration?.paymentRequest?.isClosedByUser = true }
                 hideSheet(reason: "Send sheet dismissed")
             }
         }
