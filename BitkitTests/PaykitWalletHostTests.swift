@@ -6514,9 +6514,9 @@ final class PaykitWalletServiceTests: XCTestCase {
             (ResetWallet(), ["withdraw", "withdraw", "flush", "push"]),
             (ResetWallet(flushError: lost), ["withdraw", "withdraw", "flush"]),
             (ResetWallet(holdsWithdrawals: true), ["withdraw"]),
-            // What waits still goes out, such as what the withdrawals before left.
-            (ResetWallet(withdrawalError: lost), ["withdraw", "flush", "push"]),
-            (ResetWallet(withdrawalError: lost, failsFromWithdrawal: 2, flushError: lost), ["withdraw", "withdraw", "flush"]),
+            // What waits still goes out, such as what the withdrawals before left, and nothing more is asked after it.
+            (ResetWallet(withdrawalError: lost), ["withdraw", "flush"]),
+            (ResetWallet(withdrawalError: lost, failsFromWithdrawal: 2), ["withdraw", "withdraw", "flush"]),
         ] {
             try keepListsToWithdraw(2)
             await PaykitWalletService.takeBackAtSignOut(from: wallet) { try? await $0.unregisterPush() }

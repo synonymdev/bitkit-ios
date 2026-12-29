@@ -513,10 +513,12 @@ actor PaykitContactLists {
         }
         let contacts = (try? file.load().withdrawing.sorted()) ?? []
         await passEnded()
+        var answers = true
         for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands && (end.map { ContinuousClock.now < $0 } ?? true) {
             let failure = await withdrawList(of: contact, wallet)
             if end != nil, let failure, PaykitWalletService.lacksConnection(failure) {
                 guard sendsRest else { return false }
+                answers = false
                 break
             }
         }
@@ -524,10 +526,10 @@ actor PaykitContactLists {
         hasQueued = false
         do {
             try await PaykitSendPasses.sendAll(partSent: partSent) { try await wallet.flush() }
-            return true
+            return answers
         } catch {
             Logger.warn("What waits for contacts not sent before the wallet closes: \(PaykitWalletService.describe(error))", context: Self.context)
-            return !PaykitWalletService.lacksConnection(error)
+            return answers && !PaykitWalletService.lacksConnection(error)
         }
     }
 
