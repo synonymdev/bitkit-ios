@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BreezSdkSpark
 import LDKNode
 import XCTest
 
@@ -186,11 +187,59 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(try service.hasLdkAttempt(paymentHash: invoiceHash))
     }
 
+    func testSparkPaysAloneOnlyOnceItCanListItsPayments() async {
+        let manager = SparkManager.shared
+        let previous = manager.sdk
+        manager.sdk = InfoSdk()
+        await manager.refreshState()
+
+        XCTAssertTrue(manager.isReady)
+        XCTAssertNil(manager.readySendableSats, "No sync ended in this run")
+        XCTAssertFalse(manager.canPayAlone)
+
+        await manager.onSdkEvent(.synced)
+
+        XCTAssertTrue(manager.canPayAlone)
+        XCTAssertNotNil(manager.readySendableSats)
+
+        try? await manager.wipe(walletIndex: 97)
+        manager.sdk = previous
+    }
+
     private func nodeSend(_ hash: String, bolt11: String? = nil, at seconds: UInt64) -> LDKNode.PaymentDetails {
         LDKNode.PaymentDetails(
             id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: bolt11),
             amountMsat: 20000, feePaidMsat: nil, direction: .outbound, status: .succeeded, latestUpdateTimestamp: seconds
         )
+    }
+
+    /// A Spark SDK that read a balance, but ended no wallet sync.
+    private final class InfoSdk: BreezSdk, @unchecked Sendable {
+        init() {
+            super.init(noPointer: NoPointer())
+        }
+
+        @available(*, unavailable)
+        required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+            fatalError("init(unsafeFromRawPointer:) has not been implemented")
+        }
+
+        override func getInfo(request _: GetInfoRequest) async throws -> GetInfoResponse {
+            GetInfoResponse(
+                identityPubkey: "02", balanceSats: 100_000, tokenBalances: [:], recoverableFundsSats: 0, lastSyncError: nil,
+                lastSyncedAt: 1
+            )
+        }
+
+        override func listUnclaimedDeposits(request _: ListUnclaimedDepositsRequest) async throws -> ListUnclaimedDepositsResponse {
+            ListUnclaimedDepositsResponse(deposits: [])
+        }
+
+        override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
+            ListPaymentsResponse(payments: [])
+        }
+
+        override func disconnect() async throws {}
     }
 
     private func assertRefused(file: StaticString = #filePath, line: UInt = #line) async {

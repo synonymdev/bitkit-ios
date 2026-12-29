@@ -1451,7 +1451,7 @@ struct SendSheet: View {
               Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), let context = app.contactPaymentContext
         else { return false }
         // Asked for here so it is observed: until Spark connects, `LightningService` has no rail to observe.
-        _ = (SparkManager.shared.isReady, SparkManager.shared.balanceSats)
+        _ = (SparkManager.shared.isReady, SparkManager.shared.balanceSats, SparkManager.shared.canPayAlone)
         return Self.canReadContactPaymentAgain(
             isNodeRunning: wallet.nodeLifecycleState == .running,
             takesLightning: context.destinations.contains { $0.kind?.isLightning == true },

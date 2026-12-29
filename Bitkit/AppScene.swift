@@ -396,8 +396,8 @@ struct AppScene: View {
                     Task { await PaykitAutomaticPayments.shared.payWaiting() }
                 }
             }
-            .onChange(of: SparkManager.shared.isReady) { _, isReady in
-                if isReady {
+            .onChange(of: SparkManager.shared.canPayAlone) { _, canPayAlone in
+                if canPayAlone {
                     Task { await PaykitAutomaticPayments.shared.sparkBecameReady() }
                 }
             }

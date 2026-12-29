@@ -53,6 +53,16 @@ final class SparkManager: ChannelFreeLightningRail {
         didSet { noteReadySendable() }
     }
 
+    /// Whether a sync of this run ended with Spark's list complete, as `hasSynced(after: nil)` tells. Before that Spark
+    /// refuses to pay without the node.
+    private(set) var hasReadableList = false {
+        didSet { noteReadySendable() }
+    }
+
+    var canPayAlone: Bool {
+        isReady && hasReadableList
+    }
+
     @ObservationIgnored private nonisolated let readySendable = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
     nonisolated var readySendableSats: UInt64? {
         readySendable.withLock { $0 }
@@ -199,7 +209,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private func noteReadySendable() {
-        let sendable = isReady ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
+        let sendable = canPayAlone ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
         readySendable.withLock { $0 = sendable }
     }
 
@@ -522,6 +532,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await builder.withRestChainService(url: chainServiceUrl, apiType: chainAPI, credentials: nil)
         }
         syncedThisRun = false
+        hasReadableList = false
         let connected = try await builder.build()
         guard generation == connectGeneration, !isWiping else {
             try? await connected.disconnect()
@@ -590,6 +601,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 isWiping = true
                 connectGeneration += 1
                 syncedThisRun = false
+                hasReadableList = false
             },
             drainExitWork: { await SparkExitManager.shared.wipe() },
             disconnect: { disconnectError = await disconnectForWipe() },
@@ -647,6 +659,7 @@ final class SparkManager: ChannelFreeLightningRail {
         refreshAgain = false
         activitiesSynced = false
         isReady = false
+        hasReadableList = false
         hasStartFailed = false
         return disconnectError
     }
@@ -2278,6 +2291,9 @@ final class SparkManager: ChannelFreeLightningRail {
             from: SparkBalances(readSats: balanceSats, keptSats: keptBalanceSats, pendingSats: pendingDepositSats),
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
+        hasReadableList = Self.hasSynced(
+            after: nil, syncedThisRun: syncedThisRun, lastSyncFailed: info.lastSyncError != nil, lastSyncedAt: info.lastSyncedAt
+        )
         isReady = true
         balanceSats = info.balanceSats
         keptBalanceSats = kept
@@ -2631,7 +2647,7 @@ final class SparkManager: ChannelFreeLightningRail {
         payments.filter { unsaved.contains($0.id) || (recordedWithoutFee.contains($0.id) && sats($0.fees) > 0) }
     }
 
-    private func onSdkEvent(_ event: SdkEvent) async {
+    func onSdkEvent(_ event: SdkEvent) async {
         switch event {
         case .synced:
             syncedThisRun = true
