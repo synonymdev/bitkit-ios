@@ -32,10 +32,22 @@ protocol PaykitContactsHost: Sendable {
     ) async throws
     /// Called with true before many contacts are saved one after the other, and with false once the last save ended.
     func savingMany(_ isSaving: Bool) async
+    /// Who is a contact or blocked, read once for a run that saves many. Nil where each save reads that for itself.
+    func keptOrBlocked() async throws -> Set<String>?
+    /// As `saveContact`, of one who wasn't in `keptOrBlocked` when the run read it, without another read of the list.
+    func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
 }
 
 extension PaykitContactsHost {
     func savingMany(_: Bool) async {}
+
+    func keptOrBlocked() async throws -> Set<String>? {
+        nil
+    }
+
+    func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
+        try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
+    }
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {

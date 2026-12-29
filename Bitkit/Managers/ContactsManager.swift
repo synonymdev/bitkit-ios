@@ -1082,12 +1082,18 @@ class ContactsManager: ObservableObject {
     /// nothing that ends in between leaves them as one, and taken back for one the wallet surely doesn't have: not while the
     /// save may still go through, which no look at the wallet tells. Once a reset overtook the save nothing is noted, as a wipe
     /// leaves nothing behind.
-    private func savePicked(_ publicKey: String, of owner: String?, while isCurrent: @escaping @MainActor () -> Bool) async throws {
+    private func savePicked(
+        _ publicKey: String, of owner: String?, isNew: Bool = false, while isCurrent: @escaping @MainActor () -> Bool
+    ) async throws {
         if let owner {
             try legacyPaykitImport.forget(publicKey, of: owner)
         }
         do {
-            try await contactsHost.saveContact(publicKey: publicKey) { await isCurrent() }
+            if isNew {
+                try await contactsHost.saveNewContact(publicKey: publicKey) { await isCurrent() }
+            } else {
+                try await contactsHost.saveContact(publicKey: publicKey) { await isCurrent() }
+            }
         } catch where !PaykitWalletService.mayTakeEffect(error) {
             if let owner, isCurrent(), let saved = try? await contactsHost.contacts(), isCurrent(),
                !saved.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })
@@ -1141,11 +1147,14 @@ class ContactsManager: ObservableObject {
         var imported: [PubkyContact] = []
         var failure: Error?
         await contactsHost.savingMany(true)
+        // One read for the run. Without it each save reads for itself.
+        let listed = try? await contactsHost.keptOrBlocked()
         for contact in candidates {
             guard isCurrent() else { break }
             do {
                 try Task.checkCancellation()
-                try await savePicked(contact.publicKey, of: owner, while: isCurrent)
+                let isNew = listed.map { !$0.contains(contact.publicKey) } ?? false
+                try await savePicked(contact.publicKey, of: owner, isNew: isNew, while: isCurrent)
                 imported.append(contact)
             } catch {
                 if Self.endsImport(error) {

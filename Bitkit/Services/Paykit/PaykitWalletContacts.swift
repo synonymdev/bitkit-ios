@@ -90,16 +90,37 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     }
 
     func saveContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
+        try await save(publicKey, isNew: false, isStillCurrent: isStillCurrent)
+    }
+
+    /// A block since the run's read stays, and a new contact's Allowances start anew, as `noteReturn` has them. Only a save
+    /// of one who was listed reads the list, since a removal since would otherwise go unnoticed.
+    func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
+        try await save(publicKey, isNew: true, isStillCurrent: isStillCurrent)
+    }
+
+    func keptOrBlocked() async throws -> Set<String>? {
+        try await turns.run {
+            let (saved, blocked) = try await savedAndBlocked()
+            return saved.union(blocked)
+        }
+    }
+
+    private func save(_ publicKey: String, isNew: Bool, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
             await lists.contactSaving(publicKey, in: wallet)
             do {
-                let list = try await Self.listBeforeChange(wallet)
-                let isBlocked = list.deny.contains(peer)
+                let list = isNew ? nil : try await Self.listBeforeChange(wallet)
+                let isBlocked = list?.deny.contains(peer) == true
                 // Another change and the read can have taken long.
                 guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
-                try noteReturn(of: peer, in: list)
+                if let list {
+                    try noteReturn(of: peer, in: list)
+                } else {
+                    try contactGone(peer, false)
+                }
                 // The block goes last, so a save cut short leaves it as it was.
                 try await wallet.keepPeer(peer: peer)
                 if isBlocked {

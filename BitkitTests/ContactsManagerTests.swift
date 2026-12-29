@@ -1226,6 +1226,18 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testAnImportSavesThoseTheRunDidNotListWithoutAnotherRead() async throws {
+        let host = FakeContactsHost(saved: [])
+        await host.listForRuns([bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        try await manager.importContacts(contacts: [aliceKey, bobKey, carolKey].map(makeContact))
+
+        let (new, attempts) = await (host.newSaves, host.saveAttempts)
+        XCTAssertEqual(new, [aliceKey, carolKey])
+        XCTAssertEqual(attempts, [aliceKey, bobKey, carolKey])
+    }
+
     func testImportThatAResetOvertakesPublishesNothingAndIsCancelled() async {
         for saveFails in [false, true] {
             let host = FakeContactsHost(saved: [])
@@ -2995,6 +3007,23 @@ private actor FakeContactsHost: PaykitContactsHost {
         }
         defer { staleRead = nil }
         return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+    }
+
+    /// What a run that saves many reads as listed; nil until set, as for a host without that read.
+    private var listedForRuns: Set<String>?
+    private(set) var newSaves: [String] = []
+
+    func listForRuns(_ keys: Set<String>) {
+        listedForRuns = keys
+    }
+
+    func keptOrBlocked() -> Set<String>? {
+        listedForRuns
+    }
+
+    func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
+        newSaves.append(publicKey)
+        try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
     }
 
     func savingMany(_ isSaving: Bool) {
