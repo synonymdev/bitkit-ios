@@ -381,6 +381,118 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
     }
 
+    func testAnAutomaticPaymentIsToldOnceAlsoWhileThatCantBeSaved() async throws {
+        let (payment, attempt, notice) = try automaticPayment()
+        let store = PaykitMemoryJournalStore([attempt])
+        let notices = NoticeRecorder()
+        let effects = effects(on: store) { notices.record($0) }
+        store.breakSaves()
+
+        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+        await eventually("it is told") { !notices.notices.isEmpty }
+        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+        XCTAssertEqual(notices.notices, [notice])
+        XCTAssertNil(store.saved.first?.isToldPaid)
+        store.repairStore()
+        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+
+        XCTAssertEqual(notices.notices, [notice])
+        XCTAssertEqual(store.saved.first?.isToldPaid, true, "It is saved with the outcome")
+    }
+
+    /// Saved before it is told, nobody would tell it.
+    func testAnAutomaticPaymentIsToldAgainAfterTheAppClosedBeforeThatWasSaved() async throws {
+        let (payment, attempt, notice) = try automaticPayment()
+        let store = PaykitMemoryJournalStore([attempt])
+        let notices = NoticeRecorder()
+        let closed = OSAllocatedUnfairLock(initialState: [PaykitMethodAttempt]())
+        let first = effects(on: store) { notice in
+            closed.withLock { $0 = store.saved }
+            notices.record(notice)
+        }
+
+        first.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+        await eventually("it is told") { !notices.notices.isEmpty }
+        let reopened = PaykitMemoryJournalStore(closed.withLock { $0 })
+        for start in 1 ... 2 {
+            let left = try XCTUnwrap(reopened.saved.first)
+            try await effects(on: reopened) { notices.record($0) }.apply(paid, payment: payment, attempt: left, isShown: false)
+            XCTAssertEqual(notices.notices, [notice, notice], "Start \(start)")
+        }
+    }
+
+    /// It could write the payments of a store that a wipe removed meanwhile.
+    func testAWalletThatClosesWaitsUntilItIsSavedThatAPaymentWasTold() async throws {
+        let (payment, attempt, _) = try automaticPayment()
+        var effects = effects(on: PaykitMemoryJournalStore([attempt])) { _ in }
+        let (saving, release) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
+        effects.noteToldPaid = { _ in
+            saving.fulfill()
+            release.wait()
+        }
+        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+        await fulfillment(of: [saving], timeout: 5)
+
+        let isSaved = OSAllocatedUnfairLock(initialState: false)
+        let closing = Task { [toldPayments = effects.toldPayments] in
+            await PaykitWalletService.drain(toldPayments: toldPayments)
+            return isSaved.withLock { $0 }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        isSaved.withLock { $0 = true }
+        release.signal()
+
+        let waited = await closing.value
+        XCTAssertTrue(waited)
+    }
+
+    /// A sign-out keeps the payment, whose outcome can come once the same identity is back.
+    @MainActor
+    func testAnAutomaticPaymentIsToldByItsOutcomeWhenASignOutHeldItsNoticeBack() async throws {
+        let (payment, attempt, notice) = try automaticPayment()
+        let store = PaykitMemoryJournalStore([attempt])
+        let notices = NoticeRecorder()
+        let effects = effects(on: store) { notices.record($0) }
+
+        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+        // The notice needs the main thread, which this test holds.
+        ToastWindowManager.shared.removePaymentToasts()
+        await effects.toldPayments.settled()
+        XCTAssertEqual(notices.notices, [])
+        XCTAssertNil(store.saved.first?.isToldPaid)
+        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+
+        XCTAssertEqual(notices.notices, [notice])
+        XCTAssertEqual(store.saved.first?.isToldPaid, true)
+    }
+
+    private func effects(
+        on store: PaykitMemoryJournalStore, notify: @escaping @MainActor @Sendable (PaykitAppOutcomeEffects.Notice) -> Void
+    ) -> PaykitAppOutcomeEffects {
+        let journal = PaykitMethodJournal(store: store)
+        return PaykitAppOutcomeEffects(
+            checks: PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")),
+            linkContact: { _, _ in }, notify: notify, isToldByApp: { _, _ in false }, noteToldPaid: { try journal.noteToldPaid($0) }
+        )
+    }
+
+    /// One under an Allowance, with what is told once it is paid.
+    private func automaticPayment() throws -> (PaymentEntry, PaykitMethodAttempt, PaykitAppOutcomeEffects.Notice) {
+        let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
+        let payee = try BitkitCore.normalizePubkyPublicKey(value: raw)
+        let payment = try PaymentEntry(
+            attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
+            payee: BitkitCore.pubkyPublicKeyToBytes(value: payee), requestHash: Data([1]), period: nil,
+            allowance: Data([1]), amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .finished,
+            commitPending: false, restored: false, paidByMethod: true, proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
+        )
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015", rail: .lightning, createdAtMs: 1
+        )
+        attempt.allowance = "01"
+        return (payment, attempt, .paidAutomatically(counterparty: payee, sats: 1500))
+    }
+
     /// The next one isn't to read whom it paid, or how much.
     func testNothingIsToldOfAPaymentWhoseIdentityLeftMeanwhile() async throws {
         let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
