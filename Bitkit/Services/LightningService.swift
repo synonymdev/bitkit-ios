@@ -2154,8 +2154,9 @@ class LightningService: NodeLifecycleService {
         return (payments, live, mark)
     }
 
-    /// Keeps the hashes of the node's pending and paid outbound payments, once, so those made before hashes were kept
-    /// hold Spark while the node can't list them. Then drops the ones listed only as failed that were recorded before
+    /// Keeps the hashes of the node's pending and paid outbound payments (`addListedSends`), so those made before hashes
+    /// were kept, or by the same wallet elsewhere, hold Spark while the node can't list them. Then drops the ones listed only as failed that were
+    /// recorded before
     /// the listing was read (`mark`), and trims paid ones past the limit. Returns the hashes still live.
     private func keepLdkAttempts(from payments: [PaymentDetails], since mark: AttemptMark, readAt: Int) -> Set<String> {
         let outbound = payments.filter { $0.direction == .outbound }
@@ -2190,7 +2191,7 @@ class LightningService: NodeLifecycleService {
         let kept = railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? []
         let known = Set(kept)
         let added = recent.map { $0.id.lowercased() }.filter { !known.contains($0) }
-        // The limit drops from the front, where the node's older sends go and newer ones don't.
+        // The limit drops from the front: the first listing adds sends older than the kept ones, later ones newer.
         railAttemptsStore.set(isFirst ? added + kept : kept + added, forKey: Self.ldkAttemptsKey)
         railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
         keepExpiries(of: recent, key: Self.ldkAttemptsKey)
