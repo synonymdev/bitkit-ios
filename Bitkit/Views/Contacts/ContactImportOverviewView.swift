@@ -17,8 +17,6 @@ struct ContactImportOverviewView: View {
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
-    @State private var isImporting = false
-
     private enum AvatarLayout {
         static let size: CGFloat = 32
         static let overlap: CGFloat = 8
@@ -164,12 +162,12 @@ struct ContactImportOverviewView: View {
             CustomButton(title: t("contacts__import_select"), variant: .secondary) {
                 navigation.navigate(.contactImportSelect)
             }
-            .disabled(isImporting)
+            .disabled(contactsManager.isImportingContacts)
             .accessibilityIdentifier("ContactImportOverviewSelect")
 
             CustomButton(
                 title: t("contacts__import_all"),
-                isLoading: isImporting
+                isLoading: contactsManager.isImportingContacts
             ) {
                 await importAllContacts()
             }
@@ -180,9 +178,7 @@ struct ContactImportOverviewView: View {
     // MARK: - Actions
 
     private func importAllContacts() async {
-        guard !isImporting, app.sessionForContactChange(pubkyProfile) != nil else { return }
-        isImporting = true
-        defer { isImporting = false }
+        guard !contactsManager.isImportingContacts, app.sessionForContactChange(pubkyProfile) != nil else { return }
         let token = contactsManager.importGeneration
 
         do {

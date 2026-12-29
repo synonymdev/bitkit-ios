@@ -306,6 +306,8 @@ class ContactsManager: ObservableObject {
     private var importLookups: Task<Void, Never>?
     private var importNames: [String: PubkyProfile] = [:]
     private var importNamesFlush: Task<Void, Never>?
+    /// While `importContacts` runs, so neither import screen starts another beside it.
+    @Published private(set) var isImportingContacts = false
     private let importLookupTimeout: Duration
 
     static let maxConcurrentImportLookups = 6
@@ -909,6 +911,7 @@ class ContactsManager: ObservableObject {
     /// or cache, and drops that owner's queued tag changes, which then stop without saving.
     private func forgetResolvedProfiles(owner: String?) {
         resolvedProfilesGeneration += 1
+        stopImportLookups()
         stopProfileRefresh()
         stopPendingProfileLookups()
         tagChanges = [:]
@@ -1130,8 +1133,10 @@ class ContactsManager: ObservableObject {
     /// session, so the Contacts list shows them at once rather than only their placeholders. A placeholder for a follow whose
     /// lookup failed is not remembered, so that profile is still looked up. A contact whose save fails doesn't stop the
     /// others; what `endsImport` names does, and so does a cancellation. The contacts saved are listed either way, and the
-    /// error that stopped it, or else the first one, is thrown. A reset, another identity's load or a sign-in change before or
-    /// while it runs, such as a sign-out, stops it with `CancellationError`: it adds nothing to the next session's list.
+    /// first error is thrown. One read after the last save leaves out whoever isn't a contact any more: they aren't listed,
+    /// stay noted as deleted and get no payment list for this import. A reset, another identity's load or a sign-in change
+    /// before or while it runs, such as a sign-out, stops it with `CancellationError`: it adds nothing to the next session's
+    /// list.
     func importContacts(contacts selected: [PubkyContact]) async throws {
         let isCurrent = signInCheck()
         guard isCurrent() else { throw CancellationError() }
@@ -1142,14 +1147,24 @@ class ContactsManager: ObservableObject {
         }
         try Task.checkCancellation()
         guard !candidates.isEmpty else { return }
+        isImportingContacts = true
+        defer { isImportingContacts = false }
+        let removalsBefore = contactRemovals
         let owner = await currentIdentity()
 
         var imported: [PubkyContact] = []
         var failure: Error?
-        await contactsHost.savingMany(true)
+        let hold = await contactsHost.beginSavingMany()
         // One read for the run. Without it each save reads for itself.
-        let listed = try? await contactsHost.keptOrBlocked()
-        for contact in candidates {
+        var listed: Set<String>?
+        do {
+            listed = try await contactsHost.keptOrBlocked()
+        } catch {
+            if Self.endsImport(error) {
+                failure = error
+            }
+        }
+        for contact in failure == nil ? candidates : [] {
             guard isCurrent() else { break }
             do {
                 try Task.checkCancellation()
@@ -1157,18 +1172,28 @@ class ContactsManager: ObservableObject {
                 try await savePicked(contact.publicKey, of: owner, isNew: isNew, while: isCurrent)
                 imported.append(contact)
             } catch {
+                failure = failure ?? error
                 if Self.endsImport(error) {
-                    failure = error
                     break
                 }
-                failure = failure ?? error
             }
         }
-        await contactsHost.savingMany(false)
+        // Who is a contact now. Nil when that can't be read, and the pass over the payment lists then reads it itself.
+        var saved: Set<String>?
+        if isCurrent(), !imported.isEmpty {
+            saved = await (try? contactsHost.contacts()).map { Set($0.map { Self.contactKey(for: $0.publicKey) }) }
+        }
+        let gone = imported.map(\.publicKey).filter { saved?.contains($0) != true }
+        await contactsHost.endSavingMany(hold, leaving: gone)
 
         guard isCurrent() else {
             Logger.info("Discarded a contact import that a reset overtook", context: "ContactsManager")
             throw CancellationError()
+        }
+        // Also one the user deleted here since the import began.
+        imported.removeAll { contact in
+            saved?.contains(contact.publicKey) == false || isRemoving(publicKey: contact.publicKey)
+                || contactRemovals[contact.publicKey] != removalsBefore[contact.publicKey]
         }
         for contact in imported {
             removedContactKeys.remove(contact.publicKey)
@@ -1694,9 +1719,10 @@ class ContactsManager: ObservableObject {
     /// A few at a time and each for a limited time. A follow whose name isn't found stays listed under its key.
     private func lookUpImportNames(of keys: [String], resolveProfile: @escaping @Sendable (String) async throws -> PubkyProfile) {
         stopImportLookups()
-        let generation = resolvedProfilesGeneration
         let importGeneration = importGeneration
         let timeout = importLookupTimeout
+        let isSameSignIn = signInCheck(signedOutIsCurrent: true)
+        let isCurrent = { @MainActor [weak self] in isSameSignIn() && self?.importGeneration == importGeneration }
         importLookups = Task { [weak self] in
             await withTaskGroup(of: (String, PubkyProfile?).self) { group in
                 let lookUp: @Sendable (String) async -> (String, PubkyProfile?) = { key in
@@ -1708,30 +1734,28 @@ class ContactsManager: ObservableObject {
                     group.addTask { await lookUp(key) }
                 }
                 while let (key, profile) = await group.next() {
-                    guard !Task.isCancelled, let self, self.resolvedProfilesGeneration == generation,
-                          self.importGeneration == importGeneration
-                    else { return group.cancelAll() }
+                    guard !Task.isCancelled, let self, isCurrent() else { return group.cancelAll() }
                     if let profile, !profile.isPlaceholder {
-                        self.collectImportName(profile, of: key)
+                        self.collectImportName(profile, of: key, while: isCurrent)
                     }
                     if let key = waiting.next() {
                         group.addTask { await lookUp(key) }
                     }
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isCurrent() else { return }
             self?.showImportNames()
         }
     }
 
     /// Names are shown in batches, as a list that sorts itself again for each of them never holds still.
-    private func collectImportName(_ profile: PubkyProfile, of key: String) {
+    private func collectImportName(_ profile: PubkyProfile, of key: String, while isCurrent: @escaping @MainActor () -> Bool) {
         rememberResolvedProfile(profile, for: key)
         importNames[key] = profile
         guard importNamesFlush == nil else { return }
         importNamesFlush = Task { [weak self] in
             try? await Task.sleep(for: Self.contactRefreshBatchWindow)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isCurrent() else { return }
             self?.showImportNames()
         }
     }

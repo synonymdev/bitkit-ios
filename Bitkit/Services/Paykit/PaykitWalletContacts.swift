@@ -137,8 +137,12 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         }
     }
 
-    func savingMany(_ isSaving: Bool) async {
-        await lists.savingMany(isSaving)
+    func beginSavingMany() async -> UUID {
+        await lists.beginSavingMany()
+    }
+
+    func endSavingMany(_ hold: UUID, leaving notContacts: [String]) async {
+        await lists.endSavingMany(hold, leaving: notContacts)
     }
 
     func saveContactUnlessBlocked(

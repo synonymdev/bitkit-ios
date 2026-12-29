@@ -1226,6 +1226,45 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testAnImportLeavesOutWhoIsNoContactOnceTheSavesEnded() async throws {
+        let host = FakeContactsHost(saved: [])
+        await host.unlist([bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        try await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        let leftOut = await host.leftOut
+        XCTAssertEqual(leftOut, [bobKey])
+    }
+
+    func testAnImportThatCantReadTheContactsAfterwardsListsAllAndLeavesTheListsToTheNextPass() async throws {
+        let host = FakeContactsHost(saved: [])
+        await host.failReads(with: TransportError())
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        try await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey])
+        let leftOut = await host.leftOut
+        XCTAssertEqual(leftOut, [aliceKey, bobKey])
+    }
+
+    func testARateLimitedFirstReadStopsTheImport() async {
+        let host = FakeContactsHost(saved: [])
+        await host.failRunReads(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        do {
+            try await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+            XCTFail("Import should report the failed read")
+        } catch {}
+
+        let attempts = await host.saveAttempts
+        XCTAssertTrue(attempts.isEmpty)
+        XCTAssertFalse(manager.isImportingContacts)
+    }
+
     func testAnImportSavesThoseTheRunDidNotListWithoutAnotherRead() async throws {
         let host = FakeContactsHost(saved: [])
         await host.listForRuns([bobKey])
@@ -3006,7 +3045,7 @@ private actor FakeContactsHost: PaykitContactsHost {
             throw readError
         }
         defer { staleRead = nil }
-        return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+        return (staleRead ?? savedKeys).filter { !unlisted.contains($0) }.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
     /// What a run that saves many reads as listed; nil until set, as for a host without that read.
@@ -3017,8 +3056,11 @@ private actor FakeContactsHost: PaykitContactsHost {
         listedForRuns = keys
     }
 
-    func keptOrBlocked() -> Set<String>? {
-        listedForRuns
+    func keptOrBlocked() throws -> Set<String>? {
+        if let runReadError {
+            throw runReadError
+        }
+        return listedForRuns
     }
 
     func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
@@ -3026,8 +3068,28 @@ private actor FakeContactsHost: PaykitContactsHost {
         try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
     }
 
-    func savingMany(_ isSaving: Bool) {
-        savingManyCalls.append("\(isSaving) after \(saveAttempts.count)")
+    /// Whom the last run was told to give no payment list.
+    private(set) var leftOut: [String] = []
+    /// Saved, and then not listed, as when they were blocked or deleted elsewhere meanwhile.
+    private var unlisted: Set<String> = []
+    private var runReadError: Error?
+
+    func unlist(_ keys: Set<String>) {
+        unlisted = keys
+    }
+
+    func failRunReads(with error: Error) {
+        runReadError = error
+    }
+
+    func beginSavingMany() -> UUID {
+        savingManyCalls.append("true after \(saveAttempts.count)")
+        return UUID()
+    }
+
+    func endSavingMany(_: UUID, leaving notContacts: [String]) {
+        savingManyCalls.append("false after \(saveAttempts.count)")
+        leftOut = notContacts
     }
 
     func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {

@@ -403,7 +403,8 @@ final class PaykitContactListsTests: XCTestCase {
         let lists = makeLists()
         await receive(lists, wallet)
 
-        await lists.savingMany(true)
+        let hold = await lists.beginSavingMany()
+        await wallet.set(contacts: people.map(\.bytes))
         for person in people {
             await lists.contactSaving(person.publicKey, in: wallet)
             await lists.contactSaved(person.publicKey, in: wallet)
@@ -415,7 +416,7 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.backups }, 0)
         XCTAssertEqual(source.update { $0.addresses }, [])
 
-        await lists.savingMany(false)
+        await lists.endSavingMany(hold)
         await lists.passEnded()
 
         published = await wallet.published
@@ -426,7 +427,7 @@ final class PaykitContactListsTests: XCTestCase {
     func testContactsSavedInARunTheAppWasClosedInGetTheirListsAfterTheNextStart() async throws {
         let (alice, bob) = try (key(1), key(2))
         let lists = makeLists()
-        await lists.savingMany(true)
+        _ = await lists.beginSavingMany()
         let before = try makeWallet([alice])
         await receive(lists, before)
         await lists.contactSaved(alice.publicKey, in: before)
@@ -437,6 +438,40 @@ final class PaykitContactListsTests: XCTestCase {
 
         let published = await wallet.published
         XCTAssertEqual(Set(published.map(\.recipient)), [alice.bytes, bob.bytes])
+    }
+
+    func testASavedKeyThatIsNoContactAfterTheRunGetsNoList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        let hold = await lists.beginSavingMany()
+        for person in [alice, bob] {
+            await lists.contactSaving(person.publicKey, in: wallet)
+            await lists.contactSaved(person.publicKey, in: wallet)
+        }
+        await wallet.set(contacts: [alice.bytes])
+        await lists.endSavingMany(hold, leaving: [bob.publicKey])
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes])
+    }
+
+    func testAClosedWalletDropsTheHoldOfARun() async throws {
+        let alice = try key(1)
+        let lists = makeLists()
+        let hold = await lists.beginSavingMany()
+        await lists.walletClosed()
+
+        let wallet = try makeWallet([alice])
+        await receive(lists, wallet)
+        await lists.endSavingMany(hold)
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes])
     }
 
     func testAListIsKeptAndBackedUpBeforeItIsSent() async throws {
