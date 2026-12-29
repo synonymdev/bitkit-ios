@@ -339,11 +339,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
     }
 
-    /// Spark can pay, which on a wallet without channels it does with the node still off. With the node on, what waited for
-    /// Spark goes on too, as the node may have started first.
+    /// What Spark can send changed; nil while it can't pay. Once it can, or can send more, what waited for that is paid: on a
+    /// wallet without channels also with the node still off, and with the node on, as that may have started first.
     @discardableResult
-    func sparkBecameReady() async -> Task<Void, Never>? {
-        await payWaiting()
+    func sparkSendableChanged(from before: UInt64?, to now: UInt64?) async -> Task<Void, Never>? {
+        guard let now, before.map({ now > $0 }) ?? true else { return nil }
+        return await payWaiting()
     }
 
     /// Whether anything may be paid from `wallet`: Paykit accounted for all that was paid before it opened, or before its account
