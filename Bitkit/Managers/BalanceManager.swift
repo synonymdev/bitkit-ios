@@ -30,7 +30,8 @@ class BalanceManager {
     /// - Parameter exitInTransfer: the running Spark exit's transfer and what it still brings to savings, counted in
     ///   place of that transfer's fixed amount.
     func deriveBalanceState(exitInTransfer: (transferId: String, sats: UInt64)? = nil) async throws -> BalanceState {
-        guard var balanceDetails = await MainActor.run(body: { lightningService.balances }) else {
+        let (balances, sparkMoves) = await MainActor.run { (lightningService.balances, lightningService.sparkMovesBeforeBalances) }
+        guard var balanceDetails = balances else {
             throw AppError(message: "Balance details unavailable", debugMessage: "LightningService.balances is nil")
         }
         let channels = await MainActor.run { lightningService.channels } ?? []
@@ -84,7 +85,8 @@ class BalanceManager {
             totalLightningSats: totalLightningSats,
             maxSendLightningSats: maxSendLightningSats,
             balanceInTransferToSavings: toSavingsAmount,
-            balanceInTransferToSpending: toSpendingAmount
+            balanceInTransferToSpending: toSpendingAmount,
+            sparkMoves: sparkMoves
         )
 
         Logger.debug(

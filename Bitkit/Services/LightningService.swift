@@ -311,6 +311,21 @@ class LightningService: NodeLifecycleService {
         hasNode && runningState.withLock { $0 }
     }
 
+    private let sparkMoveCount = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Rises as money begins and ends to move between Savings and Spark.
+    var sparkMoves: Int {
+        sparkMoveCount.withLock { $0 }
+    }
+
+    /// What `sparkMoves` was before the cached balances were read.
+    @MainActor private(set) var sparkMovesBeforeBalances = 0
+
+    /// The balances cached until now are then from before the move.
+    func noteSparkMove() {
+        sparkMoveCount.withLock { $0 += 1 }
+    }
+
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
     private var storedEventCallback: (@MainActor (Event) -> Void)?
@@ -3194,6 +3209,7 @@ extension LightningService {
 
         do {
             let wipes = await MainActor.run { wipeCount }
+            let moves = sparkMoves
             // Fetch all values in a single background queue call
             let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
@@ -3209,7 +3225,7 @@ extension LightningService {
                 // A node released meanwhile would put back the status its stop cleared
                 guard isConfigured(node) else { return }
                 cachedStatus = newStatus
-                cachedBalances = newBalances
+                (cachedBalances, sparkMovesBeforeBalances) = (newBalances, moves)
                 cachedPeers = newPeers
                 cachedChannels = newChannels
                 // This read can be older than the one that saved a new channel, so it never saves none. A count too high
@@ -3242,7 +3258,7 @@ extension LightningService {
     /// Replaces the cached balances in tests, which have no node to read them from.
     @MainActor
     func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
-        cachedBalances = balances
+        (cachedBalances, sparkMovesBeforeBalances) = (balances, sparkMoves)
     }
 
     /// Replaces the cached channels in tests, which have no node to read them from.

@@ -288,6 +288,93 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
     }
 
+    /// The transfer refreshes the balance at its end, as the app has it do, and the stopped node left its last report.
+    func testAWithdrawalKeepsTheLastTotalUntilTheNodeReports() async throws {
+        let wallet = try openWallet()
+        nodeReports(savings: 0)
+        sdk.balanceSats = 40000
+        await spark.onSdkEvent(.synced)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 40000)
+        let service = try Bitkit.TransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
+        let transfer = TransferViewModel(transferService: service, sheetViewModel: SheetViewModel()) { await wallet.updateBalanceState() }
+        transfer.sparkReadsSavingsChain = { true }
+        transfer.sparkBalanceSats = { 40000 }
+        transfer.priceSparkWithdrawal = { _ in 1470 }
+        transfer.withdrawSpark = { [sdk, spark] _, _ in
+            sdk.balanceSats = 0
+            await spark.refreshState()
+        }
+        transfer.loadSparkWithdrawFee(balanceSats: 40000, savingsAddress: "bcrt1q-savings")
+        for _ in 0 ..< 200 where transfer.sparkWithdrawFeeSats == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
+
+        _ = try await transfer.closeSelectedChannels()
+        await wallet.updateBalanceState()
+
+        XCTAssertNil(transfer.sparkWithdrawError)
+        XCTAssertEqual(wallet.totalBalanceSats, 40000)
+        XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+
+        nodeReports(savings: 38530)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 38530)
+        XCTAssertEqual(wallet.totalLightningSats, 0)
+        XCTAssertEqual(defaults.array(forKey: WalletViewModel.satsWithoutSparkKey) as? [Int], [0, 38530, 0])
+    }
+
+    /// Savings held the 8,000 sats when the node was read, and Spark lists them as a deposit once the update goes on.
+    func testAReportReadBeforeAFundingOfSparkDoesNotCountItTwice() async throws {
+        leave(channels: 0, spark: 0)
+        let held = try HeldTransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
+        transfers = held
+        let wallet = try openWallet()
+        wallet.nodeLifecycleState = .running
+        await spark.onSdkEvent(.synced)
+        nodeReports(savings: 50000)
+        await assertStays(wallet, spending: 0)
+        held.holds = true
+        let update = Task { await wallet.updateBalanceState() }
+        await held.waitUntilHeld()
+
+        WalletViewModel.forgetSatsWithoutSpark()
+        sdk.deposits = [DepositInfo(
+            txid: "deposit", vout: 0, amountSats: 8000, isMature: false,
+            refundTx: nil, refundTxId: nil, refundState: nil, claimError: nil, instantClaimStatus: nil, maxClaimFee: nil
+        )]
+        await spark.refreshState()
+        WalletViewModel.forgetSatsWithoutSpark()
+        held.release()
+        await update.value
+        await assertStays(wallet, spending: 0)
+        XCTAssertEqual(wallet.balanceInTransferToSpending, 0)
+        XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+
+        nodeReports(savings: 41500)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 49500)
+        XCTAssertEqual(wallet.balanceInTransferToSpending, 8000)
+    }
+
+    /// Its last report tells what isn't Spark's, also after a transfer once the node has reported since.
+    func testAPaymentShowsBesideTheLastReportOfAStoppedNode() async throws {
+        let wallet = try openWallet()
+        for isAfterATransfer in [false, true] {
+            if isAfterATransfer {
+                WalletViewModel.forgetSatsWithoutSpark()
+            }
+            nodeReports(savings: 50000)
+            for sats in [1978, 9978, 8470] {
+                sdk.balanceSats = UInt64(sats)
+                await spark.onSdkEvent(.synced)
+                await assertShows(wallet, spending: sats)
+                await assertStays(wallet, spending: sats)
+            }
+        }
+    }
+
     func testARunningNodesTotalsAreLeftToItsOwnUpdate() async throws {
         leave(channels: 0, spark: 1978)
         let wallet = try openWallet()
