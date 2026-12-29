@@ -243,6 +243,8 @@ actor PaykitContactLists {
         var startSending: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
         /// True when a backup was completed, false while the server can't be reached.
         var backUp: @Sendable () async -> Bool
+        /// Whether the last read of the wallet's feed went to its end, so Paykit knows what other devices changed by then.
+        var wasReadToEnd: @Sendable (_ wallet: PaykitListsWallet) -> Bool
         /// Has the lists and withdrawals that Paykit queued sent.
         var sendQueued: @Sendable () -> Void
         var now: @Sendable () -> UInt64
@@ -653,8 +655,9 @@ actor PaykitContactLists {
 
     /// Takes back the list of each contact who was removed or blocked on another device. Paykit is asked about those who got
     /// one and are no contact any more, and those it says wait for a new one, before they get it. Returns `contacts` without
-    /// the ones it took back or gives none. A pass runs only once a whole read of the feed was made, and the contacts are
-    /// read again before Paykit is asked: one added elsewhere in between would otherwise lose their list.
+    /// the ones it took back, and without those a new read of the contacts doesn't name: their list stays as it is until a
+    /// later read tells. Paykit is asked only when the last read of the feed went to its end, and after that new read: one
+    /// added elsewhere in between would otherwise lose their list.
     private func endLists(
         _ contacts: [String], waiting: [ListWaitingForEndpoints], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws -> [String] {
@@ -669,7 +672,8 @@ actor PaykitContactLists {
         contactsRead(entries, of: wallet, asOf: changes)
         let listed = entries.map { Self.key($0.publicKey) }
         var ended: Set<String> = []
-        for contact in given.subtracting(listed).union(waiting).sorted() {
+        let asked = sources.wasReadToEnd(wallet) ? given.subtracting(listed).union(waiting).sorted() : []
+        for contact in asked {
             let standing: KeptPeer
             do {
                 standing = try await wallet.keptPeer(peer: PaykitWalletContacts.peer(contact))
@@ -691,7 +695,11 @@ actor PaykitContactLists {
                 break
             }
         }
-        return contacts.filter { !ended.contains($0) }
+        // The read kept above names them still, and the next pass would give them a new list by it.
+        if !ended.isDisjoint(with: listed) {
+            contactsChanged()
+        }
+        return contacts.filter { (listed.contains($0) || added[$0] != nil) && !ended.contains($0) }
     }
 
     /// Gives the contacts just added here their list before anything else is read. One whose save hasn't ended by the time the
@@ -1112,6 +1120,7 @@ extension PaykitContactLists.Sources {
         isTheirsAlone: { await ReceiveAddressReservationStore.shared.isHeld($0, onlyBy: $1, isBackedUp: $2) },
         startSending: { await ReceiveAddressReservationStore.shared.startSending($0, to: $1, isBackedUp: $2) },
         backUp: { await BackupService.shared.backUpWalletBeforeSending() },
+        wasReadToEnd: { PaykitWalletRequests.shared.wasReadToEnd($0) },
         sendQueued: { PaykitWalletService.sendPasses.ask() },
         now: { UInt64(Date().timeIntervalSince1970) }
     )
