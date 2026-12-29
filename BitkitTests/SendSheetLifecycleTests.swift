@@ -939,10 +939,14 @@ final class SendSheetLifecycleTests: XCTestCase {
         store.set(1, forKey: "ldkAttemptedPaymentHashesListedAt")
         service.railAttemptsStore = store
         service.storedChannelCount = { 0 }
+        // Other tests can leave a transfer under way behind, for which a request waits.
+        let transfers = UserDefaults.standard.data(forKey: "transfers")
+        UserDefaults.standard.removeObject(forKey: "transfers")
         let created = (try? Bolt11Invoice.fromStr(invoiceStr: ChannelFreeRailTests.invoice))?.secondsSinceEpoch() ?? 0
         service.now = { Date(timeIntervalSince1970: TimeInterval(created) + 1) }
         addTeardownBlock { @MainActor in
             store.removePersistentDomain(forName: "SendSheetLifecycleTests")
+            UserDefaults.standard.set(transfers, forKey: "transfers")
             service.railAttemptsStore = attempts
             service.storedChannelCount = storedCount
             service.now = now
