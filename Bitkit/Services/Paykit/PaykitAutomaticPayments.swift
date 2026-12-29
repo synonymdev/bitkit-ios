@@ -339,6 +339,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
     }
 
+    /// Spark got ready, which on a wallet without channels pays while the node is still off. With the node on, what starts
+    /// with it and with its channels asks.
+    @discardableResult
+    func sparkBecameReady(isNodeRunning: Bool = LightningService.shared.isRunning) async -> Task<Void, Never>? {
+        guard !isNodeRunning else { return nil }
+        return await payWaiting()
+    }
+
     /// Whether anything may be paid from `wallet`: Paykit accounted for all that was paid before it opened, or before its account
     /// started again.
     func isReconciled(_ wallet: PaykitAutomaticPaymentsWallet) -> Bool {
@@ -1360,16 +1368,25 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// Makes the payment of `pay`. Without the node a hold or refusal can come from that alone, so the request then waits for
-    /// the node: it isn't left to the user, and nothing is told. A limit reached is one with or without it.
+    /// the node: it isn't left to the user, and nothing is told. A limit reached is one with or without it, and what stops a
+    /// payment before it began, as a pause or a wallet that closes, comes through unchanged.
     static func waitingWithoutNode(
         isNodeRunning: () -> Bool = { LightningService.shared.isRunning },
+        isStoreLost: () -> Bool = { PaykitWalletService.isStoreLost },
         pay: () async throws -> PaykitPayResult?
     ) async throws -> PaykitPayResult? {
         guard !isNodeRunning() else { return try await pay() }
         do {
             let result = try await pay()
-            guard case let .refused(code)? = result, code != "allowance_limit" else { return result }
+            guard case let .refused(code)? = result, !["allowance_limit", "paused"].contains(code), !Task.isCancelled, !isStoreLost()
+            else { return result }
         } catch {
+            if error is CancellationError || Task.isCancelled || isStoreLost() || PaykitWalletPause.isRefusal(error) {
+                throw error
+            }
+            if case PaykitRequestsError.walletUnavailable = error {
+                throw error
+            }
             Logger.info("A payment waits for the node: \(PaykitWalletService.describe(error))", context: context)
         }
         return .refused(code: nodeOffCode)

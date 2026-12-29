@@ -396,6 +396,11 @@ struct AppScene: View {
                     Task { await PaykitAutomaticPayments.shared.payWaiting() }
                 }
             }
+            .onChange(of: SparkManager.shared.isReady) { _, isReady in
+                if isReady {
+                    Task { await PaykitAutomaticPayments.shared.sparkBecameReady() }
+                }
+            }
             .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
             .onChange(of: isMainViewShown) { _, isShown in
                 if isShown {

@@ -4489,6 +4489,40 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertTrue(PaykitAutomaticPayments.waitingCodes.contains(PaykitAutomaticPayments.nodeOffCode))
     }
 
+    func testSparkGettingReadyWhileTheNodeIsOffPaysWhatWaited() async throws {
+        let service = try await service(paying: [allowance()])
+        canPay.withLock { $0 = false }
+        try await read([request()], by: service)
+        canPay.withLock { $0 = true }
+
+        let withNode = await service.sparkBecameReady(isNodeRunning: true)
+        XCTAssertNil(withNode)
+        XCTAssertEqual(payer.payments, [])
+
+        await service.sparkBecameReady(isNodeRunning: false)?.value
+        await service.sparkBecameReady(isNodeRunning: false)?.value
+
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    func testWithoutTheNodeAPauseACancelledTaskAndAClosedWalletComeThrough() async throws {
+        let paused = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }) { .refused(code: "paused") }
+        let lost = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }, isStoreLost: { true }) {
+            .refused(code: "destination")
+        }
+        XCTAssertEqual(paused, .refused(code: "paused"))
+        XCTAssertEqual(lost, .refused(code: "destination"))
+
+        for error: Error in [PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, CancellationError()] {
+            do {
+                _ = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }) { throw error }
+                XCTFail("\(error) must come through")
+            } catch let thrown {
+                XCTAssertEqual(String(describing: thrown), String(describing: error))
+            }
+        }
+    }
+
     /// As when the node starts, which has what follows a read go by the last one again.
     func testAReadFollowedAgainIsNoNewReadForAHeldAllowance() async throws {
         let held = Result<PaykitPayResult?, Error>.success(.refused(code: "allowance_execution_held"))
