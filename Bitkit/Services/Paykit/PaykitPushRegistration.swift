@@ -37,7 +37,7 @@ final class PaykitPushRegistration {
         self.date = date
     }
 
-    func refresh(inputs: WakeRegistrationInputs, signedIn: String?, contacts: ContactsManager, contactsChanged: Bool = false) async {
+    func refresh(inputs: WakeRegistrationInputs, signedIn: String?, contacts: ContactsManager) async {
         guard let origin = Env.paykitPushRelayOrigin else { return }
         let paykitEnabled = PaykitFeatureFlags.isUIEnabled
         let disabled = applyPreferences(inputs, paykitEnabled: paykitEnabled)
@@ -67,17 +67,11 @@ final class PaykitPushRegistration {
                   WakeRegistrationPolicy.allowsRegistration(
                       authorizationStatus: inputs.authorizationStatus, notificationsEnabled: inputs.notificationsEnabled
                   ), let token = inputs.pushToken, !token.isEmpty else { return }
-            let isLinkedFromRing = PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
-            if !contactsChanged, isRegistered(Registration(installation: installation, token: token)),
-               let stored = store.load(), stored.installation == installation, stored.includesUsdt == Env.isUsdtEnabled,
-               stored.isLinkedFromRing == isLinkedFromRing
-            {
-                return
-            }
             let context = PaykitPushContext(
                 identity: identity, appId: appId, includesUsdt: Env.isUsdtEnabled,
                 names: contacts.pushNames(of: identity), title: t("notification__payment_request__title"),
-                body: t("notification__payment_request__body"), isLinkedFromRing: isLinkedFromRing
+                body: t("notification__payment_request__body"),
+                isLinkedFromRing: PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
             )
             try await register(context, token: token, attempt: attempt) {
                 try await Self.registerOrRotate(wallet, at: WalletPushRelay(origin: origin, platform: .apns(env: .sandbox)), token: token) {
@@ -90,10 +84,12 @@ final class PaykitPushRegistration {
     }
 
     func register(_ context: PaykitPushContext, token: String, attempt: PaykitOpenAttempt, send: @escaping () async throws -> Void) async throws {
-        try attempt.write { try store.save(context) }
         let installation = context.installation
-        active = installation
         let registration = Registration(installation: installation, token: token)
+        // As at most reads of the feed.
+        guard !isRegistered(registration) || store.load() != context else { return }
+        try attempt.write { try store.save(context) }
+        active = installation
         let task = Task { [pending] in
             await pending?.value
             guard attempt.isCurrent, !isRegistered(registration), active == installation, !waitsToRetry else { return }

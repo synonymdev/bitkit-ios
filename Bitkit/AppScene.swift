@@ -288,7 +288,7 @@ struct AppScene: View {
             .task(id: wakeRegistrationInputs) { await updateRequestNotifications() }
             .onReceive(contactsManager.$contacts) { _ in
                 if Env.paykitPushRelayOrigin != nil {
-                    Task { await updateRequestNotifications(contactsChanged: true) }
+                    Task { await updateRequestNotifications() }
                 }
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
@@ -1591,11 +1591,10 @@ struct AppScene: View {
         }
     }
 
-    private func updateRequestNotifications(contactsChanged: Bool = false) async {
+    private func updateRequestNotifications() async {
         guard Env.paykitPushRelayOrigin != nil, !wipeCoordinator.isGateUp else { return }
         await PaykitPushRegistration.shared.refresh(
-            inputs: wakeRegistrationInputs, signedIn: pubkyProfile.automaticPaykitSession?.publicKey,
-            contacts: contactsManager, contactsChanged: contactsChanged
+            inputs: wakeRegistrationInputs, signedIn: pubkyProfile.automaticPaykitSession?.publicKey, contacts: contactsManager
         )
     }
 
