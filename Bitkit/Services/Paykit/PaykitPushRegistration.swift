@@ -53,9 +53,7 @@ final class PaykitPushRegistration {
             // Only a normal opening of this installation may finish a withdrawal. It needs no new APNs token.
             let installation = PaykitPushContext.Installation(identity: identity, appId: appId)
             let ready = await finishWithdrawal(installation) {
-                try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent && !PaykitStoreBackups.shared.isPayScreenOpen }) {
-                    try await wallet.unregisterPush()
-                }
+                try await Self.callPushAfterPayments(of: wallet, isCurrent: { attempt.isCurrent }) { try await wallet.unregisterPush() }
             }
             guard ready, selection == current, attempt.isCurrent, !Task.isCancelled,
                   WakeRegistrationPolicy.allowsRegistration(
@@ -74,9 +72,7 @@ final class PaykitPushRegistration {
                 body: t("notification__payment_request__body"), isLinkedFromRing: isLinkedFromRing
             )
             try await register(context, token: token, attempt: attempt) {
-                try await Self.callPush(of: wallet, isCurrent: {
-                    attempt.isCurrent && self.selection == current && !PaykitStoreBackups.shared.isPayScreenOpen
-                }) {
+                try await Self.callPushAfterPayments(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }) {
                     try await Self.registerOrRotate(wallet, at: WalletPushRelay(origin: origin, platform: .apns(env: .sandbox)), token: token)
                 }
             }
@@ -180,6 +176,16 @@ final class PaykitPushRegistration {
             }
             throw error
         }
+    }
+
+    /// As `callPush`, for a call that can wait: it comes after the payments an Allowance is about to make, and none is made while the user
+    /// pays, until the next read of the feed.
+    static func callPushAfterPayments(
+        of wallet: NativeWallet, payments: PaykitAutomaticPayments = .shared,
+        isUserPaying: () -> Bool = { PaykitStoreBackups.shared.isPayScreenOpen }, isCurrent: () -> Bool, _ call: () async throws -> Void
+    ) async throws {
+        await payments.areMade()
+        try await callPush(of: wallet, payments: payments, isCurrent: { isCurrent() && !isUserPaying() }, call)
     }
 
     /// Makes a push call of `wallet`, before which Paykit can read the feed by itself, as before an edit of its own record. None once

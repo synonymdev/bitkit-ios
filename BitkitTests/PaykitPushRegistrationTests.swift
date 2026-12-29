@@ -93,6 +93,32 @@ final class PaykitPushRegistrationTests: XCTestCase {
         }
     }
 
+    /// The wallet answers nothing else during such a call, so no payment may have to wait for it.
+    func testARegistrationComesAfterThePaymentsThatAreDue() async throws {
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
+        let awaited = PaykitAwaitedPayments(limit: .seconds(60))
+        let payments = PaykitAutomaticPayments(file: file, isEnabled: { false }, awaited: awaited)
+        awaited.expect()
+        var calls = 0
+        let registration = Task {
+            try await PaykitPushRegistration.callPushAfterPayments(
+                of: FakeWallet(), payments: payments, isUserPaying: { false }, isCurrent: { true }
+            ) { calls += 1 }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(calls, 0)
+        await awaited.during {}
+        try await registration.value
+        XCTAssertEqual(calls, 1)
+
+        do {
+            try await PaykitPushRegistration.callPushAfterPayments(
+                of: FakeWallet(), payments: payments, isUserPaying: { true }, isCurrent: { true }
+            ) { XCTFail("No call") }
+            XCTFail("The call was made")
+        } catch is CancellationError {}
+    }
+
     func testUnreadableContextIsNeitherUsedNorOverwritten() throws {
         let url = store.directory.appendingPathComponent("push.json")
         let unreadable = Data("{".utf8)
