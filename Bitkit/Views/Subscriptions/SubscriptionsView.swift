@@ -988,11 +988,18 @@ struct SubscriptionSheet: View {
             Task { try? await accept(subscription) }
         }
         .task(id: awaited) {
-            guard let waited = awaited else { return }
+            guard var waited = awaited else { return }
+            while true {
+                try? await Task.sleep(for: answerLimit ?? Self.answerLimit(for: waited.subject))
+                // The answer, or a step towards it, can have come just now.
+                guard !Task.isCancelled, let now = awaited else { return }
+                if now == waited {
+                    break
+                }
+                // SwiftUI doesn't always start this anew when several steps come within one frame.
+                waited = now
+            }
             let subject = waited.subject
-            try? await Task.sleep(for: answerLimit ?? Self.answerLimit(for: subject))
-            // The answer, or a step towards it, can have come just now.
-            guard !Task.isCancelled, awaited == waited else { return }
             // Paykit accepted and only the lists are still to come, so the sheet says so instead of closing.
             if case let .review(subscription) = route, isAccepted || model.underWay.isConfirmed(subject) {
                 // Also during a drag that may be cancelled, or the sheet would load for good.
