@@ -566,48 +566,37 @@ final class PaykitAppApprovalTests: XCTestCase {
         host.calls.filter { $0 == "resume" }.count
     }
 
-    func testAnOpenListHearsThatAnotherAppSignsAndThatBitkitDoesAgain() async {
+    /// Who signs only a new load of the list shows, so it is told each time.
+    func testAnOpenListHearsOfTheEndOfEachResumeHoweverItEnded() async {
         let host = FakeAppHost()
         var approval = approval(host)
         let start = Date()
         approval.now = { start }
+        let changes = countAppListChanges()
         await approval.resume()
-        let changes = countAppListChanges()
-
-        host.periodicWorkErrors = [.NotSigner]
-        identityUpdated(host)
-        approval.now = { start + 60 }
-        await approval.resume(onlyPending: true)
-        XCTAssertEqual(resumes(host), 2)
-        XCTAssertEqual(host.isSignedElsewhere, true)
         XCTAssertEqual(changes(), 1)
 
-        // Paykit answers from its own records by then, and whatever else the other app changes is no news to the list.
-        host.resumeErrors = [WalletError.NotSigner]
-        identityUpdated(host)
-        approval.now = { start + 120 }
+        let ends: [(String, () -> Void)] = [
+            ("another app signs", { host.periodicWorkErrors = [.NotSigner] }),
+            ("it still does", { host.resumeErrors = [WalletError.NotSigner] }),
+            ("and again", { host.resumeErrors = [WalletError.NotSigner] }),
+            ("without an answer", { host.resumeErrors = [WalletError.Storage(failure: .Unavailable)] }),
+            ("Bitkit signs again", {}),
+        ]
+        for (index, (name, prepare)) in ends.enumerated() {
+            prepare()
+            identityUpdated(host)
+            approval.now = { start + TimeInterval((index + 1) * 60) }
+            await approval.resume(onlyPending: true)
+            XCTAssertEqual(resumes(host), index + 2, name)
+            XCTAssertEqual(changes(), index + 2, name)
+        }
+
+        approval.now = { start + 3000 }
         await approval.resume(onlyPending: true)
-        XCTAssertEqual(resumes(host), 3)
-        XCTAssertEqual(changes(), 1)
-
-        identityUpdated(host)
-        approval.now = { start + 180 }
-        await approval.resume(onlyPending: true)
-        XCTAssertEqual(host.isSignedElsewhere, false)
-        XCTAssertEqual(changes(), 2)
-    }
-
-    /// As where the list is under the sheet of a shop's link.
-    func testAnOpenListHearsThatAnotherAppSignsAlsoFromAnotherCall() async {
-        let host = FakeAppHost()
-        let approval = approval(host)
-        host.reviewErrors = [WalletError.NotSigner]
-        let changes = countAppListChanges()
-
-        _ = try? await approval.approve(shop, link: link())
-
-        XCTAssertEqual(host.isSignedElsewhere, true)
-        XCTAssertEqual(changes(), 1)
+        await approval.resume()
+        XCTAssertEqual(resumes(host), 6)
+        XCTAssertEqual(changes(), 6, "Nothing was due")
     }
 
     func testANewerDocumentIsLookedAtOnceAndMoreOfThemOnceAMinute() async {
@@ -651,14 +640,13 @@ final class PaykitAppApprovalTests: XCTestCase {
         }
 
         XCTAssertEqual(resumes(host), 3)
-        XCTAssertEqual(changes(), 0)
+        XCTAssertEqual(changes(), 2)
     }
 
     func testANewerDocumentThatCantBeLookedAtStaysDue() async {
         let hindrances: [(String, (FakeAppHost, inout PaykitAppApproval) -> Void)] = [
             ("in the background", { host, _ in host.isOpen = false }),
             ("while Ring's approval is missing", { _, approval in approval.isOwnKeyHeldBack = { true } }),
-            ("during a deletion of the profile", { _, approval in approval.isDeletingProfile = { true } }),
         ]
         for (name, hinder) in hindrances {
             let host = FakeAppHost()
@@ -683,27 +671,59 @@ final class PaykitAppApprovalTests: XCTestCase {
         }
     }
 
-    func testANewerDocumentStaysDueWhereADeletionOfTheProfileBeginsBeforeTheLooksTurn() async {
+    /// The next read of the feed after it takes the news.
+    func testANewerDocumentWaitsForADeletionOfTheProfileATakeoverAndAStartOfTheAccount() async {
+        let accountLoss = PaykitAccountLoss()
+        accountLoss.signerFound(isStopped: true, at: accountLoss.version)
+        XCTAssertNotNil(accountLoss.begin())
+        let hindrances: [(String, (inout PaykitAppApproval) -> Void)] = [
+            ("a deletion of the profile", { $0.isDeletingProfile = { true } }),
+            ("the user's takeover", { $0.isTakingOver = { true } }),
+            ("a start of the account", { $0.accountLoss = accountLoss }),
+        ]
+        for (name, hinder) in hindrances {
+            let host = FakeAppHost()
+            var approval = approval(host)
+            let start = Date()
+            approval.now = { start }
+            await approval.resume()
+
+            var hindered = approval
+            hinder(&hindered)
+            identityUpdated(host)
+            for seconds in [600.0, 660] {
+                hindered.now = { start + seconds }
+                await hindered.resume(onlyPending: true)
+            }
+            XCTAssertEqual(resumes(host), 1, name)
+
+            approval.now = { start + 661 }
+            await approval.resume(onlyPending: true)
+            XCTAssertEqual(resumes(host), 2, name)
+        }
+    }
+
+    /// The first resume finds one that was cut short before the app started again, and there may be no other for an hour.
+    func testAnApprovalThatWasCutShortGoesOnDuringADeletionOfTheProfileAndAfterOneThatFailed() async {
         let host = FakeAppHost()
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .pending)]
         var approval = approval(host)
         let start = Date()
+
+        approval.isDeletingProfile = { true }
         approval.now = { start }
         await approval.resume()
-        identityUpdated(host)
-
-        let checks = OSAllocatedUnfairLock(initialState: 0)
-        var waiting = approval
-        waiting.isDeletingProfile = {
-            checks.withLock {
-                $0 += 1
-                return $0 > 1
-            }
-        }
-        await waiting.resume()
         XCTAssertEqual(resumes(host), 1)
-
-        await approval.resume()
+        approval.now = { start + 60 }
+        await approval.resume(onlyPending: true)
         XCTAssertEqual(resumes(host), 2)
+
+        approval.isDeletingProfile = { false }
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        approval.now = { start + 120 }
+        let ended = await approval.resume(onlyPending: true)
+        XCTAssertEqual(resumes(host), 3)
+        XCTAssertEqual(ended.map(\.outcome), [.completed])
     }
 
     /// As one that is read while the wallet closes, or while it opens again.
@@ -723,40 +743,6 @@ final class PaykitAppApprovalTests: XCTestCase {
         await approval.resume()
 
         XCTAssertEqual(resumes(host), 2)
-    }
-
-    func testAWalletThatOpensAgainKnowsWhetherAnotherAppSigned() {
-        let host = FakeAppHost()
-        let before = wallet(host)
-        before.noteSigner(isElsewhere: true)
-        before.close()
-        let changes = countAppListChanges()
-
-        let same = PaykitSigningWallet(host: host, publicKey: FakeAppHost.publicKey, sign: host.sign, revokeStore: {}, continuing: before)
-
-        same.noteSigner(isElsewhere: true)
-        XCTAssertEqual(changes(), 0)
-        same.noteSigner(isElsewhere: false)
-        XCTAssertEqual(changes(), 1)
-    }
-
-    /// Paykit runs one call of the signer at a time, and does nothing for another one meanwhile.
-    func testANewerDocumentWaitsWhileBitkitTakesThePubkyOverOrStartsItsAccountAgain() async {
-        let host = FakeAppHost()
-        var approval = approval(host)
-        let start = Date()
-        approval.now = { start }
-        await approval.resume()
-        let changes = countAppListChanges()
-
-        host.resumeErrors = [WalletError.Storage(failure: .InUse)]
-        identityUpdated(host)
-        approval.now = { start + 60 }
-        await approval.resume(onlyPending: true)
-
-        XCTAssertEqual(host.calls.suffix(2), ["resume", "resume"])
-        XCTAssertEqual(host.isSignedElsewhere, false)
-        XCTAssertEqual(changes(), 0)
     }
 
     func testNoOtherEventMakesTheSignersWorkDue() async {
@@ -898,7 +884,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         let ended = await approval.resume()
 
         XCTAssertEqual(ended.map(\.outcome), [])
-        XCTAssertEqual(changes(), 1)
+        XCTAssertEqual(changes(), 2, "Of the app, and of the resume's end")
         XCTAssertEqual(host.calls.last, "finish")
     }
 
@@ -1663,7 +1649,8 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
                         }
                     },
                     noteSigner: { self.isSignedElsewhere = $0 },
-                    saysElsewhere: saysElsewhere
+                    saysElsewhere: saysElsewhere,
+                    takeOverSigning: { _ in self.record("takeOver") }
                 ),
                 sign: { try await self.sign($0, $1) }, revokeStore: {}
             )

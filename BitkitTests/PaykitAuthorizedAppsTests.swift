@@ -407,7 +407,32 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
         await authorizedApps(host).accountStartedAgain()
 
-        XCTAssertEqual(changes(), 1)
+        XCTAssertEqual(changes(), 2, "Of the resume's end, and of the disconnects'")
+    }
+
+    /// It begins before the takeover is over. Only the look for a newer document waits for that.
+    func testWhatATakeoverOfTheUsersLeftGoesOnAtItsEnd() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId, .removed)]
+        let grants = Grants()
+        var apps = authorizedApps(host, grants)
+        let start = Date()
+        apps.approval.now = { start }
+        await apps.approval.resume()
+        try await host.wallet?.takeOverSigning(identitySecret: Data(repeating: 0x11, count: 32))
+
+        var ending = apps
+        ending.approval.isTakingOver = { true }
+        host.identityUpdates.note(in: [WalletEvent(id: Data([1]), owners: [], data: .account(event: .identityUpdated(version: 2)))])
+        ending.approval.now = { start + 1 }
+        await ending.accountStartedAgain()
+        XCTAssertEqual(host.calls, ["prepare", "resume", "takeOver", "prepare", "resume", "revoke", "grants"])
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+
+        apps.approval.now = { start + 61 }
+        await apps.approval.resume(onlyPending: true)
+        XCTAssertEqual(host.calls.suffix(2), ["prepare", "resume"], "The newer document is still looked at")
+        XCTAssertEqual(host.calls.count, 9)
     }
 
     func testNamesKeptAtTheSameTimeAreAllKept() {

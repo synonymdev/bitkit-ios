@@ -64,8 +64,6 @@ final class PaykitSigningWallet: Sendable {
     let progress: PaykitAppApprovalProgress
     /// Whether a run goes on with the disconnects that were cut short.
     let isFinishingDisconnects = OSAllocatedUnfairLock(initialState: false)
-    /// Whether another installation signs for the identity, as noted last.
-    private let isSignedElsewhere: OSAllocatedUnfairLock<Bool>
     /// Nil where Pubky Ring signs for the identity.
     private let signerCare: SignerCare?
     private let host: PaykitAppApprovalHost
@@ -85,7 +83,6 @@ final class PaykitSigningWallet: Sendable {
         let earlier = earlier?.publicKey == publicKey ? earlier : nil
         shopAnswers = earlier?.shopAnswers ?? OSAllocatedUnfairLock(initialState: [:])
         progress = earlier?.progress ?? PaykitAppApprovalProgress()
-        isSignedElsewhere = earlier?.isSignedElsewhere ?? OSAllocatedUnfairLock(initialState: false)
         self.host = host
         self.signerCare = signerCare
         self.publicKey = publicKey
@@ -142,14 +139,6 @@ final class PaykitSigningWallet: Sendable {
             try signerCare?.noteSigner(isElsewhere)
         } catch {
             Logger.warn("Who signs for the Paykit identity not kept: \(PaykitWalletService.describe(error))", context: "PaykitSigningWallet")
-        }
-        let wasElsewhere = isSignedElsewhere.withLock { noted in
-            defer { noted = isElsewhere }
-            return noted
-        }
-        if isElsewhere != wasElsewhere {
-            // An open list of the apps shows who signs.
-            NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil)
         }
     }
 
@@ -477,8 +466,9 @@ struct PaykitAppApproval: Sendable {
 
     var approveGrant: PaykitGrantApprover.Approval = PaykitGrantApprover.approveWithCore
     var identityUpdates = PaykitIdentityUpdates.shared
-    /// A deletion of the profile takes the wallet away, so nothing goes on by itself meanwhile.
     var isDeletingProfile: @Sendable () async -> Bool = { await PubkyProfileManager.isProfileDeletionInFlight }
+    /// Whether the user's tap to have Bitkit manage its pubky is under way.
+    var isTakingOver: @Sendable () -> Bool = { PaykitManageHere.current != nil }
     /// Told that the signer stopped, or goes on.
     var accountLoss = PaykitAccountLoss.shared
     /// Told of a shop whose approval completed after a stop, and of its other links, whose accounts wait for their own.
@@ -581,16 +571,19 @@ struct PaykitAppApproval: Sendable {
     ///   identity's document, at most once a minute. Paykit ends an approval that stays pending.
     @discardableResult
     func resume(onlyPending: Bool = false) async -> [ResumedAppApproval] {
-        guard !isOwnKeyHeldBack(), await !isDeletingProfile(), let wallet = await wallet() else { return [] }
+        guard !isOwnKeyHeldBack(), let wallet = await wallet() else { return [] }
         return await wallet.takeTurn {
-            // Again: a refusal can have been noted, or a deletion begun, while another call had its turn.
-            guard !isOwnKeyHeldBack(), await !isDeletingProfile() else { return [] }
+            // Again: a refusal can have been noted while another call had its turn.
+            guard !isOwnKeyHeldBack() else { return [] }
             let progress = wallet.progress
-            if identityUpdates.take() {
+            // Until these are over a newer document stays noted. What was cut short goes on also meanwhile.
+            if await !isDeletingProfile(), !isTakingOver(), !accountLoss.state.isRunning, identityUpdates.take() {
                 progress.resumeSoon()
             }
             // Asked before the key is read: the feed resumes after each of its reads.
             guard progress.beginResume(now: now(), onlyPending: onlyPending) else { return [] }
+            // However it ends, an open list of the apps then shows who signs.
+            defer { NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil) }
             guard let secretKeyHex = secretKeyHex(), let signer = Self.signer(secretKeyHex, for: wallet) else {
                 progress.resumeSoon()
                 return []
