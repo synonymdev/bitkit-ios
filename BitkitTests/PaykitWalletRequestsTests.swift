@@ -14642,7 +14642,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let changes: [(name: String, duringTheLook: Change, reads: Int, looks: Int)] = [
             ("nothing", { _ in }, 1, 1),
             ("a read", { host in _ = await host.reading(wallet) { read } }, 1, 2),
-            ("a read that failed", { host in _ = try? await host.reading(wallet) { throw URLError(.timedOut) } }, 1, 2),
+            ("a read that failed", { host in _ = try? await host.reading(wallet) { throw URLError(.timedOut) } }, 2, 2),
             ("the app was left", { host in host.returned() }, 2, 2),
             ("a short look", { _ in now.withLock { $0 += 4.9 } }, 1, 1),
             ("a long look", { _ in now.withLock { $0 += 5 } }, 2, 2),
@@ -14863,7 +14863,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var byHand = request
         byHand.id = requestId
         await wallet.set(requests: [byHand, request])
-        let resumes = PaykitPaymentResumes()
+        // Nothing else has Paykit asked again.
+        let resumes = PaykitPaymentResumes(sleep: { _ in throw CancellationError() })
         let earlier = paymentEntry("a0", stage: .paying)
         let asks = OSAllocatedUnfairLock(initialState: 0)
         let asking = Task {
