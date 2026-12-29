@@ -94,17 +94,19 @@ final class SparkAlonePaymentTests: XCTestCase {
     /// An address, a way to pay in USDT, a deposit on its way and leaving Spark each keep a request waiting.
     @MainActor
     func testOnlyARequestNothingElseCanPayIsRefusedWithoutTheNode() {
-        let refuses = { (takesAddress: Bool, takesUsdt: Bool, depositSats: UInt64, isExiting: Bool) in
+        let refuses = { (takesAddress: Bool, takesUsdt: Bool, depositSats: UInt64, isExiting: Bool, isTransferring: Bool) in
             SendSheet.refusesWithoutNode(
-                takesAddress: takesAddress, takesUsdt: takesUsdt, sparkDepositSats: depositSats, isSparkExiting: isExiting
+                takesAddress: takesAddress, takesUsdt: takesUsdt, sparkDepositSats: depositSats, isSparkExiting: isExiting,
+                hasActiveTransfer: isTransferring
             )
         }
 
-        XCTAssertTrue(refuses(false, false, 0, false))
-        XCTAssertFalse(refuses(true, false, 0, false), "An address")
-        XCTAssertFalse(refuses(false, true, 0, false), "USDT")
-        XCTAssertFalse(refuses(false, false, 1, false), "A deposit on its way")
-        XCTAssertFalse(refuses(false, false, 0, true), "Leaving Spark")
+        XCTAssertTrue(refuses(false, false, 0, false, false))
+        XCTAssertFalse(refuses(true, false, 0, false, false), "An address")
+        XCTAssertFalse(refuses(false, true, 0, false, false), "USDT")
+        XCTAssertFalse(refuses(false, false, 1, false, false), "A deposit on its way")
+        XCTAssertFalse(refuses(false, false, 0, true, false), "Leaving Spark")
+        XCTAssertFalse(refuses(false, false, 0, false, true), "A transfer under way")
     }
 
     func testSparkAlonePaysOnlyWhatAWalletKnownToHaveNoChannelCanPayOverIt() throws {
