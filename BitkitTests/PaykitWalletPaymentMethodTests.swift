@@ -1847,7 +1847,11 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertLessThan(ended.duration, .seconds(5))
     }
 
-    func testAPaymentTheRailReportsIsNews() {
+    func testAPaymentTheRailReportsIsNews() throws {
+        let service = Bitkit.LightningService.shared
+        let attempts = service.railAttemptsStore
+        service.railAttemptsStore = try makeIsolatedDefaults()
+        defer { service.railAttemptsStore = attempts }
         let hash = String(repeating: "ab", count: 32)
         let heard = OSAllocatedUnfairLock(initialState: [String]())
         let listening = Bitkit.LightningService.shared.paymentEnds.sink { hash in heard.withLock { $0.append(hash) } }
