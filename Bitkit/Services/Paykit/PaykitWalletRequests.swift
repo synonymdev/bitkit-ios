@@ -3534,8 +3534,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     }
                     orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)
                     if record.recurring {
-                        orders[index].paidPeriods = record.periods.filter(\.credited).map { .init($0.billingPeriod) }
-                        orders[index].submittedPeriods = record.periods.filter { $0.paid && !$0.credited }.map { .init($0.billingPeriod) }
+                        // Another call can have credited one since these records were read.
+                        let credited = orders[index].paidPeriods ?? []
+                        let isPaid = { (period: PeriodView) in period.credited || credited.contains(.init(period.billingPeriod)) }
+                        orders[index].paidPeriods = record.periods.filter(isPaid).map { .init($0.billingPeriod) }
+                        orders[index].submittedPeriods = record.periods.filter { $0.paid && !isPaid($0) }.map { .init($0.billingPeriod) }
                         orders[index].keepReceipts(of: record.periods, payments: verified)
                     }
                 }

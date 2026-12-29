@@ -13781,6 +13781,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.paidPeriods, [.init(startsAt: 0, endsAt: 1)], "A proof alone doesn't show that the money came")
     }
 
+    /// Two calls can read them at the same time, and the one that read them first can be the last to save.
+    func testACreditedPeriodStaysPaidAfterOlderRecords() async throws {
+        let hash = Data(repeating: 6, count: 32)
+        var order = try sentOrder(to: key(2).publicKey)
+        order.frequency = .monthly
+        order.requestHash = hash
+        try orders.save([order])
+        let records = [true, false].map { isCredited in
+            var request = payee(2, hash: hash, status: .accepted, recurring: true)
+            request.periods = [isCredited, false].enumerated().map { index, isCredited in
+                PeriodView(
+                    record: Data([UInt8(20 + index)]), billingPeriod: BillingPeriod(startsAt: UInt64(index), endsAt: UInt64(index + 1)),
+                    details: [], paid: true, credited: isCredited, receipt: nil
+                )
+            }
+            return request
+        }
+        let host = host()
+
+        for record in records {
+            await wallet.set(activity: [[record]])
+            try await host.followOrders(wallet)
+
+            XCTAssertEqual(orders.saved.first?.paidPeriods, [.init(startsAt: 0, endsAt: 1)])
+            XCTAssertEqual(orders.saved.first?.submittedPeriods, [.init(startsAt: 1, endsAt: 2)])
+        }
+    }
+
     func testAPeriodWhoseProofIsNotConfirmedYetIsListedAsPending() async throws {
         let hash = Data(repeating: 6, count: 32)
         var order = try sentOrder(to: key(2).publicKey)
