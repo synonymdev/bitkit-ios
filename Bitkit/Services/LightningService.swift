@@ -311,6 +311,21 @@ class LightningService: NodeLifecycleService {
         hasNode && runningState.withLock { $0 }
     }
 
+    private let sparkMoveCount = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Rises as money begins and ends to move between Savings and Spark.
+    var sparkMoves: Int {
+        sparkMoveCount.withLock { $0 }
+    }
+
+    /// What `sparkMoves` was before the cached balances were read.
+    @MainActor private(set) var sparkMovesBeforeBalances = 0
+
+    /// The balances cached until now are then from before the move.
+    func noteSparkMove() {
+        sparkMoveCount.withLock { $0 += 1 }
+    }
+
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
     private var storedEventCallback: (@MainActor (Event) -> Void)?
@@ -1972,11 +1987,13 @@ class LightningService: NodeLifecycleService {
     static let sparkHistoryUnseededSinceKey = "sparkHistoryUnseededSince"
 
     /// Called as a wallet is restored, before the node or Spark starts. A backup of the device brings the preferences without
-    /// the wallet, so what they say of the node's sends and channels may be out of date: both are unknown until it lists and
-    /// publishes them again. The kept hashes stay, as they only hold more.
+    /// the wallet, so what they say of the node's sends, channels and balance may be out of date: all are unknown until it lists
+    /// and publishes them again. The kept hashes stay, as they only hold more.
     func markSparkHistoryUnseeded() {
         let since = Int(now().timeIntervalSince1970)
         UserDefaults.standard.removeObject(forKey: "channelCount")
+        // The key, not `WalletViewModel`, which the other targets that compile this file don't have.
+        UserDefaults.standard.removeObject(forKey: "satsWithoutSpark")
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsSeededKey)
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)
@@ -3192,6 +3209,7 @@ extension LightningService {
 
         do {
             let wipes = await MainActor.run { wipeCount }
+            let moves = sparkMoves
             // Fetch all values in a single background queue call
             let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
@@ -3208,6 +3226,10 @@ extension LightningService {
                 guard isConfigured(node) else { return }
                 cachedStatus = newStatus
                 cachedBalances = newBalances
+                // A node whose start failed, or that stopped itself, answers with what it knew before the move
+                if newStatus.isRunning {
+                    sparkMovesBeforeBalances = moves
+                }
                 cachedPeers = newPeers
                 cachedChannels = newChannels
                 // This read can be older than the one that saved a new channel, so it never saves none. A count too high
@@ -3231,6 +3253,11 @@ extension LightningService {
         cachedChannels = nil
     }
 
+    /// Sets up a test's own node, or none.
+    func setNodeForTesting(_ node: Node?) {
+        setupLock.withLock { configuredNode = node.map { ($0, "") } }
+    }
+
     /// Replaces the cached status in tests, which have no node to read one from.
     @MainActor
     func setCachedStatusForTesting(_ status: NodeStatus?) {
@@ -3240,7 +3267,7 @@ extension LightningService {
     /// Replaces the cached balances in tests, which have no node to read them from.
     @MainActor
     func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
-        cachedBalances = balances
+        (cachedBalances, sparkMovesBeforeBalances) = (balances, sparkMoves)
     }
 
     /// Replaces the cached channels in tests, which have no node to read them from.

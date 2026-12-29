@@ -18,21 +18,26 @@ class WalletViewModel: ObservableObject {
     @AppStorage("spendableOnchainBalanceSats") var spendableOnchainBalanceSats: Int = 0 // The spendable balance of our on-chain wallet
     /// Last reported channel limit, seeded from the legacy Spending limit before the first separate snapshot.
     @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
-    static let satsWithoutSparkKey = "satsWithoutSpark"
+    nonisolated static let satsWithoutSparkKey = "satsWithoutSpark"
     /// What `totalLightningSats` and `totalBalanceSats` hold besides Spark, as the node last reported it; nil while unknown.
     /// One stored value, so both are always of the same report.
-    private var satsWithoutSpark: (lightning: Int, all: Int)? {
+    private var satsWithoutSpark: (lightning: Int, all: Int, toSpending: Int)? {
         get {
-            guard let sats = UserDefaults.standard.array(forKey: Self.satsWithoutSparkKey) as? [Int], sats.count == 2 else { return nil }
-            return (sats[0], sats[1])
+            guard let sats = UserDefaults.standard.array(forKey: Self.satsWithoutSparkKey) as? [Int], sats.count == 3 else { return nil }
+            return (sats[0], sats[1], sats[2])
         }
         set {
-            UserDefaults.standard.set(newValue.map { [$0.lightning, $0.all] }, forKey: Self.satsWithoutSparkKey)
+            UserDefaults.standard.set(newValue.map { [$0.lightning, $0.all, $0.toSpending] }, forKey: Self.satsWithoutSparkKey)
         }
     }
 
-    /// The same for `balanceInTransferToSpending`, which isn't stored; nil before the first update of a launch.
-    private var transferToSpendingWithoutSparkSats: Int?
+    /// Money moves between Savings and Spark. What the node last reported besides Spark's may then hold what Spark's
+    /// balance holds too, or miss what left it, so it is forgotten and the last totals stay until the node reports again.
+    nonisolated static func forgetSatsWithoutSpark() {
+        LightningService.shared.noteSparkMove()
+        UserDefaults.standard.removeObject(forKey: satsWithoutSparkKey)
+    }
+
     /// Counts the wipes, so an update that began before one shows nothing after it, also one of an earlier view model.
     private static var balanceWipes = 0
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
@@ -205,6 +210,8 @@ class WalletViewModel: ObservableObject {
 
     /// Whether an emergency exit moves Spark's balance to savings; tests pass their own.
     var isSparkExiting: () -> Bool = { SparkManager.shared.isExiting }
+    /// What a running exit still brings to Savings; tests pass their own.
+    var sparkExitInTransfer: () -> (transferId: String, sats: UInt64)? = { SparkExitManager.shared.inTransfer }
 
     /// The public Paykit endpoints a received payment or a closed channel changes; tests pass their own.
     var publicEndpoints = PaykitPublicEndpoints.shared
@@ -1787,12 +1794,11 @@ class WalletViewModel: ObservableObject {
 
         do {
             try? await transferService.syncTransferStates()
-            let state = try await balanceManager.deriveBalanceState(exitInTransfer: SparkExitManager.shared.inTransfer)
+            let state = try await balanceManager.deriveBalanceState(exitInTransfer: sparkExitInTransfer())
             guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
-            balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
-            transferToSpendingWithoutSparkSats = Int(state.balanceInTransferToSpending)
-            balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
+            // A stopped node leaves its last report, and a read can have begun before the money moved.
+            let isCurrent = state.sparkMoves == lightningService.sparkMoves
             // During an emergency exit the exit's leaves are on their way to savings and counted there instead; what
             // Spark holds beyond them stays in Spending.
             let outsideExitSats = SparkExitManager.shared.record.flatMap {
@@ -1804,15 +1810,20 @@ class WalletViewModel: ObservableObject {
                 outsideExitSats: outsideExitSats
             )
 
-            // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report. An
-            // exit counts part of Spark's balance in savings, also in a report from before it was cancelled, so what isn't
-            // Spark's is unknown until an update without one.
-            satsWithoutSpark = beganExiting || isSparkExiting() ? nil : (Int(state.totalLightningSats), Int(state.totalBalanceSats))
-
             // Update display values with adjusted balances
-            totalOnchainSats = Int(state.totalOnchainSats)
-            totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
-            totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+            if isCurrent {
+                // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report.
+                // An exit counts part of Spark's balance in savings, also in a report from before it was cancelled, so what
+                // isn't Spark's is unknown until an update without one.
+                satsWithoutSpark = beganExiting || state.countsSparkExit || isSparkExiting()
+                    ? nil
+                    : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
+                balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
+                balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
+                totalOnchainSats = Int(state.totalOnchainSats)
+                totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
+                totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
+            }
             // A payment goes over one rail, so the larger of the two balances caps it.
             maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
@@ -1828,6 +1839,8 @@ class WalletViewModel: ObservableObject {
                 channelFundableBalanceSats = fundableSats
             }
 
+            guard wipes == Self.balanceWipes else { return }
+
             // Get force close timelock from active transfers
             let activeTransfers = try? transferService.getActiveTransfers()
             let forceCloseTransfer = activeTransfers?.first {
@@ -1838,6 +1851,8 @@ class WalletViewModel: ObservableObject {
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
+            // The wipe leaves the channel limit unknown, which this would set to none.
+            guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
             maxSendLightningSats = Self.maxSendLightningWithoutNode(
                 channelSats: &maxSendChannelSats,
@@ -1860,9 +1875,7 @@ class WalletViewModel: ObservableObject {
         let pendingSats = Int(SparkManager.shared.pendingDepositSats)
         totalLightningSats = satsWithoutSpark.lightning + Int(sparkSats)
         totalBalanceSats = satsWithoutSpark.all + Int(sparkSats) + pendingSats
-        if let transferToSpendingWithoutSparkSats {
-            balanceInTransferToSpending = transferToSpendingWithoutSparkSats + pendingSats
-        }
+        balanceInTransferToSpending = satsWithoutSpark.toSpending + pendingSats
     }
 
     /// The balance a payment of `amountSats` from Spending is compared with. Where Spark alone pays it while the node isn't

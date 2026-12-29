@@ -444,6 +444,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     }
 
     func testSparkFundingThatGrewAfterApprovalIsRefusedBeforeBroadcast() async throws {
+        snapshotAppDefaults(WalletViewModel.satsWithoutSparkKey)
         // The approved quote: 99000 reaches Spark for a 500 sat mining fee.
         for (isMax, amount, fee, valid): (Bool, UInt64, UInt64?, Bool) in [
             (true, 99000, 500, true), (true, 99000, 400, true),
@@ -471,6 +472,39 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
                 XCTAssertEqual(sender.broadcasts, 0)
                 XCTAssertTrue(store.snapshot().isEmpty)
             }
+        }
+    }
+
+    /// What the node reported besides Spark's balance doesn't go with it once a funding goes out, also a second time.
+    func testAFundingOfSparkForgetsWhatTheBalanceHoldsBesidesSpark() async throws {
+        let key = WalletViewModel.satsWithoutSparkKey
+        snapshotAppDefaults(key)
+        for isSparkFunding in [true, false] {
+            let store = MemoryAttemptStore()
+            let funding = OnchainSendAttemptService(store: store)
+            let sender = PreparedAttemptNodeMock()
+            sender.onBroadcast = {
+                XCTAssertEqual(UserDefaults.standard.object(forKey: key) == nil, isSparkFunding, "As it goes out")
+                // The node reports while the funding goes out.
+                UserDefaults.standard.set([0, 0, 0], forKey: key)
+            }
+            UserDefaults.standard.set([0, 0, 0], forKey: key)
+
+            _ = try await funding.send(
+                using: sender, address: "spark", amountSats: sender.amount, satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
+                followupContext: .init(feeSats: 500, feeRate: 2, tags: [], contact: nil, createdAt: 0), isSparkFunding: isSparkFunding
+            )
+            XCTAssertEqual(UserDefaults.standard.object(forKey: key) == nil, isSparkFunding, "Sent")
+
+            UserDefaults.standard.set([0, 0, 0], forKey: key)
+            let attempt = try XCTUnwrap(store.snapshot().first)
+            sender.txid = String(repeating: "cd", count: 32)
+            _ = try await funding.retrySamePayment(
+                using: sender, context: .init(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid),
+                authorize: { _, _ in }
+            )
+            XCTAssertEqual(sender.broadcasts, 2)
+            XCTAssertEqual(UserDefaults.standard.object(forKey: key) == nil, isSparkFunding, "Sent again")
         }
     }
 

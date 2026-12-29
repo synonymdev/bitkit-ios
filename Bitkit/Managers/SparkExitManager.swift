@@ -26,7 +26,13 @@ final class SparkExitManager {
     private static let reconnectTimeoutSeconds: TimeInterval = 20
 
     private(set) var record: SparkExitRecord? {
-        didSet { noteBalanceInputs() }
+        didSet {
+            // Only the node tells what the exit brought to Savings, or what comes back there after a cancel.
+            if oldValue?.isActive == true, record?.isActive == false {
+                WalletViewModel.forgetSatsWithoutSpark()
+            }
+            noteBalanceInputs()
+        }
     }
 
     private(set) var quote: SparkExitQuote?
@@ -2098,11 +2104,17 @@ final class SparkExitManager {
         id.hasPrefix(notificationId(SparkExitReminder(id: "", fireAt: Date()), record: record)) && id.contains("funding-")
     }
 
-    private nonisolated static func clearReminders() {
+    /// Removes the exit's reminders that are still to come; tests replace it, as the notification center is the app's own.
+    static var removePendingReminders: () -> Void = {
+        let prefix = notificationPrefix
         UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
             UNUserNotificationCenter.current()
-                .removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter { $0.hasPrefix(notificationPrefix) })
+                .removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter { $0.hasPrefix(prefix) })
         }
+    }
+
+    private static func clearReminders() {
+        removePendingReminders()
         UserDefaults.standard.removeObject(forKey: remindersKey)
     }
 }

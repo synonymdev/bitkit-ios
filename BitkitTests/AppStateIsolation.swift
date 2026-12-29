@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
+import os
 import XCTest
 
 /// Helpers that keep a test suite off the host app's own state.
@@ -78,6 +79,18 @@ extension XCTestCase {
         for key in keys {
             try Keychain.delete(key: key)
         }
+    }
+
+    /// Keeps a wipe in a test from removing the reminders in the app's notification center, until the test ends.
+    /// Returns how often it tried.
+    @MainActor
+    @discardableResult
+    func keepExitReminders() -> () -> Int {
+        let remove = SparkExitManager.removePendingReminders
+        let tries = OSAllocatedUnfairLock(initialState: 0)
+        SparkExitManager.removePendingReminders = { tries.withLock { $0 += 1 } }
+        addTeardownBlock { @MainActor in SparkExitManager.removePendingReminders = remove }
+        return { tries.withLock { $0 } }
     }
 
     /// Restores `keys` in `UserDefaults.standard` when the test ends, removing any that are absent

@@ -231,7 +231,7 @@ final class SparkAlonePaymentTests: XCTestCase {
 
     func testAnInvoiceFromBeforeARestoreIsStillRefused() async {
         // The restore is a second after the invoice was made.
-        snapshotAppDefaults("channelCount")
+        snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey)
         service.markSparkHistoryUnseeded()
         spark.sendStatus = .succeeded
 
@@ -247,8 +247,9 @@ final class SparkAlonePaymentTests: XCTestCase {
     }
 
     func testARestoreForgetsWhatWasKnownOfTheNodeSoItsNextListingAddsEverySend() async throws {
-        snapshotAppDefaults("channelCount")
+        snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey)
         UserDefaults.standard.set(0, forKey: "channelCount")
+        UserDefaults.standard.set([0, 0, 0], forKey: WalletViewModel.satsWithoutSparkKey)
         service.storedChannelCount = { UserDefaults.standard.object(forKey: "channelCount") as? Int }
         let listedAt = 1_000_000
         service.railAttemptsStore.set(listedAt, forKey: Self.listedAtKey)
@@ -258,6 +259,7 @@ final class SparkAlonePaymentTests: XCTestCase {
         service.markSparkHistoryUnseeded()
 
         XCTAssertNil(UserDefaults.standard.object(forKey: "channelCount"))
+        XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey))
         XCTAssertFalse(sparkAlone())
         let older = String(repeating: "cd", count: 32)
         XCTAssertEqual(service.keptLdkAttempt(paymentHash: older, asksNode: true), .unlisted)
