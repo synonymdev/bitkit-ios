@@ -135,8 +135,15 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(nodeAsked, 0)
     }
 
-    func testASparkOnlySendIsRefusedBeforeTheNodeEverListedItsPayments() async {
-        service.railAttemptsStore.removeObject(forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+    func testASparkOnlySendIsRefusedWhileTheNodesSendsArentAllKept() async {
+        markNeverListed()
+
+        await assertRefused()
+        XCTAssertEqual(nodeAsked, 0)
+    }
+
+    func testASparkOnlySendIsRefusedAfterAWipeUntilTheNodeListsItsPayments() async {
+        service.forgetLdkAttempts()
 
         await assertRefused()
         XCTAssertEqual(nodeAsked, 0)

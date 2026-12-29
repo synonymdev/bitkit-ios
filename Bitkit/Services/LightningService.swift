@@ -2276,8 +2276,9 @@ class LightningService: NodeLifecycleService {
             } else if hasAttempt(paymentHash: paymentHash, key: Self.ldkAttemptsKey) {
                 Logger.warn("Refused paying '\(paymentHash)', the node can't list the earlier attempt now", context: "LightningService")
                 throw Self.pendingDuplicate(paymentHash: paymentHash)
-            } else if !hasSeededLdkAttempts {
-                Logger.warn("Refused paying '\(paymentHash)' until the node lists its earlier payments once", context: "LightningService")
+            } else if asksNode ? !hasSeededLdkAttempts : !hasCompleteLdkAttempts {
+                // A send that doesn't ask the node goes by the kept hashes alone, so those must be all of them.
+                Logger.warn("Refused paying '\(paymentHash)' until the node lists its earlier payments", context: "LightningService")
                 throw AppError(serviceError: .nodeNotStarted)
             }
         }
