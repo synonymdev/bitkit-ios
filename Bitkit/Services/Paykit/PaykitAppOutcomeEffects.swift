@@ -28,7 +28,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 
     let checks: PaykitPaymentChecks
     let linkContact: @Sendable (_ publicKey: String, _ activity: Activity) async throws -> Void
-    let notify: @MainActor @Sendable (Notice) -> Void
+    /// Returns whether the user was told.
+    let notify: @MainActor @Sendable (Notice) async -> Bool
     /// Shows a paid attempt that a hardware wallet signed in that wallet's activity, with its payee and tags: only its
     /// watcher would show it otherwise, later and without them.
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
@@ -68,7 +69,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 try PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
             }
         },
-        notify: { show($0) },
+        notify: { await deliver($0) },
         recordSigned: { attempt, publicKey in
             guard let signed = attempt.signedTransaction,
                   let sats = PaykitBitcoin.satsRoundedUp(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
@@ -171,13 +172,12 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
-    /// Whether it was told: the identity that paid can have left meanwhile.
+    /// Whether it was told: the identity that paid can leave until then.
     @MainActor
     @discardableResult
-    private func tell(_ notice: Notice, removals: Int) -> Bool {
+    private func tell(_ notice: Notice, removals: Int) async -> Bool {
         guard ToastWindowManager.paymentToastRemovals == removals else { return false }
-        notify(notice)
-        return true
+        return await notify(notice)
     }
 
     func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) throws {
@@ -232,9 +232,20 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
+    /// Shows `notice` and returns whether the user was told. That of an automatic payment gets to iOS or a toast only later, and can be
+    /// dropped until then.
+    @MainActor
+    private static func deliver(_ notice: Notice) async -> Bool {
+        guard case .paidAutomatically = notice else {
+            show(notice)
+            return true
+        }
+        return await withCheckedContinuation { show(notice, delivery: PaykitNoticeDelivery($0)) }
+    }
+
     /// Nothing else tells such an end, so a message about another payment waits until this one was there to read.
     @MainActor
-    static func show(_ notice: Notice) {
+    static func show(_ notice: Notice, delivery: PaykitNoticeDelivery? = nil) {
         guard !ToastWindowManager.areToastsDisabled() else { return }
         switch notice {
         case .paid:
@@ -247,7 +258,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 interruptible: false
             ))
         case let .paidAutomatically(counterparty, sats):
-            PaykitWalletAllowances.tell(.paidAutomatically(counterparty: counterparty, sats: sats))
+            PaykitWalletAllowances.tell(.paidAutomatically(counterparty: counterparty, sats: sats, delivery: delivery))
         case .failed:
             showFailure(t("wallet__payment_request_failed"))
         case .contactPaymentFailed:

@@ -1649,7 +1649,7 @@ struct AppScene: View {
         switch event {
         case let .offersAccepted(counterparties):
             announceAcceptedAllowanceOffers(from: counterparties)
-        case let .paidAutomatically(counterparty, sats):
+        case let .paidAutomatically(counterparty, sats, delivery):
             let title = t("subscriptions__allowance_executed_title")
             let description = t(
                 "subscriptions__allowance_executed_description",
@@ -1658,7 +1658,7 @@ struct AppScene: View {
                     "name": contactsManager.nameInText(counterparty),
                 ]
             )
-            PaykitAllowanceNotifier.post(title: title, body: description) {
+            PaykitAllowanceNotifier.post(title: title, body: description, delivery: delivery) {
                 app.toast(
                     type: .lightning, title: title, description: description, accessibilityIdentifier: "AllowancePaidToast",
                     interruptible: false

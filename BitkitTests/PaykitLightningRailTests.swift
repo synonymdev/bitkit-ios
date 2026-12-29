@@ -971,7 +971,11 @@ final class PaykitLightningRailTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: checks) }
         let told = OSAllocatedUnfairLock(initialState: [String]())
         let effects = PaykitAppOutcomeEffects(
-            checks: PaykitPaymentChecks(url: checks), linkContact: { _, _ in }, notify: { notice in told.withLock { $0.append("\(notice)") } }
+            checks: PaykitPaymentChecks(url: checks), linkContact: { _, _ in },
+            notify: { notice in
+                told.withLock { $0.append("\(notice)") }
+                return true
+            }
         )
         await hideToasts()
         let toasts = ToastWindowManager.shared.$currentToast.compactMap { $0?.accessibilityIdentifier }.sink { id in told.withLock { $0.append(id) } }
