@@ -207,6 +207,20 @@ final class SparkAlonePaymentTests: XCTestCase {
         manager.sdk = previous
     }
 
+    func testTheChannelCountIsKeptAsReadAndNeverAcrossAWipe() {
+        let previous = UserDefaults.standard.object(forKey: "channelCount")
+        defer { UserDefaults.standard.set(previous, forKey: "channelCount") }
+        let wipes = service.wipeCount
+
+        service.keepChannelCount(1, readAfterWipes: wipes)
+        XCTAssertEqual(UserDefaults.standard.object(forKey: "channelCount") as? Int, 1)
+
+        service.clearCache()
+        UserDefaults.standard.removeObject(forKey: "channelCount")
+        service.keepChannelCount(1, readAfterWipes: wipes)
+        XCTAssertNil(UserDefaults.standard.object(forKey: "channelCount"))
+    }
+
     func testAPaymentSparkAloneMadeEndsWhileTheNodeQueueIsBusy() async throws {
         let release = DispatchSemaphore(value: 0)
         let blocked = expectation(description: "The node queue is busy")

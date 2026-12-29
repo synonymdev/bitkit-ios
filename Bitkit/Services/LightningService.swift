@@ -250,6 +250,8 @@ class LightningService: NodeLifecycleService {
 
     // Cached values to avoid blocking LDK calls on main thread
     // MainActor isolated to prevent data races between background writes and UI reads
+    /// How often a wallet's Lightning data was wiped, so a read begun before a wipe isn't kept for the next wallet.
+    @MainActor private(set) var wipeCount = 0
     @MainActor private var cachedBalances: BalanceDetails?
     @MainActor private var cachedPeers: [PeerDetails]?
     @MainActor private var cachedChannels: [ChannelDetails]?
@@ -696,11 +698,15 @@ class LightningService: NodeLifecycleService {
     private func refreshChannelCache() async {
         guard let node else { return }
 
+        let wipes = await MainActor.run { wipeCount }
         let channels = try? await ServiceQueue.background(.ldk) {
             node.listChannels()
         }
 
         await MainActor.run {
+            if let channels {
+                keepChannelCount(channels.count, readAfterWipes: wipes)
+            }
             let newChannels = Dictionary(uniqueKeysWithValues: (channels ?? []).map { ($0.channelId.description, $0) })
             for (key, value) in newChannels {
                 channelCache[key] = value
@@ -1873,6 +1879,13 @@ class LightningService: NodeLifecycleService {
     var railAttemptsStore: UserDefaults = .standard
     /// How many channels the node last published for this wallet, nil before it first did on this install.
     var storedChannelCount: () -> Int? = { UserDefaults.standard.object(forKey: "channelCount") as? Int }
+
+    /// Saved as soon as the node's channels are read, so a new channel still counts after the app was killed.
+    @MainActor
+    func keepChannelCount(_ count: Int, readAfterWipes wipes: Int) {
+        guard wipes == wipeCount else { return }
+        UserDefaults.standard.set(count, forKey: "channelCount")
+    }
     /// The clock a trim checks invoice expiries against; tests set it.
     var now: () -> Date = Date.init
     private static let railAttemptsKey = "channelFreeRailAttemptedPaymentHashes"
@@ -3086,6 +3099,7 @@ extension LightningService {
     /// Clear cached values - only call when wiping storage or resetting the wallet.
     @MainActor
     func clearCache() {
+        wipeCount += 1
         cachedStatus = nil
         cachedBalances = nil
         cachedPeers = nil
