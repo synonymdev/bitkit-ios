@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Foundation
 import Paykit
 import UserNotifications
@@ -67,6 +68,12 @@ final class PaykitPushRegistrationTests: XCTestCase {
             XCTFail("The relay refused the token")
         } catch WalletError.NeedsUser {}
         XCTAssertEqual(refused.calls.count, 1)
+    }
+
+    func testTheRelayGetsTheEnvironmentThatIssuedTheToken() {
+        XCTAssertEqual(PaykitPushRegistration.relay(at: "https://relay.test").platform, .apns(env: .sandbox), "Tests run in a debug build")
+        let released = PaykitPushRegistration.relay(at: "https://relay.test", environment: .production)
+        XCTAssertEqual(released, WalletPushRelay(origin: "https://relay.test", platform: .apns(env: .production)))
     }
 
     /// The user can have begun to pay, or left, while the relay answered.

@@ -74,7 +74,7 @@ final class PaykitPushRegistration {
                 isLinkedFromRing: PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
             )
             try await register(context, token: token, attempt: attempt) {
-                try await Self.registerOrRotate(wallet, at: WalletPushRelay(origin: origin, platform: .apns(env: .sandbox)), token: token) {
+                try await Self.registerOrRotate(wallet, at: Self.relay(at: origin), token: token) {
                     try await Self.callPushAfterPayments(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }, $0)
                 }
             }
@@ -169,6 +169,11 @@ final class PaykitPushRegistration {
         await withdraw(installation) {
             try await Self.callPush(of: wallet) { try await wallet.unregisterPush() }
         }
+    }
+
+    /// Apple issued the token for the environment that the other wakes register with too.
+    static func relay(at origin: String, environment: WakeEnvironment = WakeConfig.environment) -> WalletPushRelay {
+        WalletPushRelay(origin: origin, platform: .apns(env: environment == .sandbox ? .sandbox : .production))
     }
 
     /// `call` makes each push call, or throws when none may be made now.
