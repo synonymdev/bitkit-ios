@@ -422,7 +422,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
             let host = PaykitWalletAllowances(wallet: { nil }, state: state, identity: { identity })
             let model = PaykitAllowancesModel(host: host, underWay: PaykitActionsUnderWay())
             let app = AppViewModel()
-            let (_, sheet) = try Self.sheet(.allowanceSet(contact), allowances: model, app: app) { hidden == .inBackground }
+            let (_, sheet) = try Self.sheet(.allowanceSet(contact), allowances: model, app: app, isInBackground: { hidden == .inBackground })
             let hide = try await Self.present(sheet)
             defer { hide() }
             switch hidden {
@@ -483,7 +483,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         let allowance = try allowance()
         for isSwipedDown in [false, true] {
             var asked = 0
-            let (sheets, sheet) = try Self.sheet(.allowanceReview(allowance)) { asked += 1 }
+            let (sheets, sheet) = try Self.sheet(.allowanceReview(allowance), askAboutNotifications: { asked += 1 })
             let hide = try await Self.present(sheet)
             defer { hide() }
             if isSwipedDown {
