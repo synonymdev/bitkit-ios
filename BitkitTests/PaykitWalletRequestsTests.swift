@@ -2846,14 +2846,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         attempt.allowance = "01"
         let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
         typealias Notices = [PaykitAppOutcomeEffects.Notice]
-        let cases: [(name: String, state: PaykitMethodAttempt.State, leaves: Bool, answer: PaymentOutcome, early: Notices, inAll: Notices)] = [
-            ("paid", .paid, false, paid, [notice], [notice]),
-            ("the app closes before Paykit's answer", .paid, false, .pending(attemptId: "a1"), [notice], [notice]),
-            ("still open as Paykit answers", .submitting, false, .pending(attemptId: "a1"), [], [notice]),
-            ("failed", .failed, false, .failed(attemptId: "a1", reason: "no route"), [], []),
-            ("signed out", .paid, true, paid, [], []),
+        typealias Change = (PaykitMemoryJournalStore) -> Void
+        let cases: [(
+            name: String, state: PaykitMethodAttempt.State, leaves: Bool, breaks: Change?, answer: PaymentOutcome, early: Notices, inAll: Notices
+        )] = [
+            ("paid", .paid, false, nil, paid, [notice], [notice]),
+            ("not written as Paykit answers", .paid, false, { $0.breakSaves() }, paid, [notice], [notice]),
+            ("not read as Paykit answers", .paid, false, { $0.breakStore() }, paid, [notice], [notice]),
+            ("the app closes before Paykit's answer", .paid, false, nil, .pending(attemptId: "a1"), [notice], [notice]),
+            ("still open as Paykit answers", .submitting, false, nil, .pending(attemptId: "a1"), [], [notice]),
+            ("failed", .failed, false, nil, .failed(attemptId: "a1", reason: "no route"), [], []),
+            ("signed out", .paid, true, nil, paid, [], []),
         ]
-        for (name, state, leaves, answer, early, inAll) in cases {
+        for (name, state, leaves, breaks, answer, early, inAll) in cases {
             ledger = PaykitMemoryLedger()
             let wallet = FakeWallet(plans: plans, orders: orders)
             self.wallet = wallet
@@ -2884,8 +2889,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(50))
             } else {
                 await eventually("it is told, \(name)") { !told.withLock { $0 }.isEmpty }
+                await eventually("that is saved, \(name)") { store.saved.first?.isToldPaid == true }
             }
             XCTAssertEqual(told.withLock { $0 }, early, name)
+            breaks?(store)
 
             await wallet.endPay()
             _ = try await payment.value

@@ -10,6 +10,7 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
     private let lock = NSLock()
     private var attempts: [PaykitMethodAttempt]
     private var failing = false
+    private var savesFail = false
     private var laterLoads: (change: LaterLoads, after: Int)?
 
     /// What the store holds for every load after the next few: nothing it can read, or no attempts.
@@ -42,8 +43,13 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
         lock.withLock { failing = true }
     }
 
+    /// It can still be read, as on a full disk.
+    func breakSaves() {
+        lock.withLock { savesFail = true }
+    }
+
     func repairStore() {
-        lock.withLock { failing = false }
+        lock.withLock { (failing, savesFail) = (false, false) }
     }
 
     func load() throws -> [PaykitMethodAttempt] {
@@ -67,7 +73,7 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
 
     func save(_ attempts: [PaykitMethodAttempt]) throws {
         try lock.withLock {
-            if failing {
+            if failing || savesFail {
                 throw CocoaError(.fileWriteUnknown)
             }
             self.attempts = attempts

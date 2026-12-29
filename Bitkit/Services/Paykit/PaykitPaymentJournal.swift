@@ -340,14 +340,10 @@ final class PaykitMethodJournal: @unchecked Sendable {
         return updated
     }
 
-    /// Saves that the user is told now that the attempt was paid, and answers whether nobody told it before. Nil for one it doesn't hold.
-    func noteToldPaid(_ attemptId: String) throws -> Bool? {
-        var isFirst: Bool?
-        try update(attemptId) {
-            isFirst = $0.isToldPaid != true
-            $0.isToldPaid = true
-        }
-        return isFirst
+    /// Saves that the user was told that the attempt was paid. Writes nothing when it is saved already.
+    func noteToldPaid(_ attemptId: String) throws {
+        guard try attempt(attemptId)?.isToldPaid != true else { return }
+        try update(attemptId) { $0.isToldPaid = true }
     }
 
     /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.
