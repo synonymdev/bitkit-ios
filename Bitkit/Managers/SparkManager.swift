@@ -85,6 +85,11 @@ final class SparkManager: ChannelFreeLightningRail {
         keptBalanceSats ?? balanceSats
     }
 
+    /// The shown balance once this run listed Spark's payments: before that, Spark can read 0 with the funds still there.
+    var listedBalanceSats: UInt64? {
+        canPayAlone ? shownBalanceSats : nil
+    }
+
     /// Spark can take payments: connected, and no force transfer to savings running.
     var isReceiving: Bool {
         isReady && !isExiting
@@ -2290,14 +2295,16 @@ final class SparkManager: ChannelFreeLightningRail {
             withdrewAll: withdrewAllAt != nil,
             isExiting: isExiting
         )
-        let changed = !isReady || Self.balancesChanged(
+        let isListed = Self.hasSynced(
+            after: nil, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil, lastSyncedAt: info.lastSyncedAt
+        )
+        // The same balance counts as changed once the list is complete, as it is shown without the node only then.
+        let changed = !isReady || (isListed && !hasReadableList) || Self.balancesChanged(
             from: SparkBalances(readSats: balanceSats, keptSats: keptBalanceSats, pendingSats: pendingDepositSats),
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
         balanceSats = info.balanceSats
-        hasReadableList = Self.hasSynced(
-            after: nil, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil, lastSyncedAt: info.lastSyncedAt
-        )
+        hasReadableList = isListed
         isReady = true
         keptBalanceSats = kept
         pendingDepositSats = pending

@@ -84,6 +84,24 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     }
 }
 
+/// Once `blocks` is set, stops the next balance update after it read the node's balances, until the signal.
+private final class BlockedTransferService: Bitkit.TransferService, @unchecked Sendable {
+    let released = DispatchSemaphore(value: 0)
+    let (blocked, block) = AsyncStream<Void>.makeStream()
+    var blocks = false
+
+    override func syncTransferStates() async throws {}
+
+    override func getActiveTransfers() throws -> [Bitkit.Transfer] {
+        if blocks {
+            blocks = false
+            block.yield()
+            released.wait()
+        }
+        return []
+    }
+}
+
 private final class CountingFollowup: OnchainSendLocalFollowupHandling, @unchecked Sendable {
     private let lock = NSLock()
     private var _count = 0
@@ -148,12 +166,13 @@ final class WalletViewModelWipeTests: XCTestCase {
         _ node: FakeNodeLifecycle,
         // In memory, so a start's settle never reads or writes the simulator wallet's saved sends.
         onchainAttemptService: OnchainSendAttemptService = OnchainSendAttemptService(store: MemoryAttemptStore()),
-        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        transferService: Bitkit.TransferService = Bitkit.TransferService(lightningService: .shared)
     ) -> WalletViewModel {
         skipRoutingDataCleanup()
         return WalletViewModel(
             nodeLifecycle: node,
-            transferService: Bitkit.TransferService(lightningService: .shared),
+            transferService: transferService,
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             onchainAttemptService: onchainAttemptService,
@@ -247,6 +266,37 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["stop", "wipeStorage"])
         XCTAssertFalse(node.hasNode)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    func testABalanceReadBeforeAWipeIsNotShownAfterIt() async throws {
+        snapshotAppDefaultsDomain()
+        let service = Bitkit.LightningService.shared
+        addTeardownBlock { @MainActor in service.setCachedBalancesForTesting(nil) }
+        service.setCachedBalancesForTesting(BalanceDetails(
+            totalOnchainBalanceSats: 50000, spendableOnchainBalanceSats: 50000, totalAnchorChannelsReserveSats: 0,
+            totalLightningBalanceSats: 20000, lightningBalances: [], pendingBalancesFromChannelClosures: []
+        ))
+        let transfers = BlockedTransferService(lightningService: service)
+        let wallet = makeWallet(FakeNodeLifecycle(), transferService: transfers)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalOnchainSats, 50000)
+        transfers.blocks = true
+        let update = Task { await wallet.updateBalanceState() }
+        for await _ in transfers.blocked {
+            break
+        }
+
+        // The node's own wipe forgets what was read from it.
+        service.setCachedBalancesForTesting(nil)
+        try await wallet.wipe()
+        transfers.released.signal()
+        await update.value
+
+        XCTAssertEqual(wallet.totalBalanceSats, 0)
+        XCTAssertEqual(wallet.totalOnchainSats, 0)
+        XCTAssertEqual(wallet.totalLightningSats, 0)
+        // Unknown again, so what the next wallet's Spark holds isn't added to this one's.
+        XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey))
     }
 
     func testWipeGivesUpOnAStartThatHangsAndTouchesNothing() async throws {

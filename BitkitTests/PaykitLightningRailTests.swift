@@ -58,6 +58,59 @@ final class PaykitLightningRailTests: XCTestCase {
         try await super.tearDown()
     }
 
+    /// A balance update stores the limit, and can still run when an automatic payment passed its first look.
+    func testWhatLightningCanSendNowCountsBeforeABalanceUpdateStoresIt() throws {
+        let service = Bitkit.LightningService.shared
+        let status = service.status
+        defer {
+            service.setCachedStatusForTesting(status)
+            service.setCachedChannelsForTesting(nil)
+        }
+        service.setCachedStatusForTesting(NodeStatus(
+            isRunning: true, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 1),
+            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: nil, latestFeeRateCacheUpdateTimestamp: nil,
+            latestRgsSnapshotTimestamp: nil, latestPathfindingScoresSyncTimestamp: nil, latestNodeAnnouncementBroadcastTimestamp: nil,
+            latestChannelMonitorArchivalHeight: nil
+        ))
+        let balances = try makeIsolatedDefaults()
+        balances.set(20, forKey: PaykitLivePaymentRails.lightningSendableKey)
+        let rails = PaykitLivePaymentRails(balances: balances, plans: plans, hasPaidActivity: { _ in false }, isNodeOn: { true })
+        let stoppedRails = PaykitLivePaymentRails(balances: balances, plans: plans, hasPaidActivity: { _ in false }, isNodeOn: { false })
+
+        spark.isReady = false
+        service.setCachedChannelsForTesting([channel(sats: 5000, isUsable: true), channel(sats: 9000, isUsable: false)])
+        XCTAssertTrue(PaykitAutomaticPayments.canPayNow(3000))
+        XCTAssertEqual(rails.spendableSats().lightning, 5000, "A channel became usable")
+        XCTAssertEqual(stoppedRails.spendableSats().lightning, 20, "A stopped node leaves its last channels")
+
+        service.setCachedChannelsForTesting([])
+        (spark.isReady, spark.balanceSats) = (true, 9978)
+        XCTAssertTrue(PaykitAutomaticPayments.canPayNow(3000))
+        XCTAssertEqual(rails.spendableSats().lightning, spark.readySendableSats, "Spark became ready")
+
+        balances.set(20000, forKey: PaykitLivePaymentRails.lightningSendableKey)
+        XCTAssertEqual(rails.spendableSats().lightning, 20000, "Nothing counts for less than before")
+    }
+
+    private func channel(sats: UInt64, isUsable: Bool) -> LDKNode.ChannelDetails {
+        LDKNode.ChannelDetails(
+            channelId: "\(sats)", counterpartyNodeId: "02", fundingTxo: nil, shortChannelId: nil, outboundScidAlias: nil,
+            inboundScidAlias: nil, channelValueSats: 100_000, unspendablePunishmentReserve: nil, userChannelId: "\(sats)",
+            feerateSatPer1000Weight: 253, outboundCapacityMsat: sats * 1000, inboundCapacityMsat: 0, confirmationsRequired: nil,
+            confirmations: nil, isOutbound: true, isChannelReady: true, isUsable: isUsable, isAnnounced: false, cltvExpiryDelta: nil,
+            counterpartyUnspendablePunishmentReserve: 0, counterpartyOutboundHtlcMinimumMsat: nil,
+            counterpartyOutboundHtlcMaximumMsat: nil, counterpartyForwardingInfoFeeBaseMsat: nil,
+            counterpartyForwardingInfoFeeProportionalMillionths: nil, counterpartyForwardingInfoCltvExpiryDelta: nil,
+            nextOutboundHtlcLimitMsat: sats * 1000, nextOutboundHtlcMinimumMsat: 0, forceCloseSpendDelay: nil,
+            inboundHtlcMinimumMsat: 0, inboundHtlcMaximumMsat: nil,
+            config: ChannelConfig(
+                forwardingFeeProportionalMillionths: 0, forwardingFeeBaseMsat: 0, cltvExpiryDelta: 0,
+                maxDustHtlcExposure: .fixedLimit(limitMsat: 0), forceCloseAvoidanceMaxFeeSatoshis: 0, acceptUnderpayingHtlcs: false
+            ),
+            claimableOnCloseSats: nil
+        )
+    }
+
     func testAnInvoiceIsPaidOnlyInTimeOnItsNetworkAndForItsAmount() throws {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let created = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch()))
