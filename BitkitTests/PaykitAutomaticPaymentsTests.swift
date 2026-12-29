@@ -4525,8 +4525,25 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await read([request()], by: service)
         canPay.withLock { $0 = true }
 
-        await service.sparkBecameReady()?.value
-        await service.sparkBecameReady()?.value
+        await service.sparkSendableChanged(from: nil, to: 1000)?.value
+        await service.sparkSendableChanged(from: nil, to: 1000)?.value
+
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    func testOnlyMoreFromSparkPaysWhatWaited() async throws {
+        let service = try await service(paying: [allowance()])
+        canPay.withLock { $0 = false }
+        try await read([request()], by: service)
+        canPay.withLock { $0 = true }
+
+        for (before, now) in [(1000, 1000), (1000, 10), (1000, nil), (nil, nil)] as [(UInt64?, UInt64?)] {
+            let pass = await service.sparkSendableChanged(from: before, to: now)
+            XCTAssertNil(pass, "\(String(describing: before)) to \(String(describing: now))")
+        }
+        XCTAssertEqual(payer.payments.count, 0)
+
+        await service.sparkSendableChanged(from: 1000, to: 1001)?.value
 
         XCTAssertEqual(payer.payments.count, 1)
     }

@@ -257,6 +257,8 @@ final class PaykitStoreBackups: @unchecked Sendable {
     private var isPaying = false
     /// Whether the open wallet's last copy was too large for the wallet backup, and no other one was asked for since.
     private var isTooLarge = false
+    /// The notices of payments Paykit credits nothing for that stand in the open wallet, by ID.
+    private var noticed: Set<String> = []
     private var payScreenClosed: (@Sendable () -> Void)?
     /// The App ID in hex of the wallet read or restored here last. An upload of the one before can still end.
     private var lastApp: String?
@@ -335,6 +337,18 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
+    /// The `notices` that stand now. One that Paykit added as it credited nothing for a payment is backed up.
+    func noticesStand(_ notices: [WalletNotice]) {
+        let standing = Set(notices.filter { [.settlementCreditedElsewhere, .duplicatePaymentProof].contains($0.kind) }.map(\.id))
+        let hasNew = lock.withLock {
+            defer { noticed = standing }
+            return !standing.isSubset(of: noticed)
+        }
+        if hasNew {
+            changed()
+        }
+    }
+
     /// This wallet changed something itself, which its feed doesn't always tell.
     func changed() {
         lock.withLock {
@@ -362,6 +376,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
         lock.withLock {
             open = nil
             isTooLarge = false
+            noticed = []
         }
     }
 

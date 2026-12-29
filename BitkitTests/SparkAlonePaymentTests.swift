@@ -187,7 +187,7 @@ final class SparkAlonePaymentTests: XCTestCase {
 
     func testAnInvoiceFromBeforeARestoreIsStillRefused() async {
         // The restore is a second after the invoice was made.
-        snapshotAppDefaults("channelCount")
+        snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey)
         service.markSparkHistoryUnseeded()
         spark.sendStatus = .succeeded
 
@@ -203,8 +203,9 @@ final class SparkAlonePaymentTests: XCTestCase {
     }
 
     func testARestoreForgetsWhatWasKnownOfTheNodeSoItsNextListingAddsEverySend() async throws {
-        snapshotAppDefaults("channelCount")
+        snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey)
         UserDefaults.standard.set(0, forKey: "channelCount")
+        UserDefaults.standard.set([0, 0, 0], forKey: WalletViewModel.satsWithoutSparkKey)
         service.storedChannelCount = { UserDefaults.standard.object(forKey: "channelCount") as? Int }
         let listedAt = 1_000_000
         service.railAttemptsStore.set(listedAt, forKey: Self.listedAtKey)
@@ -214,6 +215,7 @@ final class SparkAlonePaymentTests: XCTestCase {
         service.markSparkHistoryUnseeded()
 
         XCTAssertNil(UserDefaults.standard.object(forKey: "channelCount"))
+        XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey))
         XCTAssertFalse(sparkAlone())
         let older = String(repeating: "cd", count: 32)
         XCTAssertEqual(service.keptLdkAttempt(paymentHash: older, asksNode: true), .unlisted)
@@ -243,7 +245,7 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(spark.sends, 0)
     }
 
-    func testANodeListingMakesTheKeptHistoryCompleteWithinItsLimit() async throws {
+    func testANodeListingMakesTheKeptHistoryComplete() async throws {
         markNeverListed()
         XCTAssertFalse(service.sparkAloneCovers(amountSats: 20))
         let paid = (0 ..< 3).map { nodeSend(String(format: "%064x", $0), at: UInt64($0)) }
@@ -254,14 +256,34 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(service.sparkAloneCovers(amountSats: 20))
     }
 
-    func testAListingPastTheKeptLimitLeavesTheHistoryIncomplete() async throws {
+    func testAListingOfManySendsKeepsThemAll() async throws {
         markNeverListed()
-        let paid = (0 ..< 501).map { nodeSend(String(format: "%064x", $0), at: UInt64($0)) }
+        let paid = (0 ..< 1000).map { nodeSend(String(format: "%064x", $0), at: UInt64($0)) }
         service.nodePayments = { paid }
 
         _ = try await service.send(bolt11: Self.invoice)
 
-        XCTAssertFalse(service.sparkAloneCovers(amountSats: 20))
+        let service = service
+        XCTAssertTrue(paid.allSatisfy { service.hasLdkAttempt(paymentHash: $0.id) })
+        XCTAssertTrue(service.sparkAloneCovers(amountSats: 20))
+    }
+
+    func testAListingKeepsNoOnchainSend() async throws {
+        markNeverListed()
+        let hash = String(repeating: "ab", count: 32)
+        let txid = String(repeating: "cd", count: 32)
+        let onchain = LDKNode.PaymentDetails(
+            id: txid, kind: .onchain(txid: txid, status: .unconfirmed), amountMsat: 20000, feePaidMsat: nil, direction: .outbound,
+            status: .succeeded, latestUpdateTimestamp: 1
+        )
+        let paid = [onchain, nodeSend(hash, at: 1)]
+        service.nodePayments = { paid }
+
+        _ = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertTrue(service.hasLdkAttempt(paymentHash: hash))
+        XCTAssertFalse(service.hasLdkAttempt(paymentHash: txid))
+        XCTAssertTrue(service.sparkAloneCovers(amountSats: 20))
     }
 
     func testAListingKeepsAPaidInvoiceUntilItExpires() async throws {

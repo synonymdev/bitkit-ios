@@ -251,7 +251,7 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(rail.sentBolt11, Self.invoice, "A failed node attempt kept holding the invoice")
     }
 
-    func testAPendingNodePaymentBehindTheCapOfSettledOnesStillHoldsSparkWhileTheNodeCantList() async throws {
+    func testAPendingNodePaymentAmongManySettledOnesStillHoldsSparkWhileTheNodeCantList() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let pending = LDKNode.PaymentDetails(
             id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: Self.invoice),
@@ -276,7 +276,7 @@ extension ChannelFreeRailTests {
         await assertRefusedAsDuplicate()
     }
 
-    func testANodeSendStillPendingBehindTheCapOfLaterSendsStillHoldsSparkWhileTheNodeCantList() async throws {
+    func testANodeSendStillPendingBeforeManyLaterSendsStillHoldsSparkWhileTheNodeCantList() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
         let nodePayments = service.nodePayments
@@ -291,7 +291,7 @@ extension ChannelFreeRailTests {
         await assertRefusedAsDuplicate()
     }
 
-    func testASparkSendStillPendingBehindTheCapOfLaterSendsStillHoldsTheNode() async throws {
+    func testASparkSendStillPendingBeforeManyLaterSendsStillHoldsTheNode() async throws {
         try await sendOverSpark()
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
@@ -324,7 +324,7 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(kept.contains(Self.otherHash(1)), "A node hash listed only as failed was kept")
     }
 
-    func testNodeHashesListedOnlyAsFailedAreDroppedPastTheCapToo() async throws {
+    func testNodeHashesListedOnlyAsFailedAreDroppedHoweverMany() async throws {
         let service = Bitkit.LightningService.shared
         let nodePayments = service.nodePayments
         defer { service.nodePayments = nodePayments }
@@ -525,7 +525,7 @@ extension ChannelFreeRailTests {
         }
     }
 
-    func testSendsNoListingShowsWithNoKnownExpiryAreDroppedOldestFirstPastTheCap() async {
+    func testSendsNoListingShowsWithNoKnownExpiryStayHoweverMany() async {
         let service = Bitkit.LightningService.shared
         (1 ... 501).forEach { service.recordRailAttempt(paymentHash: Self.otherHash($0)) }
         rail.balanceSats = 0
@@ -533,10 +533,49 @@ extension ChannelFreeRailTests {
         await assertReachesTheNode()
 
         let kept = service.railAttemptsStore.stringArray(forKey: Self.railAttemptsKey) ?? []
-        XCTAssertEqual(kept, (2 ... 501).map(Self.otherHash), "Spark hashes no listing shows grew past the cap")
+        XCTAssertEqual(kept, (1 ... 501).map(Self.otherHash))
     }
 
-    func testAPendingNodePaymentBehindTheCapOfFailedOnesStillHoldsSparkWhileTheNodeCantList() async throws {
+    func testALaterKnownExpiryStays() async throws {
+        let service = Bitkit.LightningService.shared
+        let nodePayments = service.nodePayments
+        defer { service.nodePayments = nodePayments }
+        let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
+        let hash = String(invoice.paymentHash())
+        let expiresAt = Int(invoice.secondsSinceEpoch() + invoice.expiryTimeSeconds())
+        service.now = { Date(timeIntervalSince1970: TimeInterval(expiresAt - 1)) }
+        for recorded in [expiresAt - 2, expiresAt, expiresAt - 2] {
+            service.recordLdkAttempt(paymentHash: Self.otherHash(1), expiresAt: recorded)
+            service.recordRailAttempt(paymentHash: Self.otherHash(2), expiresAt: recorded)
+        }
+        // One without an expiry leaves the one known.
+        service.recordRailAttempt(paymentHash: Self.otherHash(2))
+        let kept = service.railAttemptsStore.dictionary(forKey: Self.railAttemptsKey + "Expiries") as? [String: Int]
+        XCTAssertEqual(kept?[Self.otherHash(2)], expiresAt)
+        service.recordLdkAttempt(paymentHash: hash, expiresAt: expiresAt - 2)
+        // The node shows both as paid, one with an invoice that expires later than the one recorded.
+        let paid = [
+            LDKNode.PaymentDetails(
+                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: Self.invoice),
+                amountMsat: 1000, feePaidMsat: nil, direction: .outbound, status: .succeeded,
+                latestUpdateTimestamp: UInt64(expiresAt)
+            ),
+            Self.nodePayment(Self.otherHash(1), status: .succeeded),
+        ]
+        service.nodePayments = { paid }
+        rail.payments = [
+            Bitkit.ChannelFreeRailPayment(paymentHash: Self.otherHash(2), direction: .outbound, status: .succeeded, preimage: nil),
+        ]
+        rail.balanceSats = 100_000
+
+        _ = try? await service.send(bolt11: Self.invoice)
+
+        let node = service.railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? []
+        XCTAssertEqual(Set(node), [hash, Self.otherHash(1)])
+        XCTAssertEqual(service.railAttemptsStore.stringArray(forKey: Self.railAttemptsKey), [Self.otherHash(2)])
+    }
+
+    func testAPendingNodePaymentAmongManyFailedOnesStillHoldsSparkWhileTheNodeCantList() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
         let nodePayments = service.nodePayments
@@ -553,33 +592,33 @@ extension ChannelFreeRailTests {
         await assertRefusedAsDuplicate()
     }
 
-    func testAPaidSparkSendWhoseInvoiceIsUnexpiredStillHoldsTheNodeBehindTheCapWhileSparkCantList() async throws {
+    func testAPaidSparkSendWhoseInvoiceIsUnexpiredStillHoldsTheNodeWhileSparkCantList() async throws {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let service = Bitkit.LightningService.shared
         service.now = { Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch())) }
         try await sendOverSpark()
-        try await listPaidSparkSendBehindTheCap(String(invoice.paymentHash()))
+        try await listPaidSparkSendAmongMany(String(invoice.paymentHash()))
 
         rail.listError = NSError(domain: "spark", code: 1)
 
         await assertRefusedAsDuplicate()
     }
 
-    func testAPaidSparkSendWhoseInvoiceExpiredIsTrimmedPastTheCap() async throws {
+    func testAPaidSparkSendWhoseInvoiceExpiredIsDroppedAmongManyThatStay() async throws {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let hash = String(invoice.paymentHash())
         let service = Bitkit.LightningService.shared
         service.now = { Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch() + invoice.expiryTimeSeconds())) }
         try await sendOverSpark()
 
-        try await listPaidSparkSendBehindTheCap(hash)
+        try await listPaidSparkSendAmongMany(hash)
 
         let kept = service.railAttemptsStore.stringArray(forKey: Self.railAttemptsKey) ?? []
-        XCTAssertEqual(kept.count, 500, "Paid Spark hashes stayed past the cap")
+        XCTAssertEqual(kept, (1 ... 500).map(Self.otherHash), "Paid Spark hashes with no known expiry were dropped")
         XCTAssertFalse(kept.contains(hash), "The paid Spark hash whose invoice expired was kept")
     }
 
-    func testSparkHashesListedFailedOnlyOrPaidWithAnExpiredInvoiceAreDroppedUnderTheCap() async {
+    func testSparkHashesListedFailedOnlyOrPaidWithAnExpiredInvoiceAreDropped() async {
         let service = Bitkit.LightningService.shared
         service.now = { Date(timeIntervalSince1970: 1000) }
         service.recordRailAttempt(paymentHash: Self.otherHash(1), expiresAt: 1000)
@@ -597,8 +636,8 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(kept, [Self.otherHash(2), Self.otherHash(3)], "Expired or failed Spark hashes stayed, or live ones went")
     }
 
-    /// Records 500 newer Spark sends after `hash` and lists them all as paid, so a node send trims past the cap.
-    private func listPaidSparkSendBehindTheCap(_ hash: String) async throws {
+    /// Records 500 newer Spark sends after `hash` and lists them all as paid, as a node send looks at them.
+    private func listPaidSparkSendAmongMany(_ hash: String) async throws {
         let service = Bitkit.LightningService.shared
         (1 ... 500).forEach { service.recordRailAttempt(paymentHash: Self.otherHash($0)) }
         rail.payments = ([hash] + (1 ... 500).map(Self.otherHash)).map {
@@ -609,7 +648,7 @@ extension ChannelFreeRailTests {
         rail.sentBolt11 = nil
     }
 
-    func testSparkHashesListedAsFailedAreDroppedPastTheCapToo() async {
+    func testSparkHashesListedAsFailedAreDroppedHoweverMany() async {
         let service = Bitkit.LightningService.shared
         (1 ... 501).forEach { service.recordRailAttempt(paymentHash: Self.otherHash($0)) }
         rail.payments = (1 ... 501).map {
@@ -1575,7 +1614,7 @@ extension ChannelFreeRailTests {
         let createdAt = try Int(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch())
         let service = Bitkit.LightningService.shared
         service.now = { Date(timeIntervalSince1970: TimeInterval(createdAt + offset)) }
-        snapshotAppDefaults("channelCount")
+        snapshotAppDefaults("channelCount", WalletViewModel.satsWithoutSparkKey)
         service.markSparkHistoryUnseeded()
         service.now = previousNow
         service.nodePayments = { [] }
@@ -2292,6 +2331,22 @@ extension ChannelFreeRailTests {
         _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
 
         XCTAssertEqual(rail.sends, 1)
+    }
+
+    func testASparkSendIsNotTriedAgainOnceTheNodeListedTheInvoice() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.balanceSats = 100_000
+        rail.submissionChecks = 2
+        rail.beforeRetry = { service.recordLdkAttempt(paymentHash: hash) }
+
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected no second try")
+        } catch {}
+
+        XCTAssertEqual(rail.sends, 0)
+        XCTAssertNotNil(service.railSendHolds[hash], "The first try may have gone out")
     }
 
     func testASparkSendFailingBeforeItRecordsItsAttemptTakesNoHold() async throws {
@@ -3185,6 +3240,8 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
     var beforeSubmit: (() -> Void)?
     /// How often the send checks `beforeSubmission`, as Spark does again before each retry of the same attempt.
     var submissionChecks = 1
+    /// Runs before each check that follows the first.
+    var beforeRetry: (() -> Void)?
     /// Thrown after the send was submitted, as when the connection drops inside Spark's send.
     var errorAfterSubmission: Error?
     /// Whether the rail's last sync reached it, after the given seconds when there are any.
@@ -3221,7 +3278,10 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
         }
         try await recheckBeforeSubmission()
         beforeSubmit?()
-        for _ in 0 ..< submissionChecks {
+        for check in 0 ..< submissionChecks {
+            if check > 0 {
+                beforeRetry?()
+            }
             try beforeSubmission()
         }
         if let refusalAfterSubmission {

@@ -18,6 +18,8 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         snapshotAppDefaultsDomain()
+        // Registered first, so it outlasts the wipe in the teardown below.
+        keepExitReminders()
         let (node, spark) = (node, spark)
         let (connected, stateChanged) = (spark.sdk, spark.onStateChanged)
         let (received, confirmed, stored) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
@@ -45,7 +47,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     private func leave(channels: Int, spark sats: Int, isKnown: Bool = true) {
         defaults.set(channels + sats, forKey: "totalLightningSats")
         defaults.set(50000 + channels + sats, forKey: "totalBalanceSats")
-        defaults.set(isKnown ? [channels, 50000 + channels] : nil, forKey: WalletViewModel.satsWithoutSparkKey)
+        defaults.set(isKnown ? [channels, 50000 + channels, 0] : nil, forKey: WalletViewModel.satsWithoutSparkKey)
     }
 
     private func nodeReports(savings: UInt64, channels: UInt64 = 0) {
@@ -169,6 +171,23 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await assertShows(wallet, spending: 9978)
     }
 
+    /// The node hasn't reported in this launch.
+    func testADepositOnItsWayShowsBeforeTheNodeFirstReports() async throws {
+        leave(channels: 0, spark: 1978)
+        // A transfer to Spending that the node still had on its way.
+        defaults.set([0, 50000, 3000], forKey: WalletViewModel.satsWithoutSparkKey)
+        let wallet = try openWallet()
+        sdk.balanceSats = 1978
+        sdk.deposits = [DepositInfo(
+            txid: "deposit", vout: 0, amountSats: 8000, isMature: false,
+            refundTx: nil, refundTxId: nil, refundState: nil, claimError: nil, instantClaimStatus: nil, maxClaimFee: nil
+        )]
+        await spark.onSdkEvent(.synced)
+        await wallet.updateBalanceState()
+
+        XCTAssertEqual(wallet.balanceInTransferToSpending, 11000)
+    }
+
     /// An update waits for the node, and a payment's own is shared with those sent meanwhile.
     func testAChangeShowsWhileAnEarlierUpdateStillWaits() async throws {
         leave(channels: 0, spark: 9978)
@@ -249,6 +268,26 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await assertStays(wallet, spending: 9978)
     }
 
+    /// An exit that started after the update and is cancelled before it ends can still be counted in the node's report.
+    func testAReportThatCountsAnExitDoesNotTellWhatIsNotSparks() async throws {
+        leave(channels: 0, spark: 9978)
+        let storage = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
+        let service = Bitkit.TransferService(storage: storage, lightningService: node)
+        let id = try await service.createTransfer(type: .sparkExit, amountSats: 8000)
+        let held = HeldTransferService(storage: storage, lightningService: node)
+        transfers = held
+        let wallet = try openWallet()
+        wallet.nodeLifecycleState = .running
+        wallet.sparkExitInTransfer = { (id, 8000) }
+        sdk.balanceSats = 9978
+        await spark.onSdkEvent(.synced)
+        nodeReports(savings: 50000)
+
+        await wallet.updateBalanceState()
+
+        XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+    }
+
     func testARunningNodesTotalsAreLeftToItsOwnUpdate() async throws {
         leave(channels: 0, spark: 1978)
         let wallet = try openWallet()
@@ -273,6 +312,24 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         sdk.balanceSats = 9978
         await spark.refreshState()
         await assertShows(restarted, spending: 29978)
+    }
+
+    func testAnUpdateThatFailsAfterAWipeLeavesTheChannelLimitUnknown() async throws {
+        let held = try HeldTransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
+        transfers = held
+        let wallet = try openWallet()
+        held.holds = true
+        let update = Task { await wallet.updateBalanceState() }
+        await held.waitUntilHeld()
+        // The wipe's change of Spark would start a later update, which writes the limit itself.
+        spark.onStateChanged = nil
+
+        // There is no node, so the update fails once it goes on.
+        try await wallet.wipe()
+        held.release()
+        await update.value
+
+        XCTAssertEqual(defaults.integer(forKey: "maxSendChannelSats"), -1)
     }
 
     // MARK: Question for more than half

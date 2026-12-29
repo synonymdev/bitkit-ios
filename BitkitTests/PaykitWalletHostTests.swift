@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import CryptoKit
 import os
 import Paykit
@@ -6772,6 +6773,28 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testANoticeThatStandsAfterALaterReadIsBackedUpOnce() async throws {
+        let wallet = FeedWallet()
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        var listener: AnyCancellable?
+        defer { listener?.cancel() }
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 }
+            listener = PaykitStoreBackups.shared.changedPublisher.sink { asked.withLock { $0 += 1 } }
+
+            wallet.standingNotices.withLock { $0 = [.fake("elsewhere", .settlementCreditedElsewhere)] }
+            wallet.endWait()
+            try await waitUntil("The new notice") { asked.withLock { $0 } == 1 }
+
+            // After the next read the public endpoints ask for the notices first, then what looks at them for a backup.
+            let noticesRead = wallet.count(of: "notices")
+            wallet.endWait()
+            try await waitUntil("The next read") { wallet.count(of: "notices") >= noticesRead + 2 }
+        }
+        // The feed ended, so the last answer was looked at too.
+        XCTAssertEqual(asked.withLock { $0 }, 1)
+    }
+
     func testTheHistoryWaitsWhileAPaymentScreenIsOpen() async throws {
         PaykitStoreBackups.shared.isPayScreenOpen = true
         defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
@@ -8918,8 +8941,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         noticesRead.fulfill()
         calls.withLock { $0.append("notices") }
         await waitForRelease()
-        return []
+        return standingNotices.withLock { $0 }
     }
+
+    let standingNotices = OSAllocatedUnfairLock(initialState: [WalletNotice]())
 
     /// Like a Paykit call, this ignores cancellation.
     private func waitForRelease() async {

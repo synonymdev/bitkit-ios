@@ -105,7 +105,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
             _ = try await apps.load()
             XCTFail("The list still shows")
         } catch {
-            let shown = AuthorizedAppsView.Content.apps(loaded).afterFailedLoad(error, keepsList: true)
+            let shown = AuthorizedAppsView.Content.apps(loaded).afterFailedLoad(error, keepsShown: true)
             XCTAssertEqual(shown, .otherSigner)
         }
         XCTAssertEqual(changes(), 1, "What the list found itself is no news to it")
