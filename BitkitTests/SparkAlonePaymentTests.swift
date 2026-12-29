@@ -91,34 +91,20 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertFalse(cannot(), "The node may have paid it")
     }
 
-    /// Only what the node couldn't change is refused before it runs.
+    /// An address, a way to pay in USDT, a deposit on its way and leaving Spark each keep a request waiting.
     @MainActor
-    func testARequestIsTooLowWithoutTheNodeOnlyWhereNothingElseCanPayIt() {
-        typealias Balances = SendSheet.BalancesWithoutNode
-        let amount: UInt64 = 10000
-        let judge = { (takesAddress: Bool, takesUsdt: Bool, balances: Balances) in
-            SendSheet.tooLowWithoutNode(amountSats: amount, takesAddress: takesAddress, takesUsdt: takesUsdt, balances: balances)
+    func testOnlyARequestNothingElseCanPayIsRefusedWithoutTheNode() {
+        let refuses = { (takesAddress: Bool, takesUsdt: Bool, depositSats: UInt64, isExiting: Bool) in
+            SendSheet.refusesWithoutNode(
+                takesAddress: takesAddress, takesUsdt: takesUsdt, sparkDepositSats: depositSats, isSparkExiting: isExiting
+            )
         }
-        let low = Balances(sparkSats: 500, savingsSats: amount - 1, totalSavingsSats: amount - 1)
 
-        XCTAssertEqual(judge(false, false, Balances(sparkSats: amount)), .spending(amountSats: amount))
-        XCTAssertEqual(judge(true, false, low), .savings(amountSats: amount, balanceSats: amount - 1))
-        XCTAssertNil(judge(false, true, low), "USDT may pay it")
-        XCTAssertNil(judge(false, false, Balances(sparkSats: 500, sparkDepositSats: 1)))
-
-        let waits: [(String, (inout Balances) -> Void)] = [
-            ("Spark may carry it to the address", { $0.sparkSats = amount }),
-            ("Savings not known", { $0.savingsSats = nil }),
-            ("Savings may cover it", { $0.savingsSats = amount }),
-            ("a deposit not confirmed", { $0.totalSavingsSats = amount + 1 }),
-            ("an open transfer", { $0.hasOpenTransfer = true }),
-            ("a hardware wallet", { $0.hasHardwareWallet = true }),
-        ]
-        for (name, change) in waits {
-            var balances = low
-            change(&balances)
-            XCTAssertNil(judge(true, false, balances), name)
-        }
+        XCTAssertTrue(refuses(false, false, 0, false))
+        XCTAssertFalse(refuses(true, false, 0, false), "An address")
+        XCTAssertFalse(refuses(false, true, 0, false), "USDT")
+        XCTAssertFalse(refuses(false, false, 1, false), "A deposit on its way")
+        XCTAssertFalse(refuses(false, false, 0, true), "Leaving Spark")
     }
 
     func testSparkAlonePaysOnlyWhatAWalletKnownToHaveNoChannelCanPayOverIt() throws {

@@ -885,6 +885,70 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
     }
 
+    /// The node's start can't change that, and it is said in the words used once it runs.
+    func testARequestSparkCantCoverIsRefusedAndItsSheetClosedWithoutTheNode() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.balanceSats = 100
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(decoding: Self.invoice(sats: 1500)))
+        defer { close(sheets, window) }
+        connect(spark)
+        knowNoChannel()
+        ToastWindowManager.shared.hideToast()
+
+        try await openWithoutNode(
+            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice)]), app: app, sheets: sheets,
+            wallet: wallet
+        )
+
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("other__pay_insufficient_spending"))
+        XCTAssertEqual(node.reads, 1)
+        withExtendedLifetime(spark) {}
+    }
+
+    /// Savings can hold a deposit that only the node's sync tells of.
+    func testARequestThatAlsoTakesAnAddressWaitsForTheNodeAlsoWhereSparkCantCoverIt() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.balanceSats = 100
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(decoding: Self.invoice(sats: 1500)))
+        defer { close(sheets, window) }
+        connect(spark)
+        knowNoChannel()
+        ToastWindowManager.shared.hideToast()
+
+        try await openWithoutNode(
+            requestContext(sats: 1500, on: [
+                (PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice), ("btc-regtest-p2wpkh", "bcrt1qrequest"),
+            ]),
+            app: app, sheets: sheets, wallet: wallet
+        )
+
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        XCTAssertTrue(app.contactPaymentAwaitsNode)
+        withExtendedLifetime(spark) {}
+    }
+
+    /// The node ran, listed no channel and all its sends, and the invoice is still valid.
+    private func knowNoChannel() {
+        let service = Bitkit.LightningService.shared
+        let (attempts, storedCount, now) = (service.railAttemptsStore, service.storedChannelCount, service.now)
+        let store = UserDefaults(suiteName: "SendSheetLifecycleTests")!
+        store.set(1, forKey: "ldkAttemptedPaymentHashesListedAt")
+        service.railAttemptsStore = store
+        service.storedChannelCount = { 0 }
+        let created = (try? Bolt11Invoice.fromStr(invoiceStr: ChannelFreeRailTests.invoice))?.secondsSinceEpoch() ?? 0
+        service.now = { Date(timeIntervalSince1970: TimeInterval(created) + 1) }
+        addTeardownBlock { @MainActor in
+            store.removePersistentDomain(forName: "SendSheetLifecycleTests")
+            service.railAttemptsStore = attempts
+            service.storedChannelCount = storedCount
+            service.now = now
+        }
+    }
+
     /// Without channels and without Spark nothing pays it, which the node then says as before.
     func testARequestSparkNeverGetsReadyForIsReadAgainWithTheNode() async throws {
         let node = NodeStub()

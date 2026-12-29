@@ -4531,10 +4531,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         rails.balances = (lightning: 9000, onchain: 9000)
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.onchainResult = .success(txid)
+        let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        let dollars = PaykitUsdt.amount(units: 1_000_000)
         let bitcoin = PaykitBitcoin.amount(sats: 1500)
         let payments: [(plan: PaykitPaymentPlan, endpoint: String, payload: String, amount: Amount)] = [
             (PaykitPaymentPlan(rail: .lightning, amountSats: 1500), PaykitBitcoin.lightningBolt11, "lnbcrt1", bitcoin),
             (PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 3, savingsFeeCapSats: 500), p2wpkh, address, bitcoin),
+            (.usdt(units: 1_000_000, feeCap: 20), PaykitUsdt.identifier, payee, dollars),
         ]
 
         for (plan, endpoint, payload, amount) in payments {
@@ -4552,56 +4555,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.history, [], "Nothing is saved")
         XCTAssertEqual(rails.begun, [], "The plan isn't taken, so the user can pay once the node runs")
         XCTAssertEqual(rails.lightningSends.count + rails.onchainSends.count + usdt.sent.count, 0)
-    }
-
-    // MARK: USDT, without the node
-
-    func testAReviewedUsdtPaymentIsOfferedAndSentOnceWithoutTheNode() async throws {
-        let usdt = FakeUsdt()
-        usdt.spendable = 10_000_000
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
-        rails.nodeRuns = false
-        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
-        let endpoint = EndpointCandidate(id: 1, identifier: PaykitUsdt.identifier, payload: usdtAddress)
-        let dollars = PaykitUsdt.amount(units: 1_000_000)
-
-        let selected = try subject.selectEndpoints(candidates: [endpoint], requestedAmount: dollars)
-        let payment = MethodPayment(
-            endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: dollars, attemptId: "usdt", paymentReference: nil
-        )
-        let outcome = try await subject.pay(payment: payment)
-        let again = await methodError { try await subject.pay(payment: payment) }
-
-        XCTAssertEqual(selected.payable, [1])
-        XCTAssertEqual(outcome, .pending)
-        XCTAssertTrue(isUnknown(again), "A saved attempt may have gone out")
-        XCTAssertEqual(usdt.sent.count, 1)
-    }
-
-    /// Without its review the attempt would fail for good, so it waits for the node as it did.
-    func testAUsdtPaymentNobodyReviewedIsNotSavedWithoutTheNode() async {
-        let usdt = FakeUsdt()
-        usdt.spendable = 10_000_000
-        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
-        rails.nodeRuns = false
-
-        let cases: [(PaykitPaymentPlan?, Bool)] = [
-            (nil, true), (.usdt(units: 2_000_000, feeCap: 20), true), (.usdt(units: 1_000_000, feeCap: 20), false),
-        ]
-        for (plan, isOn) in cases {
-            rails.plan = plan
-            usdt.turnedOn = isOn
-            let refusal = await methodError {
-                try await subject.pay(payment: MethodPayment(
-                    endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "usdt",
-                    paymentReference: nil
-                ))
-            }
-            XCTAssertTrue(isNotSubmitted(refusal))
-        }
-
-        XCTAssertEqual(store.history, [], "Nothing is saved")
-        XCTAssertTrue(usdt.sent.isEmpty)
     }
 
     // MARK: Spark alone, without the node
