@@ -71,7 +71,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     func spendableSats() -> (lightning: UInt64, onchain: UInt64) {
         (
-            UInt64(max(0, balances.integer(forKey: Self.lightningSendableKey))),
+            // A balance update stores the limit: a channel or Spark that can send since counts before that ends.
+            max(
+                UInt64(max(0, balances.integer(forKey: Self.lightningSendableKey))),
+                isNodeOn() ? lightning.usableChannelsSendableSats : 0,
+                lightning.channelFreeRail?.readySendableSats ?? 0
+            ),
             UInt64(max(0, balances.integer(forKey: Self.onchainSendableKey)))
         )
     }

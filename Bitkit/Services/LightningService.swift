@@ -282,7 +282,20 @@ class LightningService: NodeLifecycleService {
     @MainActor private(set) var wipeCount = 0
     @MainActor private var cachedBalances: BalanceDetails?
     @MainActor private var cachedPeers: [PeerDetails]?
-    @MainActor private var cachedChannels: [ChannelDetails]?
+    @MainActor private var cachedChannels: [ChannelDetails]? {
+        didSet {
+            let sats = Self.outboundSats((cachedChannels ?? []).filter(\.isUsable))
+            usableChannelsOutbound.withLock { $0 = sats }
+        }
+    }
+
+    private let usableChannelsOutbound = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    /// What the usable channels can send as last read, for callers off the main actor.
+    var usableChannelsSendableSats: UInt64 {
+        usableChannelsOutbound.withLock { $0 }
+    }
+
     @MainActor private var cachedStatus: NodeStatus? {
         didSet {
             let isRunning = cachedStatus?.isRunning == true
@@ -3227,6 +3240,12 @@ extension LightningService {
     @MainActor
     func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
         cachedBalances = balances
+    }
+
+    /// Replaces the cached channels in tests, which have no node to read them from.
+    @MainActor
+    func setCachedChannelsForTesting(_ channels: [ChannelDetails]?) {
+        cachedChannels = channels
     }
 
     /// Get balance for a specific address in satoshis
