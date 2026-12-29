@@ -2262,6 +2262,8 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private func refreshOnce() async throws {
         let sdk = try await requireSdk()
+        // Taken before the read, so a sync that ends meanwhile doesn't count an older run's `lastSyncedAt` as this one's.
+        let syncedBeforeRead = syncedThisRun
         let info = try await sdk.getInfo(request: GetInfoRequest(ensureSynced: false))
         if let syncError = info.lastSyncError {
             Logger.warn("Spark's last sync failed: \(syncError)", context: "SparkManager")
@@ -2293,7 +2295,7 @@ final class SparkManager: ChannelFreeLightningRail {
         )
         balanceSats = info.balanceSats
         hasReadableList = Self.hasSynced(
-            after: nil, syncedThisRun: syncedThisRun, lastSyncFailed: info.lastSyncError != nil, lastSyncedAt: info.lastSyncedAt
+            after: nil, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil, lastSyncedAt: info.lastSyncedAt
         )
         isReady = true
         keptBalanceSats = kept
