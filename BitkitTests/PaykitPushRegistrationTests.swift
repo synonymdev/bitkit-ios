@@ -67,7 +67,11 @@ final class PaykitPushRegistrationTests: XCTestCase {
             XCTFail("The relay refused the token")
         } catch WalletError.NeedsUser {}
         XCTAssertEqual(refused.calls.count, 1)
+    }
 
+    /// The user can have begun to pay, or left, while the relay answered.
+    func testNoNewPushKeyIsAskedForOnceNoCallMayBeMade() async throws {
+        let relay = WalletPushRelay(origin: "https://full.test", platform: .apns(env: .sandbox))
         let full = FakeWallet(refusal: "push_relay_quota_exceeded")
         do {
             try await PaykitPushRegistration.registerOrRotate(full, at: relay, token: "token") { push in
