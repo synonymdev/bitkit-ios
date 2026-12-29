@@ -1,3 +1,4 @@
+import BitkitCore
 import Foundation
 import LDKNode
 
@@ -21,5 +22,26 @@ extension LightningService {
               let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         else { return false }
         return keptLdkAttempt(paymentHash: String(invoice.paymentHash()), asksNode: false) == .clear
+    }
+
+    /// `sparkAlonePays` for a send of an ordinary invoice, which also waits for the node where a Lightning payment of its
+    /// hash was sent before: the kept hashes of a node send go once its invoice expired, while its activity stays.
+    @MainActor
+    func sparkAlonePaysOrdinarySend(
+        bolt11: String,
+        amountSats: UInt64?,
+        activity: (String) async throws -> Activity? = { try await CoreService.shared.activity.getActivity(id: $0) }
+    ) async -> Bool {
+        guard let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11) else { return false }
+        do {
+            if case let .lightning(earlier) = try await activity(String(invoice.paymentHash())), earlier.txType == .sent {
+                return false
+            }
+        } catch {
+            Logger.warn("An earlier send of the invoice not read: \(error)", context: "LightningService")
+            return false
+        }
+        // Asked after the read, so it counts what is known now.
+        return sparkAlonePays(bolt11: bolt11, amountSats: amountSats)
     }
 }

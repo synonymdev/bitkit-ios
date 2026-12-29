@@ -1758,7 +1758,7 @@ class LightningService: NodeLifecycleService {
         if let rail = channelFreeRail {
             if sparkOnly {
                 spark = await covers(rail, bolt11: bolt11, sats: sats) ? rail : nil
-            } else if !isNodeRunning, sparkAlonePays(bolt11: bolt11, amountSats: sats), await covers(rail, bolt11: bolt11, sats: sats) {
+            } else if !isNodeRunning, await sparkPaysWithoutNode(bolt11, sats), await covers(rail, bolt11: bolt11, sats: sats) {
                 // Only once Spark covers it, so this never refuses a send that could wait for the node.
                 sparkOnly = true
                 spark = rail
@@ -1938,6 +1938,10 @@ class LightningService: NodeLifecycleService {
     /// Whether this build runs the channel-free rail, so a rail that isn't connected may still hold payments; the app
     /// sets it, as extensions build this service without the rail.
     @LockedHook var channelFreeRailSupported: @Sendable () async -> Bool = { false }
+
+    /// Whether Spark alone pays an ordinary send of `bolt11`, which then needn't wait for a node that isn't running. The app
+    /// sets it, as what tells isn't part of the other targets that have this class.
+    @LockedHook var sparkPaysWithoutNode: @MainActor @Sendable (_ bolt11: String, _ sats: UInt64?) async -> Bool = { _, _ in false }
 
     /// Payment hashes sent over the rail, kept across launches: while the rail can't list its payments, only these may
     /// have an attempt there that a node payment would repeat.
