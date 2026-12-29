@@ -436,17 +436,22 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let usdt = destination(usdtPrice, endpoint: PaykitUsdt.identifier)
         let sats = destination(PaykitBitcoin.amount(sats: 500))
         let both = [PaykitUsdt.identifier, PaykitBitcoin.lightningBolt11]
-        let cases: [(price: Amount, takes: [String], paid: PaykitDestination, isApproved: Bool)] = [
-            (usdtPrice, [PaykitUsdt.identifier], usdt, true),
-            (dollars, [PaykitUsdt.identifier], usdt, true),
-            (dollars, both, usdt, false),
-            (dollars, both, sats, false),
+        let rates = RequestConversion.fixed(rates: [
+            ConversionRate(asset: "usdt", value: "1"), ConversionRate(asset: "btc", value: "0.00001"),
+        ])
+        typealias Case = (price: Amount, takes: [String], conversion: RequestConversion?, paid: PaykitDestination, isApproved: Bool)
+        let cases: [Case] = [
+            (usdtPrice, [PaykitUsdt.identifier], nil, usdt, true),
+            (dollars, [PaykitUsdt.identifier], rates, usdt, true),
+            (dollars, [PaykitUsdt.identifier], .perPeriod, usdt, false),
+            (dollars, both, rates, usdt, false),
+            (dollars, both, rates, sats, false),
         ]
-        for (index, (price, takes, paid, isApproved)) in cases.enumerated() {
+        for (index, (price, takes, conversion, paid, isApproved)) in cases.enumerated() {
             var request = recurring(1)
             request.amount = price
             request.acceptedEndpointIdentifiers = takes
-            request.conversion = .fixed(rates: [ConversionRate(asset: "usdt", value: "1"), ConversionRate(asset: "btc", value: "0.00001")])
+            request.conversion = conversion
             let accepted = try XCTUnwrap(PaykitSubscription(request, payee: payee))
             let due = try XCTUnwrap(PaykitIncomingRequest.requests(
                 request, payee: payee, payments: [], now: Date(paykitMs: startMs + 90_000_000)

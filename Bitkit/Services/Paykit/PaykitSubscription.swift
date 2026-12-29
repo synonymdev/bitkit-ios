@@ -31,6 +31,8 @@ struct PaykitSubscription: Identifiable, Hashable {
     /// The endpoint identifiers its terms accept that Bitkit can pay each period to. For one the user created, those Paykit's
     /// record names, empty while it isn't read.
     private(set) var acceptedPaymentEndpointIdentifiers: [String]
+    /// Whether its terms take USDT alone, for a price in USDT or in dollars at a rate they fix.
+    let isSettledInUsdt: Bool
     /// The payee may have canceled the proposal since the backup this wallet was restored from, which its review says.
     let isHeld: Bool
     /// Paykit pays nothing on it now, so it isn't active, though it never ended.
@@ -60,6 +62,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         proposalExpiresAt = request.proposalExpiresAtMs.map { Date(paykitMs: $0) }
         recurrence = request.recurrence
         acceptedPaymentEndpointIdentifiers = Self.payableEndpoints(of: request, price: price.asset)
+        isSettledInUsdt = Self.isSettledInUsdt(request, price: price.asset)
         isHeld = request.held != nil
         isUnavailable = request.isUnavailable
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
@@ -82,6 +85,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         proposalExpiresAt = request.expiresAt
         recurrence = frequency.recurrence(startingAt: request.createdAt)
         acceptedPaymentEndpointIdentifiers = []
+        isSettledInUsdt = false
         isHeld = false
         isUnavailable = false
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
@@ -104,6 +108,14 @@ struct PaykitSubscription: Identifiable, Hashable {
         // One that was never sent is over, but the payer may have one whose delivery failed.
         case .failed: isUnsent ? .rejected : .proposed
         case .sending, .requested, .expired: .proposed
+        }
+    }
+
+    private static func isSettledInUsdt(_ request: RecurringRequest, price: PaykitAsset) -> Bool {
+        guard request.acceptedEndpointIdentifiers == [PaykitUsdt.identifier] else { return false }
+        return switch (price, request.conversion) {
+        case (.usdt, nil), (.usd, .fixed): true
+        default: false
         }
     }
 

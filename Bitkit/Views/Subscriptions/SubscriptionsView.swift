@@ -162,11 +162,10 @@ final class SubscriptionsModel {
             throw PaykitRequestsError.requestUnavailable
         }
         guard let due = try? await host.incomingRequests().first(where: { $0.requestId == request && $0.isPayable }) else { return .sent(nil) }
-        // USDT goes out with the swipe that subscribes only when the subscription takes nothing else.
-        let takesOnlyUsdt = proposal.acceptedPaymentEndpointIdentifiers == [PaykitUsdt.identifier]
+        // USDT goes out with the swipe that subscribes only when the subscription's terms settle it in USDT alone.
         let isApproved = approved.map { approved in
             approved.period == due.period && !approved.destinations.isEmpty
-                && approved.destinations.allSatisfy { $0.costs(proposal.price) && ($0.kind != .usdt || takesOnlyUsdt) }
+                && approved.destinations.allSatisfy { $0.costs(proposal.price) && ($0.kind != .usdt || proposal.isSettledInUsdt) }
         }
         return .sent(PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil))
     }
