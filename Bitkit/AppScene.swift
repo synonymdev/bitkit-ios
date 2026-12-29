@@ -1715,7 +1715,12 @@ struct AppScene: View {
         sheets.showSheet(.send, data: SendConfig(
             view: .confirm,
             preparation: preparation,
-            onDismiss: { preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed) }
+            onDismiss: {
+                if preparation.isClosedByUser, isCurrent(preparation) {
+                    paymentRequestPresenter.openingFailed(request.id)
+                }
+                preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
+            }
         ))
         Task {
             let obstacle = await prepare(request, for: preparation) { try await opening?.destinations.value ?? destinations }

@@ -23,8 +23,8 @@ final class PaymentRequestPresenter {
 
     @ObservationIgnored private var check: Task<Void, Never>?
     @ObservationIgnored private var rerunRequested = false
-    /// Those that opened by themselves and couldn't be prepared. They wait in the list, or each closing of Send would open them
-    /// again.
+    /// Those that opened by themselves and couldn't be prepared, or whose Send the user closed before. They wait in the list, or
+    /// each closing of Send would open them again.
     @ObservationIgnored private var failed: Set<PaykitIncomingRequest.ID> = []
     private let host: PaykitRequestsHost
     private let shown: PaykitShownRequests
@@ -52,7 +52,7 @@ final class PaymentRequestPresenter {
         return task
     }
 
-    /// The request opened by itself, and Send closed as it couldn't be prepared.
+    /// The request opened by itself, and Send closed as it couldn't be prepared or the user closed it.
     func openingFailed(_ id: PaykitIncomingRequest.ID) {
         failed.insert(id)
     }
