@@ -271,6 +271,26 @@ final class PaykitPaymentResumesTests: XCTestCase {
         }
     }
 
+    /// The one that the read has it ask, which needs the node, still comes.
+    func testAPaymentAskedAboutWithoutTheNodeIsAskedAboutAtOnceAsTheNodeStartsAfterARead() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        var onSpark = attempt(.paid, "a2")
+        onSpark.lightningSentOn = .spark
+
+        try await whileOpen {
+            payments.hasNode = false
+            resumes.feedWasRead()
+            resumes.ended(onSpark)
+            try await expect(2)
+            payments.hasNode = true
+            resumes.nodeStarted()
+            try await expect(3, "Not only after the pause")
+            resumes.feedWasRead()
+            try await expect(3)
+        }
+    }
+
     /// A pause can end just when a call that came before it cancels it.
     func testAPauseThatIsCancelledAsksNothing() async throws {
         let resumes = PaykitPaymentResumes { _ in try? await Task.sleep(for: .seconds(60)) }

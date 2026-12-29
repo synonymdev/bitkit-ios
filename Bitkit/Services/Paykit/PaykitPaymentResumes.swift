@@ -178,6 +178,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             reports = [:]
             sparkPaid = []
             askedSparkPaid = []
+            newsCount = 0
+            newsAsked = 0
         }
     }
 
@@ -218,7 +220,12 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             if !isNodeRunning(), let taken = takeSparkPaid() {
                 do {
                     let resumed = try await resume()
-                    lock.withLock { noteUncertain(resumed, after: .ended) }
+                    lock.withLock {
+                        // This isn't yet what a read has it ask, which needs the node.
+                        let since = uncertainSince
+                        noteUncertain(resumed, after: .ended)
+                        uncertainSince = uncertainSince.map { min($0, since ?? $0) }
+                    }
                 } catch {
                     // Asked again at the next wake, as Paykit didn't hear of them.
                     lock.withLock { askedSparkPaid.subtract(taken) }
