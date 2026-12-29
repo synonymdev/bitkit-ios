@@ -1794,12 +1794,7 @@ class WalletViewModel: ObservableObject {
 
         do {
             try? await transferService.syncTransferStates()
-            // Read once: what the report counts of an exit stays in it, also where the exit is cancelled meanwhile.
-            let exit = sparkExitInTransfer()
-            let countsExit = exit.map { exit in
-                exit.sats > 0 && (try? transferService.getActiveTransfers())?.contains { $0.id == exit.transferId } == true
-            } ?? false
-            let state = try await balanceManager.deriveBalanceState(exitInTransfer: exit)
+            let state = try await balanceManager.deriveBalanceState(exitInTransfer: sparkExitInTransfer())
             guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
             // A stopped node leaves its last report, and a read can have begun before the money moved.
@@ -1818,7 +1813,7 @@ class WalletViewModel: ObservableObject {
             // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report. An
             // exit counts part of Spark's balance in savings, also in a report from before it was cancelled, so what isn't
             // Spark's is unknown until an update without one.
-            satsWithoutSpark = !isCurrent || beganExiting || countsExit || isSparkExiting()
+            satsWithoutSpark = !isCurrent || beganExiting || state.countsSparkExit || isSparkExiting()
                 ? nil
                 : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
 

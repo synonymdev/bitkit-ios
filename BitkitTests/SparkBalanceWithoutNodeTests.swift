@@ -268,7 +268,8 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await assertStays(wallet, spending: 9978)
     }
 
-    /// An exit that started after the update and is cancelled before it ends can still be counted in the node's report.
+    /// An exit that started after the update and is cancelled before it ends can still be counted in the node's report, also
+    /// where only its transfer is left.
     func testAReportThatCountsAnExitDoesNotTellWhatIsNotSparks() async throws {
         leave(channels: 0, spark: 9978)
         let storage = try Bitkit.TransferStorage(defaults: makeIsolatedDefaults())
@@ -278,14 +279,18 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         transfers = held
         let wallet = try openWallet()
         wallet.nodeLifecycleState = .running
-        wallet.sparkExitInTransfer = { (id, 8000) }
         sdk.balanceSats = 9978
         await spark.onSdkEvent(.synced)
         nodeReports(savings: 50000)
 
-        await wallet.updateBalanceState()
+        for (sats, countsExit): (UInt64?, Bool) in [(8000, true), (nil, true), (0, false)] {
+            wallet.sparkExitInTransfer = { sats.map { (id, $0) } }
 
-        XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+            await wallet.updateBalanceState()
+
+            let isUnknown = defaults.object(forKey: WalletViewModel.satsWithoutSparkKey) == nil
+            XCTAssertEqual(isUnknown, countsExit, "\(String(describing: sats))")
+        }
     }
 
     /// The transfer refreshes the balance at its end, as the app has it do, and the stopped node left its last report.

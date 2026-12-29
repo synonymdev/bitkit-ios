@@ -86,6 +86,9 @@ class BalanceManager {
             maxSendLightningSats: maxSendLightningSats,
             balanceInTransferToSavings: toSavingsAmount,
             balanceInTransferToSpending: toSpendingAmount,
+            countsSparkExit: activeTransfers.contains {
+                $0.type == .sparkExit && Self.sparkExitInTransferSats($0, exitInTransfer: exitInTransfer) > 0
+            },
             sparkMoves: sparkMoves
         )
 
