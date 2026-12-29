@@ -230,6 +230,35 @@ struct PaykitAppSigner {
     let wallet: PaykitSigningWallet
 }
 
+/// Whether a read of the feed brought a newer version of the identity's document. Another app may sign for the identity since, which
+/// only the signer's own work finds out. Kept beside the wallet, so none is lost while that closes or opens.
+final class PaykitIdentityUpdates: Sendable {
+    static let shared = PaykitIdentityUpdates()
+
+    private let isNew = OSAllocatedUnfairLock(initialState: false)
+
+    func note(in events: [WalletEvent]) {
+        let isUpdated = events.contains {
+            if case .account(.identityUpdated) = $0.data {
+                true
+            } else {
+                false
+            }
+        }
+        if isUpdated {
+            isNew.withLock { $0 = true }
+        }
+    }
+
+    /// Whether there was one since the last call.
+    func take() -> Bool {
+        isNew.withLock { isNew in
+            defer { isNew = false }
+            return isNew
+        }
+    }
+}
+
 /// What is known of the approvals of one open wallet: how each app's newest one stands, and when they were last gone on with.
 /// Paykit keeps one for each link the user accepted. A resume names those of an app in that order, but none that has ended.
 final class PaykitAppApprovalProgress: Sendable {
@@ -289,22 +318,16 @@ final class PaykitAppApprovalProgress: Sendable {
 
     /// Whether to resume now. A pending approval stands for an hour from the user's yes, so it doesn't wait for the interval.
     /// With `onlyPending` nothing else is due than that and what a failure may have left.
-    func beginResume(now: Date, onlyPending: Bool) -> Bool {
-        state.withLock {
-            let isPending = $0.newest.values.contains { $0.outcome == .pending }
-            guard isPending || $0.isUnfinished || !onlyPending else { return false }
-            let wait: TimeInterval = if onlyPending {
-                Self.pendingInterval
-            } else if isPending || $0.isUnfinished {
-                0
-            } else {
-                Self.interval
-            }
-            if let resumedAt = $0.resumedAt, now < resumedAt + wait {
-                return false
-            }
-            $0.resumedAt = now
-            $0.isUnfinished = false
+    /// - Parameter takesNews: Takes news that counts like a pending approval, and tells whether there was any. Called only where that
+    ///   begins the resume, so none is taken for nothing.
+    func beginResume(now: Date, onlyPending: Bool, takesNews: @Sendable () -> Bool = { false }) -> Bool {
+        state.withLock { state in
+            let sinceLast = state.resumedAt.map { now.timeIntervalSince($0) } ?? .infinity
+            guard sinceLast >= (onlyPending ? Self.pendingInterval : 0) else { return false }
+            let isDue = takesNews() || state.isUnfinished || state.newest.values.contains { $0.outcome == .pending }
+            guard isDue || (!onlyPending && sinceLast >= Self.interval) else { return false }
+            state.resumedAt = now
+            state.isUnfinished = false
             return true
         }
     }
@@ -436,6 +459,10 @@ struct PaykitAppApproval: Sendable {
     }
 
     var approveGrant: PaykitGrantApprover.Approval = PaykitGrantApprover.approveWithCore
+    var identityUpdates = PaykitIdentityUpdates.shared
+    var isDeletingProfile: @Sendable () async -> Bool = { await PubkyProfileManager.isProfileDeletionInFlight }
+    /// Whether the user's tap to have Bitkit manage its pubky is under way.
+    var isTakingOver: @Sendable () -> Bool = { PaykitManageHere.current != nil }
     /// Told that the signer stopped, or goes on.
     var accountLoss = PaykitAccountLoss.shared
     /// Told of a shop whose approval completed after a stop, and of its other links, whose accounts wait for their own.
@@ -534,8 +561,8 @@ struct PaykitAppApproval: Sendable {
 
     /// Goes on with the approvals that were cut short, for the app's start and its return to the front. It asks nothing, and
     /// what fails is tried again the next time. Answers those whose outcome is new.
-    /// - Parameter onlyPending: For an app that just stays open: goes on with a pending approval, at most once a minute. Paykit
-    ///   ends one that stays pending.
+    /// - Parameter onlyPending: For an app that just stays open: goes on with a pending approval, or after a newer version of the
+    ///   identity's document, at most once a minute. Paykit ends an approval that stays pending.
     @discardableResult
     func resume(onlyPending: Bool = false) async -> [ResumedAppApproval] {
         guard !isOwnKeyHeldBack(), let wallet = await wallet() else { return [] }
@@ -543,8 +570,13 @@ struct PaykitAppApproval: Sendable {
             // Again: a refusal can have been noted while another call had its turn.
             guard !isOwnKeyHeldBack() else { return [] }
             let progress = wallet.progress
+            // Until these are over a newer document stays noted. What was cut short goes on also meanwhile.
+            let mayLook = await !isDeletingProfile() && !isTakingOver() && !accountLoss.state.isRunning
             // Asked before the key is read: the feed resumes after each of its reads.
-            guard progress.beginResume(now: now(), onlyPending: onlyPending) else { return [] }
+            guard progress.beginResume(now: now(), onlyPending: onlyPending, takesNews: { mayLook && identityUpdates.take() })
+            else { return [] }
+            // However it ends, an open list of the apps then shows who signs.
+            defer { NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil) }
             guard let secretKeyHex = secretKeyHex(), let signer = Self.signer(secretKeyHex, for: wallet) else {
                 progress.resumeSoon()
                 return []

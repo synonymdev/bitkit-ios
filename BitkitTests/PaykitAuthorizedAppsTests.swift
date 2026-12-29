@@ -83,6 +83,34 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(list[1].expiresAt, Date(timeIntervalSince1970: 1001))
     }
 
+    /// Without a restart or a return to the app.
+    func testAListThatIsReadAgainAfterANewerDocumentSaysWhoSigns() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        var apps = authorizedApps(host)
+        await apps.approval.resume()
+        let loaded = try await apps.load()
+        XCTAssertEqual(loaded.count, 1)
+        let changes = countAppListChanges()
+
+        host.identityUpdates.note(in: [WalletEvent(id: Data([1]), owners: [], data: .account(event: .identityUpdated(version: 2)))])
+        host.periodicWorkErrors = [.NotSigner]
+        apps.approval.now = { Date() + 60 }
+        await apps.approval.resume(onlyPending: true)
+        XCTAssertEqual(changes(), 1)
+
+        // As Paykit answers from its own records by then.
+        host.appsErrors = [WalletError.NotSigner]
+        do {
+            _ = try await apps.load()
+            XCTFail("The list still shows")
+        } catch {
+            let shown = AuthorizedAppsView.Content.apps(loaded).afterFailedLoad(error, keepsList: true)
+            XCTAssertEqual(shown, .otherSigner)
+        }
+        XCTAssertEqual(changes(), 1, "What the list found itself is no news to it")
+    }
+
     func testFailedLoadIsNotAnEmptyList() async {
         let host = FakeAppHost()
         host.appsErrors = [WalletError.NotSigner]
@@ -379,7 +407,32 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
         await authorizedApps(host).accountStartedAgain()
 
-        XCTAssertEqual(changes(), 1)
+        XCTAssertEqual(changes(), 2, "Of the resume's end, and of the disconnects'")
+    }
+
+    /// It begins before the takeover is over. Only the look for a newer document waits for that.
+    func testWhatATakeoverOfTheUsersLeftGoesOnAtItsEnd() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId, .removed)]
+        let grants = Grants()
+        var apps = authorizedApps(host, grants)
+        let start = Date()
+        apps.approval.now = { start }
+        await apps.approval.resume()
+        try await host.wallet?.takeOverSigning(identitySecret: Data(repeating: 0x11, count: 32))
+
+        var ending = apps
+        ending.approval.isTakingOver = { true }
+        host.identityUpdates.note(in: [WalletEvent(id: Data([1]), owners: [], data: .account(event: .identityUpdated(version: 2)))])
+        ending.approval.now = { start + 1 }
+        await ending.accountStartedAgain()
+        XCTAssertEqual(host.calls, ["prepare", "resume", "takeOver", "prepare", "resume", "revoke", "grants"])
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+
+        apps.approval.now = { start + 61 }
+        await apps.approval.resume(onlyPending: true)
+        XCTAssertEqual(host.calls.suffix(2), ["prepare", "resume"], "The newer document is still looked at")
+        XCTAssertEqual(host.calls.count, 9)
     }
 
     func testNamesKeptAtTheSameTimeAreAllKept() {
