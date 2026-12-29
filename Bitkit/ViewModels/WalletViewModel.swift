@@ -142,6 +142,8 @@ class WalletViewModel: ObservableObject {
     @Published var channels: [ChannelDetails]?
     private var eventHandlers: [String: (Event) -> Void] = [:]
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
+    private var sentPaymentRefresh: Task<Void, Never>?
+    private var sentPaymentRefreshAgain = false
     private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
     private static let channelUsabilityRefreshDelay: UInt64 = 5_000_000_000
@@ -521,7 +523,11 @@ class WalletViewModel: ObservableObject {
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
                     }
 
-                case .paymentSuccessful, .paymentFailed:
+                case .paymentSuccessful:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
+                    self.refreshAfterPaymentSent()
+
+                case .paymentFailed:
                     PaykitAttemptLookups.shared.attemptMayHaveChanged()
 
                 // MARK: Onchain Transaction Events
@@ -2034,6 +2040,20 @@ class WalletViewModel: ObservableObject {
         await refreshAndSyncState()
         await PaykitContactLists.shared.railsChanged()
         try? await refreshBip21(forceRefreshBolt11: forceRefreshLightning, reportsError: false)
+    }
+
+    /// Shows the balance without a sent payment at once, which the node itself only tells after its next on-chain sync. The
+    /// payments sent while a refresh runs share one more after it.
+    private func refreshAfterPaymentSent() {
+        sentPaymentRefreshAgain = true
+        guard sentPaymentRefresh == nil else { return }
+        sentPaymentRefresh = Task {
+            while sentPaymentRefreshAgain {
+                sentPaymentRefreshAgain = false
+                await refreshAndSyncState()
+            }
+            sentPaymentRefresh = nil
+        }
     }
 
     func refreshAfterPaymentReceived(paymentHash: String) async {
