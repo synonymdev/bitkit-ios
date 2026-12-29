@@ -14596,18 +14596,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(payResult: PaymentResult(decision: decision, publicFailures: []))
         })
         let earlier = paymentEntry("a0", stage: .paying)
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
         for isHandled in [true, false] {
             isEarlierCounted.withLock { $0 = true }
             let before = await wallet.calls.count
             let resumes = PaykitPaymentResumes()
-            let host = host(
-                resumes: resumes, readWait: isHandled ? .seconds(60) : .milliseconds(300),
-                destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
-            )
+            let host = host(resumes: resumes, readWait: isHandled ? .seconds(60) : .milliseconds(300), destinations: destinations)
             host.noteRead(wallet, end: .complete)
+            let (unanswered, answer) = AsyncStream<Void>.makeStream()
+            defer { answer.finish() }
             let asking = Task {
                 await resumes.run(isNodeRunning: { true }, payments: { [earlier] }, resume: {
                     let isRead = resumes.wholeReads > 0
+                    if isRead, !isHandled {
+                        for await _ in unanswered {}
+                    }
                     isEarlierCounted.withLock { $0 = !isRead }
                     return PaykitResumedPayments(
                         entries: isRead ? [] : [earlier], uncertain: isRead ? [] : ["a0"], wholeReads: resumes.wholeReads
@@ -14648,11 +14651,44 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(result, isHandled ? .outcome(.pending(attemptId: "a1")) : .refused(code: "read_again"))
             if !isHandled {
                 isEarlierCounted.withLock { $0 = false }
-                _ = try await host.pay(requestId, plan: lightningPlan)
+                let patient = self.host(resumes: resumes, readWait: .seconds(60), destinations: destinations)
+                let start = ContinuousClock.now
+                _ = try await patient.pay(requestId, plan: lightningPlan)
+                XCTAssertLessThan(ContinuousClock.now - start, .seconds(10), "A payment by hand doesn't wait")
+                XCTAssertTrue(resumes.isOwed, "Paykit didn't answer yet")
             }
             calls = await wallet.calls.dropFirst(before)
-            XCTAssertEqual(calls.filter { $0 == "pay" }.count, 1, isHandled ? "" : "A payment by hand doesn't wait")
+            XCTAssertEqual(calls.filter { $0 == "pay" }.count, 1)
         }
+    }
+
+    /// Only with the node Paykit can be asked, and it can start while the Allowances are looked at.
+    @MainActor
+    func testAPaymentUnderAnAllowanceIsPutOffWhenTheNodeStartsMeanwhile() async throws {
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        let resumes = PaykitPaymentResumes()
+        let hasNode = OSAllocatedUnfairLock(initialState: false)
+        let isAsking = OSAllocatedUnfairLock(initialState: false)
+        let asking = Task {
+            await resumes.run(isNodeRunning: { hasNode.withLock { $0 } }, payments: {
+                isAsking.withLock { $0 = true }
+                return []
+            }, resume: { PaykitResumedPayments(entries: [], uncertain: [], wholeReads: 0) })
+        }
+        defer { asking.cancel() }
+        await eventually("it waits for the node") { isAsking.withLock { $0 } && !resumes.isOwed }
+        let host = host(resumes: resumes, destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
+
+        let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: {
+            hasNode.withLock { $0 = true }
+            resumes.nodeStarted()
+            return true
+        })
+
+        XCTAssertEqual(result, .refused(code: "read_again"))
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains("pay"))
     }
 
     /// What a read brought can take long to handle, and the feed goes on meanwhile.

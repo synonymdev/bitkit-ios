@@ -245,7 +245,10 @@ final class PaykitSendPassesTests: XCTestCase {
         let shown = areShown()
         await eventually("they show what they had") { shown.withLock { $0 } }
 
+        let earlier = screens.change
         screens.identityLeaves()
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        screens.readEnded(earlier, hasLists: true)
         let next = areShown()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(next.withLock { $0 }, "That was another identity's")

@@ -1493,6 +1493,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // is over by now.
             guard !isBehind(wallet) else { throw NotStarted.behind }
             guard hasNewRead(of: wallet), lock.withLock({ readsBegun == readsBefore }) else { throw NotStarted.outdated }
+            // The node can have started again.
+            guard !resumes.isOwed else { throw NotStarted.behind }
             return try await wallet.payUnderAllowance(
                 id: request.id, allowance: record, endpoint: destination.endpoint
             )

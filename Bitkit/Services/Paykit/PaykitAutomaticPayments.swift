@@ -423,6 +423,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
+    /// As `stop`, for a wallet whose identity leaves: the lists empty at once, whatever its feed or a pass that still ends tells of.
+    func identityLeaves() {
+        stop()
+        awaited.identityLeaves()
+    }
+
+    func walletOpened() {
+        awaited.walletOpened()
+    }
+
     /// Returns once a stopped pass has ended, so nothing of it reaches the next wallet or a store that was removed.
     func ended() async {
         await lock.withLock { pass }?.value

@@ -127,6 +127,8 @@ final class PaykitScreenReads: @unchecked Sendable {
     /// Nil while no list follows the changes, so nobody waits for one.
     private var read: Int?
     private var hasLists = false
+    /// The first change of the identity signed in now.
+    private var firstChange = 0
     private var waits: [UUID: (change: Int, end: AsyncStream<Void>.Continuation)] = [:]
     private var observer: NSObjectProtocol?
 
@@ -163,13 +165,17 @@ final class PaykitScreenReads: @unchecked Sendable {
     /// A read that began at `change` is on the screen, or failed. `hasLists` tells whether the lists show what was read of the wallet by
     /// then, as they do while it is closed for the background.
     func readEnded(_ change: Int, hasLists: Bool = false) {
-        lock.withLock { self.hasLists = hasLists }
+        lock.withLock {
+            // One that began before the identity left shows nothing of the next one.
+            guard change >= firstChange else { return }
+            self.hasLists = hasLists
+        }
         update { $0.map { max($0, change) } }
     }
 
     /// The identity leaves, so what the lists show isn't the next wallet's.
     func identityLeaves() {
-        lock.withLock { hasLists = false }
+        lock.withLock { (hasLists, firstChange) = (false, told + 1) }
     }
 
     /// Returns once the lists show something of the wallet, or after `limit`.

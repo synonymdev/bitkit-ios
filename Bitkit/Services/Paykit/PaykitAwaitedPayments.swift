@@ -12,6 +12,8 @@ final class PaykitAwaitedPayments: @unchecked Sendable {
     private var expectedSince: ContinuousClock.Instant?
     /// How often one came.
     private var arrivals = 0
+    /// Whether the identity left, and no wallet opened since.
+    private var hasLeft = false
     private var waits: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     init(limit: Duration = .seconds(10)) {
@@ -49,6 +51,18 @@ final class PaykitAwaitedPayments: @unchecked Sendable {
         change { (isPaying, expectedSince) = (false, nil) }
     }
 
+    /// Nobody waits before the next wallet opens.
+    func identityLeaves() {
+        change { (isPaying, expectedSince, hasLeft) = (false, nil, true) }
+    }
+
+    func walletOpened() {
+        change {
+            guard hasLeft else { return }
+            (isPaying, expectedSince, hasLeft) = (false, nil, false)
+        }
+    }
+
     /// Whether a list that asks now waits.
     var isAnyAwaited: Bool {
         lock.withLock { until != nil }
@@ -56,6 +70,7 @@ final class PaykitAwaitedPayments: @unchecked Sendable {
 
     /// Until when a list that asks now waits at most. Called with the lock held.
     private var until: ContinuousClock.Instant? {
+        guard !hasLeft else { return nil }
         let now = ContinuousClock.now
         return (isPaying ? now : expectedSince).map { $0 + limit }.flatMap { $0 > now ? $0 : nil }
     }

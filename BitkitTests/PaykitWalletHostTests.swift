@@ -5351,6 +5351,24 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// The next read brings the same again, but a message can wait then, for weeks.
+    func testAnUncertainPaymentIsAskedAboutAgainAlsoAfterAReadWhoseNewsCouldNotBeHandled() async throws {
+        try isolateLoss()
+        let wallet = FeedWallet()
+        wallet.paymentEntries = [payment(.paying)]
+        wallet.afterResume = ([payment(.paying)], [.uncertain(attemptId: "a1")])
+        let (resumes, pauses) = resumesWithPauses()
+        try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
+            try await waitUntil("What it learned is handled") { pauses.withLock { $0 } == 1 && wallet.feedWaits == 1 }
+            wallet.eventsError = URLError(.notConnectedToInternet)
+            wallet.afterResume = ([payment(.finished)], [])
+            wallet.endWait()
+            try await waitUntil("Not only after a read that is handled") { wallet.paymentResumes == 2 }
+            XCTAssertEqual(wallet.receives, 2)
+            try await waitUntil("No payment waits for it any more") { !resumes.isOwed }
+        }
+    }
+
     /// One without all keys is, as those can take weeks.
     func testAReadThatLeftAMessageWaitingIsNotTheOneAnUncertainPaymentWaitsFor() async throws {
         try isolateLoss()
@@ -5573,6 +5591,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         try isolatePaykitStorage()
         let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
         let automatic = PaykitAutomaticPayments.shared
+        automatic.walletOpened()
         addTeardownBlock { automatic.reset() }
         let wallet = FeedWallet(allowance: AllowanceView(
             record: Data([1]), counterparty: payee, role: .allower,
@@ -5599,10 +5618,17 @@ final class PaykitWalletServiceTests: XCTestCase {
         PaykitWalletService.operations.leaving()
 
         XCTAssertFalse(automatic.isAnyAwaited)
+        automatic.requestsCame(from: [payee])
+        XCTAssertFalse(automatic.isAnyAwaited, "Its feed can still tell of one")
         await eventually("the lists are empty") { await model.incoming.isEmpty }
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
         listed = await model.incoming.count
         XCTAssertEqual(listed, 0)
+
+        automatic.walletOpened()
+        XCTAssertFalse(automatic.isAnyAwaited)
+        automatic.requestsCame(from: [payee])
+        XCTAssertTrue(automatic.isAnyAwaited, "The next wallet's lists wait again")
     }
 
     func testNothingOfAnIdentityStaysForTheOneSignedInMeanwhile() async {

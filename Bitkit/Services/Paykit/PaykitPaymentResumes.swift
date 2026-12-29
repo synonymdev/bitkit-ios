@@ -36,9 +36,10 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         /// A payment was open when Paykit asked last.
         case stillOpen
 
-        /// Whether it is about the payments from before, and put off while another one is made.
+        /// Whether it is about the payments from before, and put off while another one is made. `read` waits here once the node stopped
+        /// while Paykit was asked.
         var waitsForPayments: Bool {
-            [.opened, .returned].contains(self)
+            [.opened, .returned, .read].contains(self)
         }
     }
 
@@ -208,7 +209,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         }
     }
 
-    /// What the whole read with this number brought is handled.
+    /// What the whole read with this number brought is handled, or won't be before the next read.
     func feedWasRead(_ number: Int) {
         news { $0.readHandled = max($0.readHandled, number) }
     }
@@ -249,6 +250,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             reason = wasOpened ? reason ?? .returned : .opened
             wasOpened = true
             isWithoutNode = false
+            // Nothing handles any more what a feed read that ended before it could.
+            readHandled = readsAnswered
         }
         waking.yield()
         var timer: Task<Void, Never>?
