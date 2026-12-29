@@ -450,6 +450,16 @@ extension RecurringRequest {
     }
 }
 
+extension WalletNotice {
+    static func fake(_ id: String, _ kind: WalletNoticeKind) -> WalletNotice {
+        WalletNotice(
+            id: id, kind: kind, settlement: nil, attemptId: nil, messageId: nil, counterparty: nil, settlementMarks: [], requestHash: nil,
+            messageHash: nil, raisedAtMs: 0, lostFromMs: nil, lostUntilMs: nil, endpointsWithdrawn: [], endpointsOffered: [],
+            endpointsChanged: [], stop: nil, requestCount: nil, mostCounted: []
+        )
+    }
+}
+
 extension PeriodView {
     /// A Billing Period this wallet isn't paying now.
     init(
