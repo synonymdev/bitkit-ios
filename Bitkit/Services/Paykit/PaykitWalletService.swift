@@ -2348,8 +2348,9 @@ final class PaykitWalletService: Sendable {
         await PaykitPublicEndpoints.shared.resume(attempt)
         guard !Task.isCancelled else { return }
         await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
-        // The lists show what the wallet has before a read of the feed holds it, for longer without a good connection.
-        await passes.screenReads.areDone()
+        // The lists show what the wallet has before a read of the feed holds it, for longer without a good connection. Back in the app they
+        // still show what they had.
+        await passes.screenReads.areShown()
         // The account's generation it is over for. An account that started again reconciles anew.
         var reconciledGeneration: UInt64?
         var reconciliationPauses = ReadPauses()

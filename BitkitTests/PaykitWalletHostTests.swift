@@ -7402,6 +7402,65 @@ final class PaykitWalletServiceTests: XCTestCase {
         PaykitStoreBackups.shared.closed()
     }
 
+    func testBackInTheAppTheFeedIsReadBeforeTheListsButNotInAWalletOpenedAnew() async throws {
+        let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        for isBack in [true, false] {
+            let wallet = FeedWallet()
+            wallet.release()
+            wallet.arrives(OneTimeRequest(
+                id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
+                held: nil, manualOnly: true, divergent: false, receipt: nil
+            ))
+            let isOpen = OSAllocatedUnfairLock(initialState: true)
+            let requests = PaykitWalletRequests(
+                wallet: { isOpen.withLock { $0 } ? wallet : nil }, orders: PaykitMemorySentRequests(),
+                journal: PaykitMethodJournal(store: PaykitMemoryJournalStore()), ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(),
+                effects: { nil }, walletBackup: memoryBackup(), openIdentity: { Self.owner }, awaitsFirstRead: { false }
+            )
+            let screenReads = PaykitScreenReads(limit: .seconds(30))
+            let model = await PaymentRequestsModel(host: requests, screenReads: screenReads)
+            let following = Task { await model.follow() }
+            defer { following.cancel() }
+            await model.load()
+            let lifecycle = PaykitWalletLifecycle<NativeWallet>(operations: .init(
+                open: { _ in wallet },
+                close: { _ in },
+                feed: { await PaykitWalletService.runFeed($0, attempt: $1, passes: PaykitSendPasses(screenReads: screenReads)) },
+                removeStore: {},
+                opened: { NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil) }
+            ))
+            await lifecycle.start()
+            try await waitUntil { wallet.receives > 0 }
+
+            if isBack {
+                await lifecycle.pause()
+            } else {
+                await lifecycle.shutdown()
+                isOpen.withLock { $0 = false }
+                while await !model.incoming.isEmpty {
+                    await model.load()
+                }
+                isOpen.withLock { $0 = true }
+            }
+            let reads = wallet.receives
+            wallet.holdsReads = true
+            if isBack {
+                await lifecycle.resume()
+                try await waitUntil("the lists show what they had") { wallet.receives > reads }
+            } else {
+                await lifecycle.start()
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(wallet.receives, reads, "The lists show nothing yet")
+            }
+
+            wallet.releaseReads()
+            try await waitUntil { wallet.receives > reads }
+            await lifecycle.shutdown()
+            PaykitStoreBackups.shared.closed()
+        }
+    }
+
     /// A wallet call goes on when the task that waits for it is cancelled.
     func testAWalletClosesAsFastWhileAFlushHangs() async throws {
         for hangs in [false, true] {

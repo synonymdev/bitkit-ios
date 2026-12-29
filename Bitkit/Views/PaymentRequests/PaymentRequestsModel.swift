@@ -413,7 +413,7 @@ final class PaymentRequestsModel {
         // A payment that falls due during the load isn't in it yet, so the next one is counted from here.
         let started = now()
         let change = screenReads.change
-        defer { screenReads.readEnded(change) }
+        defer { screenReads.readEnded(change, hasLists: lists.readAt.value != .distantPast) }
         var isRead = false
         var isRepeated = false
         // Before the payments it can bring.
