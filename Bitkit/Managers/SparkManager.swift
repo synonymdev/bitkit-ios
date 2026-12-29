@@ -1567,7 +1567,8 @@ final class SparkManager: ChannelFreeLightningRail {
                     fee: Self.sats(payment.fees),
                     feeRate: 0,
                     contact: pending.contact,
-                    feeIsExact: true
+                    feeIsExact: true,
+                    preserveExistingContact: true
                 )
             },
             saveTags: {
