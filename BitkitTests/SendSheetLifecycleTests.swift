@@ -1143,12 +1143,13 @@ final class SendSheetLifecycleTests: XCTestCase {
         // Sheets slide only in a window of the scene.
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         try await Task.sleep(for: .milliseconds(300))
-        let closings: [(name: String, isUsers: Bool, close: () throws -> Void)] = [
-            ("the app closes it", false, { sheets.hideSheet(reason: "The request ended") }),
-            ("another sheet takes its place", false, { sheets.showSheet(.receive) }),
-            ("the user swipes it away", true, { try self.swipeAwaySheet(of: window) }),
+        // Send isn't told when another sheet takes its place.
+        let closings: [(name: String, isUsers: Bool, told: Bool?, close: () throws -> Void)] = [
+            ("the app closes it", false, false, { sheets.hideSheet(reason: "The request ended") }),
+            ("another sheet takes its place", false, nil, { sheets.showSheet(.receive) }),
+            ("the user swipes it away", true, true, { try self.swipeAwaySheet(of: window) }),
         ]
-        for (index, (name, isUsers, close)) in closings.enumerated() {
+        for (index, (name, isUsers, told, close)) in closings.enumerated() {
             let preparation = PaymentRequestPreparation(request: oneTimeRequest(hash: UInt8(index + 1)), identity: "payer")
             var toldAsUsers: Bool?
             sheets.showSheet(.send, data: SendConfig(
@@ -1162,7 +1163,7 @@ final class SendSheetLifecycleTests: XCTestCase {
             await eventually("\(name): Send is gone") { window.rootViewController?.presentedViewController == nil }
             try await Task.sleep(for: .seconds(1))
             XCTAssertEqual(preparation.isClosedByUser, isUsers, name)
-            XCTAssertNotEqual(toldAsUsers, !isUsers, name)
+            XCTAssertEqual(toldAsUsers, told, name)
             sheets.hideSheet(reason: "Next one")
             try await Task.sleep(for: .milliseconds(300))
         }
