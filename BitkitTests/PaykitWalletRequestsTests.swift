@@ -579,6 +579,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return receiptMsgId
         }
 
+        private var standing: [WalletNotice] = []
+
+        func set(notices: [WalletNotice]) {
+            standing = notices
+        }
+
+        func notices() async throws -> [WalletNotice] {
+            standing
+        }
+
         private var paymentsError: WalletError?
 
         func set(paymentsError: WalletError) {
@@ -908,6 +918,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         feedWasRead: @escaping @Sendable (PaykitRequestsWallet) async throws -> Void = { _ in },
         uploadIcon: @escaping @Sendable (Data, String) async throws -> String = { _, _ in throw PaykitRequestsError.walletUnavailable },
         automaticPayments: PaykitAutomaticPayments? = nil,
+        noticesStand: @escaping @Sendable ([WalletNotice]) -> Void = { _ in },
         openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil,
         journal: PaykitMethodJournal? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
@@ -945,6 +956,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
             callFailed: { [failedCalls] _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } },
             requestKept: { [keptRequests] in keptRequests.withLock { $0 += 1 } },
+            noticesStand: noticesStand,
             locksReaders: { locksReaders },
             resumes: resumes,
             accountLoss: accountLoss ?? reconciledSinceLoss(),
@@ -13595,6 +13607,45 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 }
                 XCTAssertEqual(storeChanges.withLock { $0 }, index + 1, name)
             }
+        }
+    }
+
+    func testWhatPaykitCreditedNothingForIsForgottenWithItsReceiptAndAsTheWalletCloses() async throws {
+        for (name, waiting, _) in paidRecords() {
+            let wallet = FakeWallet(plans: plans, orders: orders)
+            await wallet.set(activity: [[waiting]])
+            let host = host()
+            storeChanges.withLock { $0 = 0 }
+            try await host.followOrders(wallet)
+            await wallet.set(receiptMsgId: "receipt")
+            try await host.followOrders(wallet)
+            await wallet.set(receiptMsgId: nil)
+            XCTAssertEqual(storeChanges.withLock { $0 }, 2, name)
+
+            try await host.followOrders(wallet)
+            XCTAssertEqual(storeChanges.withLock { $0 }, 3, "\(name): the receipt came since")
+            await host.walletClosed()
+            try await host.followOrders(wallet)
+            XCTAssertEqual(storeChanges.withLock { $0 }, 4, "\(name): the wallet closed since")
+        }
+    }
+
+    /// The wallet can close, with its last backup, before another read of the feed.
+    func testTheNoticesAreCheckedRightAfterPaykitWasAskedToCreditAPayment() async {
+        for (name, waiting, _) in paidRecords() {
+            let wallet = FakeWallet(plans: plans, orders: orders)
+            let checked = OSAllocatedUnfairLock(initialState: [[String]]())
+            let host = host(noticesStand: { notices in checked.withLock { $0.append(notices.map(\.id)) } })
+            await host.afterReceive(wallet)
+            XCTAssertEqual(checked.withLock { $0 }, [], "\(name): nothing was asked")
+
+            await wallet.set(activity: [[waiting]])
+            await host.afterReceive(wallet)
+            await wallet.set(notices: [.fake("elsewhere", .settlementCreditedElsewhere)])
+            await host.afterReceive(wallet)
+            _ = await host.showLoaded(wallet)
+
+            XCTAssertEqual(checked.withLock { $0 }, [[], ["elsewhere"], ["elsewhere"]], name)
         }
     }
 
