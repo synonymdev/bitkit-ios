@@ -135,10 +135,21 @@ final class PaykitPushRegistration {
         }
     }
 
-    /// This phone carries on with a wallet that another one had, which registered itself for the same app meanwhile. So the next refresh
-    /// registers this phone again.
+    /// The registration went, or is another phone's since this one last had the wallet. So the next refresh registers this phone again.
     func forgetRegistration() {
         registered = nil
+    }
+
+    /// Whether the registration ended by what these events of a read tell, as after the identity moved to another server, and no newer one
+    /// followed.
+    nonisolated static func hasEnded(in events: [WalletEvent]) -> Bool {
+        events.reduce(false) { hasEnded, event in
+            switch event.data {
+            case .delivery(.pushRemoved): true
+            case .delivery(.pushRegistered): false
+            default: hasEnded
+            }
+        }
     }
 
     func finishWithdrawal(_ installation: PaykitPushContext.Installation, send: @escaping () async throws -> Void) async -> Bool {

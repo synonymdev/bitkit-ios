@@ -5079,6 +5079,21 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
+    func testAReadThatTellsOfTheEndOfThePushRegistrationHasThePhoneRegisterAgain() async throws {
+        let removed = WalletEvent(id: nil, owners: [], data: .delivery(event: .pushRemoved))
+        let registered = WalletEvent(id: nil, owners: [], data: .delivery(event: .pushRegistered(handles: 1)))
+        let other = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        let cases = [([], 0), ([registered], 0), ([removed, other], 1), ([registered, removed], 1), ([removed, registered], 0)]
+        for (events, expected) in cases {
+            let wallet = FeedWallet()
+            wallet.feed = events
+            let ends = OSAllocatedUnfairLock(initialState: 0)
+            _ = try await wallet.readFeed(pushEnded: { ends.withLock { $0 += 1 } })
+            XCTAssertEqual(ends.withLock { $0 }, expected, "\(events)")
+            wallet.release()
+        }
+    }
+
     func testAPauseFoundLateCountsOnlyWhileNoOtherWalletOpened() async throws {
         defer { PaykitWalletPause.shared.set(false) }
         for (isTakenBack, stands) in [(false, true), (true, false)] {
