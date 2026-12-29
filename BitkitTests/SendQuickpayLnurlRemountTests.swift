@@ -286,10 +286,11 @@ private struct RemountHarness: View {
         if mount.isPresenterMounted {
             Color.black
                 .sheet(item: $sheets.sendSheetItem, onDismiss: {
-                    sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
+                    sheets.hideDismissedSheet(.send, reason: "Send sheet dismissed")
                 }) { config in
                     if mount.isSendMounted {
                         SendSheet(config: config)
+                            .onAppear { sheets.markSheetShown(.send, presentationID: config.id) }
                             .environmentObject(sheets)
                     }
                 }
