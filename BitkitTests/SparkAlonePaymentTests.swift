@@ -329,7 +329,6 @@ final class SparkAlonePaymentTests: XCTestCase {
         let service = service
         service.nodePayments = {
             service.forgetLdkAttempts()
-            service.railAttemptsStore.removeObject(forKey: "ldkAttemptedPaymentHashesComplete")
             service.railAttemptsStore.removeObject(forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
             return paid
         }
@@ -350,7 +349,6 @@ final class SparkAlonePaymentTests: XCTestCase {
 
     private func markNeverListed() {
         service.railAttemptsStore.removeObject(forKey: Self.listedAtKey)
-        service.railAttemptsStore.removeObject(forKey: "ldkAttemptedPaymentHashesComplete")
     }
 
     private func nodeSend(_ hash: String, bolt11: String? = nil, at seconds: UInt64) -> LDKNode.PaymentDetails {

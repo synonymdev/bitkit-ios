@@ -2291,11 +2291,11 @@ final class SparkManager: ChannelFreeLightningRail {
             from: SparkBalances(readSats: balanceSats, keptSats: keptBalanceSats, pendingSats: pendingDepositSats),
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
+        balanceSats = info.balanceSats
         hasReadableList = Self.hasSynced(
             after: nil, syncedThisRun: syncedThisRun, lastSyncFailed: info.lastSyncError != nil, lastSyncedAt: info.lastSyncedAt
         )
         isReady = true
-        balanceSats = info.balanceSats
         keptBalanceSats = kept
         pendingDepositSats = pending
         recoverableFundsSats = info.recoverableFundsSats

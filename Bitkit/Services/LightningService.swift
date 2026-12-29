@@ -2165,9 +2165,9 @@ class LightningService: NodeLifecycleService {
     }
 
     /// Keeps the hashes of the node's pending and paid outbound payments (`addListedSends`), so those made before hashes
-    /// were kept, or by the same wallet elsewhere, hold Spark while the node can't list them. Then drops the ones listed only as failed that were
-    /// recorded before
-    /// the listing was read (`mark`), and trims paid ones past the limit. Returns the hashes still live.
+    /// were kept, or by the same wallet elsewhere, hold Spark while the node can't list them. Then drops the ones listed
+    /// only as failed that were recorded before the listing was read (`mark`), and trims paid ones past the limit.
+    /// Returns the hashes still live.
     private func keepLdkAttempts(from payments: [PaymentDetails], since mark: AttemptMark, readAt: Int) -> Set<String> {
         let outbound = payments.filter { $0.direction == .outbound }
         let sends = outbound
