@@ -572,6 +572,44 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertFalse(app.contactPaymentAwaitsNode, "Read again with the node, it goes on to its review")
     }
 
+    /// A wallet without channels needs no node for an invoice Spark alone pays.
+    @MainActor
+    func testAContactsInvoiceReadWhileTheNodeIsOffWaitsUnlessSparkAlonePaysIt() async throws {
+        snapshotAppDefaultsDomain()
+        for sparkAlonePays in [false, true] {
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(),
+                navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: {
+                        ScanPaymentState(
+                            isNodeRunning: false, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 10000,
+                            hasChannels: false, hasUsableChannels: false, hasChannelFreeRail: true
+                        )
+                    },
+                    canSendLightning: { $0 <= 10000 },
+                    decodeInvoice: { value in
+                        .lightning(invoice: LightningInvoice(
+                            bolt11: value, paymentHash: Data([1]), amountSatoshis: 1000, timestampSeconds: 1, expirySeconds: 3600,
+                            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+                        ))
+                    },
+                    sparkAlonePays: { _, _ in sparkAlonePays }
+                )
+            )
+            let context = ContactPaymentContext(
+                publicKey: "contact", destinations: [Self.destination(PaykitBitcoin.lightningBolt11, "lnbcrt1fake")]
+            )
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+
+            try await app.handleScannedData("lnbcrt1fake", claimedContactPaymentContext: context)
+
+            XCTAssertEqual(app.scannedLightningInvoice?.bolt11, "lnbcrt1fake")
+            XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+            XCTAssertEqual(app.contactPaymentAwaitsNode, !sparkAlonePays)
+        }
+    }
+
     @MainActor
     func testAScannedLnurlIsStillRefusedWhileTheNodeIsOff() async throws {
         snapshotAppDefaultsDomain()

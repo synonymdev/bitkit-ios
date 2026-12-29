@@ -560,7 +560,7 @@ struct SendSheet: View {
             hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
             hasUsableChannels: wallet.hasUsableChannels,
             sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount),
-            isPaykitPayment: app.contactPaymentContext != nil
+            isPaykitPayment: app.contactPaymentContext != nil && !sparkAlonePaysScannedInvoice
         )
     }
 
@@ -870,8 +870,8 @@ struct SendSheet: View {
     }
 
     /// A Lightning payment Spark can pay goes ahead without the node, unless it is made through Paykit, which pays nothing
-    /// before the node runs. Otherwise the node must run, and a Lightning payment over channels waits for a usable one.
-    /// With no channels at all there is nothing to sync into, so validation reports the missing capacity instead.
+    /// before the node runs but what Spark alone pays. Otherwise the node must run, and a Lightning payment over channels waits
+    /// for a usable one. With no channels at all there is nothing to sync into, so validation reports the missing capacity instead.
     static func waitsForNode(
         isNodeRunning: Bool, isLightningPayment: Bool, hasAnyChannels: Bool, hasUsableChannels: Bool, sparkCanPay: Bool,
         isPaykitPayment: Bool = false
@@ -905,6 +905,13 @@ struct SendSheet: View {
     /// Nothing judges, funds or pays a contact's payment read while the node was off until it was read again.
     private var holdsContactPayment: Bool {
         app.contactPaymentAwaitsNode || flow.isReadingHeldPayment
+    }
+
+    /// A contact's invoice that Spark alone pays doesn't wait for the node, as any other invoice Spark can pay.
+    private var sparkAlonePaysScannedInvoice: Bool {
+        // Asked first: it reads what the view observes of Spark and of the selected source.
+        guard sparkCanPayScannedInvoice, app.lnurlPayData == nil, let invoice = app.scannedLightningInvoice else { return false }
+        return LightningService.shared.sparkAlonePays(bolt11: invoice.bolt11, amountSats: requestedSats)
     }
 
     /// Spark pays without channels, so a channel that is still reconnecting is no reason to wait.

@@ -155,6 +155,8 @@ struct ScanPaymentOperations {
     let state: () -> ScanPaymentState
     let canSendLightning: (_ amountSats: UInt64) -> Bool
     var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
+    /// Whether Spark alone pays this invoice while the node is off, so its review doesn't wait for the node.
+    var sparkAlonePays: (_ bolt11: String, _ amountSats: UInt64?) -> Bool = { _, _ in false }
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
     /// A QuickPay already tracks this payment hash, so a rescan replays its status.
     var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
@@ -186,7 +188,8 @@ struct ScanPaymentOperations {
                     channelOutboundSats: LightningService.outboundSats(channels ?? [])
                 )
             },
-            canSendLightning: lightningService.canSend
+            canSendLightning: lightningService.canSend,
+            sparkAlonePays: lightningService.sparkAlonePays
         )
     }
 }
@@ -1168,6 +1171,17 @@ extension AppViewModel {
 
     /// The least a contact's payment that was read costs over Lightning: what the request asks, else its invoice's amount or
     /// its LNURL's minimum, 0 when the payer enters any amount.
+    /// Whether Spark alone pays the invoice of the contact's payment decoded as `data`.
+    private func sparkAlonePaysContact(_ data: BitkitCore.Scanner) -> Bool {
+        let bolt11: String? = switch data {
+        case let .lightning(invoice): invoice.bolt11
+        case let .onChain(invoice): invoice.params?["lightning"]
+        default: nil
+        }
+        guard let bolt11 else { return false }
+        return scanPaymentOperations.sparkAlonePays(bolt11, contactPaymentContext?.requestedSats(.bolt11))
+    }
+
     func contactLightningSats(_ context: ContactPaymentContext) -> UInt64 {
         context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
             scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
@@ -1253,8 +1267,11 @@ extension AppViewModel {
                 usdtBalance: usdtBalance() ?? 0,
                 isUsdtEnabled: SettingsViewModel.shared.isUsdtEnabled
             )
-            contactPaymentAwaitsNode = !state.isNodeRunning && !paykitUsesUsdt
             selectedWalletToPayFrom = canUseLightning || (hasLightning && scannedOnchainInvoice == nil) ? .lightning : .onchain
+            let requestedSats = lightningAmount > 0 ? lightningAmount : nil
+            let isPaidBySparkAlone = selectedWalletToPayFrom == .lightning && lnurlPayData == nil
+                && scannedLightningInvoice.map { scanPaymentOperations.sparkAlonePays($0.bolt11, requestedSats) } == true
+            contactPaymentAwaitsNode = !state.isNodeRunning && !paykitUsesUsdt && !isPaidBySparkAlone
             // A Spark leg can pay the on-chain endpoint from Spending here too, whatever Lightning can pay now: an amount
             // entered later can pass Lightning's limit, and the router still picks a direct payment that works.
             if scannedOnchainInvoice != nil,
@@ -1353,6 +1370,7 @@ extension AppViewModel {
         }
         let paymentState = scanPaymentOperations.state()
         contactPaymentAwaitsNode = claimedContactPaymentContext != nil && scope != .onchainPayments && !paymentState.isNodeRunning
+            && !sparkAlonePaysContact(data)
 
         if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
             throw Self.hardwareSendLightningError(for: data) ?? .unsupportedRequest
