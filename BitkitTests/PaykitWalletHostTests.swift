@@ -6870,7 +6870,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         var listener: AnyCancellable?
         defer { listener?.cancel() }
         try await whileTheFeedRuns(wallet) {
-            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 }
+            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 && wallet.noticesAnswered.withLock { $0 } == 2 }
             listener = PaykitStoreBackups.shared.changedPublisher.sink { asked.withLock { $0 += 1 } }
 
             wallet.standingNotices.withLock { $0 = [.fake("elsewhere", .settlementCreditedElsewhere)] }
@@ -9106,9 +9106,12 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         noticesRead.fulfill()
         calls.withLock { $0.append("notices") }
         await waitForRelease()
+        defer { noticesAnswered.withLock { $0 += 1 } }
         return standingNotices.withLock { $0 }
     }
 
+    /// The `notices` calls that have their answer.
+    let noticesAnswered = OSAllocatedUnfairLock(initialState: 0)
     let standingNotices = OSAllocatedUnfairLock(initialState: [WalletNotice]())
 
     /// Like a Paykit call, this ignores cancellation.
