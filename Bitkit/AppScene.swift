@@ -423,6 +423,10 @@ struct AppScene: View {
                 handlePaykitAllowanceEvent(event)
             }
             .onNewPaymentRequest(in: paymentRequests) { presentIfReady() }
+            .onChange(of: settledRequestsWithAlerts) { _, settled in
+                guard let context = PaykitPushContext.load() else { return }
+                Task { await PaykitPushWake.clearSettled(settled, of: context) }
+            }
             // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
             // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
             .task(id: PaymentRequestSheetState(id: sheets.activeSheetConfiguration?.id, isReplacing: sheets.isReplacingSheet)) {
@@ -1592,6 +1596,11 @@ struct AppScene: View {
             inputs: wakeRegistrationInputs, signedIn: pubkyProfile.automaticPaykitSession?.publicKey,
             contacts: contactsManager, contactsChanged: contactsChanged
         )
+    }
+
+    /// The requests in the list whose alerts go, none in a build without request notifications.
+    private var settledRequestsWithAlerts: Set<PaykitIncomingRequest.ID> {
+        Env.paykitPushRelayOrigin == nil ? [] : PaykitPushContext.settledIDs(paymentRequests.incoming)
     }
 
     private var wakeRegistrationInputs: WakeRegistrationInputs {

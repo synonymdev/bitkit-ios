@@ -60,7 +60,7 @@ struct PaykitPushWake: Sendable {
             return try await Self.waitForStore(isCurrent: isCurrent) { try await load(directory, appId) }
         }
         guard let requests = await wake.openForWake(isCurrent: { isCurrent() }), isCurrent() else { return nil }
-        await clearSettled(requests)
+        await Self.clearSettled(PaykitPushContext.settledIDs(requests), of: context, isCurrent: isCurrent)
         return requests
     }
 
@@ -104,22 +104,23 @@ struct PaykitPushWake: Sendable {
         }
     }
 
-    private func clearSettled(_ requests: [PaykitIncomingRequest]) async {
-        let settled = PaykitPushContext.settledIDs(requests)
+    /// Takes the alerts of requests that were paid or ended away, in the extension and while the app shows its list.
+    static func clearSettled(
+        _ settled: Set<PaykitIncomingRequest.ID>, of context: PaykitPushContext, isCurrent: () -> Bool = { true }
+    ) async {
         guard !settled.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
         let delivered = await center.deliveredNotifications()
         guard isCurrent() else { return }
-        let identifiers = delivered.compactMap { notification -> String? in
-            let info = notification.request.content.userInfo
-            guard info[PaykitPushContext.identityKey] as? String == context.identity,
-                  let text = info[PaykitPushContext.requestKey] as? String,
-                  let id = PaykitShownRequests.requestId(text), settled.contains(id)
-            else { return nil }
-            return notification.request.identifier
-        }
+        let identifiers = delivered.map(\.request).filter { isAlert($0.content.userInfo, of: settled, for: context.identity) }.map(\.identifier)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         context.forgetNotified(settled)
+    }
+
+    static func isAlert(_ info: [AnyHashable: Any], of settled: Set<PaykitIncomingRequest.ID>, for identity: String) -> Bool {
+        guard info[PaykitPushContext.identityKey] as? String == identity, let text = info[PaykitPushContext.requestKey] as? String,
+              let id = PaykitShownRequests.requestId(text) else { return false }
+        return settled.contains(id)
     }
 
     /// Called only if expiry hasn't already handed the fallback to iOS.

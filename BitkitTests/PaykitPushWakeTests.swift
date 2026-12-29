@@ -93,6 +93,20 @@ final class PaykitPushWakeTests: XCTestCase {
         XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: String(identity.dropFirst(5)), blocked: [id.request.payee]))
     }
 
+    func testOnlyTheAlertsOfTheIdentitysOwnSettledRequestsGo() {
+        let (paid, open) = (request(.paid, hash: 1), request(hash: 2))
+        let settled = PaykitPushContext.settledIDs([paid, open, request(.cancelled, hash: 3), request(.expired, hash: 4)])
+        XCTAssertEqual(settled.count, 3)
+        func goes(_ request: PaykitIncomingRequest, for identity: String) -> Bool {
+            let info = [PaykitPushContext.identityKey: self.identity, PaykitPushContext.requestKey: PaykitShownRequests.text(request.id)]
+            return PaykitPushWake.isAlert(info, of: settled, for: identity)
+        }
+        XCTAssertTrue(goes(paid, for: identity))
+        XCTAssertFalse(goes(open, for: identity))
+        XCTAssertFalse(goes(paid, for: payee))
+        XCTAssertFalse(PaykitPushWake.isAlert(["wake": "encrypted"], of: settled, for: identity))
+    }
+
     func testOnlyTheExactRelayEnvelopeTriggersAWalletRead() {
         let alert = ["title": "New notification", "body": "Open the app to view."]
         let aps: [String: Any] = ["mutable-content": 1, "alert": alert]
