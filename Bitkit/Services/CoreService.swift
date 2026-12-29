@@ -2042,7 +2042,14 @@ class ActivityService {
         return Set(activities.map(ActivityScope.walletId(of:)))
     }
 
-    func setContact(_ publicKey: String?, forActivity id: String, walletId: String = WalletScope.default) async throws {
+    /// Sets the contact of an activity, or removes it for nil. With `onlyIfNone`, for a contact the user didn't choose, one
+    /// the activity has stays, and one the user removed stays away.
+    func setContact(
+        _ publicKey: String?,
+        forActivity id: String,
+        walletId: String = WalletScope.default,
+        onlyIfNone: Bool = false
+    ) async throws {
         let normalizedContact = publicKey.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
 
         try await ServiceQueue.background(.core) {
@@ -2053,7 +2060,18 @@ class ActivityService {
                 throw AppError(message: "Activity not found", debugMessage: "Activity with ID \(id) not found")
             }
 
-            self.setContactDetached(normalizedContact == nil, activityId: ActivityScope.id(of: activity), walletId: walletId)
+            let activityId = ActivityScope.id(of: activity)
+            if onlyIfNone {
+                let current = switch activity {
+                case let .lightning(lightning): lightning.contact
+                case let .onchain(onchain): onchain.contact
+                }
+                guard !self.isContactDetached(activityId: activityId, walletId: walletId),
+                      current == nil || PubkyPublicKeyFormat.matches(current, normalizedContact)
+                else { return }
+            } else {
+                self.setContactDetached(normalizedContact == nil, activityId: activityId, walletId: walletId)
+            }
             switch activity {
             case var .lightning(lightning):
                 guard lightning.contact != normalizedContact else { return }
@@ -2073,7 +2091,8 @@ class ActivityService {
                 let replacementContactChanged = try self.updateReplacementContactIfNeeded(
                     for: onchain,
                     normalizedContact: normalizedContact,
-                    walletId: walletId
+                    walletId: walletId,
+                    onlyIfNone: onlyIfNone
                 )
                 // The contact kept for the payment follows, or it would come back once the payment is stored anew.
                 let key = "\(walletId):\(onchain.id)"
@@ -2091,7 +2110,8 @@ class ActivityService {
     private func updateReplacementContactIfNeeded(
         for activity: OnchainActivity,
         normalizedContact: String?,
-        walletId: String = WalletScope.default
+        walletId: String,
+        onlyIfNone: Bool
     ) throws -> Bool {
         guard !activity.doesExist, activity.txType == .sent else { return false }
 
@@ -2109,6 +2129,9 @@ class ActivityService {
         var didUpdate = false
         for case var .onchain(replacement) in activities where replacement.boostTxIds.contains(activity.txId) {
             guard replacement.contact != normalizedContact else { continue }
+            if onlyIfNone, replacement.contact != nil || isContactDetached(activityId: replacement.id, walletId: walletId) {
+                continue
+            }
             replacement.contact = normalizedContact
             replacement.updatedAt = UInt64(Date().timeIntervalSince1970)
             try updateActivity(activityId: replacement.id, activity: .onchain(replacement))

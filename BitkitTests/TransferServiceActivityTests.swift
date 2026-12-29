@@ -313,6 +313,29 @@ final class TransferServiceActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testRecordingAHardwareSendAgainKeepsTheContactTheUserChose() async throws {
+        let walletId = "trezor:original-ios-wallet"
+        let payee = "pubky" + String(repeating: "y", count: 52), chosen = "pubky" + String(repeating: "x", count: 52)
+        for (index, choice) in [chosen, nil].enumerated() {
+            let txid = String(repeating: "e\(index)", count: 32)
+            let result = HwFundingBroadcastResult(txId: txid, miningFeeSats: 100, feeRate: 2, totalSpent: 1334)
+            func record() async throws -> String? {
+                await HwSendSignView.recordPaymentResult(
+                    result, walletId: walletId, address: "bcrt1qoriginal", amount: 1234, contactPublicKey: payee, tags: []
+                )
+                return try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)?.contact
+            }
+            let first = try await record()
+            XCTAssertEqual(first, payee)
+            try await activity.setContact(choice, forActivity: txid, walletId: walletId)
+
+            let again = try await record()
+
+            XCTAssertEqual(again, choice)
+        }
+    }
+
+    @MainActor
     func testRecoveredSuccessUsesOriginalWalletActivityWithoutReadingTheNewDraft() async throws {
         let txid = String(repeating: "ab", count: 32)
         let originalWallet = "trezor:original-ios-wallet"

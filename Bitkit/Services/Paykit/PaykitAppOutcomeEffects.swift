@@ -55,7 +55,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                         if let payments = await LightningService.shared.listPayments() {
                             try await CoreService.shared.activity.syncLdkNodePayments(payments)
                         }
-                        try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
+                        try await CoreService.shared.activity.setContact(publicKey, forActivity: id, onlyIfNone: true)
                     }
                 )
             case let .usdt(transferId):
