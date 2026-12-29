@@ -539,9 +539,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return isCovered ? .payable : .notNow(Self.balanceTooLow)
     }
 
-    /// Whether the plan pays `payload` from spending over Lightning, and Spark alone pays it now.
+    /// Whether the plan pays a request or period with `payload` from spending over Lightning, and Spark alone pays it now.
     private func sparkAlonePays(_ endpoint: String, payload: String, sats: UInt64?, plan: PaykitPaymentPlan?) -> Bool {
-        guard endpoint == PaykitBitcoin.lightningBolt11, let plan, plan.covers(.lightning), plan.signedTransaction == nil, let sats else {
+        guard endpoint == PaykitBitcoin.lightningBolt11, let plan, plan.paysFor != nil, plan.covers(.lightning), plan.signedTransaction == nil,
+              let sats
+        else {
             return false
         }
         return rails.sparkAlonePays(bolt11: payload, amountSats: sats)

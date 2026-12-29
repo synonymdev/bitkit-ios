@@ -4429,6 +4429,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     private func sparkAlone(_ status: PaykitRailPayment?) {
         rails.nodeRuns = false
         rails.sparkAlone = ["lnbcrt1"]
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, paysFor: "request-1")
         rails.sentOn = .spark
         rails.sparkPaymentStatus = status
         rails.setHash(preimageHash, for: "lnbcrt1")
@@ -4560,6 +4561,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let plans: [PaykitPaymentPlan] = [
             PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 3, savingsFeeCapSats: 500),
             .usdt(units: 1_000_000, feeCap: 20),
+            // A contact without a request.
+            PaykitPaymentPlan(rail: .lightning, amountSats: 1500),
         ]
         for plan in plans {
             sparkAlone(lightningPaid())
