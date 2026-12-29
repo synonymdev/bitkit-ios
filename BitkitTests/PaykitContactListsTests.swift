@@ -2562,7 +2562,7 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.afterReceive(wallet)
         await fulfillment(of: [sending], timeout: 5)
 
-        let leaving = Task { await lists.withdrawAll(wallet) }
+        let leaving = Task { _ = await lists.withdrawAll(wallet) }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, [:], "Dropped even when the withdrawals don't go out in time")
         await wallet.releasePublish()
