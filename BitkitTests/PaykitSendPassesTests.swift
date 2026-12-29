@@ -229,6 +229,30 @@ final class PaykitSendPassesTests: XCTestCase {
         }
     }
 
+    func testTheFeedWaitsForTheListsOfAWalletButNotForThoseThatStillShowIt() async throws {
+        let screens = PaykitScreenReads(limit: .seconds(30))
+        screens.start()
+        func areShown() -> OSAllocatedUnfairLock<Bool> {
+            let isOver = OSAllocatedUnfairLock(initialState: false)
+            Task {
+                await screens.areShown()
+                isOver.withLock { $0 = true }
+            }
+            return isOver
+        }
+        screens.readEnded(screens.change, hasLists: true)
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        let shown = areShown()
+        await eventually("they show what they had") { shown.withLock { $0 } }
+
+        screens.identityLeaves()
+        let next = areShown()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(next.withLock { $0 }, "That was another identity's")
+        screens.readEnded(screens.change)
+        await eventually("they were read") { next.withLock { $0 } }
+    }
+
     /// A list on the screen reads first what changed. One that never ends its read holds up nothing.
     func testAPassWaitsForAListThatReadsWhatChangedButNotForLong() async throws {
         let screens = PaykitScreenReads(limit: .milliseconds(500))

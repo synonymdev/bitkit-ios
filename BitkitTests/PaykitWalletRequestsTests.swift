@@ -14583,6 +14583,78 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Paykit counts an earlier payment for the Allowance until it was asked how that ended, also one that never went out.
+    @MainActor
+    func testAPaymentUnderAnAllowanceGoesOutOnlyOnceThoseThatTheReadCanDecideWereAskedFor() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        let isEarlierCounted = OSAllocatedUnfairLock(initialState: true)
+        let limit = PaymentDecision.error(error: .Permanent(failure: PaykitFakeFailure(code: "allowance_limit")))
+        await wallet.set(beforePaying: {
+            let decision = isEarlierCounted.withLock { $0 } ? limit : .outcome(outcome: .pending(attemptId: "a1"))
+            await wallet.set(payResult: PaymentResult(decision: decision, publicFailures: []))
+        })
+        let earlier = paymentEntry("a0", stage: .paying)
+        for isHandled in [true, false] {
+            isEarlierCounted.withLock { $0 = true }
+            let before = await wallet.calls.count
+            let resumes = PaykitPaymentResumes()
+            let host = host(
+                resumes: resumes, readWait: isHandled ? .seconds(60) : .milliseconds(300),
+                destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+            )
+            host.noteRead(wallet, end: .complete)
+            let asking = Task {
+                await resumes.run(isNodeRunning: { true }, payments: { [earlier] }, resume: {
+                    let isRead = resumes.wholeReads > 0
+                    isEarlierCounted.withLock { $0 = !isRead }
+                    return PaykitResumedPayments(
+                        entries: isRead ? [] : [earlier], uncertain: isRead ? [] : ["a0"], wholeReads: resumes.wholeReads
+                    )
+                })
+            }
+            defer { asking.cancel() }
+            await eventually("Paykit can't tell before the read") { resumes.uncertain == ["a0"] }
+            let (held, goOn) = AsyncStream<Void>.makeStream()
+            let report = report()
+            let read = Task {
+                let number = OSAllocatedUnfairLock(initialState: 0)
+                _ = await host.reading(wallet) { onAnswer in
+                    for await _ in held {}
+                    onAnswer(report)
+                    number.withLock { $0 = resumes.feedAnswered() }
+                    return report
+                }
+                return number.withLock { $0 }
+            }
+            await eventually("the read is under way") { host.isBehind(wallet) }
+
+            let payment = Task {
+                try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            goOn.finish()
+            let number = await read.value
+            // What it brought is handled only after that.
+            try await Task.sleep(for: .milliseconds(100))
+            var calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), [])
+            if isHandled {
+                resumes.feedWasRead(number)
+            }
+
+            let result = try await payment.value
+            XCTAssertEqual(result, isHandled ? .outcome(.pending(attemptId: "a1")) : .refused(code: "read_again"))
+            if !isHandled {
+                isEarlierCounted.withLock { $0 = false }
+                _ = try await host.pay(requestId, plan: lightningPlan)
+            }
+            calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(calls.filter { $0 == "pay" }.count, 1, isHandled ? "" : "A payment by hand doesn't wait")
+        }
+    }
+
     /// What a read brought can take long to handle, and the feed goes on meanwhile.
     func testTheAgeOfAReadCountsFromItsOwnEnd() async throws {
         let wallet = try XCTUnwrap(wallet)

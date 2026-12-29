@@ -382,7 +382,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// How long the user waits for Paykit's server before a payment while nothing comes from it.
     private let answerWait: PaykitAnswerWait
     private let dispatchWait: PaykitDispatchWait
-    /// How long a payment under an Allowance waits in all for reads of the feed that are under way as its turn comes.
+    /// How long a payment under an Allowance waits in all for reads of the feed that are under way as its turn comes, and for what they have
+    /// Paykit asked.
     private let readWait: Duration
     /// Before a warning that couldn't be written is tried again.
     private let warningPause: @Sendable () async -> Void
@@ -1454,8 +1455,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Nobody looks at this payment first, so it goes to the first Lightning destination its preview names, or nowhere: a
-    /// mining fee is no part of an Allowance's limits. It isn't made during a read of the feed, so it waits for one under way, until
-    /// `deadline` at most.
+    /// mining fee is no part of an Allowance's limits. It isn't made during a read of the feed, nor before Paykit was asked how the
+    /// earlier payments ended where that is owed, so it waits for both, until `deadline` at most.
     private func payOnce(
         _ request: OneTimeRequest, allowance record: Data, sats: UInt64, waitingForReadsUntil deadline: ContinuousClock.Instant,
         isDue: () async -> Bool
@@ -1479,10 +1480,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let prepared = try await prepared(plan, for: id, to: destination, wallet: wallet, needsRead: true)
         // Before its turn, so that a payment by hand doesn't wait for that too.
         await readsUnderWayEnd(of: wallet, by: deadline)
+        await resumes.owedAreAsked(by: deadline)
         return try await paying(prepared, for: id, wallet: wallet, isShown: false) {
             let readsBefore = lock.withLock { readsBegun }
             // Its cancellation may be further on in the feed, so it waits for the read that gets there.
-            guard !isBehind(wallet) else { throw NotStarted.behind }
+            guard !isBehind(wallet), !resumes.isOwed else { throw NotStarted.behind }
             guard hasNewRead(of: wallet) else { throw NotStarted.outdated }
             guard await isDue() else { throw NotStarted.notDue }
             // A sign-out can begin while that asks the wallet, which goes on answering until all that is under way has ended.
@@ -2812,7 +2814,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let over: [AsyncStream<Void>.Continuation] = lock.withLock {
                 let others = (readsUnderWay[id] ?? 1) - 1
                 readsUnderWay[id] = others > 0 ? others : nil
-                return others > 0 ? [] : readWaits.values.filter { $0.wallet == id }.map(\.end)
+                guard others <= 0 else { return [] }
+                defer { readWaits = readWaits.filter { $0.value.wallet != id } }
+                return readWaits.values.filter { $0.wallet == id }.map(\.end)
             }
             over.forEach { $0.finish() }
         }

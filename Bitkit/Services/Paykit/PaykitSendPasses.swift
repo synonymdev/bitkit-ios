@@ -167,6 +167,11 @@ final class PaykitScreenReads: @unchecked Sendable {
         update { $0.map { max($0, change) } }
     }
 
+    /// The identity leaves, so what the lists show isn't the next wallet's.
+    func identityLeaves() {
+        lock.withLock { hasLists = false }
+    }
+
     /// Returns once the lists show something of the wallet, or after `limit`.
     func areShown() async {
         guard !lock.withLock({ hasLists }) else { return }

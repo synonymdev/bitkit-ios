@@ -1126,7 +1126,10 @@ final class PaykitWalletService: Sendable {
             }
         },
         leaving: {
-            // Neither its requests nor its contacts' names show from here on, however long the rest takes.
+            // Neither its requests nor its contacts' names show from here on, however long the rest takes. The lists wait for no payment any
+            // more, and none starts.
+            PaykitAutomaticPayments.shared.stop()
+            PaykitScreenReads.shared.identityLeaves()
             feedReads.closed()
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
             NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
