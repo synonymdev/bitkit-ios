@@ -837,8 +837,8 @@ struct SubscriptionSheet: View {
     @State private var now = Date()
     /// This sheet's own acceptance, until it shows how that went.
     @State private var isAccepting = false
-    /// Paykit took that acceptance, and the sheet still reads what came of it.
-    @State private var isAccepted = false
+    /// When Paykit took that acceptance, whose sheet still reads what came of it.
+    @State private var acceptedAt: ContinuousClock.Instant?
     /// The system's question about notifications is up, which waits for the user.
     @State private var isAskingPermission = false
     /// What it asks for went through, so it closes.
@@ -989,8 +989,10 @@ struct SubscriptionSheet: View {
         }
         .task(id: awaited) {
             guard var waited = awaited else { return }
+            let limit = answerLimit ?? Self.answerLimit(for: waited.subject)
+            var deadline = ContinuousClock.now + limit
             while true {
-                try? await Task.sleep(for: answerLimit ?? Self.answerLimit(for: waited.subject))
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 // The answer, or a step towards it, can have come just now.
                 guard !Task.isCancelled, let now = awaited else { return }
                 if now == waited {
@@ -998,10 +1000,11 @@ struct SubscriptionSheet: View {
                 }
                 // SwiftUI doesn't always start this anew when several steps come within one frame.
                 waited = now
+                deadline = (now.steppedAt ?? .now) + limit
             }
             let subject = waited.subject
             // Paykit accepted and only the lists are still to come, so the sheet says so instead of closing.
-            if case let .review(subscription) = route, isAccepted || model.underWay.isConfirmed(subject) {
+            if case let .review(subscription) = route, acceptedAt != nil || model.underWay.isConfirmed(subject) {
                 // Also during a drag that may be cancelled, or the sheet would load for good.
                 guard isPresented else { return }
                 route = .success(subscription)
@@ -1019,9 +1022,8 @@ struct SubscriptionSheet: View {
 
     private struct AwaitedAnswer: Equatable {
         let subject: PaykitActionsUnderWay.Subject
-        /// Each finished step of an acceptance starts the wait for its answer anew, as does `isAccepted`.
-        var finishedSteps = 0
-        var isAccepted = false
+        /// Each finished step of an acceptance starts the wait for its answer anew, as does Paykit taking it.
+        var steppedAt: ContinuousClock.Instant?
     }
 
     /// What its button shows as under way, also from a sheet closed since then. Not a new Allowance, which no list would show.
@@ -1029,8 +1031,8 @@ struct SubscriptionSheet: View {
         // Its own acceptance loads past the end of its call, until it shows how that went.
         if case let .review(subscription) = route, isAccepting {
             let subject = PaykitActionsUnderWay.Subject.subscription(subscription.id)
-            return isAskingPermission
-                ? nil : AwaitedAnswer(subject: subject, finishedSteps: model.underWay.finishedSteps(on: subject), isAccepted: isAccepted)
+            let steppedAt = [model.underWay.steppedAt(on: subject), acceptedAt].compactMap { $0 }.max()
+            return isAskingPermission ? nil : AwaitedAnswer(subject: subject, steppedAt: steppedAt)
         }
         let subject: PaykitActionsUnderWay.Subject? = switch route {
         case let .review(subscription), let .cancel(subscription): .subscription(subscription.id)
@@ -1039,7 +1041,7 @@ struct SubscriptionSheet: View {
         }
         guard let subject, model.underWay.action(on: subject) != nil else { return nil }
         guard case .review = route else { return AwaitedAnswer(subject: subject) }
-        return AwaitedAnswer(subject: subject, finishedSteps: model.underWay.finishedSteps(on: subject))
+        return AwaitedAnswer(subject: subject, steppedAt: model.underWay.steppedAt(on: subject))
     }
 
     /// Paykit is stopped from waiting for its server before an Allowance's sheet closes, so its own answer normally still shows there.
@@ -1132,7 +1134,7 @@ struct SubscriptionSheet: View {
         isAccepting = true
         defer {
             isAccepting = false
-            isAccepted = false
+            acceptedAt = nil
             acceptanceEnded()
         }
         let acceptance = try await model.accept(subscription) { tellUnconfirmed(.subscription(subscription.id)) }
@@ -1141,7 +1143,7 @@ struct SubscriptionSheet: View {
             close(reason: "Subscription acceptance kept")
             return
         }
-        isAccepted = true
+        acceptedAt = .now
         // The payment opens only while the app is in front.
         isAskingPermission = true
         await decidePermission()

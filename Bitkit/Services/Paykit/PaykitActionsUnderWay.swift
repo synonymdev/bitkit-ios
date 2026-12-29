@@ -32,6 +32,7 @@ final class PaykitActionsUnderWay {
         var tellsUnconfirmed = true
         /// How many steps of its call are done: the time it may take to answer counts from the last one.
         var finishedSteps = 0
+        var steppedAt: ContinuousClock.Instant?
         /// Whether Paykit confirmed it while its call was still reading what came of it.
         var isConfirmed = false
         /// Whether something that Paykit had kept was refused since this began.
@@ -107,10 +108,16 @@ final class PaykitActionsUnderWay {
     func finishedStep(on subject: Subject) {
         guard let acceptance = underWay[subject], acceptance.action == .accept, acceptance.id == Self.calling else { return }
         underWay[subject]?.finishedSteps += 1
+        underWay[subject]?.steppedAt = .now
     }
 
     func finishedSteps(on subject: Subject) -> Int {
         underWay[subject]?.finishedSteps ?? 0
+    }
+
+    /// When its last step finished.
+    func steppedAt(on subject: Subject) -> ContinuousClock.Instant? {
+        underWay[subject]?.steppedAt
     }
 
     /// Paykit confirmed what is under way for `subject`, whose call still reads what came of it.

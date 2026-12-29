@@ -644,7 +644,12 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let host = FakeHost(subscriptions: [[ran]])
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
 
-        let model = SubscriptionsModel(host: host, underWay: underWay, now: { [startMs] in Date(paykitMs: startMs + 4000) })
+        // The end date passes while the list is read.
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let model = SubscriptionsModel(host: host, underWay: underWay, now: { [startMs] in
+            let time = asked.withLock { $0 += 1; return $0 }
+            return Date(paykitMs: startMs + (time == 1 ? 2000 : 4000))
+        })
 
         let isShown = await model.showsSubscribed(ran) { true }
 
@@ -766,6 +771,37 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertNil(ToastWindowManager.shared.currentToast)
         let accepted = await host.accepted.count
         XCTAssertEqual(accepted, 1)
+    }
+
+    func testStepsThatComeAtOnceDoNotStretchTheWait() async throws {
+        ToastWindowManager.shared.hideToast()
+        defer { ToastWindowManager.shared.removePaymentToasts() }
+        let proposal = try subscription(1, status: .open)
+        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept)
+        let (model, underWay) = (subscriptions(host), underWay)
+        let (sheets, close) = try await shownReview(proposal, host: host, model: model, answerLimit: .seconds(3))
+        defer { close() }
+        let stalled = AsyncStream.makeStream(of: Void.self)
+        let stepped = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        await host.setSteps(accept: {
+            try? await Task.sleep(for: .milliseconds(1500))
+            await MainActor.run {
+                for _ in 0 ..< 3 {
+                    underWay.finishedStep(on: .subscription(proposal.id))
+                }
+                stepped.withLock { $0 = .now }
+            }
+            for await _ in stalled.stream {}
+        })
+        let answering = Task { try await model.accept(proposal) }
+
+        try await waitUntilClosed(sheets)
+        let waited = ContinuousClock.now - stepped.withLock { $0 }
+
+        XCTAssertGreaterThan(waited, .milliseconds(2500))
+        XCTAssertLessThan(waited, .seconds(4))
+        stalled.continuation.finish()
+        _ = try await answering.value
     }
 
     /// The wait ends that long after the last step, not after the swipe.
