@@ -2261,9 +2261,10 @@ final class PaykitWalletService: Sendable {
 
     /// Has Paykit compare the wallet with what the identity's other apps did, where it doesn't by itself: once in a new app, and once
     /// for each start of an account the server lost, whose requests from before that another app may have paid. Paykit asks the server
-    /// for every payment there was, so that is made while nobody waits for the wallet, once `read` has all records. After a failure the
-    /// next read asks again, but for a new app a later opening does, so `mayBeNew` ends. What a read deferred is a contact's message,
-    /// never a record of another app.
+    /// for every payment there was, so that is made while nobody waits for the wallet, once `read` has all records. After a failure that
+    /// can pass, the next read asks again. After any other one it does so only for an account the server lost: a new app asks again at a
+    /// later opening, so `mayBeNew` ends, as it does once this worked. What a read deferred is a contact's message, never a record of
+    /// another app.
     private static func reconcileIfOwed(
         _ wallet: NativeWallet, after read: FeedRead, asNewApp mayBeNew: inout Bool, attempt: PaykitOpenAttempt, _ passes: PaykitSendPasses
     ) async {
@@ -2274,11 +2275,11 @@ final class PaykitWalletService: Sendable {
         guard mayBeNew || isSinceLoss, read.isReconciled, [.complete, .deferred].contains(read.end) else { return }
         await PaykitScreenReads.shared.areDone()
         guard !Task.isCancelled, !PaykitStoreBackups.shared.isPayScreenOpen(closed: { publications.followAgain() }) else { return }
-        mayBeNew = false
         // It only queues what it has for contacts, also when it fails.
         defer { passes.ask() }
         do {
             try await PaykitWalletRequests.shared.reconcile(wallet)
+            mayBeNew = false
             // Not for a later generation, should the account have started again meanwhile.
             loss.accountWasReconciled(at: read.generation)
             PaykitStoreBackups.shared.changed()
@@ -2287,6 +2288,10 @@ final class PaykitWalletService: Sendable {
             lastReads.followAgain()
             try marker.wasReconciled()
         } catch {
+            switch error {
+            case WalletError.RetryLater: break
+            default: mayBeNew = false
+            }
             Logger.warn("A Paykit wallet not reconciled with the identity's other apps: \(describe(error))", context: context)
         }
     }

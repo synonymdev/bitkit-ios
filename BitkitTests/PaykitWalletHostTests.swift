@@ -6182,6 +6182,29 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual([reconciling, openedLater].map { $0.count(of: "reconcile") }, [1, 0])
     }
 
+    /// Paykit goes on with the listing of the records when it is asked again.
+    func testANewAppReconcilesAtTheNextReadAfterAFailureThatCanPass() async throws {
+        try isolateLoss()
+        let store = KeychainPaykitEnrollmentStateStore()
+        for code in ["records_unlisted", "transport_no_connection"] {
+            try store.save(markerThatAwaitsReconciliation())
+            let wallet = FeedWallet()
+            wallet.reconcileError = WalletError.RetryLater(failure: PaykitFakeFailure(code: code))
+
+            try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+                try await untilAReconciliationHadItsTurn(wallet)
+                XCTAssertEqual(try store.load()?.awaitsReconciliation, true, code)
+                wallet.reconcileError = nil
+                wallet.endWait()
+                try await waitUntil(code) { (try? store.load())?.awaitsReconciliation == nil }
+                wallet.endWait()
+                try await waitUntil(code) { wallet.count(of: "notices") >= 6 }
+            }
+
+            XCTAssertEqual(wallet.count(of: "reconcile"), 2, code)
+        }
+    }
+
     func testAReconciliationThatCantRunNowWaitsForALaterOpening() async throws {
         try isolateLoss()
         defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
@@ -6189,7 +6212,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let cases: [(name: String, stopped: Bool, paying: Bool, nodeRuns: Bool, error: Error?)] = [
             ("the feed isn't read to its end", true, false, true, nil), ("the user pays", false, true, true, nil),
             ("the node doesn't run", false, false, false, nil),
-            ("no connection", false, false, true, WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_no_connection"))),
+            ("it failed for good", false, false, true, WalletError.Permanent(failure: PaykitFakeFailure(code: "unknown"))),
         ]
         for (name, isStopped, isPaying, nodeRuns, error) in cases {
             try store.save(markerThatAwaitsReconciliation())
@@ -6199,6 +6222,9 @@ final class PaykitWalletServiceTests: XCTestCase {
 
             try await whileTheFeedRuns(wallet, isNodeRunning: { nodeRuns }) {
                 try await untilAReconciliationHadItsTurn(wallet)
+                guard error != nil else { return }
+                wallet.endWait()
+                try await waitUntil("The next read") { wallet.count(of: "notices") >= 4 }
             }
 
             XCTAssertEqual(wallet.count(of: "reconcile"), error == nil ? 0 : 1, name)
