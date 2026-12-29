@@ -840,7 +840,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let (swipe, list) = (PassthroughSubject<Void, Never>(), AsyncStream.makeStream(of: Void.self))
         let ended = expectation(description: "The acceptance is over, its payment opened or not")
         let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(
-            .review(proposal), answerLimit: .seconds(1), model: subscriptions(host), paymentRequests: paymentRequests,
+            .review(proposal), answerLimit: .seconds(4), model: subscriptions(host), paymentRequests: paymentRequests,
             swipes: swipe.eraseToAnyPublisher(), acceptanceEnded: { ended.fulfill() }
         )
         let close = try await PaykitActionsUnderWayTests.present(sheet)
@@ -853,8 +853,12 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             for await _ in list.stream {}
         })
 
+        let swiped = ContinuousClock.now
         swipe.send()
         _ = await recognizedTexts(once: "Subscribed", name: "Subscribed while the payment's list is read") { sheet.view }
+
+        // Its steps came at once, and the wait counts from them.
+        XCTAssertLessThan(ContinuousClock.now - swiped, .seconds(7))
         list.continuation.finish()
         await fulfillment(of: [ended], timeout: 30)
 
