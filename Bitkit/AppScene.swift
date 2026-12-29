@@ -1659,7 +1659,10 @@ struct AppScene: View {
                 ]
             )
             PaykitAllowanceNotifier.post(title: title, body: description) {
-                app.toast(type: .lightning, title: title, description: description, accessibilityIdentifier: "AllowancePaidToast")
+                app.toast(
+                    type: .lightning, title: title, description: description, accessibilityIdentifier: "AllowancePaidToast",
+                    interruptible: false
+                )
             }
         case let .limitReached(counterparty, sats):
             let title = t("subscriptions__allowance_limit_title")

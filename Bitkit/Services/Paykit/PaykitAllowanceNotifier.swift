@@ -23,6 +23,11 @@ enum PaykitAllowanceNotifier {
         authorization: @escaping () async -> UNAuthorizationStatus = {
             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         },
+        add: @escaping (UNNotificationRequest) async throws -> Void = { try await UNUserNotificationCenter.current().add($0) },
+        withdraw: @escaping (String) -> Void = {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [$0])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [$0])
+        },
         fallback: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
         guard shouldPost(skipsWhileActive: skipsWhileActive, isAppActive: UIApplication.shared.applicationState == .active)
@@ -40,10 +45,13 @@ enum PaykitAllowanceNotifier {
             content.body = body
             content.sound = .default
             content.userInfo = ["bitkit_action": "paykit_allowance"]
+            // Not under `paykit-allowance-`, whose notifications from Bitkit 3.2 are removed at launch.
+            let id = "allowance-\(UUID().uuidString)"
             do {
-                // Not under `paykit-allowance-`, whose notifications from Bitkit 3.2 are removed at launch.
-                try await UNUserNotificationCenter.current()
-                    .add(UNNotificationRequest(identifier: "allowance-\(UUID().uuidString)", content: content, trigger: nil))
+                try await add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                if ToastWindowManager.paymentToastRemovals != removals {
+                    withdraw(id)
+                }
             } catch {
                 guard ToastWindowManager.paymentToastRemovals == removals else { return }
                 fallback()
