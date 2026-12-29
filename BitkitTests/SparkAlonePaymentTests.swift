@@ -202,8 +202,40 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(manager.canPayAlone)
         XCTAssertNotNil(manager.readySendableSats)
 
+
         try? await manager.wipe(walletIndex: 97)
         manager.sdk = previous
+    }
+
+    func testAPaymentSparkAloneMadeEndsWhileTheNodeQueueIsBusy() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let blocked = expectation(description: "The node queue is busy")
+        let hold: @Sendable () throws -> Void = {
+            blocked.fulfill()
+            release.wait()
+        }
+        Task.detached { try? await Bitkit.ServiceQueue.background(.ldk, hold) }
+        defer { release.signal() }
+        await fulfillment(of: [blocked], timeout: 10)
+        let hash = try invoiceHash
+        var attempt = PaykitMethodAttempt(
+            attemptId: "spark-alone", endpoint: PaykitBitcoin.lightningBolt11, payload: Self.invoice, amountValue: "0.0000002",
+            rail: .lightning, createdAtMs: 1
+        )
+        attempt.paymentHash = hash
+        let contacts = ActivityService.sentPaymentContacts
+        defer { contacts.forget(payment: hash) }
+
+        let ended = expectation(description: "Paid and linked")
+        let paid = attempt
+        Task {
+            do { _ = try await sendOnSparkOnly() } catch { XCTFail("\(error)") }
+            await PaykitAppOutcomeEffects.live.link(paid, to: "pubkycontact")
+            ended.fulfill()
+        }
+        await fulfillment(of: [ended], timeout: 10)
+
+        XCTAssertEqual(contacts.contact(forPayment: hash), "pubkycontact", "Kept for the row written later")
     }
 
     private func nodeSend(_ hash: String, bolt11: String? = nil, at seconds: UInt64) -> LDKNode.PaymentDetails {
