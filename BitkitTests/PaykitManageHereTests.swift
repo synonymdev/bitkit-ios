@@ -137,6 +137,25 @@ final class PaykitManageHereTests: XCTestCase {
         XCTAssertEqual(run.steps, ["endRingSignIn", "session", "takeOver"])
     }
 
+    func testATakeoverThatWaitsForTheSignerEndsOnceItIsNoLongerWanted() async throws {
+        let mayStart = OSAllocatedUnfairLock(initialState: true)
+        let takeOver = PaykitSigningTakeOver(identity: "") { mayStart.withLock { $0 } }
+        var calls = 0
+
+        do {
+            try await takeOver.once {
+                calls += 1
+                // As after a sign-out.
+                mayStart.withLock { $0 = false }
+                guard calls > 1 else { throw WalletError.Storage(failure: .InUse) }
+            }
+            XCTFail("expected a cancellation")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(calls, 1)
+        XCTAssertFalse(takeOver.isDone)
+    }
+
     func testATapWhileOneRunsWaitsForThatOne() async throws {
         let run = Run()
         run.isWalletOpen = true

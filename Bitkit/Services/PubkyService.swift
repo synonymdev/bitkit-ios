@@ -127,10 +127,13 @@ enum PubkyService {
                 approvedClientID: clientID,
                 secretKeyHex: secretKeyHex
             )
-        }
+        },
+        isOwnKeyHeldBack: () -> Bool = { PaykitSessionRefusal.isNotedForOwnPubky() }
     ) async throws {
         guard authUrl == request.rawUrl else { throw PubkyServiceError.invalidAuthUrl }
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try signerPublicKey(secretKeyHex) }
+        // A sheet that is open already can outlive the session: while only Ring's approval brings one, the own key signs nothing.
+        guard !isOwnKeyHeldBack() else { throw PaykitSessionRefusal.Refused() }
         try await ordinaryApproval(authUrl, request.capabilities, request.clientID, secretKeyHex)
     }
 
@@ -149,12 +152,24 @@ enum PubkyService {
 
     // MARK: - Homeserver Auth
 
+    /// The epoch for a sign-in or sign-up, taken before its key is read, so a sign-out, forget or wipe from then on ends it. Throws
+    /// during one.
+    static func admitSignIn() async throws -> Int {
+        try await PubkySessionService.shared.admit()
+    }
+
+    /// Throws once a sign-out, forget or wipe ran since `epoch`, and during one.
+    static func checkSignIn(_ epoch: Int) async throws {
+        _ = try await PubkySessionService.shared.admit(epoch)
+    }
+
     /// Sign up on a homeserver and make it the active session. Returns the session secret.
-    static func signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String? = nil) async throws -> String {
+    static func signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String? = nil, epoch: Int) async throws -> String {
         let session = try await PubkySessionService.shared.signUp(
             secretKeyHex: secretKeyHex,
             homeserverPublicKey: homeserverZ32,
-            signupCode: signupCode
+            signupCode: signupCode,
+            epoch: epoch
         )
         return session.sessionSecret
     }
@@ -162,12 +177,14 @@ enum PubkyService {
     static func registerIdentity(
         secretKeyHex: String,
         homeserverZ32: String,
-        signupCode: String? = nil
+        signupCode: String? = nil,
+        epoch: Int
     ) async throws -> PubkyRegisteredIdentity {
         try await PubkySessionService.shared.registerIdentity(
             secretKeyHex: secretKeyHex,
             homeserverPublicKey: homeserverZ32,
-            signupCode: signupCode
+            signupCode: signupCode,
+            epoch: epoch
         )
     }
 
@@ -176,8 +193,10 @@ enum PubkyService {
     }
 
     /// Sign in with an existing secret key and make it the active session. Returns the session secret.
-    static func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> String {
-        try await PubkySessionService.shared.signIn(secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet).sessionSecret
+    static func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true, epoch: Int? = nil) async throws -> String {
+        try await PubkySessionService.shared.signIn(
+            secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet, epoch: epoch
+        ).sessionSecret
     }
 
     /// Signs in again with the stored key, to gain a scope an older session lacks, only while `expectedIdentity` is signed in
@@ -356,8 +375,16 @@ actor PubkySessionService {
 
         /// The pubkys Pubky Ring shares, throwing where its records can't be read; a test seam.
         var ringPubkys: @Sendable () throws -> [String] = { try SharedPubkyKeychain.readRingIdentities() }
+        /// The key of the identity, nil where there is none. Throws where the own one can't be read; a test seam.
+        var readSecretKey: @Sendable () throws -> String? = {
+            let own = try Keychain.loadString(key: .pubkySecretKey)
+            return PubkyProfileManager.activeSecretKeyHex(loadKeychainString: { _ in own })
+        }
+
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
+        /// The enrollment marker, as read before a first call with the own key; a test seam.
+        var enrollmentStore: @Sendable () -> PaykitEnrollmentStateStore = { KeychainPaykitEnrollmentStateStore() }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
         var joinedClientSetup: @Sendable () -> Void = {}
         /// Called when a sign-in change waits for an earlier one to end; a test seam.
@@ -532,7 +559,12 @@ actor PubkySessionService {
             }
             // Read inside the change: a session another change activated first is the one stored now, and restores as is.
             let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
-            let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+            // A saved session restores without the key. Where it doesn't, a key that can't be read isn't taken for none.
+            let storedKey = Result { try self.backend.readSecretKey() }
+            if case let .failure(error) = storedKey {
+                Logger.warn("The Pubky key can't be read: \(error)", context: "PubkySessionService")
+            }
+            let storedSecretKeyHex = try? storedKey.get()
             self.firstRestore = (true, !self.firstRestore.hasBegun && savedSessionSecret?.isEmpty == false)
             defer { self.firstRestore.isRunning = false }
             if self.firstRestore.isRunning {
@@ -550,7 +582,10 @@ actor PubkySessionService {
                         throw error
                     }
                 },
-                checkRing: { try await self.checkRing(epoch: epoch, refused: refused) },
+                checkRing: {
+                    _ = try storedKey.get()
+                    try await self.checkRing(epoch: epoch, refused: refused, ownKey: storedSecretKeyHex)
+                },
                 signInWithSecretKey: { try await self.signInNow(secretKeyHex: $0, epoch: epoch).sessionSecret }
             )
             self.isRestoreDeferred = result == .restorationDeferred
@@ -574,23 +609,32 @@ actor PubkySessionService {
         return publicKey
     }
 
-    func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyGrantSession {
-        let epoch = try admit()
+    /// `epoch` is that of `admit()` from before the key was read, so a sign-out, forget or wipe since then ends it too.
+    func signUp(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?, epoch: Int? = nil) async throws -> PubkyGrantSession {
+        let epoch = try admit(epoch)
         return try await oneAtATime {
             try self.check(epoch)
             try await self.configureClient()
             // A grant issued now could never activate, and nothing would revoke it; a signup code would be spent on it.
             try self.check(epoch)
+            try self.takeOverWhatIsKept(for: secretKeyHex)
             let session = try await self.backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
             try await self.activate(session, epoch: epoch, secretKeyHex: secretKeyHex)
             return session
         }
     }
 
-    func registerIdentity(secretKeyHex: String, homeserverPublicKey: String, signupCode: String?) async throws -> PubkyRegisteredIdentity {
-        let epoch = try admit()
+    /// `epoch` as for `signUp`.
+    func registerIdentity(
+        secretKeyHex: String,
+        homeserverPublicKey: String,
+        signupCode: String?,
+        epoch: Int? = nil
+    ) async throws -> PubkyRegisteredIdentity {
+        let epoch = try admit(epoch)
         try await configureClient()
         try check(epoch)
+        try takeOverWhatIsKept(for: secretKeyHex)
         let session = try await backend.signUp(secretKeyHex, homeserverPublicKey, signupCode)
         // A teardown during the sign-up voids it before anyone approves anything on it.
         try check(epoch)
@@ -605,8 +649,9 @@ actor PubkySessionService {
         }
     }
 
-    func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
-        let epoch = try admit()
+    /// `epoch` as for `signUp`.
+    func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true, epoch: Int? = nil) async throws -> PubkyGrantSession {
+        let epoch = try admit(epoch)
         return try await oneAtATime {
             try self.check(epoch)
             // The user asked for it, so it may ask again whether the session ended.
@@ -619,16 +664,18 @@ actor PubkySessionService {
 
     /// The user's tap to have Bitkit manage its own pubky: the one sign-in with the own key that a refused session of a pubky Ring
     /// manages doesn't keep away. Its new session ends the note of the refusal. A session that serves is kept, and one Ring ended
-    /// meanwhile is replaced.
+    /// meanwhile is replaced. One that is only stored, as after a start without a connection, is asked about too, and without an
+    /// answer nothing replaces it.
     func signInToManage(secretKeyHex: String) async throws {
         let epoch = try admit()
         try await oneAtATime {
             try self.check(epoch)
             guard AdoptedPubkyReference.current == nil else { throw PubkyServiceError.identityChanged }
             let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            var ended: String?
             if let session = self.session {
                 guard PubkyPublicKeyFormat.matches(session.publicKey, identity) else { throw PubkyServiceError.identityChanged }
-                if !PaykitSessionRefusal.isNoted(for: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
+                if try !PaykitSessionRefusal.knownRefusal(of: identity), Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) {
                     // Ring may have ended it while Bitkit runs. The tap is the user's own, so the homeserver's answer needs no proof.
                     do {
                         try await self.configureClient()
@@ -645,9 +692,27 @@ actor PubkySessionService {
                 }
             } else {
                 guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
+                if try !PaykitSessionRefusal.knownRefusal(of: identity), let stored = try Keychain.loadString(key: .paykitSession), !stored.isEmpty {
+                    do {
+                        try await self.configureClient()
+                        let restored = try await self.backend.importSession(stored, secretKeyHex)
+                        guard PubkyPublicKeyFormat.matches(restored.publicKey, identity) else { throw PubkyServiceError.identityChanged }
+                        try await self.activate(restored, epoch: epoch, startsPaykitWallet: false)
+                        if Self.holdsEach(of: Self.dispatchCapabilities, in: restored.capabilities) {
+                            return
+                        }
+                    } catch let refusal as PubkyError where Self.isUnauthorized(refusal) {
+                        ended = stored
+                    }
+                }
             }
             self.askedForEnd = nil
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false, despiteRefusal: true)
+            if let ended {
+                await self.revokeReplaced(ended)
+                // As in `signInNow`: after a teardown during the revoke, the tap never reports done.
+                try self.check(epoch)
+            }
         }
     }
 
@@ -707,9 +772,11 @@ actor PubkySessionService {
     /// That session is the stored one, as a removal and a new approval take the one before them out of the keychain. While none is
     /// stored, as when Bitkit was closed before it signed in with a new approval, it is the one Ring granted with that.
     /// `refused` is the session the homeserver just refused and its answer, so it isn't asked again.
-    private func checkRing(epoch: Int, refused: (secret: String, error: PubkyError)? = nil) async throws {
+    private func checkRing(epoch: Int, refused: (secret: String, error: PubkyError)? = nil, ownKey: String? = nil) async throws {
         try check(epoch)
-        guard let adopted = AdoptedPubkyReference.current else { return try await checkOwnSession(epoch: epoch, refused: refused) }
+        guard let adopted = AdoptedPubkyReference.current else {
+            return try await checkOwnSession(epoch: epoch, refused: refused, ownKey: ownKey)
+        }
         guard adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return }
         let pubky = adopted.pubky
         guard try !PaykitRingRemoval.stands(for: pubky) else { throw PaykitRingRemoval.RemovedByRing() }
@@ -761,31 +828,37 @@ actor PubkySessionService {
 
     /// The same for a pubky made in Bitkit that Ring manages, which Bitkit signs in by itself for everything else: only a session
     /// the homeserver refused waits for Ring. Throws `Refused` then.
-    private func checkOwnSession(epoch: Int, refused: (secret: String, error: PubkyError)?) async throws {
+    private func checkOwnSession(epoch: Int, refused: (secret: String, error: PubkyError)?, ownKey: String?) async throws {
         let store = KeychainPaykitEnrollmentStateStore()
-        guard let secretKeyHex = PubkyProfileManager.activeSecretKeyHex(),
+        // The key the caller read stands for the whole check: a later read that fails must not end it, as if nothing were refused.
+        let storedKeyHex: String?
+        do {
+            storedKeyHex = try ownKey ?? Keychain.loadString(key: .pubkySecretKey)
+        } catch {
+            Logger.warn("The own Pubky key can't be read: \(error)", context: "PubkySessionService")
+            throw PaykitSessionRefusal.Unread()
+        }
+        guard let secretKeyHex = storedKeyHex, !secretKeyHex.isEmpty,
               let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex),
-              let marker = try? store.load(), PubkyPublicKeyFormat.matches(marker.identity, pubky)
+              let known = try await PaykitSessionRefusal.knowledge(of: pubky, store: store, ringPubkys: backend.ringPubkys),
+              // Without either Ring manages nothing here, and its records, which may not be readable, aren't asked for.
+              known.isSignedElsewhere || known.isSessionRefused
         else { return }
-        // Where a refusal is noted, one read of Ring's records decides the whole check: a later one that fails would count as Ring gone.
-        let records = marker.isSessionRefused == true ? Result { try backend.ringPubkys() } : nil
-        // The key read above stands for the whole check too: a later read that fails would count as not Bitkit's own.
-        let storedKey: @Sendable () -> String? = { secretKeyHex }
-        if await PaykitSessionRefusal.stands(for: pubky, storedKey: storedKey, ringPubkys: { try records?.get() ?? backend.ringPubkys() }) {
+        // One read of Ring's records, the marker and the note decides the whole check: a later one that fails would count as Ring gone.
+        let records = Result { try backend.ringPubkys() }
+        if await PaykitSessionRefusal.stands(for: pubky, known: known, ringPubkys: { try records.get() }) {
             throw PaykitSessionRefusal.Refused()
         }
-        let listed = try? records?.get()
-        guard await PubkyProfileManager.isManagedByRing(
-            publicKey: pubky, storedKey: storedKey, ringPubkys: { listed ?? SharedPubkyKeychain.listRingIdentities() }
-        ) else { return }
+        // A read that failed stops the check, as in `stands`: it doesn't say that Ring is gone.
+        guard try await PaykitSessionRefusal.isManagedByRing(pubky, known: known, listed: records.get()) else { return }
         try check(epoch)
         guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else {
             // Ring approved after a refusal and Bitkit hasn't signed in since. It may have removed that approval again.
-            guard marker.isSessionRefused == true, let ringSession = marker.ringSession, let appId = marker.appId,
+            guard let marker = known.marker, marker.isSessionRefused == true, let ringSession = marker.ringSession, let appId = marker.appId,
                   try await !isRingSessionStanding(ringSession, appId: appId)
             else { return }
             try check(epoch)
-            try PaykitSessionRefusal.note(store: store)
+            try PaykitSessionRefusal.note(of: pubky, store: store)
             throw PaykitSessionRefusal.Refused()
         }
         try await configureClient()
@@ -804,13 +877,14 @@ actor PubkySessionService {
             // Any other answer doesn't say that the session ended, so the sign-in goes on.
             guard Self.isUnauthorized(refusal) else { return }
             // As above, only the revoke proves it.
-            guard askedForEnd != marker.reference else { throw refusal }
+            let asked = known.marker?.reference ?? Data(pubky.utf8)
+            guard askedForEnd != asked else { throw refusal }
             try check(epoch)
-            askedForEnd = marker.reference
+            askedForEnd = asked
             try await backend.revoke(secret)
         }
         try check(epoch)
-        try PaykitSessionRefusal.note(store: store)
+        try PaykitSessionRefusal.note(of: pubky, store: store)
         session = nil
         try Keychain.delete(key: .paykitSession)
         throw PaykitSessionRefusal.Refused()
@@ -987,6 +1061,20 @@ actor PubkySessionService {
         return try await step.value
     }
 
+    /// Before every call with a pubky's own key. While Bitkit holds none, so is signed out, it first takes over what this phone
+    /// still keeps of that pubky. Throws where that or the key can't be read or saved, so nothing is signed in and it can be tried
+    /// again.
+    private func takeOverWhatIsKept(for secretKeyHex: String) throws {
+        // Not for the key of a linked pubky. A key that can't be read isn't taken for none.
+        guard AdoptedPubkyReference.current == nil, try backend.readSecretKey() == nil,
+              let pubky = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        else { return }
+        let store = backend.enrollmentStore()
+        // A sign-out that was cut off after it deleted the key left its refusal, which a completed one forgets.
+        try PaykitSessionRefusal.forgetLeftover(of: pubky, store: store)
+        try store.noteRingApproved(of: pubky)
+    }
+
     private func signInNow(
         secretKeyHex: String, epoch: Int, startsPaykitWallet: Bool = true, despiteRefusal: Bool = false
     ) async throws -> PubkyGrantSession {
@@ -995,8 +1083,14 @@ actor PubkySessionService {
         // Before the first wait, in which a failed Ring sign-in can take its reference back.
         let adopted = AdoptedPubkyReference.current?.pubky
         guard try !PaykitRingRemoval.stands(for: adopted) else { throw PaykitRingRemoval.RemovedByRing() }
+        try takeOverWhatIsKept(for: secretKeyHex)
         if adopted == nil, !despiteRefusal,
-           await PaykitSessionRefusal.stands(for: try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex))
+           try await PaykitSessionRefusal.stands(
+               for: try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex),
+               // By the key at hand, as a second read could fail too.
+               storedKey: { secretKeyHex },
+               ringPubkys: backend.ringPubkys
+           )
         {
             throw PaykitSessionRefusal.Refused()
         }
@@ -1028,8 +1122,12 @@ actor PubkySessionService {
         guard let replaced, lastActivated == Self.digest(of: newSession), replaced.sessionSecret != newSession.sessionSecret,
               PubkyPublicKeyFormat.matches(replaced.publicKey, newSession.publicKey)
         else { return }
+        await revokeReplaced(replaced.sessionSecret)
+    }
+
+    private func revokeReplaced(_ sessionSecret: String) async {
         do {
-            try await backend.revoke(replaced.sessionSecret)
+            try await backend.revoke(sessionSecret)
         } catch {
             Logger.warn("Failed to revoke the replaced Pubky grant: \(error)", context: "PubkySessionService")
         }
@@ -1043,10 +1141,12 @@ actor PubkySessionService {
         teardownEpoch += 1
     }
 
-    /// The epoch a change keeps from its call; one called during a teardown is refused at once.
-    private func admit() throws -> Int {
-        guard !isTeardownRunning else { throw PubkyServiceError.identityChanged }
-        return teardownEpoch
+    /// The epoch a change keeps from its call, or `begun`, the one taken for it before. One called during a teardown is refused at
+    /// once, and so is one a teardown ran since.
+    func admit(_ begun: Int? = nil) throws -> Int {
+        let epoch = begun ?? teardownEpoch
+        try check(epoch)
+        return epoch
     }
 
     /// Throws once a teardown ran since `epoch`, or one runs now: a change voided since it was called stops here.

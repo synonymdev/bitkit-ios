@@ -33,6 +33,7 @@ final class PaykitContactListsTests: XCTestCase {
         private var denied: [Data] = []
         private var waiting: [ListWaitingForEndpoints] = []
         private var failures: [Error] = []
+        private var readFailures: [Error] = []
         private var isPaused = false
         private var duringWithdrawal: (@Sendable () -> Void)?
         private var held: [PrivateListEndpoint]?
@@ -97,6 +98,10 @@ final class PaykitContactListsTests: XCTestCase {
             removalFailures = failures
         }
 
+        func failNextReads(_ failures: [Error]) {
+            readFailures = failures
+        }
+
         func failNextBlocks(_ failures: [Error]) {
             blockFailures = failures
         }
@@ -116,6 +121,9 @@ final class PaykitContactListsTests: XCTestCase {
 
         func allowList() async throws -> AllowList {
             allowListReads += 1
+            if !readFailures.isEmpty {
+                throw readFailures.removeFirst()
+            }
             return AllowList(peers: kept.map { AllowedPeer(pubky: $0, kept: true, reply: nil) }, deny: denied, flagged: [], inviteCodes: [])
         }
 
@@ -1980,6 +1988,24 @@ final class PaykitContactListsTests: XCTestCase {
 
         let tries = await wallet.tries
         XCTAssertEqual(tries.count, 1, "Only the list from before")
+    }
+
+    func testAContactWhoseRemovalNeverBeganGetsTheirListBackAtOnce() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.failNextReads([WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))])
+
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+        do {
+            try await contacts.removeContact(publicKey: alice.publicKey)
+            XCTFail("The removal must fail")
+        } catch is WalletError {}
+        await lists.passEnded()
+
+        let recipients = await wallet.tries.map(\.recipient)
+        XCTAssertEqual(recipients, [alice.bytes, alice.bytes], "The one from before was taken back")
     }
 
     /// Paykit sends the removal it kept right before a new list, which would then let them write to this identity again.

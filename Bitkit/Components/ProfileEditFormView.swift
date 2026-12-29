@@ -34,6 +34,7 @@ struct ProfileEditFormView<Avatar: View>: View {
     @ViewBuilder let avatar: () -> Avatar
 
     @Environment(KeyboardManager.self) private var keyboard
+    @Environment(\.isEnabled) private var isEnabled
 
     @State private var showAddLinkSheet = false
     @FocusState private var isBioFocused: Bool
@@ -55,6 +56,11 @@ struct ProfileEditFormView<Avatar: View>: View {
             if !keyboard.isPresented {
                 footerBar
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { notification in
+            // Disabled text fields take no focus, but the Tab key of a hardware keyboard still reaches the bio's `TextEditor`.
+            guard !isEnabled else { return }
+            (notification.object as? UITextView)?.resignFirstResponder()
         }
         .sheet(isPresented: $showAddLinkSheet, onDismiss: dismissKeyboard) {
             AddLinkSheet(webLinksOnly: webLinksOnly) { label, url in

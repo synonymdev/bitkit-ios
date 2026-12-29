@@ -95,13 +95,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         try await turns.run {
             await lists.contactSaving(publicKey, in: wallet)
             do {
-                let list: AllowList
-                do {
-                    list = try await wallet.allowList()
-                } catch let WalletError.OutcomeUnknown(failure) {
-                    // Of a read, that is a plain failure: the save wasn't begun, so it surely doesn't go through later.
-                    throw WalletError.RetryLater(failure: failure)
-                }
+                let list = try await Self.listBeforeChange(wallet)
                 let isBlocked = list.deny.contains(peer)
                 // Another change and the read can have taken long.
                 guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
@@ -197,7 +191,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             await requestsLeft(publicKey)
             await lists.contactRemoved(publicKey, wallet: wallet)
             do {
-                let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
+                let allowed = try await Self.listBeforeChange(wallet).peers.first { $0.pubky == peer }
                 if allowed?.reply != nil {
                     // Noted by itself, as the next step can fail for good.
                     try await notingRemoval(of: peer) { try await wallet.removeReply(peer: peer) }
@@ -213,6 +207,15 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 await lists.removalFailed(publicKey, with: error)
                 throw error
             }
+        }
+    }
+
+    /// Of a read, an unknown outcome is a plain failure: the change wasn't begun, so it surely doesn't go through later.
+    private static func listBeforeChange(_ wallet: PaykitContactsWallet) async throws -> AllowList {
+        do {
+            return try await wallet.allowList()
+        } catch let WalletError.OutcomeUnknown(failure) {
+            throw WalletError.RetryLater(failure: failure)
         }
     }
 

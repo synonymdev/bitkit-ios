@@ -5,6 +5,7 @@ import Combine
 import Foundation
 import LDKNode
 import Observation
+import os
 
 /// Lightning without channels, through the Breez SDK on Spark. Savings to Spending funds this wallet,
 /// receives fall back to it when no channel has the inbound capacity, and sends fall back to it when no
@@ -48,12 +49,38 @@ final class SparkManager: ChannelFreeLightningRail {
     private nonisolated static let depositClaimFeeLeewaySatPerVbyte: UInt64 = 2
     private nonisolated static let depositClaimFeePpm: UInt32 = 2000
 
-    private(set) var isReady = false
+    private(set) var isReady = false {
+        didSet { noteReadySendable() }
+    }
+
+    /// Whether a sync of this run ended with Spark's list complete, as `hasSynced(after: nil)` tells. Before that Spark
+    /// refuses to pay without the node.
+    private(set) var hasReadableList = false {
+        didSet { noteReadySendable() }
+    }
+
+    var canPayAlone: Bool {
+        isReady && hasReadableList
+    }
+
+    /// As `readySendableSats`, but observed.
+    var sendableNowSats: UInt64? {
+        canPayAlone ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
+    }
+
+    @ObservationIgnored private nonisolated let readySendable = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
+    nonisolated var readySendableSats: UInt64? {
+        readySendable.withLock { $0 }
+    }
+
     /// The last start failed; the next start clears it when it begins.
     private(set) var hasStartFailed = false
     private(set) var walletIndex = 0
     /// What Spark read, which sends and withdrawals use.
-    private(set) var balanceSats: UInt64 = 0
+    private(set) var balanceSats: UInt64 = 0 {
+        didSet { noteReadySendable() }
+    }
+
     /// The last balance shown, kept while Spark reads 0 after a failed withdrawal or a failed sync; display only.
     private(set) var keptBalanceSats: UInt64?
     /// The kept balance when an exit started, shown again should the exit be cancelled.
@@ -61,6 +88,11 @@ final class SparkManager: ChannelFreeLightningRail {
     /// The balance Home and the Spark connection show.
     var shownBalanceSats: UInt64 {
         keptBalanceSats ?? balanceSats
+    }
+
+    /// The shown balance once this run listed Spark's payments: before that, Spark can read 0 with the funds still there.
+    var listedBalanceSats: UInt64? {
+        canPayAlone ? shownBalanceSats : nil
     }
 
     /// Spark can take payments: connected, and no force transfer to savings running.
@@ -184,6 +216,11 @@ final class SparkManager: ChannelFreeLightningRail {
     /// balance counts as in transfer to savings.
     var isExiting: Bool {
         SparkExitManager.shared.isExiting
+    }
+
+    private func noteReadySendable() {
+        let sendable = sendableNowSats
+        readySendable.withLock { $0 = sendable }
     }
 
     /// Takes Spark off the Lightning rail for an emergency exit, so no payment moves leaves the exit is spending. A rail
@@ -505,6 +542,7 @@ final class SparkManager: ChannelFreeLightningRail {
             await builder.withRestChainService(url: chainServiceUrl, apiType: chainAPI, credentials: nil)
         }
         syncedThisRun = false
+        hasReadableList = false
         let connected = try await builder.build()
         guard generation == connectGeneration, !isWiping else {
             try? await connected.disconnect()
@@ -573,6 +611,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 isWiping = true
                 connectGeneration += 1
                 syncedThisRun = false
+                hasReadableList = false
             },
             drainExitWork: { await SparkExitManager.shared.wipe() },
             disconnect: { disconnectError = await disconnectForWipe() },
@@ -630,6 +669,7 @@ final class SparkManager: ChannelFreeLightningRail {
         refreshAgain = false
         activitiesSynced = false
         isReady = false
+        hasReadableList = false
         hasStartFailed = false
         return disconnectError
     }
@@ -1567,7 +1607,8 @@ final class SparkManager: ChannelFreeLightningRail {
                     fee: Self.sats(payment.fees),
                     feeRate: 0,
                     contact: pending.contact,
-                    feeIsExact: true
+                    feeIsExact: true,
+                    preserveExistingContact: true
                 )
             },
             saveTags: {
@@ -2232,6 +2273,8 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private func refreshOnce() async throws {
         let sdk = try await requireSdk()
+        // Taken before the read, so a sync that ends meanwhile doesn't count an older run's `lastSyncedAt` as this one's.
+        let syncedBeforeRead = syncedThisRun
         let info = try await sdk.getInfo(request: GetInfoRequest(ensureSynced: false))
         if let syncError = info.lastSyncError {
             Logger.warn("Spark's last sync failed: \(syncError)", context: "SparkManager")
@@ -2257,12 +2300,17 @@ final class SparkManager: ChannelFreeLightningRail {
             withdrewAll: withdrewAllAt != nil,
             isExiting: isExiting
         )
-        let changed = !isReady || Self.balancesChanged(
+        let isListed = Self.hasSynced(
+            after: nil, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil, lastSyncedAt: info.lastSyncedAt
+        )
+        // The same balance counts as changed once the list is complete, as it is shown without the node only then.
+        let changed = !isReady || (isListed && !hasReadableList) || Self.balancesChanged(
             from: SparkBalances(readSats: balanceSats, keptSats: keptBalanceSats, pendingSats: pendingDepositSats),
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
-        isReady = true
         balanceSats = info.balanceSats
+        hasReadableList = isListed
+        isReady = true
         keptBalanceSats = kept
         pendingDepositSats = pending
         recoverableFundsSats = info.recoverableFundsSats
@@ -2442,8 +2490,13 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    private static func deposits(unclaimed: [DepositInfo], claimed: [Payment]) async -> [SparkDeposit] {
-        let confirmations = await onchainConfirmations()
+    static func deposits(
+        unclaimed: [DepositInfo],
+        claimed: [Payment],
+        confirmations read: () async -> [String: UInt32?] = SparkManager.onchainConfirmations
+    ) async -> [SparkDeposit] {
+        // The node's payment list answers only once its start ended, and Spark reads its deposits before it is ready.
+        let confirmations = unclaimed.isEmpty ? [:] : await read()
         let pending = unclaimed.map {
             SparkDeposit(txid: $0.txid, amountSats: $0.amountSats, isClaimed: false, confirmations: confirmations[$0.txid] ?? nil)
         }
@@ -2461,7 +2514,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// Confirmations of the on-chain transactions this wallet sent or received, 0 while unconfirmed.
-    private static func onchainConfirmations() async -> [String: UInt32?] {
+    static func onchainConfirmations() async -> [String: UInt32?] {
         let tip = LightningService.shared.status?.currentBestBlock.height
         let payments = await LightningService.shared.listPayments() ?? []
         var result: [String: UInt32?] = [:]
@@ -2609,7 +2662,7 @@ final class SparkManager: ChannelFreeLightningRail {
         payments.filter { unsaved.contains($0.id) || (recordedWithoutFee.contains($0.id) && sats($0.fees) > 0) }
     }
 
-    private func onSdkEvent(_ event: SdkEvent) async {
+    func onSdkEvent(_ event: SdkEvent) async {
         switch event {
         case .synced:
             syncedThisRun = true

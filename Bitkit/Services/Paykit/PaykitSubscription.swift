@@ -40,6 +40,8 @@ struct PaykitSubscription: Identifiable, Hashable {
     /// How far the proposal of a subscription the user created got; nil for one the user pays.
     let deliveryStatus: DeliveryStatus?
     let lifecycleState: PaykitSubscriptionState
+    /// Paykit lists it as ended, which it tells by its server's time; this phone's clock may not be at its end date yet.
+    let isListedEnded: Bool
     /// No complete list was read since the deadline of its proposal, so a record still to come may say that it was accepted.
     private var mayBeBehind = false
     let paidPeriods: [BillingPeriod]
@@ -64,6 +66,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         wasAccepted = request.wasAccepted
         deliveryStatus = nil
         lifecycleState = state
+        isListedEnded = request.status == .ended
         paidPeriods = request.periods.filter(\.paid).map(\.billingPeriod)
         submittedPeriods = []
     }
@@ -82,13 +85,16 @@ struct PaykitSubscription: Identifiable, Hashable {
         isHeld = false
         isUnavailable = false
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
+        isListedEnded = false
         paidPeriods = (request.paidPeriods ?? []).map(\.billingPeriod)
         submittedPeriods = (request.submittedPeriods ?? []).map(\.billingPeriod)
         let isAccepted = [.accepted, .proofReceived, .paid].contains(request.status)
         wasAccepted = isAccepted || !paidPeriods.isEmpty
+        // Paykit has no record of one that never went out, also of one it gave a request hash and the server then refused.
+        let isUnsent = request.status == .failed && request.record == nil
         deliveryStatus = switch request.status {
         case .sending: request.isWithPaykit ? .queued : .sending
-        case .failed: request.wasNeverSent ? .neverSent : .failed
+        case .failed: isUnsent ? .neverSent : .failed
         default: .sent
         }
         lifecycleState = switch request.status {
@@ -96,7 +102,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         case .declined: .rejected
         case .cancelled: .canceled
         // One that was never sent is over, but the payer may have one whose delivery failed.
-        case .failed: request.wasNeverSent ? .rejected : .proposed
+        case .failed: isUnsent ? .rejected : .proposed
         case .sending, .requested, .expired: .proposed
         }
     }

@@ -1491,6 +1491,7 @@
 "profile__delete_subscriptions_confirm" = "Confirmar";
 "profile__delete_subscriptions_description" = "Isso cancelará todas as suas assinaturas ativas e excluirá seu perfil.";
 "profile__manage_subscriptions" = "Gerenciar Assinaturas";
+"profile__delete_addresses_unconfirmed" = "Perfil excluído. Seus endereços de pagamento ainda podem estar públicos.";
 "profile__edit_link_error" = "Corrija o link {label} para salvar seu perfil.";
 "profile__link_error_label_length" = "O rótulo deve ter no máximo 100 caracteres.";
 "profile__link_error_label_stored" = "Não é possível salvar o rótulo deste link. Remova o link e adicione-o novamente.";

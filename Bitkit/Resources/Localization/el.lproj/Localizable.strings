@@ -1277,6 +1277,7 @@
 "profile__delete_subscriptions_confirm" = "Επιβεβαίωση";
 "profile__delete_subscriptions_description" = "Αυτό θα ακυρώσει όλες τις ενεργές συνδρομές σου και θα διαγράψει το προφίλ σου.";
 "profile__manage_subscriptions" = "Διαχείριση συνδρομών";
+"profile__delete_addresses_unconfirmed" = "Το προφίλ διαγράφηκε. Οι διευθύνσεις πληρωμών σας ενδέχεται να παραμένουν δημόσιες.";
 "profile__edit_link_error" = "Διόρθωσε τον σύνδεσμο {label} για να αποθηκεύσεις το προφίλ σου.";
 "profile__link_error_label_length" = "Η ετικέτα πρέπει να έχει έως 100 χαρακτήρες.";
 "profile__link_error_label_stored" = "Η ετικέτα αυτού του συνδέσμου δεν μπορεί να αποθηκευτεί. Αφαίρεσε τον σύνδεσμο και πρόσθεσέ τον ξανά.";

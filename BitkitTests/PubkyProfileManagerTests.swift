@@ -1156,6 +1156,31 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The epoch comes before the key, so a sign-out since the key was read ends the sign-in too.
+    @MainActor
+    func testAdoptionIsRefusedDuringASignOutBeforeItReadsTheKey() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            await PubkySessionService.shared.beginProfileTeardown()
+            let adoption = await Task {
+                try await manager.adoptRingIdentity(
+                    pubky: ringKeyA,
+                    loadSecret: { _, _ in
+                        XCTFail("The sign-out comes first")
+                        return nil
+                    },
+                    signIn: { _ in }
+                )
+            }.result
+            await PubkySessionService.shared.endProfileTeardown()
+
+            XCTAssertThrowsError(try adoption.get()) { error in
+                guard case PubkyServiceError.identityChanged = error else { return XCTFail("\(error)") }
+            }
+            XCTAssertNil(AdoptedPubkyReference.current)
+        }
+    }
+
     @MainActor
     func testAutomaticPaykitSessionAppearsWhenTheSessionChangeEndsAndIsAnnounced() async throws {
         try await withEmptyIdentityStorage {
@@ -1380,6 +1405,323 @@ final class PubkyProfileManagerTests: XCTestCase {
             let manager = PubkyProfileManager()
             await manager.initialize { .noSession }
             XCTAssertFalse(manager.isProfileSignInPending)
+        }
+    }
+
+    /// Pubky Ring can have the pubky the wallet's seed gives, as after its recovery words were put into Ring.
+    @MainActor
+    func testTheRingRowOfTheWalletsOwnPubkySignsInWithItsOwnKeyAndLinksNothing() async throws {
+        try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, seed, signIn in
+            // Ring signs for it, which ends a sign-in with a pubky of Ring's.
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = { true }
+
+            _ = try await manager.adoptRingIdentity(
+                pubky: pubky, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+            )
+
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertEqual(manager.authState, .authenticated)
+            XCTAssertFalse(manager.isRingAdoptedIdentity)
+            // Which is what Authorized Apps offers "Manage this pubky in Bitkit" with.
+            XCTAssertEqual(PaykitManageHere.ownSecretKeyHex(), secretKeyHex)
+        }
+    }
+
+    @MainActor
+    func testRingIsAskedAfterTheOwnPubkyIsSignedInAndAnyAnswerLeavesItSignedIn() async throws {
+        for ending: PaykitRingSignIn.Ending in [.signedIn, .cancelled, .failed] {
+            try await withRowOfTheOwnPubky { manager, pubky, _, seed, signIn in
+                var asked: [String] = []
+
+                _ = try await manager.signInWithRingIdentity(
+                    pubky: pubky,
+                    askRing: { _ in
+                        XCTFail("Ring is asked only once the pubky is signed in")
+                        return .cancelled
+                    },
+                    adopt: {
+                        try await manager.adoptRingIdentity(
+                            pubky: $0, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                        )
+                    },
+                    ownSecretKey: seed,
+                    askAsOwn: { mayAsk in
+                        try await manager.retryPaykitWallet(
+                            mayAsk: mayAsk,
+                            start: { WalletError.NotSigner },
+                            askRing: {
+                                asked.append($0)
+                                return ending
+                            },
+                            isManagedByRing: { _ in true },
+                            isSessionRefused: { false }
+                        )
+                    }
+                )
+                await manager.ownRingAsk?.value
+
+                XCTAssertEqual(asked, [manager.publicKey], "\(ending)")
+                XCTAssertEqual(manager.authState, .authenticated, "\(ending)")
+                XCTAssertNil(AdoptedPubkyReference.current, "\(ending)")
+                XCTAssertFalse(manager.isRingAdoptedIdentity, "\(ending)")
+            }
+        }
+    }
+
+    /// As linked by an earlier version. Nothing kept of it may hold the own key back once it is unlinked.
+    @MainActor
+    func testAfterUnlinkingItTheRowSignsInWithTheOwnKey() async throws {
+        try isolateKeychain(.paykitEnrollment, .paykitRingNote)
+        try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, seed, signIn in
+            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+            manager.publicKey = pubky
+            manager.authState = .authenticated
+            PaykitRingNote.update(pubky) {
+                $0.isSignedElsewhere = true
+                $0.isSessionRefused = true
+            }
+
+            // What a sign-out clears, which the suite leaves out.
+            let savedClear = PubkyProfileManager.clearAppStateAfterSignOut
+            PubkyProfileManager.clearAppStateAfterSignOut = { await PubkyProfileManager.clearLocalAppState() }
+            defer { PubkyProfileManager.clearAppStateAfterSignOut = savedClear }
+            try await manager.signOut(performSessionCleanup: {})
+
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertNil(PaykitRingNote.load())
+            _ = try await manager.signInWithRingIdentity(
+                pubky: pubky,
+                adopt: {
+                    try await manager.adoptRingIdentity(
+                        pubky: $0, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                    )
+                },
+                ownSecretKey: seed,
+                askAsOwn: { _ in }
+            )
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertEqual(PaykitManageHere.ownSecretKeyHex(), secretKeyHex)
+        }
+    }
+
+    @MainActor
+    func testRingIsNotAskedOverAnotherScreenOnceTheRowsWasLeft() async throws {
+        try await withRowOfTheOwnPubky { manager, pubky, _, seed, _ in
+            let visit = PaykitOpenAttempt()
+            var asked = 0
+            var walletStarts = 0
+            let savedStart = PubkyProfileManager.startPaykitWallet
+            PubkyProfileManager.startPaykitWallet = { walletStarts += 1 }
+            defer { PubkyProfileManager.startPaykitWallet = savedStart }
+
+            _ = try await manager.signInWithRingIdentity(
+                pubky: pubky,
+                visit: visit,
+                adopt: { _ in
+                    visit.end()
+                    return nil
+                },
+                ownSecretKey: seed,
+                askAsOwn: { _ in asked += 1 }
+            )
+            await manager.ownRingAsk?.value
+
+            XCTAssertEqual(asked, 0)
+            XCTAssertEqual(walletStarts, 1)
+        }
+    }
+
+    /// The question waits for the homeserver and for the wallet's start before Ring opens for it.
+    @MainActor
+    func testRingIsNotAskedAfterTheOwnPubkysSignInOnceSomethingElseCameFirst() async throws {
+        enum Wait: CaseIterable { case begin, session, start }
+        enum Meanwhile: CaseIterable { case nothing, signOut, anotherSignIn, linkedFromRing, wipe, anotherScreen, tryAgain }
+        for (wait, meanwhile) in Wait.allCases.flatMap({ wait in Meanwhile.allCases.map { (wait, $0) } }) {
+            try await withRowOfTheOwnPubky { manager, pubky, _, seed, signIn in
+                let savedAllowsWork = PubkyProfileManager.allowsWalletWork
+                defer { PubkyProfileManager.allowsWalletWork = savedAllowsWork }
+                var asked: [String] = []
+                let isShown = OSAllocatedUnfairLock(initialState: true)
+
+                @MainActor func interrupt(at now: Wait) async {
+                    guard now == wait else { return }
+                    switch meanwhile {
+                    case .nothing: break
+                    case .signOut: try? await manager.signOut(performSessionCleanup: {})
+                    case .anotherSignIn, .linkedFromRing:
+                        try? await manager.signOut(performSessionCleanup: {})
+                        let other = String(repeating: "y", count: 52)
+                        if meanwhile == .linkedFromRing {
+                            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, other)
+                        }
+                        manager.publicKey = "pubky\(other)"
+                        manager.authState = .authenticated
+                    case .wipe: PubkyProfileManager.allowsWalletWork = { false }
+                    case .anotherScreen: isShown.withLock { $0 = false }
+                    case .tryAgain:
+                        try? await manager.retryPaykitWallet(
+                            start: { WalletError.NotSigner },
+                            askRing: { _ in
+                                asked.append("tap")
+                                return .cancelled
+                            },
+                            isManagedByRing: { _ in true },
+                            isSessionRefused: { true }
+                        )
+                    }
+                }
+
+                _ = try await manager.signInWithRingIdentity(
+                    pubky: pubky,
+                    check: { guard isShown.withLock({ $0 }) else { throw CancellationError() } },
+                    adopt: {
+                        try await manager.adoptRingIdentity(
+                            pubky: $0, loadSecret: { _, _ in nil }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                        )
+                    },
+                    ownSecretKey: seed,
+                    askAsOwn: { mayAsk in
+                        await interrupt(at: .begin)
+                        try await manager.retryPaykitWallet(
+                            mayAsk: mayAsk,
+                            start: {
+                                await interrupt(at: .start)
+                                return WalletError.NotSigner
+                            },
+                            isRequestOpen: { _ in true },
+                            askRing: {
+                                asked.append($0)
+                                return .cancelled
+                            },
+                            isManagedByRing: { _ in true },
+                            isSessionRefused: {
+                                await interrupt(at: .session)
+                                return true
+                            }
+                        )
+                    }
+                )
+                let signedIn = try XCTUnwrap(manager.publicKey)
+                await manager.ownRingAsk?.value
+
+                let expected: [String] = switch meanwhile {
+                case .nothing: [signedIn]
+                case .tryAgain: ["tap"]
+                case .signOut, .anotherSignIn, .linkedFromRing, .wipe, .anotherScreen: []
+                }
+                XCTAssertEqual(asked, expected, "\(meanwhile) at \(wait)")
+            }
+        }
+    }
+
+    @MainActor
+    func testTheRingRowOfAPubkyTheSeedDoesNotGiveLinksItFromRing() async throws {
+        try await withRowOfTheOwnPubky { manager, _, _, seed, _ in
+            let other = String(repeating: "02", count: 32)
+            let pubky = try PubkyProfileManager.publicKeyFromSecretKey(other)
+            let signedInWith = OSAllocatedUnfairLock(initialState: [String]())
+
+            _ = try await manager.adoptRingIdentity(
+                pubky: pubky, loadSecret: { _, _ in other },
+                signIn: { key in signedInWith.withLock { $0.append(key) } }, fetchProfile: { _ in nil }, ownSecretKey: seed
+            )
+
+            XCTAssertEqual(signedInWith.withLock { $0 }, [other])
+            XCTAssertEqual(AdoptedPubkyReference.current?.pubky, pubky)
+            XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        }
+    }
+
+    /// Its restore could still be under way with its key, which without its reference would be kept as Bitkit's own.
+    @MainActor
+    func testTheOwnPubkyIsLinkedFromRingWhileAnotherOneIsLinked() async throws {
+        try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, seed, signIn in
+            let other = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
+            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, other)
+            var adopted: [String] = []
+
+            _ = try await manager.signInWithRingIdentity(
+                pubky: pubky, isRequestOpen: { _ in false }, needsApproval: { _ in false },
+                adopt: {
+                    adopted.append($0)
+                    return try await manager.adoptRingIdentity(
+                        pubky: $0, loadSecret: { _, _ in secretKeyHex }, signIn: signIn, fetchProfile: { _ in nil }, ownSecretKey: seed
+                    )
+                },
+                ownSecretKey: seed,
+                askAsOwn: { _ in XCTFail("It isn't signed in as Bitkit's own") }
+            )
+
+            XCTAssertEqual(adopted, [pubky])
+            XCTAssertNil(manager.ownRingAsk)
+            XCTAssertEqual(AdoptedPubkyReference.current?.pubky, pubky)
+            XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        }
+    }
+
+    @MainActor
+    func testAFailedSignInWithTheOwnKeyLinksNothing() async throws {
+        struct Offline: Error {}
+        try await withRowOfTheOwnPubky { manager, pubky, _, seed, _ in
+            do {
+                _ = try await manager.adoptRingIdentity(
+                    pubky: pubky, loadSecret: { _, _ in nil }, signIn: { _ in throw Offline() }, fetchProfile: { _ in nil }, ownSecretKey: seed
+                )
+                XCTFail("The sign-in failed")
+            } catch is Offline {}
+
+            XCTAssertNil(AdoptedPubkyReference.current)
+            XCTAssertNil(manager.publicKey)
+        }
+    }
+
+    @MainActor
+    func testARingRowFailsWhileTheSeedCannotBeReadAndNeverLinksByMistake() async throws {
+        struct Locked: Error {}
+        let unreadable: [(Bitkit.KeychainEntryType) throws -> String?] = [{ _ in throw Locked() }, { _ in nil }]
+        for loadKeychainString in unreadable {
+            try await withRowOfTheOwnPubky { manager, pubky, secretKeyHex, _, signIn in
+                do {
+                    _ = try await manager.adoptRingIdentity(
+                        pubky: pubky, loadSecret: { _, _ in secretKeyHex }, signIn: signIn, fetchProfile: { _ in nil },
+                        ownSecretKey: { try PubkyProfileManager.walletSeedSecretKey(of: $0, loadKeychainString: loadKeychainString) }
+                    )
+                    XCTFail("Nothing says whose pubky it is")
+                } catch {}
+
+                XCTAssertNil(AdoptedPubkyReference.current)
+                XCTAssertNil(manager.publicKey)
+                XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+            }
+        }
+    }
+
+    /// No identity, and a wallet whose seed gives `pubky`. `signIn` keeps the key as a real sign-in does for one not linked from Ring.
+    @MainActor
+    private func withRowOfTheOwnPubky(
+        _ body: @MainActor (
+            _ manager: PubkyProfileManager, _ pubky: String, _ secretKeyHex: String,
+            _ seed: @escaping (String) throws -> String?, _ signIn: @escaping @Sendable (String) async throws -> Void
+        ) async throws -> Void
+    ) async throws {
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        let secretKeyHex = try PubkyService.derivePubkySecretKey(mnemonic: mnemonic)
+        let pubky = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
+        PubkyProfileManager.isAdoptedIdentityManagedElsewhere = { false }
+        defer {
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+            SharedPubkyKeychain.removeAllOwn()
+        }
+        try await withEmptyIdentityStorage {
+            try await body(
+                RecoveryProfileManager(), pubky, secretKeyHex,
+                { try PubkyProfileManager.walletSeedSecretKey(of: $0) { _ in mnemonic } },
+                {
+                    guard AdoptedPubkyReference.current == nil else { return }
+                    try Keychain.upsert(key: .pubkySecretKey, data: Data($0.utf8))
+                }
+            )
         }
     }
 
@@ -3390,6 +3732,169 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The sign-out comes and ends once the key is read, the stored one or a new one.
+    @MainActor
+    func testCreateIdentityEndsWithASignOutThatRanSinceItsKeyWasRead() async throws {
+        let signOut: () async -> Void = {
+            await PubkySessionService.shared.beginProfileTeardown()
+            await PubkySessionService.shared.endProfileTeardown()
+        }
+        for storedKey in ["key", nil] {
+            try await withRestoredProfileDefaults {
+                let publications = ProfilePublications()
+                let manager = KeyDerivationProbeProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                manager.deriveKeysOperation = {
+                    await signOut()
+                    return (ringKeyA, "key")
+                }
+
+                do {
+                    try await manager.createIdentity(
+                        name: "Alice", bio: "", links: [],
+                        loadStoredSecretKey: {
+                            if storedKey != nil {
+                                await signOut()
+                            }
+                            return storedKey
+                        },
+                        // As the session service, before it asks the homeserver.
+                        signIn: { _, epoch in
+                            _ = try await PubkySessionService.shared.admit(epoch)
+                            return ringKeyA
+                        },
+                        signUp: { _, epoch in _ = try await PubkySessionService.shared.admit(epoch) }
+                    )
+                    XCTFail("The sign-out ended it")
+                } catch PubkyServiceError.identityChanged {}
+
+                XCTAssertEqual(manager.didDeriveKeys, storedKey == nil)
+                XCTAssertNil(manager.publicKey)
+                XCTAssertFalse(manager.isProfileSetupPending)
+                let published = await publications.published
+                XCTAssertTrue(published.isEmpty)
+            }
+        }
+    }
+
+    /// Each comes while the profile is on its way to the homeserver, which takes it or not. What it left stays as it is.
+    @MainActor
+    func testCreateIdentityLeavesAloneWhatASignOutAWipeOrAnotherSignInLeft() async throws {
+        let (publish, allowsWalletWork) = (PubkyProfileManager.publishPublicEndpoints, PubkyProfileManager.allowsWalletWork)
+        defer { (PubkyProfileManager.publishPublicEndpoints, PubkyProfileManager.allowsWalletWork) = (publish, allowsWalletWork) }
+        let events = TeardownEvents()
+        PubkyProfileManager.publishPublicEndpoints = { events.record("publish") }
+        PubkyProfileManager.stopPaykitWallet = { _ in events.record("teardown") }
+        let pendingKey = "pubky_profile_setup_pending"
+
+        for overtakenBy in ["a sign-out", "a wipe", "a wipe under way", "another sign-in"] {
+            for start in ["signed in", "sign-in", "sign-up"] {
+                for isStored in [true, false] {
+                    let name = "\(start), \(overtakenBy), stored: \(isStored)"
+                    try await withEmptyIdentityStorage {
+                        PubkyProfileManager.allowsWalletWork = { true }
+                        let publications = ProfilePublications()
+                        await publications.hold()
+                        let manager = KeyDerivationProbeProfileManager(
+                            profilePublisher: { try await publications.publish($0, expectedIdentity: $1) }
+                        )
+                        manager.deriveKeysOperation = { (ringKeyA, "key") }
+                        manager.publicKey = start == "signed in" ? ringKeyA : nil
+                        let creation = Task {
+                            try await manager.createIdentity(
+                                name: "Alice", bio: "", links: [], loadStoredSecretKey: { start == "sign-in" ? "key" : nil },
+                                signIn: { _, _ in ringKeyA }, signUp: { _, _ in }
+                            )
+                        }
+                        await publications.waitUntilHeld(1)
+
+                        switch overtakenBy {
+                        case "a wipe":
+                            await PubkyProfileManager.clearLocalState(
+                                forgetSessionAccess: {}, clearAppState: { UserDefaults.standard.removeObject(forKey: pendingKey) }
+                            )
+                        case "a wipe under way":
+                            PubkyProfileManager.allowsWalletWork = { false }
+                        default:
+                            try await manager.signOut(performSessionCleanup: {})
+                        }
+                        if overtakenBy == "another sign-in" {
+                            try await signUp(manager, as: ringKeyB)
+                        }
+                        let left = (manager.publicKey, manager.isProfileSetupPending, UserDefaults.standard.object(forKey: pendingKey) as? Bool)
+                        _ = events.take()
+
+                        await publications.release(failing: !isStored)
+                        let result = await creation.result
+
+                        XCTAssertThrowsError(try result.get(), name) { error in
+                            XCTAssertEqual(error is CancellationError, isStored, "\(name): \(error)")
+                        }
+                        XCTAssertEqual(manager.publicKey, left.0, name)
+                        XCTAssertEqual(manager.isProfileSetupPending, left.1, name)
+                        XCTAssertEqual(UserDefaults.standard.object(forKey: pendingKey) as? Bool, left.2, name)
+                        XCTAssertNil(manager.profile, name)
+                        XCTAssertNil(UserDefaults.standard.string(forKey: "pubky_profile_name"), name)
+                        XCTAssertEqual(events.take(), [], name)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Completes a sign-up through a link.
+    @MainActor
+    private func signUp(_ manager: PubkyProfileManager, as publicKey: String, activate: () async throws -> Void = {}) async throws {
+        try await manager.completeSignupAuthenticationForTesting(
+            publicKey: publicKey,
+            registerIdentity: {
+                PubkyRegisteredIdentity(
+                    session: PubkyGrantSession(sessionSecret: "session", publicKey: publicKey, clientId: "", capabilities: ""),
+                    secretKeyHex: "key", teardownEpoch: 0
+                )
+            },
+            approveAuth: {},
+            activateIdentity: { _ in try await activate() }
+        )
+    }
+
+    /// Nobody else came, so the session goes with the profile that wasn't stored.
+    @MainActor
+    func testCreateIdentityEndsTheSessionOfASignUpWithoutAProfile() async throws {
+        try await withEmptyIdentityStorage {
+            let events = TeardownEvents()
+            PubkyProfileManager.stopPaykitWallet = { _ in events.record("teardown") }
+            let manager = KeyDerivationProbeProfileManager(profilePublisher: { _, _ in throw ProfilePublicationError() })
+            manager.deriveKeysOperation = { (ringKeyA, "key") }
+
+            await XCTAssertThrowsErrorAsync {
+                try await manager.createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: { nil }, signUp: { _, _ in })
+            }
+
+            XCTAssertEqual(events.take(), ["teardown"])
+            XCTAssertNil(manager.publicKey)
+            XCTAssertFalse(manager.isProfileSetupPending)
+        }
+    }
+
+    @MainActor
+    func testCreateIdentityReadsNoKeyDuringAWipe() async throws {
+        let allowsWalletWork = PubkyProfileManager.allowsWalletWork
+        defer { PubkyProfileManager.allowsWalletWork = allowsWalletWork }
+        PubkyProfileManager.allowsWalletWork = { false }
+        try await withRestoredProfileDefaults {
+            UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+            let manager = PubkyProfileManager()
+            do {
+                try await manager.createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: {
+                    XCTFail("The wipe comes first")
+                    return "key"
+                }, signIn: { _, _ in ringKeyA })
+                XCTFail("The wipe ended it")
+            } catch is CancellationError {}
+            XCTAssertFalse(manager.isProfileSetupPending)
+        }
+    }
+
     /// The wallet opens once the sign-in is done, so its public endpoints go on waiting for the profile.
     @MainActor
     func testCreateIdentityLeavesTheSetupPendingWhenOnlyTheProfileIsNotStored() async throws {
@@ -3401,15 +3906,15 @@ final class PubkyProfileManagerTests: XCTestCase {
             UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
             let publications = ProfilePublications()
             let manager = PubkyProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
-            func create(signIn: @escaping (String) async throws -> String) async throws {
+            func create(signIn: @escaping (String, Int) async throws -> String) async throws {
                 try await manager.createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: { "key" }, signIn: signIn)
             }
 
-            await XCTAssertThrowsErrorAsync { try await create { _ in throw PubkyServiceError.authFailed("sign-in") } }
+            await XCTAssertThrowsErrorAsync { try await create { _, _ in throw PubkyServiceError.authFailed("sign-in") } }
             XCTAssertFalse(manager.isProfileSetupPending, "Nobody is signed in")
 
             await publications.hold()
-            let failing = Task { try await create { _ in ringKeyA } }
+            let failing = Task { try await create { _, _ in ringKeyA } }
             await publications.waitUntilHeld(1)
             await publications.release(failing: true)
             let failed = await failing.result
@@ -3418,7 +3923,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTAssertTrue(PubkyProfileManager.isStoredProfileSetupPending)
             XCTAssertEqual(endpointsPublished, 0)
 
-            try await create { _ in ringKeyA }
+            try await create { _, _ in ringKeyA }
             XCTAssertFalse(manager.isProfileSetupPending)
             XCTAssertEqual(endpointsPublished, 1)
         }
@@ -3447,7 +3952,7 @@ final class PubkyProfileManagerTests: XCTestCase {
 
                 try await manager.createIdentity(
                     name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(),
-                    loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                    loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
                 )
 
                 let published = await io.published
@@ -3479,7 +3984,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 func create() async throws {
                     try await manager.createIdentity(
                         name: "Alice", bio: "", links: [], baseRevision: "r0", avatarImage: makeAvatarImage(),
-                        loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                        loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
                     )
                 }
 
@@ -3506,7 +4011,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             let avatar = makeAvatarImage()
             let creation = Task {
                 try await manager.createIdentity(
-                    name: "Alice", bio: "", links: [], avatarImage: avatar, loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                    name: "Alice", bio: "", links: [], avatarImage: avatar, loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
                 )
             }
             await uploads.waitUntilHeld(1)
@@ -3695,8 +4200,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             } catch is CancellationError {}
             XCTAssertNil(manager.publicKey)
             XCTAssertEqual(manager.authState, .idle)
-            XCTAssertFalse(manager.isProfileSetupPending)
-            XCTAssertFalse(UserDefaults.standard.bool(forKey: "pubky_profile_setup_pending"))
+            // The app starts over with a new one after a reset.
+            XCTAssertFalse(PubkyProfileManager().isProfileSetupPending)
         }
         let manager = KeyDerivationProbeProfileManager()
         manager.deriveKeysOperation = {
@@ -3709,6 +4214,85 @@ final class PubkyProfileManagerTests: XCTestCase {
             try await manager.approveSignupAuth(request: request)
             XCTFail("Keys derived from the wiped wallet must not register an identity")
         } catch is CancellationError {}
+    }
+
+    /// The sign-out comes and ends once the key is read, or once the homeserver has the new identity.
+    @MainActor
+    func testASignupThroughALinkEndsWithASignOutThatRanSinceItsKeyWasRead() async throws {
+        let signOut: () async -> Void = {
+            await PubkySessionService.shared.beginProfileTeardown()
+            await PubkySessionService.shared.endProfileTeardown()
+        }
+        let homeserver = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let request = try PubkyAuthRequest.parse(url: "pubkyauth://direct_signup?hs=\(homeserver)")
+        for isRegistered in [false, true] {
+            try await withEmptyIdentityStorage {
+                let manager = KeyDerivationProbeProfileManager()
+                manager.deriveKeysOperation = {
+                    if !isRegistered {
+                        await signOut()
+                    }
+                    return (ringKeyA, "key")
+                }
+                var registrations = 0
+
+                do {
+                    try await manager.approveSignupAuth(
+                        request: request,
+                        registerIdentity: { secretKeyHex, _, _, epoch in
+                            // As the session service, before it asks the homeserver.
+                            let epoch = try await PubkySessionService.shared.admit(epoch)
+                            registrations += 1
+                            await signOut()
+                            return PubkyRegisteredIdentity(
+                                session: PubkyGrantSession(sessionSecret: "session", publicKey: ringKeyA, clientId: "", capabilities: ""),
+                                secretKeyHex: secretKeyHex, teardownEpoch: epoch
+                            )
+                        },
+                        approve: { _, _ in XCTFail("The sign-out ended it") }
+                    )
+                    XCTFail("The sign-out ended it")
+                } catch PubkyServiceError.identityChanged {}
+
+                XCTAssertEqual(registrations, isRegistered ? 1 : 0)
+                XCTAssertNil(manager.publicKey)
+            }
+        }
+    }
+
+    /// The sign-out and the next sign-in, whose profile isn't stored yet, come during the activation.
+    @MainActor
+    func testASignupThroughALinkThatEndsLateLeavesTheNextSignInsSetupPending() async throws {
+        for activates in [true, false] {
+            try await withEmptyIdentityStorage {
+                let publications = ProfilePublications()
+                await publications.hold()
+                let manager = PubkyProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                var creation: Task<Void, Error>?
+
+                await XCTAssertThrowsErrorAsync {
+                    try await self.signUp(manager, as: ringKeyA) {
+                        try await manager.signOut(performSessionCleanup: {})
+                        creation = Task {
+                            try await manager.createIdentity(
+                                name: "Bob", bio: "", links: [], loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyB }
+                            )
+                        }
+                        await publications.waitUntilHeld(1)
+                        if !activates {
+                            throw PubkyServiceError.identityChanged
+                        }
+                    }
+                }
+
+                XCTAssertTrue(manager.isProfileSetupPending)
+                XCTAssertTrue(PubkyProfileManager.isStoredProfileSetupPending)
+                await publications.release()
+                try await creation?.value
+                XCTAssertEqual(manager.publicKey, ringKeyB)
+                XCTAssertFalse(manager.isProfileSetupPending)
+            }
+        }
     }
 
     @MainActor

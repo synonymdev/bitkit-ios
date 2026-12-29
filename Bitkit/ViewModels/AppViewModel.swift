@@ -155,6 +155,8 @@ struct ScanPaymentOperations {
     let state: () -> ScanPaymentState
     let canSendLightning: (_ amountSats: UInt64) -> Bool
     var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
+    /// Whether Spark alone pays this invoice while the node is off, so its review doesn't wait for the node.
+    var sparkAlonePays: (_ bolt11: String, _ amountSats: UInt64?) -> Bool = { _, _ in false }
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
     /// A QuickPay already tracks this payment hash, so a rescan replays its status.
     var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
@@ -186,7 +188,8 @@ struct ScanPaymentOperations {
                     channelOutboundSats: LightningService.outboundSats(channels ?? [])
                 )
             },
-            canSendLightning: lightningService.canSend
+            canSendLightning: lightningService.canSend,
+            sparkAlonePays: lightningService.sparkAlonePays
         )
     }
 }
@@ -402,7 +405,11 @@ class AppViewModel: ObservableObject {
     /// The received and confirmed LDK events for the same tx each call the presenter, so this
     /// reserves the txid synchronously on the MainActor (before any await) to guarantee the sheet
     /// is presented at most once and avoid a double-notification race. See issue #455.
+    /// One that is dropped for good leaves again, so a sheet that isn't open yet doesn't open for it.
     private var receivedSheetInFlightTxids: Set<String> = []
+    /// Transactions that another one replaced, until they are reported as evicted too, which comes after that. Their sheet still
+    /// opens, as a replacement of the same amount gets none.
+    private var replacedTxids: Set<String> = []
 
     /// On-chain receives that arrived while the restore sweep ran, in arrival order, to present once
     /// the hold lifts. Whatever the first restore sync emitted is dropped instead: it cannot tell a
@@ -1162,6 +1169,22 @@ extension AppViewModel {
         return context.requiresAssetSelection || (context.hasMixedBitcoinEndpoints && paykitRoute?.offersSparkLeg == true)
     }
 
+    /// Whether Spark alone pays `bolt11`, so that a request for it doesn't wait for the node.
+    func sparkAlonePays(bolt11: String, amountSats: UInt64?) -> Bool {
+        scanPaymentOperations.sparkAlonePays(bolt11, amountSats)
+    }
+
+    /// Whether Spark alone pays the invoice of the request decoded as `data`. A contact without a request waits for the node.
+    private func sparkAlonePaysContact(_ data: BitkitCore.Scanner) -> Bool {
+        let bolt11: String? = switch data {
+        case let .lightning(invoice): invoice.bolt11
+        case let .onChain(invoice): invoice.params?["lightning"]
+        default: nil
+        }
+        guard let bolt11, let context = contactPaymentContext, context.incomingPaymentRequest != nil else { return false }
+        return sparkAlonePays(bolt11: bolt11, amountSats: context.requestedSats(.bolt11))
+    }
+
     /// The least a contact's payment that was read costs over Lightning: what the request asks, else its invoice's amount or
     /// its LNURL's minimum, 0 when the payer enters any amount.
     func contactLightningSats(_ context: ContactPaymentContext) -> UInt64 {
@@ -1249,8 +1272,12 @@ extension AppViewModel {
                 usdtBalance: usdtBalance() ?? 0,
                 isUsdtEnabled: SettingsViewModel.shared.isUsdtEnabled
             )
-            contactPaymentAwaitsNode = !state.isNodeRunning && !paykitUsesUsdt
             selectedWalletToPayFrom = canUseLightning || (hasLightning && scannedOnchainInvoice == nil) ? .lightning : .onchain
+            let requestedSats = lightningAmount > 0 ? lightningAmount : nil
+            let isPaidBySparkAlone = selectedWalletToPayFrom == .lightning && lnurlPayData == nil
+                && contactPaymentContext?.incomingPaymentRequest != nil
+                && scannedLightningInvoice.map { scanPaymentOperations.sparkAlonePays($0.bolt11, requestedSats) } == true
+            contactPaymentAwaitsNode = !state.isNodeRunning && !paykitUsesUsdt && !isPaidBySparkAlone
             // A Spark leg can pay the on-chain endpoint from Spending here too, whatever Lightning can pay now: an amount
             // entered later can pass Lightning's limit, and the router still picks a direct payment that works.
             if scannedOnchainInvoice != nil,
@@ -1349,6 +1376,7 @@ extension AppViewModel {
         }
         let paymentState = scanPaymentOperations.state()
         contactPaymentAwaitsNode = claimedContactPaymentContext != nil && scope != .onchainPayments && !paymentState.isNodeRunning
+            && !sparkAlonePaysContact(data)
 
         if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
             throw Self.hardwareSendLightningError(for: data) ?? .unsupportedRequest
@@ -1840,7 +1868,8 @@ extension AppViewModel {
         }
 
         let hasSession = (try? Keychain.loadString(key: .paykitSession))?.isEmpty == false
-        guard hasSession else {
+        // One that was refused can still be stored, where the app closed before it was deleted.
+        guard hasSession, !PaykitSessionRefusal.isNotedForOwnPubky() else {
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Pubky identity is missing")
             toast(type: .warning, title: t("pubky_auth__no_identity"), description: t("pubky_auth__no_identity_desc"))
             return
@@ -2370,18 +2399,20 @@ extension AppViewModel {
         return age <= maxConfirmedOnlyReceiveAge
     }
 
-    private func presentReceivedSheetForOnchainTransaction(txid: String, amountSats: Int64) {
-        guard amountSats > 0 else { return }
+    @discardableResult
+    func presentReceivedSheetForOnchainTransaction(txid: String, amountSats: Int64) -> Task<Void, Never>? {
+        guard amountSats > 0 else { return nil }
 
         // Reserve the txid synchronously on the MainActor (no await between check and insert) so the
         // received and confirmed events for the same tx can't both pass the seen-check and present the
         // sheet twice. The persisted seenAt still handles cross-launch dedup; this closes the in-session
         // concurrency race.
-        guard receivedSheetInFlightTxids.insert(txid).inserted else { return }
+        guard receivedSheetInFlightTxids.insert(txid).inserted else { return nil }
 
         let sats = UInt64(amountSats)
+        let isCurrent: () -> Bool = { [weak self] in self?.receivedSheetInFlightTxids.contains(txid) == true }
 
-        Task {
+        return Task {
             // 500ms delay so the activity is written to the DB before the dedup/filter checks read it.
             try? await Task.sleep(nanoseconds: 500_000_000)
 
@@ -2396,13 +2427,14 @@ extension AppViewModel {
             }
 
             let shouldShow = await CoreService.shared.activity.shouldShowReceivedSheet(txid: txid, value: sats)
-            guard shouldShow else { return }
+            guard shouldShow, isCurrent() else { return }
 
             await CoreService.shared.activity.markOnchainActivityAsSeen(txid: txid)
 
-            await MainActor.run {
-                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, receiptPayment: txid))
-            }
+            guard isCurrent() else { return }
+            sheetViewModel.showSheet(
+                .receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, receiptPayment: txid), isCurrent: isCurrent
+            )
         }
     }
 
@@ -2564,7 +2596,7 @@ extension AppViewModel {
             }
         case let .onchainTransactionReplaced(txid, conflicts):
             Logger.info("Transaction replaced: \(txid) by \(conflicts.count) conflict(s)")
-            sheetViewModel.dropWaitingReceipt(of: txid)
+            replacedTxids.insert(txid)
             Task {
                 if await CoreService.shared.activity.isReceivedTransaction(txid: txid) {
                     await MainActor.run {
@@ -2595,7 +2627,9 @@ extension AppViewModel {
                 accessibilityIdentifier: "TransactionUnconfirmedToast"
             )
         case let .onchainTransactionEvicted(txid):
-            sheetViewModel.dropWaitingReceipt(of: txid)
+            if replacedTxids.remove(txid) == nil {
+                receivedSheetInFlightTxids.remove(txid)
+            }
             Task {
                 let wasReplaced = await CoreService.shared.activity.wasTransactionReplaced(txid: txid)
 

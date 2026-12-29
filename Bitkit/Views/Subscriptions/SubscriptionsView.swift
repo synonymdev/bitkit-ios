@@ -9,7 +9,7 @@ struct SubscriptionSheetItem: SheetItem {
         case createRecipient
         case proposalSent(PaykitSubscription)
         case review(PaykitSubscription)
-        case success
+        case success(PaykitSubscription)
         case details(PaykitSubscription)
         case cancel(PaykitSubscription)
         case allowanceContact
@@ -166,6 +166,20 @@ final class SubscriptionsModel {
             approved.period == due.period && !approved.destinations.isEmpty && approved.destinations.allSatisfy { $0.costs(proposal.price) }
         }
         return .sent(PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil))
+    }
+
+    /// Whether the list, as read now, shows the subscription `id` the user pays as ended: canceled, listed as ended or past its end
+    /// date. False where it isn't listed or can't be read, which says nothing about it.
+    func hasEnded(_ id: PaykitSubscription.ID) async -> Bool {
+        guard let listed = try? await host.shownIncomingSubscriptions().entries.first(where: { $0.id == id }) else { return false }
+        return listed.lifecycleState == .canceled || listed.isListedEnded || listed.recurrence.endDate.map { $0 <= now() } ?? false
+    }
+
+    /// Whether the sheet goes on to call `id` subscribed. `isOpen` is asked after the list was read, as the user can have closed
+    /// the sheet meanwhile.
+    func showsSubscribed(_ id: PaykitSubscription.ID, isOpen: () -> Bool) async -> Bool {
+        let hasEnded = await hasEnded(id)
+        return !hasEnded && isOpen()
     }
 
     /// Ends a subscription the user pays, or deletes one the user created. The other side is told and no later period is due.
@@ -822,6 +836,7 @@ struct SubscriptionSheet: View {
     init(
         config: SubscriptionSheetItem,
         allowances: PaykitAllowancesModel? = nil,
+        model: SubscriptionsModel? = nil,
         answerLimit: Duration? = nil,
         askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() },
         isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background }
@@ -834,7 +849,7 @@ struct SubscriptionSheet: View {
         _previousRoute = State(initialValue: nil)
         let allowances = allowances ?? PaykitAllowancesModel()
         _allowances = State(initialValue: allowances)
-        _model = State(initialValue: SubscriptionsModel(underWay: allowances.underWay))
+        _model = State(initialValue: model ?? SubscriptionsModel(underWay: allowances.underWay))
     }
 
     var body: some View {
@@ -879,7 +894,7 @@ struct SubscriptionSheet: View {
                 review(subscription)
             case .success:
                 SubscriptionSuccessView {
-                    sheets.hideSheet(reason: "Subscription success closed")
+                    close(reason: "SubscriptionSheet.successClose")
                 }
             case let .details(subscription):
                 moreInfo(subscription)
@@ -919,6 +934,10 @@ struct SubscriptionSheet: View {
                 return
             }
             now = Date()
+            // Not in this task, which the new time cancels.
+            if case .success = route {
+                Task { await closeEndedReview() }
+            }
         }
         .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await closeEndedReview() }
@@ -1063,16 +1082,27 @@ struct SubscriptionSheet: View {
         }
         // The payment opens only while the app is in front.
         await PushNotificationManager.shared.decidePermission()
-        guard let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen }) else {
-            route = .success
+        if let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen }) {
+            // The payment took its place, or the user let go of a sheet they were swiping down.
+            close(reason: "Subscription accepted")
             return
         }
-        // The payment took its place, or the user let go of a sheet they were swiping down.
-        close(reason: "Subscription accepted")
+        // The system's question can have been open for minutes, and the payee can have canceled meanwhile.
+        guard await model.showsSubscribed(subscription.id, isOpen: { isOpen }) else {
+            close(reason: "Subscription ended or its sheet closed")
+            return
+        }
+        route = .success(subscription)
     }
 
-    /// A proposal that is gone, as one the contact canceled, leaves nothing to review.
+    /// A proposal that is gone, as one the contact canceled, leaves nothing to review, and a subscription that ended nothing to
+    /// call subscribed.
     private func closeEndedReview() async {
+        if case let .success(subscription) = route {
+            guard await model.hasEnded(subscription.id), route == .success(subscription) else { return }
+            close(reason: "Subscription ended")
+            return
+        }
         guard !isAccepting, case let .review(subscription) = route else { return }
         await model.load()
         guard !isAccepting, model.hasLoaded, route == .review(subscription),
@@ -1082,11 +1112,13 @@ struct SubscriptionSheet: View {
     }
 
     private var reviewTransitionDate: Date? {
-        guard case let .review(subscription) = route else { return nil }
-        return [subscription.recurrence.startDate, subscription.proposalExpiresAt, subscription.recurrence.endDate]
-            .compactMap { $0 }
-            .filter { $0 > now }
-            .min()
+        let dates: [Date?] = switch route {
+        case let .review(subscription):
+            [subscription.recurrence.startDate, subscription.proposalExpiresAt, subscription.recurrence.endDate]
+        case let .success(subscription): [subscription.recurrence.endDate]
+        default: []
+        }
+        return dates.compactMap { $0 }.filter { $0 > now }.min()
     }
 
     private func moreInfo(_ subscription: PaykitSubscription) -> some View {

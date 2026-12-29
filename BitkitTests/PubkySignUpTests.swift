@@ -37,11 +37,16 @@ final class PubkySignUpTests: XCTestCase {
 
     private let noAnswer = PubkyError.Transport(reason: "timeout")
 
-    private func signUp(_ backend: Backend) -> PubkySignUp {
+    private func signUp(_ backend: Backend, isOver: Bool = false) -> PubkySignUp {
         PubkySignUp(
+            checkEpoch: { _ in
+                if isOver {
+                    throw PubkyServiceError.identityChanged
+                }
+            },
             findHomeserver: { await backend.findHomeserver() },
-            register: { _, homeserver in try await backend.register(homeserver) },
-            signIn: { _ in try await backend.signIn() },
+            register: { _, homeserver, _ in try await backend.register(homeserver) },
+            signIn: { _, _ in try await backend.signIn() },
             retryDelay: .milliseconds(1)
         )
     }
@@ -49,7 +54,7 @@ final class PubkySignUpTests: XCTestCase {
     func testAnUnansweredSignUpIsTriedAgainWithTheSameCode() async throws {
         let backend = Backend([noAnswer, noAnswer])
 
-        try await signUp(backend).signUpOrSignIn(secretKeyHex: "key")
+        try await signUp(backend).signUpOrSignIn(secretKeyHex: "key", epoch: 0)
 
         let codes = await backend.codesUsed
         XCTAssertEqual(codes, ["code1", "code1", "code1"])
@@ -62,7 +67,7 @@ final class PubkySignUpTests: XCTestCase {
         let signUp = signUp(backend)
 
         do {
-            try await signUp.signUpOrSignIn(secretKeyHex: "key")
+            try await signUp.signUpOrSignIn(secretKeyHex: "key", epoch: 0)
             XCTFail("Three unanswered tries end the sign-up")
         } catch {
             guard case PubkyError.Transport = error else { return XCTFail("\(error)") }
@@ -72,7 +77,7 @@ final class PubkySignUpTests: XCTestCase {
         let signIns = await backend.signIns
         XCTAssertEqual(signIns, 0, "An unanswered sign-up says nothing about an account")
 
-        try await signUp.signUpOrSignIn(secretKeyHex: "key")
+        try await signUp.signUpOrSignIn(secretKeyHex: "key", epoch: 0)
         codes = await backend.codesUsed
         XCTAssertEqual(codes.last, "code1")
     }
@@ -82,7 +87,7 @@ final class PubkySignUpTests: XCTestCase {
         let signUp = signUp(backend)
 
         for _ in 0 ..< 3 {
-            try await signUp.signUpOrSignIn(secretKeyHex: "key")
+            try await signUp.signUpOrSignIn(secretKeyHex: "key", epoch: 0)
         }
 
         let codes = await backend.codesUsed
@@ -92,7 +97,7 @@ final class PubkySignUpTests: XCTestCase {
     func testAPubkyWithAnAccountElsewhereSignsIn() async throws {
         let backend = Backend([PubkyError.Refused(reason: "another homeserver")])
 
-        try await signUp(backend).signUpOrSignIn(secretKeyHex: "key")
+        try await signUp(backend).signUpOrSignIn(secretKeyHex: "key", epoch: 0)
 
         let signIns = await backend.signIns
         XCTAssertEqual(signIns, 1)
@@ -104,18 +109,34 @@ final class PubkySignUpTests: XCTestCase {
         let backend = Backend([PubkyError.Refused(reason: "sign-up")], signInError: PubkyError.Identity(reason: "sign-in"))
 
         do {
-            try await signUp(backend).signUpOrSignIn(secretKeyHex: "key")
+            try await signUp(backend).signUpOrSignIn(secretKeyHex: "key", epoch: 0)
             XCTFail("Neither worked")
         } catch {
             guard case PubkyError.Refused = error else { return XCTFail("\(error)") }
         }
     }
 
+    func testASignUpThatASignOutEndedAsksForNoCode() async {
+        let backend = Backend([])
+
+        do {
+            try await signUp(backend, isOver: true).signUpOrSignIn(secretKeyHex: "key", epoch: 0)
+            XCTFail("The sign-out ended the sign-up")
+        } catch {
+            guard case PubkyServiceError.identityChanged = error else { return XCTFail("\(error)") }
+        }
+
+        let codes = await backend.codesHandedOut
+        XCTAssertEqual(codes, 0)
+        let signIns = await backend.signIns
+        XCTAssertEqual(signIns, 0)
+    }
+
     func testASignOutDuringTheSignUpNeverSignsIn() async {
         let backend = Backend([PubkyServiceError.identityChanged])
 
         do {
-            try await signUp(backend).signUpOrSignIn(secretKeyHex: "key")
+            try await signUp(backend).signUpOrSignIn(secretKeyHex: "key", epoch: 0)
             XCTFail("The sign-out ended the sign-up")
         } catch {
             guard case PubkyServiceError.identityChanged = error else { return XCTFail("\(error)") }

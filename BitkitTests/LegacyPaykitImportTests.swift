@@ -1960,6 +1960,27 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(alex?.profile.bio, "Bio")
     }
 
+    func testAnOldNameThatComesAfterABlankPublicNameWasShownIsShown() async throws {
+        try await contacts.saveContact(publicKey: Self.alex)
+        try await contacts.saveContact(publicKey: Self.robin)
+        let held = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+        defer { held.cancel() }
+        let manager = manager(["pubky\(Self.alex)": profile(Self.alex, name: " ")], waitingFor: ("pubky\(Self.robin)", held))
+        let shown = { manager.contacts.first { $0.publicKey == "pubky\(Self.alex)" } }
+        try await manager.refreshContacts(for: Self.owner)
+        for _ in 0 ..< 500 where shown()?.profile.bio != "Bio" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(shown()?.profile.bio, "Bio", "The public profile isn't shown yet")
+
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.addLegacyContacts(["pubky\(Self.alex)": "Alex"], except: [], of: identity) }
+        try await manager.refreshContacts(for: Self.owner)
+
+        XCTAssertEqual(shown()?.displayName, "Alex")
+        XCTAssertEqual(shown()?.profile.bio, "Bio")
+    }
+
     func testAContactWithoutAPublicNameShowsItsOldOne() async throws {
         state = .success(old([contact(Self.alex, "Alex"), contact(Self.robin, "Robin"), contact(Self.seller, "Sal"), contact(Self.blocked, nil)]))
         let manager = manager(["pubky\(Self.robin)": profile(Self.robin, name: " "), "pubky\(Self.seller)": profile(Self.seller, name: "Public")])

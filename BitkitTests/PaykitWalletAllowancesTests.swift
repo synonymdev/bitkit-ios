@@ -427,6 +427,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         )
     }
 
+    private let isNodeRunning = OSAllocatedUnfairLock(initialState: true)
+
     override func setUp() {
         super.setUp()
         wallet = FakeWallet()
@@ -457,6 +459,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let firstRead: ContinuousClock.Instant? = isJustOpened ? nil : .now
         return PaykitWalletAllowances(
             wallet: { wallet }, state: stateFile, walletBackup: walletBackup, identity: { open }, automaticPayments: idlePayments(),
+            isNodeRunning: { [isNodeRunning] in isNodeRunning.withLock { $0 } },
             isEnabled: { isEnabled.withLock { $0 } },
             tell: { event in told.withLock { $0.append(event) } },
             storeChanged: { storeChanges.withLock { $0 += 1 } },
@@ -2440,6 +2443,22 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    /// Without the node Paykit holds an Allowance with a payment it can't be told the end of, which says nothing about it.
+    func testAHoldWithoutTheNodeAsksForNoNewAllowance() async throws {
+        var granted = try view(1)
+        granted.executorAppId = Data([7])
+        let held = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held"))
+        await wallet.set(views: [granted], resumeErrors: [Data([1]): held])
+        await wallet.set(resumes: [Data([1]): .notOffered(reason: .noExecutorState)])
+        isNodeRunning.withLock { $0 = false }
+        let host = host()
+
+        await host.afterReceive(wallet, isComplete: true)
+
+        let allowances = try await host.allowances()
+        XCTAssertEqual(try XCTUnwrap(allowances.first).needsNewOne, false)
+    }
+
     func testAnAllowanceHeldForNowStaysActiveAndIsAskedAboutAgain() async throws {
         var granted = try view(1)
         granted.executorAppId = Data([7])
@@ -2598,12 +2617,16 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(proposal?.record, Data([4]))
     }
 
-    private actor Requests: PaykitRequestReading {
+    private actor Requests: PaykitFakeRequestReading {
         private(set) var reads = 0
 
         func requests() async throws -> OneTimeRequestList {
             reads += 1
-            return OneTimeRequestList(entries: [], leftOut: 0, notLoaded: 0, complete: true)
+            return answerRequests()
+        }
+
+        func answerRequests() -> OneTimeRequestList {
+            OneTimeRequestList(entries: [], leftOut: 0, notLoaded: 0, complete: true)
         }
     }
 
@@ -3375,7 +3398,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     /// One open request, and no Allowance unless it is given one.
-    private final class OneTimeWallet: PaykitAutomaticPaymentsWallet, @unchecked Sendable {
+    private final class OneTimeWallet: PaykitAutomaticPaymentsWallet, PaykitFakeRequestReading, @unchecked Sendable {
         private let views: [AllowanceView]
         private let payee: Data
         let failsReads = OSAllocatedUnfairLock(initialState: false)
@@ -3406,6 +3429,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         func requests() async throws -> OneTimeRequestList {
+            try await answerRequests()
+        }
+
+        func answerRequests() async throws -> OneTimeRequestList {
             if failsReads.withLock({ $0 }) {
                 throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))
             }

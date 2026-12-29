@@ -100,7 +100,8 @@ actor PaykitPublicEndpoints {
     private var publishedIsPublishing: Bool?
     /// Ends when the last queued step finishes, or when its caller stopped waiting for it.
     private var running: AsyncStream<Void>?
-    private var queuedTasks: [Int: Task<Void, Never>] = [:]
+    /// What cancels each step queued or under way.
+    private var queuedTasks: [Int: @Sendable () -> Void] = [:]
     /// Steps queued or running now.
     var queuedStepCount: Int {
         queuedTasks.count
@@ -272,7 +273,7 @@ actor PaykitPublicEndpoints {
     }
 
     /// A caller that stops waiting cancels its operation, so a withdrawal past its deadline doesn't hold later syncs.
-    private func queued(releasingOnCancel: Bool = false, _ operation: @escaping @Sendable () async -> Void) async {
+    private func queued<T: Sendable>(releasingOnCancel: Bool = false, _ operation: @escaping @Sendable () async -> T) async -> T {
         let id = nextTaskId
         nextTaskId += 1
         let previous = running
@@ -283,21 +284,21 @@ actor PaykitPublicEndpoints {
             if let previous {
                 await Task { for await _ in previous {} }.value
             }
-            await operation()
-            ended.finish()
+            defer { ended.finish() }
+            return await operation()
         }
         running = end
-        queuedTasks[id] = task
+        queuedTasks[id] = { task.cancel() }
         // A Paykit call ignores cancellation, so a cancelled step still ends before the next starts. Only a withdrawal
         // past its deadline holds nothing behind it: its generation already ended, and no write it starts after a check
         // lands.
-        await withTaskCancellationHandler { await task.value } onCancel: {
+        defer { queuedTasks[id] = nil }
+        return await withTaskCancellationHandler { await task.value } onCancel: {
             task.cancel()
             if releasingOnCancel {
                 ended.finish()
             }
         }
-        queuedTasks[id] = nil
     }
 
     /// `attempt`: the wallet's open attempt, which a shutdown or wipe ends, so a sync for a closed wallet stops.
@@ -357,19 +358,25 @@ actor PaykitPublicEndpoints {
     /// that or the caller stops waiting. Publishing stops first: the withdrawal starts a new generation, so every sync
     /// queued or in flight stops at its next check, and none starts until the feed of a wallet opened later resumes.
     func withdraw(_ wallet: PaykitPublicEndpointsWallet) async {
+        _ = await withdraw(wallet, endsOffline: false)
+    }
+
+    /// With `endsOffline`, as in a wipe, the first call that finds no connection to the wallet's server ends it. Answers whether more can
+    /// be taken back after it: not without that connection, nor once another phone goes on with the wallet.
+    func withdraw(_ wallet: PaykitPublicEndpointsWallet, endsOffline: Bool) async -> Bool {
         generation.end()
         let generation = PaykitOpenAttempt()
         self.generation = generation
         isStopped = true
         takenDown = nil
-        for task in queuedTasks.values {
-            task.cancel()
+        for cancel in queuedTasks.values {
+            cancel()
         }
         defaults.removeObject(forKey: Self.invoiceKey)
         markStale()
         publishedUsdt = nil
         publishedIsPublishing = nil
-        await queued(releasingOnCancel: true) { await self.withdrawNow(wallet, generation: generation) }
+        return await queued(releasingOnCancel: true) { await self.withdrawNow(wallet, generation: generation, endsOffline: endsOffline) }
     }
 
     /// Whether the endpoints this app of `identity` published are down, so nothing is left to withdraw.
@@ -383,7 +390,7 @@ actor PaykitPublicEndpoints {
     /// The refusals of an edit that no other try ends, only what a later read of the feed brings.
     private static let waitsForRead: Set<String> = [readOwed, "record_renewal_refused"]
 
-    private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
+    private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt, endsOffline: Bool) async -> Bool {
         var hasRead = false
         while (try? Self.check(generation)) != nil {
             let version = PaykitWalletPause.shared.version
@@ -400,29 +407,38 @@ actor PaykitPublicEndpoints {
                     if generation.isCurrent {
                         takenDown = record
                     }
-                    return
-                // Nothing of this app's is public, or a newer record replaced it.
-                case .nothingAccepted, .notPublishing, .superseded: return
+                    return true
+                // No further attempt here can help. None of these answers confirms a withdrawal on the homeserver.
+                case .nothingAccepted, .notPublishing, .superseded: return true
                 case .awaitingRecord, .awaitingRead, .owed, .unchecked, .other: break
                 }
             } catch {
-                guard (try? Self.check(generation)) != nil else { return }
+                guard (try? Self.check(generation)) != nil else { return false }
                 Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
-                // Told apart first, so the pause is noted: the endpoints are the other phone's now. Those of an app that its signer
-                // took off the identity went with it.
-                if PaykitWalletPause.shared.isTold(by: error, at: version) || PaykitWalletService.isRemoved(error) || Self.isFinal(error) {
-                    return
+                // Told apart first, so the pause is noted: the endpoints are the other phone's now.
+                if PaykitWalletPause.shared.isTold(by: error, at: version) || endsOffline && PaykitWalletService.lacksConnection(error) {
+                    return false
+                }
+                // Those of an app that its signer took off the identity went with it.
+                if PaykitWalletService.isRemoved(error) || Self.isFinal(error) {
+                    return true
                 }
                 // Paykit read the feed for it and isn't at its end yet, or its signer has to renew the app first. One read of its own
                 // can get to the end; else the feed of a wallet opened later makes the edit.
                 if case let WalletError.RetryLater(failure) = error, Self.waitsForRead.contains(failure.code()) {
-                    guard failure.code() == Self.readOwed, !hasRead, await (try? wallet.catchUp()) != nil else { return }
+                    guard failure.code() == Self.readOwed, !hasRead else { return true }
+                    do {
+                        _ = try await wallet.catchUp()
+                    } catch {
+                        return !PaykitWalletPause.isRefusal(error) && !PaykitWalletService.lacksConnection(error)
+                    }
                     hasRead = true
                     continue
                 }
             }
             try? await Task.sleep(for: Self.withdrawalPause)
         }
+        return false
     }
 
     /// Whether asking for a withdrawal again soon would get the same answer.

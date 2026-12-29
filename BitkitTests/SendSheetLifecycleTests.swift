@@ -846,6 +846,81 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(flow.channelWaitExpired)
     }
 
+    /// A request opened before Spark is ready, on a wallet without channels.
+    func testARequestHeldWithoutTheNodeIsReadAgainOnceSparkAlonePaysItAndStaysAsReviewed() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.isReady = false
+        let operations = node.operations(decoding: Self.invoice(sats: 1500), spark: spark, sparkAlone: true)
+        let (app, sheets, prompt, window, wallet) = makeHost(scanPaymentOperations: operations)
+        defer { close(sheets, window) }
+        connect(spark)
+        wallet.channelCount = 0
+        let flow = try await openHeldPayment(
+            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, "invoice")]), app: app, sheets: sheets, wallet: wallet
+        )
+        XCTAssertEqual(node.reads, 1)
+
+        await waitForReread(node, flow: flow) { spark.isReady = true }
+
+        XCTAssertEqual(node.reads, 2, "Read again without the node")
+        XCTAssertFalse(app.contactPaymentAwaitsNode)
+        XCTAssertFalse(flow.isReadingHeldPayment)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertEqual(wallet.sendAmountSats, 1500)
+
+        let running = expectation(description: "Send observes the running node")
+        prompt.onNodeChange = { state in
+            if state == .running {
+                running.fulfill()
+            }
+        }
+        node.start(wallet)
+        await fulfillment(of: [running], timeout: 5)
+        try await Task.sleep(for: .seconds(1))
+
+        XCTAssertEqual(node.reads, 2, "The open review isn't read again")
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertEqual(wallet.sendAmountSats, 1500)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+    }
+
+    /// Without channels and without Spark nothing pays it, which the node then says as before.
+    func testARequestSparkNeverGetsReadyForIsReadAgainWithTheNode() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.isReady = false
+        let operations = node.operations(decoding: Self.invoice(sats: 1500), spark: spark, sparkAlone: true)
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
+        defer { close(sheets, window) }
+        connect(spark)
+        wallet.channelCount = 0
+        _ = try await openHeldPayment(
+            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, "invoice")]), app: app, sheets: sheets, wallet: wallet
+        )
+        XCTAssertEqual(node.reads, 1)
+
+        node.start(wallet)
+        try await waitUntil { sheets.activeSheetConfiguration == nil }
+
+        XCTAssertEqual(node.reads, 2)
+        XCTAssertNil(sheets.activeSheetConfiguration)
+    }
+
+    /// The node off, the node started before the app saw it run, and the node running.
+    func testAReviewSparkAlonePaysNeverWaitsWhileTheNodeComesUp() {
+        func waits(isNodeRunning: Bool, isPaykitPayment: Bool) -> Bool {
+            SendSheet.waitsForNode(
+                isNodeRunning: isNodeRunning, isLightningPayment: true, hasAnyChannels: false, hasUsableChannels: false, sparkCanPay: true,
+                isPaykitPayment: isPaykitPayment
+            )
+        }
+        for isNodeRunning in [false, true] {
+            XCTAssertFalse(waits(isNodeRunning: isNodeRunning, isPaykitPayment: false))
+        }
+        XCTAssertTrue(waits(isNodeRunning: false, isPaykitPayment: true), "A Paykit payment Spark alone can't make")
+    }
+
     func testAContactPaymentReadWithoutTheNodeWaitsForIt() {
         XCTAssertEqual(SendSheet.contactPaymentWaits(awaitsNode: true, picksSourceOnAmount: false, isNodeRunning: false), true)
         XCTAssertEqual(
@@ -877,6 +952,10 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(canRead(lightning: false))
         XCTAssertTrue(canRead(spark: true))
         XCTAssertTrue(canRead(ignoresWait: true))
+        XCTAssertTrue(SendSheet.canReadContactPaymentAgain(
+            isNodeRunning: false, takesLightning: true, hasAnyChannels: false, hasUsableChannels: false, sparkCanPay: true,
+            ignoreChannelWait: false, sparkAlonePays: true
+        ))
     }
 
     /// Reads a contact's payment while the node is off and opens it in Send.
@@ -1107,6 +1186,75 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(ToastWindowManager.shared.currentToast)
     }
 
+    /// The sender takes the first request back as it opens, so its Send closes while it still slides in. The next request's
+    /// Send comes up before that closing is over.
+    func testARequestThatEndsAsItOpensLeavesTheNextOneUpUntilTheUserClosesIt() async throws {
+        let (_, sheets, _, window, _) = makeHost()
+        defer { close(sheets, window) }
+        // Sheets slide only in a window of the scene.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        func open(_ request: PaykitIncomingRequest) throws -> UUID {
+            let preparation = PaymentRequestPreparation(request: request, identity: "payer")
+            sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
+            return try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+
+        _ = try open(oneTimeRequest())
+        try await Task.sleep(for: .milliseconds(70))
+        sheets.hideSheet(reason: "The first request ended")
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+        let next = try open(oneTimeRequest(hash: 4))
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, next, "The next request stays open")
+
+        try swipeAwaySheet(of: window)
+        await eventually("the user's swipe closes it") { sheets.activeSheetConfiguration == nil }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
+    /// Closed by the user while its details are read, a request waits in the list. One that the app closed opens again.
+    func testOnlyTheUsersOwnClosingOfARequestCountsAsTheirs() async throws {
+        let (_, sheets, _, window, _) = makeHost()
+        defer { close(sheets, window) }
+        // Sheets slide only in a window of the scene.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        try await Task.sleep(for: .milliseconds(300))
+        // Send isn't told when another sheet takes its place.
+        let closings: [(name: String, isUsers: Bool, told: Bool?, close: () throws -> Void)] = [
+            ("the app closes it", false, false, { sheets.hideSheet(reason: "The request ended") }),
+            ("another sheet takes its place", false, nil, { sheets.showSheet(.receive) }),
+            ("the user swipes it away", true, true, { try self.swipeAwaySheet(of: window) }),
+        ]
+        for (index, (name, isUsers, told, close)) in closings.enumerated() {
+            let preparation = PaymentRequestPreparation(request: oneTimeRequest(hash: UInt8(index + 1)), identity: "payer")
+            var toldAsUsers: Bool?
+            sheets.showSheet(.send, data: SendConfig(
+                view: .confirm, preparation: preparation, onDismiss: { toldAsUsers = preparation.isClosedByUser }
+            ))
+            await eventually("\(name): Send is on screen") { window.rootViewController?.presentedViewController != nil }
+            try await Task.sleep(for: .seconds(1))
+
+            try close()
+
+            await eventually("\(name): Send is gone") { window.rootViewController?.presentedViewController == nil }
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(preparation.isClosedByUser, isUsers, name)
+            XCTAssertEqual(toldAsUsers, told, name)
+            sheets.hideSheet(reason: "Next one")
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
+    private func swipeAwaySheet(of window: UIWindow) throws {
+        let sheet = try XCTUnwrap(window.rootViewController?.presentedViewController, "Send is on screen")
+        let presentation = try XCTUnwrap(sheet.presentationController)
+        sheet.dismiss(animated: true)
+        presentation.delegate?.presentationControllerDidDismiss?(presentation)
+    }
+
     /// The way to pay it can take long to find, and the user can close Send before that.
     func testARequestOpenedByHandCountsAsShownOnceSendShowsItAlsoBeforeItCanBePaid() async throws {
         let shown = PaykitShownRequests.keychain
@@ -1182,10 +1330,10 @@ final class SendSheetLifecycleTests: XCTestCase {
         return (host, requests, clock, sheets, window)
     }
 
-    private func oneTimeRequest(status: OneTimeRequestStatus = .open) -> PaykitIncomingRequest {
+    private func oneTimeRequest(hash: UInt8 = 2, status: OneTimeRequestStatus = .open) -> PaykitIncomingRequest {
         PaykitIncomingRequest(
             OneTimeRequest(
-                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: hash, count: 32)), record: Data([3]),
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil,
                 proposalExpiresAtMs: Date().addingTimeInterval(3600).paykitMs, status: status, held: nil, manualOnly: true,
                 divergent: false, receipt: nil
@@ -1276,10 +1424,11 @@ private struct SendPresentationHarness: View {
                     .sheet(isPresented: $prompt.isPresented) { Text("Manual entry fixture") }
             }
             .sheet(item: $sheets.sendSheetItem, onDismiss: {
-                sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
+                sheets.hideDismissedSheet(.send, reason: "Send sheet dismissed")
             }) { config in
                 if prompt.isSendMounted {
                     SendSheet(config: config)
+                        .onAppear { sheets.markSheetShown(.send, presentationID: config.id) }
                         .environmentObject(sheets)
                         .onChange(of: wallet.nodeLifecycleState) { _, state in prompt.onNodeChange?(state) }
                 }
@@ -1320,7 +1469,7 @@ private final class NodeStub {
 
     /// Every payment reads as `decoded`, or by its text without one.
     func operations(
-        decoding decoded: BitkitCore.Scanner? = nil, spark: SparkStub? = nil, canRouteThroughSpark: Bool = false
+        decoding decoded: BitkitCore.Scanner? = nil, spark: SparkStub? = nil, canRouteThroughSpark: Bool = false, sparkAlone: Bool = false
     ) -> ScanPaymentOperations {
         ScanPaymentOperations(
             state: { [self] in
@@ -1345,6 +1494,7 @@ private final class NodeStub {
                     ))
                     : .onChain(invoice: OnChainInvoice(address: text, amountSatoshis: 0, label: nil, message: nil, params: nil))
             },
+            sparkAlonePays: { _, sats in sparkAlone && spark?.isReady == true && (sats ?? 0) <= spark?.sendableSats ?? 0 },
             canRouteThroughSpark: { canRouteThroughSpark }
         )
     }
@@ -1354,6 +1504,10 @@ private final class NodeStub {
 @Observable
 private final class SparkStub: Bitkit.ChannelFreeLightningRail {
     var isReady = true
+    nonisolated var readySendableSats: UInt64? {
+        MainActor.assumeIsolated { isReady ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
+    }
+
     var balanceSats: UInt64 = 100_000
 
     func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {

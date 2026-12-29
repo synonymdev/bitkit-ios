@@ -85,6 +85,8 @@ final class RecordingWipeExecutor: WipeStepExecutor {
     let device: FakeWipedDevice
     var failingSteps: Set<WipeStep> = []
     var failsEnteringLocalScope = false
+    /// What an attempt does before its first step.
+    var beforeSteps: () throws -> Void = {}
     /// Throws right after this step has done its work, as a process killed there would leave it.
     var killedAfter: WipeStep?
     private(set) var ranSteps: [WipeStep] = []
@@ -100,6 +102,7 @@ final class RecordingWipeExecutor: WipeStepExecutor {
 
     func withWipeScope(_ steps: () async throws -> Void) async throws {
         scopeEntries += 1
+        try beforeSteps()
         try await steps()
     }
 

@@ -292,7 +292,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             state.signsHere()
             try stateStore.save(state)
         }
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        PaykitRingNote.forget(\.isSignedElsewhere)
     }
 
     /// Keeps the ID it signs by from now on, and answers with it.
@@ -403,7 +403,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func restore(_ backup: PaykitStoreBackup.Store) async throws -> Steps.Wallet? {
         var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         state.appId = backup.appId.hexaData
-        try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+        try keepWhatIsKnown(in: &state)
         state.isRestoring = true
         state.restoredSignerId = try signerIds.load()
         let wallet: Steps.Wallet
@@ -417,7 +417,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         do {
             // What was learned of the pubky while Paykit restored stays.
             try stateStore.changing {
-                try state.keepWhatIsKnown(ofPubkyIn: stateStore.load())
+                try keepWhatIsKnown(in: &state)
                 try stateStore.save(state)
             }
         } catch {
@@ -425,6 +425,15 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             throw error
         }
         return wallet
+    }
+
+    /// From the marker before, or from the note where there is none: opening the restored wallet doesn't show that Bitkit signs.
+    private func keepWhatIsKnown(in state: inout PaykitEnrollmentState) throws {
+        let old = try stateStore.load()
+        state.keepWhatIsKnown(ofPubkyIn: old)
+        if old == nil, let note = try PaykitRingNote.kept(), note.isSignedElsewhere, PubkyPublicKeyFormat.matches(note.pubky, identity) {
+            state.isSignedElsewhere = true
+        }
     }
 
     /// Restores `backup`, the newest one of the app this phone has, over its store, where another phone took over. The next
@@ -477,7 +486,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             state.isSignedElsewhere = nil
             try stateStore.save(state)
         }
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        PaykitRingNote.forget(\.isSignedElsewhere)
         return true
     }
 
@@ -486,11 +495,19 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func signsHere(
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Bool {
+        let asked = try savedState()?.restoredSignerId
         do {
             return try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner)
         } catch WalletError.NotSigner {
             Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
-            try stateStore.noteSigner(isElsewhere: true)
+            try stateStore.changing {
+                // Not once Bitkit has taken over meanwhile, which the old ID tells nothing about.
+                guard try savedState()?.restoredSignerId == asked else { return }
+                if AdoptedPubkyReference.current == nil {
+                    PaykitRingNote.update(identity) { $0.isSignedElsewhere = true }
+                }
+                try stateStore.noteSigner(isElsewhere: true)
+            }
             return false
         }
     }

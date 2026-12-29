@@ -35,8 +35,8 @@ final class PaykitSigningTakeOver: Sendable {
             throw failure
         }
         guard !isDone else { return }
-        guard await mayStart() else { throw CancellationError() }
         while true {
+            guard await mayStart() else { throw CancellationError() }
             do {
                 try await call()
                 return state.withLock { $0.isDone = true }
@@ -167,7 +167,7 @@ struct PaykitManageHere {
     }
 
     private static func finished() {
-        PaykitWalletService.signedElsewherePubky.withLock { $0 = nil }
+        PaykitRingNote.forget(\.isSignedElsewhere)
         let lost = PaykitAccountLoss.shared
         lost.signerFound(isStopped: false, at: lost.version)
         PaykitWalletService.readFeedNow(alsoAfterFailure: true)

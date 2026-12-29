@@ -326,7 +326,9 @@ struct HwSendSignView: View {
             fee: result.miningFeeSats,
             feeRate: UInt32(clamping: result.feeRate),
             contact: contactPublicKey,
-            walletId: walletId
+            walletId: walletId,
+            // Paykit can report the payment after the user changed its contact.
+            preserveExistingContact: true
         )
         if !tags.isEmpty {
             try? await CoreService.shared.activity.appendTags(

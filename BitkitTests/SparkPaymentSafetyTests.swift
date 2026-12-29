@@ -170,6 +170,8 @@ final class SparkPaymentSafetyTests: XCTestCase {
     }
 
     func testWithdrawalSendsWithTheShownFeeAsItsCap() async throws {
+        // A withdrawal forgets part of the balance in the app's preferences.
+        snapshotAppDefaultsDomain()
         let transfer = TransferViewModel()
         transfer.priceSparkWithdrawal = { _ in 2190 }
         transfer.sparkBalanceSats = { 99901 }

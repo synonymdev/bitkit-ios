@@ -68,8 +68,18 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             self.refusal = refusal
         }
 
+        /// As while the requests the user sent can't be read, which the incoming subscriptions don't need.
+        private var failsSentOnes = false
+
+        func failSentOnes() {
+            failsSentOnes = true
+        }
+
         func shownSubscriptions() async throws -> PaykitShownList<PaykitSubscription> {
-            try await PaykitShownList(entries: subscriptions(), refusal: refusal)
+            if failsSentOnes {
+                throw PaykitRequestsError.walletUnavailable
+            }
+            return try await PaykitShownList(entries: subscriptions(), refusal: refusal)
         }
 
         func release() {
@@ -533,6 +543,158 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(underWay.action(on: .subscription(proposal.id)), .accept, "It can't be accepted again yet")
         await host.release()
         guard case .sent = try await accepting.value else { return XCTFail("It runs") }
+    }
+
+    /// The system's question about notifications can stay open for minutes between the acceptance and what the sheet shows.
+    func testAnAcceptedSubscriptionThatWasCanceledSinceHasEnded() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)], [subscription(1, status: .cancelled)]], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+
+        let hasEnded = await model.hasEnded(proposal.id)
+
+        XCTAssertTrue(hasEnded)
+    }
+
+    func testAnAcceptedSubscriptionWithoutADuePaymentHasNotEnded() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)]], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+
+        let hasEnded = await model.hasEnded(proposal.id)
+
+        XCTAssertFalse(hasEnded)
+    }
+
+    /// The list can be read only in part, so what it lacks says nothing.
+    func testAnAcceptedSubscriptionThatTheListLacksHasNotEnded() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)], []], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+
+        let hasEnded = await model.hasEnded(proposal.id)
+
+        XCTAssertFalse(hasEnded)
+    }
+
+    /// The acceptance did go out, so what can't be read doesn't take that back.
+    func testAnAcceptedSubscriptionThatCannotBeReadHasNotEnded() async throws {
+        let host = try FakeHost(subscriptions: [[subscription(1)]], acceptance: .sent(nil))
+        let model = subscriptions(host)
+        let proposal = try subscription(1, status: .open)
+        _ = try await model.accept(proposal)
+        await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
+
+        let hasEnded = await model.hasEnded(proposal.id)
+
+        XCTAssertFalse(hasEnded)
+    }
+
+    /// Paykit goes by the server's time, so it can list one as ended while this phone's clock isn't there yet.
+    func testASubscriptionThatPaykitListsAsEndedHasEnded() async throws {
+        let ended = try subscription(1, status: .ended)
+        let model = subscriptions(FakeHost(subscriptions: [[ended]]))
+
+        let hasEnded = await model.hasEnded(ended.id)
+
+        XCTAssertTrue(hasEnded)
+        // The lists show it as before.
+        XCTAssertEqual(ended.lifecycleState, .activeRecurring)
+        XCTAssertTrue(ended.isActive(at: Date(paykitMs: startMs)))
+    }
+
+    func testThatOneEndedShowsAlsoWhileTheSentOnesCantBeRead() async throws {
+        let canceled = try subscription(1, status: .cancelled)
+        let host = FakeHost(subscriptions: [[canceled]])
+        await host.failSentOnes()
+
+        let hasEnded = await subscriptions(host).hasEnded(canceled.id)
+
+        XCTAssertTrue(hasEnded)
+    }
+
+    /// The user can swipe the sheet away while the list is read.
+    func testASheetThatClosedWhileTheListWasReadDoesntCallItSubscribed() async throws {
+        let listed = try subscription(1)
+        for (isOpenAfterwards, isShown) in [(true, true), (false, false)] {
+            let host = FakeHost(subscriptions: [[listed]], holdsFirst: true)
+            let model = subscriptions(host)
+            var isOpen = true
+            let shown = Task { await model.showsSubscribed(listed.id) { isOpen } }
+            while await host.reads == 0 {
+                await Task.yield()
+            }
+
+            isOpen = isOpenAfterwards
+            await host.release()
+            let result = await shown.value
+
+            XCTAssertEqual(result, isShown)
+        }
+    }
+
+    /// Its payee or another phone can end it while "Subscribed" is on screen.
+    func testTheSubscribedSheetClosesOnceTheListHasItEnded() async throws {
+        let running = try subscription(1)
+        let host = try FakeHost(subscriptions: [[running], [subscription(1, status: .cancelled)]])
+        let (sheets, close) = try await shownSubscribed(running, host: host)
+        defer { close() }
+        XCTAssertNotNil(sheets.activeSheetConfiguration)
+
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+
+        try await waitUntilClosed(sheets)
+    }
+
+    /// The list can lack it, call it unavailable or be unreadable, none of which says that it ended.
+    func testTheSubscribedSheetStaysWhileTheListDoesntTellThatItEnded() async throws {
+        let running = try subscription(1)
+        let host = try FakeHost(subscriptions: [[subscription(1, divergent: true)], []])
+        let (sheets, close) = try await shownSubscribed(running, host: host)
+        defer { close() }
+
+        for failure in [nil, nil, PaykitRequestsError.walletUnavailable] {
+            await host.fail(with: failure, isAway: false)
+            let reads = await host.reads
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while await host.reads == reads, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let readsAfter = await host.reads
+            XCTAssertGreaterThan(readsAfter, reads)
+            try await Task.sleep(for: .milliseconds(200))
+
+            XCTAssertNotNil(sheets.activeSheetConfiguration)
+        }
+    }
+
+    func testTheSubscribedSheetClosesAtTheEndDate() async throws {
+        let nowMs = Date().paykitMs
+        var request = recurring(1)
+        request.recurrence = Recurrence(every: 1, unit: .day, anchor: nowMs, startsAt: nowMs, endsAt: nowMs + 3000)
+        let running = try XCTUnwrap(PaykitSubscription(request, payee: payee))
+        let (sheets, close) = try await shownSubscribed(running, host: FakeHost(subscriptions: [[running]]))
+        defer { close() }
+
+        try await waitUntilClosed(sheets)
+    }
+
+    private func shownSubscribed(_ subscription: PaykitSubscription, host: FakeHost) async throws -> (SheetViewModel, () -> Void) {
+        let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(.success(subscription), model: subscriptions(host))
+        return try await (sheets, PaykitActionsUnderWayTests.present(sheet))
+    }
+
+    private func waitUntilClosed(_ sheets: SheetViewModel, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while sheets.activeSheetConfiguration != nil {
+            guard ContinuousClock.now < deadline else { return XCTFail("Still open", line: line) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     func testARefusedAcceptanceCanBeMadeAgain() async throws {

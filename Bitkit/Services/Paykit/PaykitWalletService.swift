@@ -170,7 +170,11 @@ final class PaykitWalletService: Sendable {
 
     /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back, and for what else
     /// waits for contacts to be sent.
-    private static let listWithdrawalLimit: Duration = .seconds(3)
+    static let listWithdrawalLimit: Duration = .seconds(3)
+    /// How long a wipe waits for the public endpoints to be taken back.
+    static let endpointWithdrawalLimit: Duration = .seconds(3)
+    /// How long a wipe waits for its wallet's server to answer before it asks for anything to be taken back.
+    static let answerLimit: Duration = .seconds(5)
     /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
     static let leaveLimit: Duration = .seconds(5)
     /// How long the deletion of a profile waits for its wallet to open, and then for the read of its feed.
@@ -509,12 +513,86 @@ final class PaykitWalletService: Sendable {
     ///
     /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying
     /// them. With no wallet open the one installed for it opens for that and the payment lists alone. That signs with the Pubky
-    /// session, so it runs before the session goes, and once no start can open another wallet. It gets the time
-    /// `remoteCleanup` has left; a wipe passes the one its other remote steps share. The session Pubky Ring granted goes after it.
+    /// session, so it runs before the session goes, and once no start can open another wallet. The session Pubky Ring granted goes
+    /// after it.
     ///
     /// `keepsPause` is true when only Paykit is turned off: the pubky stays signed in, and its profile is still the other phone's.
-    func shutdown(identityLeaves: Bool, keepsPause: Bool = false, remoteCleanup: RemoteCleanup? = nil) async {
-        await shutdown(identityLeaves: identityLeaves, appLeaves: false, keepsPause: keepsPause, remoteCleanup: remoteCleanup)
+    func shutdown(identityLeaves: Bool, keepsPause: Bool = false) async {
+        await shutdown(identityLeaves: identityLeaves, appLeaves: false, keepsPause: keepsPause)
+    }
+
+    /// As at a sign-out, for a wipe. A call that the wallet's server doesn't answer goes on for up to 40 seconds, and the wallet closes
+    /// only after it. So what the identity shares is taken back only once in a wipe, with `takesBack`, and only while that server
+    /// answers. What stays can be paid until it expires. A wallet that has to be opened for it gets the session for that in the time of
+    /// `remoteCleanup`, which the wipe's other remote steps share.
+    func shutdownForWipe(takesBack: Bool, remoteCleanup: RemoteCleanup) async {
+        let identity = Self.heldIdentity()
+        await Self.shutDownForWipe(ringSignIn, .shared, lifecycle, takesBack: takesBack, takeBack: { wallet in
+            await Self.takeBackOnce(from: wallet) { await PaykitPublicEndpoints.shared.withdraw(wallet, endsOffline: true) }
+        }, installed: {
+            await Self.openForWithdrawal(of: identity, appLeaves: false) { enrollment in
+                // The wake unregistration still has to reach its own server.
+                await remoteCleanup.run(leaving: .seconds(2)) { _ in
+                    await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
+                } ?? nil
+            }
+        }, then: { Self.endRingSession(of: identity) })
+        await Self.forgetIdentityState()
+    }
+
+    /// Without `takesBack` nothing is taken back, and no wallet is opened for it.
+    static func shutDownForWipe<Wallet: Sendable>(
+        _ ringSignIn: PaykitRingSignIn,
+        _ ringShops: PaykitRingShopApproval,
+        _ lifecycle: PaykitWalletLifecycle<Wallet>,
+        takesBack: Bool,
+        takeBack: @escaping PaykitWalletLifecycle<Wallet>.Teardown,
+        installed: @escaping PaykitWalletLifecycle<Wallet>.Installed,
+        then body: @escaping @Sendable () throws -> Void = {}
+    ) async {
+        await shutDown(ringSignIn, ringShops, lifecycle, identityLeaves: true, teardown: { wallet in
+            guard takesBack else { return }
+            await takeBack(wallet)
+        }, onlyTeardown: true, installed: {
+            guard takesBack else { return nil }
+            return await installed()
+        }, then: body)
+    }
+
+    /// Takes back the public endpoints, with `endpoints`, and then the contacts' payment lists. Those come last, as they first wait for an
+    /// update of theirs under way. Asks nothing of a server that doesn't answer, and no more of one that stops answering, so at most one
+    /// call without an answer holds the close. Offline that question gets an answer as well, so `endpoints` tells whether to go on.
+    /// Nothing is taken back once another phone goes on with the wallet.
+    static func takeBackOnce(
+        from wallet: NativeWallet, lists: PaykitContactLists = .shared, answersWithin limit: Duration = answerLimit,
+        endpoints: @escaping @Sendable () async -> Bool
+    ) async {
+        // Before the wallet closes, so no approval goes on for the pubky meanwhile.
+        openSigningWallet.withLock { $0 }?.close()
+        guard await answers(wallet, within: limit) else {
+            Logger.warn("The wipe takes nothing back: no answer from Paykit's server, or another phone goes on with the wallet", context: context)
+            return
+        }
+        guard await withDeadline(endpointWithdrawalLimit, endpoints) == true else { return }
+        let end = ContinuousClock.now.advanced(by: listWithdrawalLimit)
+        // With many contacts, the last second is for sending what was taken back until then.
+        _ = await withDeadline(end) { await lists.withdrawAll(wallet, startsUntil: end - .seconds(1)) }
+    }
+
+    /// Whether no other phone took over the wallet, no other call holds it and its server answers. The question itself holds up no call,
+    /// not the close either, but goes on by itself when nobody waits for it any more. What it finds is still there for the next read of
+    /// the feed.
+    private static func answers(_ wallet: NativeWallet, within limit: Duration) async -> Bool {
+        await withDeadline(limit) {
+            do {
+                // What is shared belongs to the phone that took over. Without this the wait asks nothing after a call that failed.
+                guard try await wallet.paused() == nil else { return false }
+                _ = try await wallet.feedWait(seconds: 1)
+                return true
+            } catch {
+                return false
+            }
+        } ?? false
     }
 
     /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store and its
@@ -533,7 +611,7 @@ final class PaykitWalletService: Sendable {
         let marker = try? KeychainPaykitEnrollmentStateStore().load()
         // Before the store goes, which has it noted.
         let position = (marker?.appId).flatMap { PaykitStoreBackups.shared.position(of: $0) }
-        let hasLeft = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
+        let hasLeft = await shutdown(identityLeaves: true, appLeaves: true)
         guard hasLeft, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId, let position,
               let identity = marker?.identity.flatMap({ try? PaykitWalletContacts.peer($0) }) else { return }
         removeBackup(appId, identity, position)
@@ -541,27 +619,17 @@ final class PaykitWalletService: Sendable {
 
     /// Whether the app left the identity for good, as `hasLeftForGood` says.
     @discardableResult
-    private func shutdown(identityLeaves: Bool, appLeaves: Bool, keepsPause: Bool = false, remoteCleanup: RemoteCleanup?) async -> Bool {
+    private func shutdown(identityLeaves: Bool, appLeaves: Bool, keepsPause: Bool = false) async -> Bool {
         // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
         let identity = Self.heldIdentity()
-        let cleanup = if let remoteCleanup {
-            remoteCleanup
-        } else {
-            await RemoteCleanup()
-        }
-        // The wake unregistration of a wipe still has to reach its own server.
-        let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
+        let cleanup = await RemoteCleanup()
         await Self.shutDown(ringSignIn, .shared, lifecycle, identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: { wallet in
-            await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
+            await cleanup.run { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }, installed: {
             await Self.openForWithdrawal(of: identity, appLeaves: appLeaves) { enrollment in
-                await cleanup.run(leaving: reserve) { _ in
-                    await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
-                } ?? nil
+                await cleanup.run { _ in await Self.homeserverSession(of: enrollment, PubkySessionService.shared) } ?? nil
             }
         }, backUp: {
-            // The wipe backs up before anything else.
-            guard remoteCleanup == nil else { return }
             await Self.backUpLastChanges(in: cleanup)
         }, then: {
             if identityLeaves {
@@ -629,7 +697,6 @@ final class PaykitWalletService: Sendable {
         }
         PaykitAccountLoss.shared.reset()
         leavesLostAccount.withLock { $0 = false }
-        signedElsewherePubky.withLock { $0 = nil }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -654,6 +721,7 @@ final class PaykitWalletService: Sendable {
         identityLeaves: Bool = false,
         appLeaves: Bool = false,
         teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil,
+        onlyTeardown: Bool = false,
         installed: @escaping PaykitWalletLifecycle<Wallet>.Installed = { nil },
         backUp: @escaping @Sendable () async -> Void = {},
         then body: @escaping @Sendable () throws -> Void = {}
@@ -667,8 +735,8 @@ final class PaykitWalletService: Sendable {
         }
         do {
             try await lifecycle.shutdown(
-                identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: identityLeaves ? lastCalls : nil, installed: installed,
-                then: body
+                identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: identityLeaves ? lastCalls : nil, onlyTeardown: onlyTeardown,
+                installed: installed, then: body
             )
         } catch {
             Logger.error("The store of a deleted profile's Paykit wallet not removed: \(describe(error))", context: context)
@@ -676,6 +744,15 @@ final class PaykitWalletService: Sendable {
         // Only now: a call that still ran in the wallet may have asked Ring for a shop.
         await ringShops.end()
         await ended
+    }
+
+    /// A pubky made in Bitkit, which signs for it itself, goes on with a new app where the marker's was removed, as one that was
+    /// while the pubky was linked from Ring. Another installation that signs refuses that new one.
+    static func replaceRemovedApp(of identity: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws {
+        guard let marker = try store.load(), PubkyPublicKeyFormat.matches(marker.identity, identity), marker.isRemoved,
+              let appId = marker.appId
+        else { return }
+        _ = try store.enrollAnew(insteadOf: appId)
     }
 
     /// The store of an app that left `identity`, with its enrollment marker, but not what the wallet backup carries of it. One
@@ -1065,7 +1142,10 @@ final class PaykitWalletService: Sendable {
         isOfAnother: { isOfAnother() },
         identity: { heldIdentity() },
         otherLeaves: { _ in await backUpLastChanges(in: RemoteCleanup()) },
-        otherClosed: { await forgetIdentityState() },
+        otherClosed: {
+            PaykitRingNote.forgetOthers(than: heldIdentity())
+            await forgetIdentityState()
+        },
         feed: { wallet, attempt in
             let finishRestore = unfinishedRestore.withLock { finish in
                 defer { finish = nil }
@@ -1347,8 +1427,36 @@ final class PaykitWalletService: Sendable {
     /// Forgets the enrollment of `marker`, whose store goes with the next opening. It stays where Bitkit keeps something beside that
     /// store, which an app before it left.
     static func endRefusedEnrollment(_ marker: PaykitEnrollmentState, attempt: PaykitOpenAttempt) throws {
-        guard !PaykitRingRemoval.hasOwnFiles() else { return }
-        try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
+        guard !PaykitRingRemoval.hasOwnFiles() else {
+            if AdoptedPubkyReference.current == nil {
+                try? attempt.write { keepSignedElsewhere(in: marker) }
+            }
+            return
+        }
+        try attempt.write {
+            // Before the drop, so a kill in between loses nothing. Where it can't be saved, the enrollment stays and the next start asks again.
+            if AdoptedPubkyReference.current == nil, let identity = marker.identity {
+                do {
+                    try PaykitRingNote.save(identity) { $0.isSignedElsewhere = true }
+                } catch {
+                    // The marker that stays says it then: a sign-in asks before the enrollment is tried again.
+                    keepSignedElsewhere(in: marker)
+                    throw error
+                }
+            }
+            try clear(StoreReset(dropMarker: true), of: marker, attempt: attempt)
+        }
+    }
+
+    /// Says in `marker`, as far as that can be saved, that another installation signs for its pubky, unless another one took its place.
+    private static func keepSignedElsewhere(in marker: PaykitEnrollmentState) {
+        let store = KeychainPaykitEnrollmentStateStore()
+        try? store.changing {
+            guard try store.load() == marker else { return }
+            var kept = marker
+            kept.isSignedElsewhere = true
+            try store.save(kept)
+        }
     }
 
     /// Before `next`, of the same pubky, takes the place of an app that wasn't removed: its identity still lists that, so what it sent
@@ -1434,10 +1542,6 @@ final class PaykitWalletService: Sendable {
         return heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
     }
 
-    /// The pubky made in Bitkit that another installation signs for, as Paykit answered last in this run of the app. The marker can't
-    /// always say so, as a refused first enrollment drops it.
-    static let signedElsewherePubky = OSAllocatedUnfairLock<String?>(initialState: nil)
-
     /// Where Pubky Ring finds the ID Bitkit signs a pubky's account with, after a call that opens the wallet or signs: shared once
     /// it succeeds, taken back when Paykit answers that another installation signs. Any other answer doesn't say, so the entry stays.
     /// A pubky made in Bitkit keeps none while that answer is noted, as its wallet opens without signing.
@@ -1455,7 +1559,7 @@ final class PaykitWalletService: Sendable {
                     SharedRingEntry.signerId.remove(for: pubky)
                 } else {
                     if adopted == nil {
-                        signedElsewherePubky.withLock { $0 = nil }
+                        PaykitRingNote.forget(\.isSignedElsewhere)
                     }
                     if let signerId = try signerIds.load() {
                         SharedRingEntry.signerId.share(signerId.hex, for: pubky)
@@ -1490,7 +1594,7 @@ final class PaykitWalletService: Sendable {
         try? attempt.write {
             SharedRingEntry.signerId.remove(for: pubky)
             if adopted == nil {
-                signedElsewherePubky.withLock { $0 = pubky }
+                PaykitRingNote.update(pubky) { $0.isSignedElsewhere = true }
             }
         }
     }
@@ -1505,7 +1609,11 @@ final class PaykitWalletService: Sendable {
                 SharedRingEntry.signerId.remove(for: identity)
             }
             if AdoptedPubkyReference.current == nil {
-                signedElsewherePubky.withLock { $0 = isElsewhere ? identity : nil }
+                if isElsewhere {
+                    PaykitRingNote.update(identity) { $0.isSignedElsewhere = true }
+                } else {
+                    PaykitRingNote.forget(\.isSignedElsewhere)
+                }
             }
         }
         try store.noteSigner(isElsewhere: isElsewhere)
@@ -1582,6 +1690,11 @@ final class PaykitWalletService: Sendable {
         let adopted = AdoptedPubkyReference.current
         if try PaykitRingRemoval.stands(for: adopted?.pubky) {
             throw PaykitRingRemoval.RemovedByRing()
+        }
+        if adopted == nil {
+            // By the own key alone: a link made meanwhile must not have its removed app replaced, which waits for Ring.
+            let own = heldSecretKeyHex(adopted: nil).flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
+            try Self.replaceRemovedApp(of: own)
         }
         if let marker = try KeychainPaykitEnrollmentStateStore().load(), PubkyPublicKeyFormat.matches(
                marker.identity,
@@ -1941,10 +2054,17 @@ final class PaykitWalletService: Sendable {
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
     /// nor the next read waits for it, and goes by the last read when several came meanwhile.
-    private static func followReads(_ reads: AsyncStream<FeedRead>, of wallet: NativeWallet) async {
+    static func followReads(
+        _ reads: AsyncStream<FeedRead>, of wallet: NativeWallet, requests: PaykitWalletRequests = .shared,
+        automaticPayments: PaykitAutomaticPayments = .shared
+    ) async {
+        let followed = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // Ends with this, so a wallet that closes waits for it.
+        async let _: Void = requests.followReceived(after: followed.stream, wallet)
         for await read in reads {
-            await PaykitWalletRequests.shared.afterReceive(wallet)
+            await requests.afterReceive(wallet)
             guard !Task.isCancelled else { return }
+            followed.continuation.yield()
             let isReconciled = PaykitAccountLoss.shared.isReconciled(since: read.generation)
             await PaykitWalletAllowances.shared.afterReceive(
                 wallet, isComplete: [.complete, .deferred].contains(read.end), reconciledAt: isReconciled ? read.generation : nil
@@ -1952,12 +2072,12 @@ final class PaykitWalletService: Sendable {
             guard !Task.isCancelled else { return }
             if read.isWhole {
                 // The account can be lost since that read, or have started again.
-                PaykitAutomaticPayments.shared.afterReceive(
+                automaticPayments.afterReceive(
                     wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, end: read.end,
                     keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
                 )
             }
-            await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.incomingSubscriptions() }
+            await PaykitSubscriptionReminders.refresh { try? await requests.incomingSubscriptions() }
             guard !Task.isCancelled else { return }
         }
     }
@@ -2079,7 +2199,9 @@ final class PaykitWalletService: Sendable {
                 }
             }
             do {
-                for notice in try await wallet.notices() {
+                let notices = try await wallet.notices()
+                PaykitStoreBackups.shared.noticesStand(notices)
+                for notice in notices {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
             } catch {

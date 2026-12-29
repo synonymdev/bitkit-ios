@@ -51,11 +51,12 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 try await linkWalletActivity(
                     publicKey: publicKey, id: id, contacts: ActivityService.sentPaymentContacts,
                     setContact: { publicKey, id in
-                        // A Lightning payment reaches the activity list only once LDK's payments are synced into it.
-                        if let payments = await LightningService.shared.listPayments() {
+                        // A Lightning payment reaches the activity list only once LDK's payments are synced into it. Without a
+                        // running node its list waits for the start, and a payment Spark made is listed without it.
+                        if LightningService.shared.isRunning, let payments = await LightningService.shared.listPayments() {
                             try await CoreService.shared.activity.syncLdkNodePayments(payments)
                         }
-                        try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
+                        try await CoreService.shared.activity.setContact(publicKey, forActivity: id, onlyIfNone: true)
                     }
                 )
             case let .usdt(transferId):

@@ -36,8 +36,12 @@ final class PaykitRingSignInTests: XCTestCase {
         var hasPendingStore = false
         /// Whether the pubky asked about is one made in Bitkit, whose key the phone has.
         var isOwnPubky = false
+        var isOwnKeyUnreadable = false
         var isRingsPubky = false
+        var areRingsRecordsUnreadable = false
         var isTakingOver = false
+        /// What the next reads of the saved sign-in fail with.
+        var savedReadFailures: [Error] = []
         var marker: PaykitEnrollmentState?
         var openedLinks: [URL] = []
         var steps: [Step] = []
@@ -292,7 +296,12 @@ final class PaykitRingSignInTests: XCTestCase {
                     await self.ring(url)
                     return true
                 },
-                loadState: { self.lock.withLock { self.saved } },
+                loadState: {
+                    try self.lock.withLock {
+                        guard self.savedReadFailures.isEmpty else { throw self.savedReadFailures.removeFirst() }
+                        return self.saved
+                    }
+                },
                 saveState: { state in
                     try self.step(Self.saveStep(state), launch) {
                         self.saved = state
@@ -312,8 +321,18 @@ final class PaykitRingSignInTests: XCTestCase {
                 now: { self.now },
                 sleep: { duration in await self.wait(TimeInterval(duration.components.seconds)) }
             )
-            calls.isOwnPubky = { _ in self.lock.withLock { self.isOwnPubky } }
-            calls.isRingsPubky = { _ in self.lock.withLock { self.isRingsPubky } }
+            calls.isOwnPubky = { _ in
+                try self.lock.withLock {
+                    guard !self.isOwnKeyUnreadable else { throw Bitkit.KeychainError.failedToLoad }
+                    return self.isOwnPubky
+                }
+            }
+            calls.isRingsPubky = { _ in
+                try self.lock.withLock {
+                    guard !self.areRingsRecordsUnreadable else { throw Bitkit.KeychainError.failedToLoad }
+                    return self.isRingsPubky
+                }
+            }
             calls.isTakingOver = { self.lock.withLock { self.isTakingOver } }
             calls.loadMarker = { self.lock.withLock { self.marker ?? self.enrollment } }
             return calls
@@ -1042,6 +1061,232 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.installs, 0)
     }
 
+    func testRingsApprovalOfBitkitsOwnPubkyWaitsWhileItsKeyCantBeRead() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        let approved = try XCTUnwrap(world.saved)
+        world.isOwnKeyUnreadable = true
+
+        let asked = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(asked, .failed)
+        XCTAssertEqual(resumed?.ending, .failed)
+        XCTAssertEqual(world.saved, approved)
+        XCTAssertEqual(world.revoked, [])
+
+        world.isOwnKeyUnreadable = false
+        let again = await signIn.resume()
+        XCTAssertEqual(again?.ending, .signedIn)
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    func testRingsApprovalOfBitkitsOwnPubkyWaitsWhileRingsRecordsCantBeRead() async throws {
+        world.isOwnPubky = true
+        world.isRingsPubky = true
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky, isOfOwnPubky: true)
+        let approved = try XCTUnwrap(world.saved)
+        world.areRingsRecordsUnreadable = true
+        world.mayTakeWallet = false
+
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(resumed?.ending, .failed)
+        XCTAssertEqual(world.saved, approved)
+        XCTAssertEqual(world.revoked, [])
+
+        world.areRingsRecordsUnreadable = false
+        let again = await signIn.resume()
+        XCTAssertEqual(again?.ending, .signedIn)
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    /// Each look reads the note anew, and one that finds it locked doesn't say that Ring signs no longer.
+    func testRingsApprovalOfBitkitsOwnPubkyWaitsWhileWhoSignsCantBeRead() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = savedReference }
+        try isolateKeychain(.pubkySecretKey, .paykitEnrollment, .paykitRingNote)
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let own = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+        let record: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: SharedPubkyKeychain.service,
+            kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
+            kSecAttrAccount as String: "\(SharedPubkyKeychain.ringSourceApp):\(own.dropFirst("pubky".count))",
+        ]
+        SecItemDelete(record as CFDictionary)
+        XCTAssertEqual(SecItemAdd(record.merging([kSecValueData as String: Data([1])]) { $1 } as CFDictionary, nil), errSecSuccess)
+        defer { SecItemDelete(record as CFDictionary) }
+        PaykitRingNote.update(own) { $0.isSignedElsewhere = true }
+        for failing in 1 ... 4 {
+            let world = World()
+            world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+            world.ring = { url in world.approve(url, as: own) }
+            var calls = world.calls()
+            calls.mayTakeWallet = { try PaykitRingWallet.mayTakeWallet(for: $0) }
+            let signIn = PaykitRingSignIn(calls: calls)
+            let asked = await signIn.signIn(pubky: own)
+            XCTAssertEqual(asked, .failed)
+            let approved = try XCTUnwrap(world.saved)
+
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            let resumed = await PaykitRingNote.$stored.withValue({
+                let read = reads.withLock {
+                    $0 += 1
+                    return $0
+                }
+                guard read != failing else { throw Bitkit.KeychainError.failedToLoad }
+                return try Keychain.load(key: .paykitRingNote)
+            }) { await signIn.resume() }
+
+            XCTAssertGreaterThanOrEqual(reads.withLock { $0 }, failing)
+            XCTAssertEqual(world.revoked, [], "Read \(failing)")
+            // The first look only says whether to go on, and each step after it looks again.
+            if failing > 1 {
+                XCTAssertEqual(resumed?.ending, .failed, "Read \(failing)")
+                XCTAssertEqual(world.saved, approved, "Read \(failing)")
+                let again = await signIn.resume()
+                XCTAssertEqual(again?.ending, .signedIn, "Read \(failing)")
+            } else {
+                XCTAssertEqual(resumed?.ending, .signedIn, "Read \(failing)")
+            }
+            XCTAssertEqual(world.installs, 1, "Read \(failing)")
+            XCTAssertEqual(world.openedLinks.count, 1, "Read \(failing)")
+        }
+    }
+
+    /// The approval may be what can't be read, and a new request would end it.
+    func testATapGoesOnWithRingsApprovalOnceTheSavedSignInCanBeReadAgain() async throws {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky)
+        let approved = try XCTUnwrap(world.saved)
+        world.savedReadFailures = [Bitkit.KeychainError.failedToLoad]
+
+        let failed = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(world.saved, approved)
+        XCTAssertEqual(world.revoked, [])
+        XCTAssertTrue(world.hasPendingStore)
+
+        let again = await signIn.signIn(pubky: Self.pubky)
+        XCTAssertEqual(again, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 1)
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    /// It reads the same every time, so waiting for it would keep the user out for good.
+    func testASavedSignInThatMakesNoSenseGivesWayToANewOne() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+        let damaged = Swift.DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "damaged"))
+        world.savedReadFailures = [damaged, damaged]
+        world.ring = { [world] url in world.approve(url) }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+        XCTAssertEqual(world.enrollment?.ringSession, "session-s2")
+    }
+
+    // MARK: - A question nobody tapped for
+
+    /// Between the question and Ring's opening the request is made with the homeserver, and the user goes on meanwhile.
+    @MainActor
+    func testRingDoesNotOpenByItselfOnceTheUserLeftOrTappedWhileItsRequestWasMade() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = savedReference }
+        for isTap in [false, true] {
+            let world = World()
+            let manager = PubkyProfileManager()
+            manager.publicKey = Self.pubky
+            manager.authState = .authenticated
+            let isShown = OSAllocatedUnfairLock(initialState: true)
+            let (gate, open) = AsyncStream<Void>.makeStream()
+            let tapped = XCTestExpectation(description: "tapped")
+            var tap: Task<Void, Never>?
+            var calls = world.calls()
+            let prepare = calls.prepare
+            var whilePreparing: (@MainActor () async -> Void)?
+            calls.prepare = { reference, grant in
+                await whilePreparing?()
+                return try await prepare(reference, grant)
+            }
+            let signIn = PaykitRingSignIn(calls: calls)
+            world.ring = { url in _ = try? await signIn.receive(world.returnLink(url, "x-cancel")) }
+            whilePreparing = {
+                whilePreparing = nil
+                guard isTap else { return isShown.withLock { $0 = false } }
+                tap = Task {
+                    try? await manager.retryPaykitWallet(
+                        start: {
+                            tapped.fulfill()
+                            for await _ in gate {}
+                            return WalletError.NotSigner
+                        },
+                        askRing: { await signIn.signIn(pubky: $0) },
+                        isManagedByRing: { _ in true },
+                        isSessionRefused: { false }
+                    )
+                }
+                await self.fulfillment(of: [tapped], timeout: 10)
+            }
+
+            _ = try await manager.signInWithRingIdentity(
+                pubky: Self.pubky,
+                check: { guard isShown.withLock({ $0 }) else { throw CancellationError() } },
+                adopt: { _ in nil },
+                ownSecretKey: { _ in "key" },
+                askAsOwn: { mayAsk in
+                    try await manager.retryPaykitWallet(
+                        mayAsk: mayAsk,
+                        start: { WalletError.NotSigner },
+                        askRing: { await signIn.signIn(pubky: $0, mayAsk: mayAsk) },
+                        isManagedByRing: { _ in true },
+                        isSessionRefused: { false }
+                    )
+                }
+            )
+            await manager.ownRingAsk?.value
+
+            XCTAssertTrue(world.steps.contains(.prepare), "Tapped: \(isTap)")
+            XCTAssertEqual(world.openedLinks, [], "Tapped: \(isTap)")
+            XCTAssertNil(world.saved, "Tapped: \(isTap)")
+
+            open.finish()
+            await tap?.value
+            XCTAssertEqual(world.openedLinks.count, isTap ? 1 : 0, "The user's own tap opens it")
+        }
+    }
+
+    func testASavedRequestIsNotReopenedByItselfOnceSomethingElseCameFirst() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+        let saved = world.saved
+
+        let ending = await signIn.signIn(pubky: Self.pubky, mayAsk: { false })
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(world.openedLinks.count, 1)
+        XCTAssertNotNil(saved)
+        XCTAssertEqual(world.saved, saved, "The user's next tap goes on with it")
+    }
+
     /// A restart leaves no answer of Paykit's, and a refused enrollment no marker.
     func testRingsApprovalOfBitkitsOwnPubkyIsTakenAfterARestartWhileRingStillSharesIt() async throws {
         world.isOwnPubky = true
@@ -1342,6 +1587,69 @@ final class PaykitRingSignInTests: XCTestCase {
             let wallet = await lifecycle.wallet
             XCTAssertNil(wallet)
             XCTAssertEqual(takenBack.withLock { $0.sorted() }, identityLeaves ? ["endpoints", "lists"] : [])
+        }
+    }
+
+    /// Each call its server doesn't answer holds up the close for long.
+    func testOnlyTheFirstAttemptOfAWipeTakesBackWhatTheWalletSharesOrOpensOneForIt() async {
+        for (isOpen, takesBack, expected) in [
+            (true, true, ["take back wallet", "close wallet"]), (true, false, ["close wallet"]),
+            (false, true, ["open installed", "take back installed", "close installed"]), (false, false, []),
+        ] {
+            let steps = OSAllocatedUnfairLock(initialState: [String]())
+            let note = { @Sendable (step: String) in steps.withLock { $0.append(step) } }
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { _ in "wallet" }, close: { note("close \($0)") }, identityLeaves: { note("lists \($0)") }, feed: { _, _ in },
+                removeStore: {}
+            ))
+            if isOpen {
+                await lifecycle.start()
+            }
+
+            await PaykitWalletService.shutDownForWipe(
+                PaykitRingSignIn(calls: world.calls()), FakeRing().approval(), lifecycle, takesBack: takesBack,
+                takeBack: { note("take back \($0)") }, installed: {
+                    note("open installed")
+                    return "installed"
+                }
+            )
+
+            XCTAssertEqual(steps.withLock { $0 }, expected, "open \(isOpen), takes back \(takesBack)")
+        }
+    }
+
+    /// As after a start of the app that the wipe follows at once.
+    func testAWipeTakesBackOnceWhatAWalletSharesThatStillOpens() async {
+        for (takesBack, expected) in [
+            (true, ["opening", "close wallet", "open installed", "take back installed", "close installed"]), (false, ["opening", "close wallet"]),
+        ] {
+            let steps = OSAllocatedUnfairLock(initialState: [String]())
+            let note = { @Sendable (step: String) in steps.withLock { $0.append(step) } }
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { attempt in
+                    note("opening")
+                    while attempt.isCurrent {
+                        await Task.yield()
+                    }
+                    return "wallet"
+                },
+                close: { note("close \($0)") }, identityLeaves: { note("lists \($0)") }, feed: { _, _ in }, removeStore: {}
+            ))
+            let start = Task { await lifecycle.start() }
+            while steps.withLock({ $0.isEmpty }) {
+                await Task.yield()
+            }
+
+            await PaykitWalletService.shutDownForWipe(
+                PaykitRingSignIn(calls: world.calls()), FakeRing().approval(), lifecycle, takesBack: takesBack,
+                takeBack: { note("take back \($0)") }, installed: {
+                    note("open installed")
+                    return "installed"
+                }
+            )
+            _ = await start.value
+
+            XCTAssertEqual(steps.withLock { $0 }, expected, "takes back \(takesBack)")
         }
     }
 

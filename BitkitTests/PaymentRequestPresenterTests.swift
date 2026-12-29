@@ -364,6 +364,45 @@ final class PaymentRequestPresenterTests: XCTestCase {
         XCTAssertEqual(scene.shown, [request.id, request.id], "Only a sheet that appeared marks its request shown")
     }
 
+    /// As one whose only LNURL gives no answer. Each check stands for the closing of Send or a feed read.
+    func testARequestThatCouldntBePreparedOpensAgainOnlyOnceTheAppIsBackInFrontAndHoldsUpNoOther() async {
+        let host = FakeHost(answers: Array(repeating: [request, otherRequest], count: 7))
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+        let live = PaymentRequestPresenter.Live<String>(
+            session: { scene.session },
+            identity: { $0 },
+            lastFeedReadIdentity: { scene.lastFeedReadIdentity },
+            isReady: { true },
+            present: { [request, store, identity] opened, _ in
+                scene.shown.append(opened.id)
+                if opened.id == request.id {
+                    presenter.openingFailed(opened.id)
+                } else {
+                    store.requests.markShown(opened.id, identity: identity)
+                }
+            }
+        )
+
+        await presenter.presentIfReady(live)?.value
+        XCTAssertEqual(scene.shown, [request.id])
+        await presenter.presentIfReady(live)?.value
+        XCTAssertEqual(scene.shown, [request.id, otherRequest.id], "The next one opens")
+        await presenter.presentIfReady(live)?.value
+        await presenter.presentIfReady(live)?.value
+        XCTAssertEqual(scene.shown, [request.id, otherRequest.id], "It waits in the list")
+        XCTAssertEqual(store.requests.load(identity), [otherRequest.id], "It doesn't count as shown")
+
+        presenter.forgetFailed()
+        await presenter.presentIfReady(live)?.value
+        await presenter.presentIfReady(live)?.value
+        XCTAssertEqual(scene.shown, [request.id, otherRequest.id, request.id], "The return to the front tries it once more")
+
+        presenter.reset()
+        await presenter.presentIfReady(live)?.value
+        XCTAssertEqual(scene.shown, [request.id, otherRequest.id, request.id, request.id])
+    }
+
     func testARequestThatCantBePaidYetOpensOnceItCanAndHoldsUpNoOther() async {
         let host = FakeHost(answers: [[request, otherRequest], [request, otherRequest]])
         await host.setUnpayable([request.requestId])

@@ -84,6 +84,24 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     }
 }
 
+/// Once `blocks` is set, stops the next balance update after it read the node's balances, until the signal.
+private final class BlockedTransferService: Bitkit.TransferService, @unchecked Sendable {
+    let released = DispatchSemaphore(value: 0)
+    let (blocked, block) = AsyncStream<Void>.makeStream()
+    var blocks = false
+
+    override func syncTransferStates() async throws {}
+
+    override func getActiveTransfers() throws -> [Bitkit.Transfer] {
+        if blocks {
+            blocks = false
+            block.yield()
+            released.wait()
+        }
+        return []
+    }
+}
+
 private final class CountingFollowup: OnchainSendLocalFollowupHandling, @unchecked Sendable {
     private let lock = NSLock()
     private var _count = 0
@@ -111,26 +129,55 @@ private final class CountingFollowup: OnchainSendLocalFollowupHandling, @uncheck
     }
 }
 
+/// Once `holds` is set, holds each update of the balance until the test releases it.
+@MainActor
+private final class HeldBalanceWallet: WalletViewModel {
+    var holds = false
+    private(set) var updates = 0
+    private var held: CheckedContinuation<Void, Never>?
+
+    override func updateBalanceState() async {
+        guard holds else { return }
+        updates += 1
+        await withCheckedContinuation { held = $0 }
+    }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+}
+
 @MainActor
 final class WalletViewModelWipeTests: XCTestCase {
     private func serviceError(_ error: Error) -> Bitkit.CustomServiceError? {
         (error as? Bitkit.AppError)?.underlyingError as? Bitkit.CustomServiceError
     }
 
+    /// A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the Electrum
+    /// server the app last reached.
+    private func skipRoutingDataCleanup() {
+        let cleanupDoneKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0)
+        snapshotAppDefaults(cleanupDoneKey, ElectrumConfigService.reachedServerKey)
+        UserDefaults.standard.set(true, forKey: cleanupDoneKey)
+    }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        keepExitReminders()
+    }
+
     private func makeWallet(
         _ node: FakeNodeLifecycle,
         // In memory, so a start's settle never reads or writes the simulator wallet's saved sends.
         onchainAttemptService: OnchainSendAttemptService = OnchainSendAttemptService(store: MemoryAttemptStore()),
-        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout
+        nodeLifecycleWipeTimeout: Duration = WalletViewModel.nodeLifecycleWipeTimeout,
+        transferService: Bitkit.TransferService = Bitkit.TransferService(lightningService: .shared)
     ) -> WalletViewModel {
-        // A start would otherwise run the one-time routing data cleanup against VSS, and one that fails forgets the
-        // Electrum server the app last reached.
-        let cleanupDoneKey = WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0)
-        snapshotAppDefaults(cleanupDoneKey, ElectrumConfigService.reachedServerKey)
-        UserDefaults.standard.set(true, forKey: cleanupDoneKey)
+        skipRoutingDataCleanup()
         return WalletViewModel(
             nodeLifecycle: node,
-            transferService: Bitkit.TransferService(lightningService: .shared),
+            transferService: transferService,
             sheetViewModel: SheetViewModel(),
             feeEstimatesManager: FeeEstimatesManager(),
             onchainAttemptService: onchainAttemptService,
@@ -148,6 +195,52 @@ final class WalletViewModelWipeTests: XCTestCase {
             onEvent(.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: nil))
         }
         try await assertLooksUpOpenAttempts("failed") { onEvent(.paymentFailed(paymentId: "aa", paymentHash: "aa", reason: nil)) }
+    }
+
+    /// The update for a payment is held here, as one that runs when the next payments go out.
+    func testSentPaymentsUpdateTheBalanceAtOnceAndThoseOfABurstTogether() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        skipRoutingDataCleanup()
+        let wallet = HeldBalanceWallet(
+            nodeLifecycle: node,
+            transferService: Bitkit.TransferService(lightningService: .shared),
+            sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(),
+            onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore())
+        )
+        try await wallet.start()
+        let onEvent = try XCTUnwrap(node.onEvent)
+        var payments = 0
+        func pay(_ count: Int) {
+            for _ in 0 ..< count {
+                payments += 1
+                onEvent(.paymentSuccessful(paymentId: "\(payments)", paymentHash: "\(payments)", paymentPreimage: nil, feePaidMsat: nil))
+            }
+        }
+        // The start has queued updates of its own, which run before anything queued now. Spark would bring more at any time.
+        SparkManager.shared.onStateChanged = nil
+        await Task {}.value
+        wallet.holds = true
+
+        pay(3)
+        await waitUntil { wallet.updates == 1 }
+        pay(3)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.updates, 1, "One update for the three")
+        wallet.release()
+        await waitUntil { wallet.updates == 2 }
+        wallet.release()
+        onEvent(.paymentFailed(paymentId: "failed", paymentHash: "failed", reason: nil))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.updates, 2, "One more for those that went out meanwhile, none for a failed one")
+
+        pay(1)
+        await waitUntil { wallet.updates == 3 }
+        wallet.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.updates, 3, "None once all are over")
     }
 
     /// Its coins can be spent again, or its payment never arrive.
@@ -178,6 +271,40 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(node.events, ["stop", "wipeStorage"])
         XCTAssertFalse(node.hasNode)
         XCTAssertEqual(wallet.nodeLifecycleState, .stopped)
+    }
+
+    func testABalanceReadBeforeAWipeIsNotShownAfterIt() async throws {
+        snapshotAppDefaultsDomain()
+        let reminderRemovals = keepExitReminders()
+        let service = Bitkit.LightningService.shared
+        addTeardownBlock { @MainActor in service.setCachedBalancesForTesting(nil) }
+        service.setCachedBalancesForTesting(BalanceDetails(
+            totalOnchainBalanceSats: 50000, spendableOnchainBalanceSats: 50000, totalAnchorChannelsReserveSats: 0,
+            totalLightningBalanceSats: 20000, lightningBalances: [], pendingBalancesFromChannelClosures: []
+        ))
+        let transfers = BlockedTransferService(lightningService: service)
+        let wallet = makeWallet(FakeNodeLifecycle(), transferService: transfers)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalOnchainSats, 50000)
+        transfers.blocks = true
+        let update = Task { await wallet.updateBalanceState() }
+        for await _ in transfers.blocked {
+            break
+        }
+
+        // The node's own wipe forgets what was read from it.
+        service.setCachedBalancesForTesting(nil)
+        try await wallet.wipe()
+        transfers.released.signal()
+        await update.value
+
+        XCTAssertEqual(reminderRemovals(), 1, "The wipe reached the notification center")
+
+        XCTAssertEqual(wallet.totalBalanceSats, 0)
+        XCTAssertEqual(wallet.totalOnchainSats, 0)
+        XCTAssertEqual(wallet.totalLightningSats, 0)
+        // Unknown again, so what the next wallet's Spark holds isn't added to this one's.
+        XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey))
     }
 
     func testWipeGivesUpOnAStartThatHangsAndTouchesNothing() async throws {

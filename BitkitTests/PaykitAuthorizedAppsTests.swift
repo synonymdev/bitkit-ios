@@ -83,6 +83,34 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(list[1].expiresAt, Date(timeIntervalSince1970: 1001))
     }
 
+    /// Without a restart or a return to the app.
+    func testAListThatIsReadAgainAfterANewerDocumentSaysWhoSigns() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        var apps = authorizedApps(host)
+        await apps.approval.resume()
+        let loaded = try await apps.load()
+        XCTAssertEqual(loaded.count, 1)
+        let changes = countAppListChanges()
+
+        host.identityUpdates.note(in: [WalletEvent(id: Data([1]), owners: [], data: .account(event: .identityUpdated(version: 2)))])
+        host.periodicWorkErrors = [.NotSigner]
+        apps.approval.now = { Date() + 60 }
+        await apps.approval.resume(onlyPending: true)
+        XCTAssertEqual(changes(), 1)
+
+        // As Paykit answers from its own records by then.
+        host.appsErrors = [WalletError.NotSigner]
+        do {
+            _ = try await apps.load()
+            XCTFail("The list still shows")
+        } catch {
+            let shown = AuthorizedAppsView.Content.apps(loaded).afterFailedLoad(error, keepsShown: true)
+            XCTAssertEqual(shown, .otherSigner)
+        }
+        XCTAssertEqual(changes(), 1, "What the list found itself is no news to it")
+    }
+
     func testFailedLoadIsNotAnEmptyList() async {
         let host = FakeAppHost()
         host.appsErrors = [WalletError.NotSigner]
@@ -174,14 +202,51 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         start.appsErrors = [WalletError.Recovery(failure: PaykitFakeFailure(code: "account_start_unfinished"))]
         start.startErrors = [unavailable]
 
+        // Neither a pubky linked from Ring nor what another test noted decides it.
+        let saved = AdoptedPubkyReference.current
+        AdoptedPubkyReference.current = nil
+        defer { AdoptedPubkyReference.current = saved }
+
         for host in [restore, start] {
+            var apps = authorizedApps(host)
+            apps.approval.accountLoss = PaykitAccountLoss()
             do {
-                _ = try await authorizedApps(host).load()
+                _ = try await apps.load()
                 XCTFail("expected a failure")
             } catch WalletError.RetryLater {} catch {
                 XCTFail("Unexpected error \(error)")
             }
             XCTAssertNotEqual(host.isSignedElsewhere, true)
+        }
+    }
+
+    /// Paykit refuses to remove this phone's earlier app, whose records its store has.
+    func testThisPhonesRemovedAppLeavesTheListOnceItsGrantsEnded() async throws {
+        let cases: [(String, AppStandingView, Bool, Bool)] = [
+            ("its own, removed", .removed, true, true), ("still being removed", .revoking(atDispatch: true), true, false),
+            ("another app's", .removed, false, false),
+        ]
+        for (name, standing, isNoted, leaves) in cases {
+            let host = FakeAppHost()
+            host.apps = [summary(ownAppId), summary(shopAppId, standing)]
+            host.revokeErrors = [WalletError.ApprovalRefused, WalletError.ApprovalRefused]
+            // Refused before anything is done.
+            host.standingAfterRevoke = nil
+            let grants = Grants()
+            grants.errors = [PubkyServiceError.identityChanged]
+            var apps = authorizedApps(host, grants)
+            apps.approval.accountLoss = PaykitAccountLoss()
+            apps.removedAppId = { _ in isNoted ? self.shopAppId : nil }
+            defaults.removePersistentDomain(forName: suiteName)
+
+            await apps.finishDisconnects()
+            let unfinished = try await apps.load()
+            XCTAssertEqual(unfinished.map(\.appId), [ownAppId, shopAppId], "\(name): its grants haven't ended")
+
+            await apps.finishDisconnects()
+            let listed = try await apps.load()
+
+            XCTAssertEqual(listed.map(\.appId), leaves ? [ownAppId] : [ownAppId, shopAppId], name)
         }
     }
 
@@ -342,7 +407,32 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
         await authorizedApps(host).accountStartedAgain()
 
-        XCTAssertEqual(changes(), 1)
+        XCTAssertEqual(changes(), 2, "Of the resume's end, and of the disconnects'")
+    }
+
+    /// It begins before the takeover is over. Only the look for a newer document waits for that.
+    func testWhatATakeoverOfTheUsersLeftGoesOnAtItsEnd() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId, .removed)]
+        let grants = Grants()
+        var apps = authorizedApps(host, grants)
+        let start = Date()
+        apps.approval.now = { start }
+        await apps.approval.resume()
+        try await host.wallet?.takeOverSigning(identitySecret: Data(repeating: 0x11, count: 32))
+
+        var ending = apps
+        ending.approval.isTakingOver = { true }
+        host.identityUpdates.note(in: [WalletEvent(id: Data([1]), owners: [], data: .account(event: .identityUpdated(version: 2)))])
+        ending.approval.now = { start + 1 }
+        await ending.accountStartedAgain()
+        XCTAssertEqual(host.calls, ["prepare", "resume", "takeOver", "prepare", "resume", "revoke", "grants"])
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+
+        apps.approval.now = { start + 61 }
+        await apps.approval.resume(onlyPending: true)
+        XCTAssertEqual(host.calls.suffix(2), ["prepare", "resume"], "The newer document is still looked at")
+        XCTAssertEqual(host.calls.count, 9)
     }
 
     func testNamesKeptAtTheSameTimeAreAllKept() {
@@ -367,6 +457,24 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
         XCTAssertEqual(host.calls, [])
         XCTAssertEqual(grants.ended, [])
+    }
+
+    /// Ring can end Bitkit's session while the wallet answers.
+    func testFinishingDisconnectsEndsWithTheUseOfTheOwnKey() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId, .removed), summary(otherAppId, .removed)]
+        let isHeldBack = OSAllocatedUnfairLock(initialState: false)
+        let grants = Grants()
+        grants.onEnd = { isHeldBack.withLock { $0 = true } }
+        var apps = authorizedApps(host, grants)
+        apps.approval.isOwnKeyHeldBack = { isHeldBack.withLock { $0 } }
+
+        await apps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+
+        isHeldBack.withLock { $0 = false }
+        await apps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId), path(of: otherAppId)])
     }
 
     /// As after a sign-out or wipe. The next open wallet of the pubky goes on.

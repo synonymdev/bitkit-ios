@@ -1458,6 +1458,7 @@
 "profile__delete_subscriptions_confirm" = "Conferma";
 "profile__delete_subscriptions_description" = "Questa operazione annullerà tutti i tuoi abbonamenti attivi ed eliminerà il tuo profilo.";
 "profile__manage_subscriptions" = "Gestisci Abbonamenti";
+"profile__delete_addresses_unconfirmed" = "Profilo eliminato. I tuoi indirizzi di pagamento potrebbero essere ancora pubblici.";
 "profile__edit_link_error" = "Correggi il link {label} per salvare il tuo profilo.";
 "profile__link_error_label_length" = "L'etichetta deve avere al massimo 100 caratteri.";
 "profile__link_error_label_stored" = "L'etichetta di questo link non può essere salvata. Rimuovi il link e aggiungilo di nuovo.";

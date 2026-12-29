@@ -1478,6 +1478,7 @@
 "profile__delete_subscriptions_confirm" = "Bestätigen";
 "profile__delete_subscriptions_description" = "Dadurch werden alle deine aktiven Abonnements gekündigt und dein Profil wird gelöscht.";
 "profile__manage_subscriptions" = "Abonnements verwalten";
+"profile__delete_addresses_unconfirmed" = "Profil gelöscht. Deine Zahlungsadressen sind möglicherweise weiterhin öffentlich.";
 "profile__edit_link_error" = "Korrigiere den Link {label}, um dein Profil zu speichern.";
 "profile__link_error_label_length" = "Die Bezeichnung darf höchstens 100 Zeichen lang sein.";
 "profile__link_error_label_stored" = "Die Bezeichnung dieses Links kann nicht gespeichert werden. Entferne den Link und füge ihn erneut hinzu.";

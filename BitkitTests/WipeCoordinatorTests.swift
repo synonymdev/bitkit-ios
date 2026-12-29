@@ -66,6 +66,33 @@ final class WipeCoordinatorTests: XCTestCase {
         await relaunched.waitForCurrentAttempt()
     }
 
+    /// Taking back what the Paykit wallet shares can take long, but an attempt that fails before it closes the wallet did none of it.
+    func testOnlyTheFirstAttemptThatClosesThePaykitWalletTakesBackWhatItShares() async {
+        let executor = RecordingWipeExecutor(device: device)
+        executor.failingSteps = [.stopNode]
+        let coordinator = WipeCoordinator(store: store, makeExecutor: { executor }, retryDelays: [.milliseconds(1), .milliseconds(1), .seconds(600)])
+        var claims: [Bool] = []
+        executor.beforeSteps = { [weak executor, weak coordinator] in
+            guard let executor, let coordinator, executor.scopeEntries > 1 else { throw RecordingWipeExecutor.StepFailure() }
+            claims.append(coordinator.claimPaykitWithdrawal())
+        }
+        try? coordinator.begin(.userReset)
+        for _ in 0 ..< 1000 where claims.count < 2 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        await coordinator.waitForCurrentAttempt()
+        XCTAssertEqual(claims, [true, false], "The first attempt didn't get to the wallet")
+
+        claims = []
+        executor.failingSteps = []
+        let relaunched = WipeCoordinator(store: store, makeExecutor: { executor }, retryDelays: [])
+        executor.beforeSteps = { [weak relaunched] in claims.append(relaunched?.claimPaykitWithdrawal() == true) }
+        _ = await relaunched.prepareForLaunch()
+        try? relaunched.begin(.userReset)
+        await relaunched.waitForCurrentAttempt()
+        XCTAssertEqual(claims, [false, true], "One that goes on after a relaunch, and a new one after it")
+    }
+
     func testRelaunchAfterTheCommitLaunchesNormally() async {
         let executor = RecordingWipeExecutor(device: device)
         let coordinator = makeCoordinator(executor)

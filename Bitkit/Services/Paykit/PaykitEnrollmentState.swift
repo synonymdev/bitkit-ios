@@ -142,6 +142,15 @@ protocol PaykitEnrollmentStateStore {
 }
 
 extension PaykitEnrollmentStateStore {
+    /// As `load`, but a marker that can't be decoded, which reads the same every time, is none.
+    func loadUndamaged() throws -> PaykitEnrollmentState? {
+        do {
+            return try load()
+        } catch is DecodingError {
+            return nil
+        }
+    }
+
     func changing<T>(_ change: () throws -> T) throws -> T {
         try change()
     }
@@ -170,6 +179,17 @@ extension PaykitEnrollmentStateStore {
             state.replaced = nil
             try save(state)
             return true
+        }
+    }
+
+    /// Pubky Ring signs for what it approved of `identity`, until Paykit answers that this phone does.
+    func noteRingApproved(of identity: String) throws {
+        try changing {
+            guard var state = try loadUndamaged(), PubkyPublicKeyFormat.matches(state.identity, identity),
+                  state.isRingApproved, state.isSignedElsewhere != true
+            else { return }
+            state.isSignedElsewhere = true
+            try save(state)
         }
     }
 

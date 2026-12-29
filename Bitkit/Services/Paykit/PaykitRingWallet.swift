@@ -75,7 +75,14 @@ enum PaykitRingWallet {
         for pubky: String,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
         hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() },
-        isSharedByRing: (String) -> Bool = { PubkyProfileManager.isSharedByRing(publicKey: $0) }
+        // As `PubkyProfileManager.isSharedByRing`, but a no ends a saved sign-in, so the key, what Bitkit noted of who signs and Ring's
+        // records are read once each and throw where they can't be.
+        isSharedByRing: (String) throws -> Bool = { pubky in
+            let own = try Keychain.loadString(key: .pubkySecretKey)
+            let known = try PaykitRingKnowledge.of(pubky, note: PaykitRingNote.kept, damagedCountsAsNone: true)
+            guard PubkyProfileManager.isOwnPubky(pubky, adopted: nil, storedKey: { own }), known.isSignedElsewhere else { return false }
+            return try SharedPubkyKeychain.readRingIdentities().contains { PubkyPublicKeyFormat.matches($0, pubky) }
+        }
     ) throws -> Bool {
         if let adopted {
             return PubkyPublicKeyFormat.matches(adopted.pubky, pubky)
@@ -197,6 +204,11 @@ extension PaykitRingSignInCalls {
                 try marker.changing {
                     let old = try marker.load()
                     let isNextIdentity = !PubkyPublicKeyFormat.matches(old?.identity, next.identity)
+                    // Read before anything moves: where it can't be, the approval stays and is tried again.
+                    let ownKey = try Keychain.loadString(key: .pubkySecretKey)
+                    let isOwn = PubkyProfileManager.isOwnPubky(next.identity, storedKey: { ownKey })
+                    let ownIdentity = isOwn ? next.identity : nil
+                    let isRefused = try ownIdentity.map { try PaykitSessionRefusal.knownRefusal(of: $0, store: marker) } == true
                     // It names the new app already where Bitkit was closed before the new store moved in. Ring may have removed that since.
                     if old?.reference == next.reference {
                         guard old?.isRemoved != true else { throw PaykitRingRemoval.RemovedByRing() }
@@ -209,19 +221,25 @@ extension PaykitRingSignInCalls {
                         try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
                         // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
                         // Bitkit's own pubky keeps it until the renewed one took its place, which revokes it.
-                        if !PubkyProfileManager.isOwnPubky(next.identity) {
+                        if !isOwn {
                             try Keychain.delete(key: .paykitSession)
                         }
                     }
                     // For Bitkit's own pubky: Ring signs for the app it approved, until Paykit answers that this phone does.
                     var next = next
-                    if PubkyProfileManager.isOwnPubky(next.identity) {
+                    if isOwn {
                         next.keepWhatIsKnown(ofPubkyIn: old)
                         next.isSignedElsewhere = true
                         // This is the new approval.
+                        if isRefused {
+                            next.isSessionRefused = true
+                        }
                         next.isApprovedSinceRefusal = next.isSessionRefused
                     }
                     try marker.save(next)
+                    if isOwn {
+                        PaykitRingNote.forget(\.isSessionRefused)
+                    }
                     if isNextIdentity {
                         PaykitAutomaticPayments.shared.forgetRemovals()
                     }

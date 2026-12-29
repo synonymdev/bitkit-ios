@@ -1,5 +1,8 @@
 @testable import Bitkit
+import os
 import Paykit
+import SwiftUI
+import Vision
 import XCTest
 
 final class AuthorizedAppsViewTests: XCTestCase {
@@ -81,16 +84,124 @@ final class AuthorizedAppsViewTests: XCTestCase {
     func testAShownListStaysAfterAFailedLoadUntilNothingOfItCanBeDisconnectedHere() {
         let shown = AuthorizedAppsView.Content.apps([app(scopes: serviceScopes)])
 
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsList: true), shown)
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsList: false), .failed)
-        XCTAssertEqual(AuthorizedAppsView.Content.loading.afterFailedLoad(WalletError.Closed, keepsList: true), .failed)
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.NotSigner, keepsList: true), .otherSigner)
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.UpdateRequired, keepsList: true), .updateRequired)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: true), shown)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: false), .failed)
+        XCTAssertEqual(AuthorizedAppsView.Content.loading.afterFailedLoad(WalletError.Closed, keepsShown: true), .failed)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.NotSigner, keepsShown: true), .otherSigner)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.UpdateRequired, keepsShown: true), .updateRequired)
+    }
+
+    func testWhoManagesThePubkyStaysAfterAFailedLoad() {
+        let shown = AuthorizedAppsView.Content.otherSigner
+
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: true), .otherSigner)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: false), .failed)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.UpdateRequired, keepsShown: true), .updateRequired)
+        XCTAssertEqual(AuthorizedAppsView.Content.updateRequired.afterFailedLoad(WalletError.Closed, keepsShown: true), .failed)
     }
 
     func testProfileLinksToTheAppsOnlyWhilePaykitCanListThem() {
         XCTAssertTrue(ProfileView.showsAuthorizedApps(isPaykitEnabled: true, hasPaykitKey: true))
         XCTAssertFalse(ProfileView.showsAuthorizedApps(isPaykitEnabled: false, hasPaykitKey: true))
         XCTAssertFalse(ProfileView.showsAuthorizedApps(isPaykitEnabled: true, hasPaykitKey: false))
+    }
+
+    /// A tap meanwhile would start a second takeover.
+    @MainActor
+    func testTheButtonStaysBusyUntilTheAppsAreReadAfterATakeover() async throws {
+        let answer = AsyncStream.makeStream(of: Void.self)
+        var managing = PaykitManageHere()
+        managing.secretKeyHex = { String(repeating: "11", count: 32) }
+        managing.mayStart = { _ in true }
+        managing.endRingSignIn = { for await _ in answer.stream {} }
+        managing.takeSession = { _, _ in throw WalletError.NotSigner }
+        let takeover = PaykitManageHere.start(managing)
+        let list = AsyncStream.makeStream(of: Void.self)
+        let isReading = expectation(description: "The apps are read")
+        let apps = PaykitAuthorizedApps(
+            approval: FakeAppHost().approval(secretKeyHex: String(repeating: "11", count: 32)),
+            ownAppId: {
+                isReading.fulfill()
+                for await _ in list.stream {}
+                throw CancellationError()
+            }
+        )
+        let window = try show(AuthorizedAppsView(authorizedApps: apps))
+        defer {
+            list.continuation.finish()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        answer.continuation.finish()
+        _ = await takeover.result
+        await fulfillment(of: [isReading], timeout: 5)
+
+        let shown = try texts(of: window)
+        XCTAssertTrue(shown.contains("another app or device"), shown)
+        XCTAssertFalse(shown.contains("in bitkit"), shown)
+    }
+
+    @MainActor
+    func testWhoManagesThePubkyStaysShownAsTheUserComesBackAndNothingLoads() async throws {
+        let isRefused = expectation(description: "Another app manages the pubky")
+        let isFailed = expectation(description: "The apps can't be read again")
+        isFailed.assertForOverFulfill = false
+        let isFirst = OSAllocatedUnfairLock(initialState: true)
+        let apps = PaykitAuthorizedApps(
+            approval: FakeAppHost().approval(secretKeyHex: String(repeating: "11", count: 32)),
+            ownAppId: {
+                let wasFirst = isFirst.withLock { isFirst in
+                    defer { isFirst = false }
+                    return isFirst
+                }
+                (wasFirst ? isRefused : isFailed).fulfill()
+                throw wasFirst ? WalletError.NotSigner : WalletError.Closed
+            }
+        )
+        let window = try show(AuthorizedAppsView(authorizedApps: apps))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await fulfillment(of: [isRefused], timeout: 5)
+        for _ in 0 ..< 20 where try !texts(of: window).contains("another app or device") {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        await fulfillment(of: [isFailed], timeout: 5)
+        // Long enough for the screen to change.
+        try await Task.sleep(for: .milliseconds(200))
+
+        let shown = try texts(of: window)
+        XCTAssertTrue(shown.contains("another app or device"), shown)
+    }
+
+    @MainActor
+    private func show(_ view: AuthorizedAppsView) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = UIHostingController(
+            rootView: view
+                .environmentObject(AppViewModel())
+                .environmentObject(NavigationViewModel())
+                .environmentObject(SettingsViewModel.shared)
+                .preferredColorScheme(.dark)
+        )
+        window.isHidden = false
+        window.layoutIfNeeded()
+        return window
+    }
+
+    @MainActor
+    private func texts(of window: UIWindow) throws -> String {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let request = VNRecognizeTextRequest()
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }.joined(separator: " ")
     }
 }

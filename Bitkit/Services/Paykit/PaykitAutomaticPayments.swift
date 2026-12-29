@@ -95,9 +95,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         "waiting_for_list", "record_read_owed", "read_again", "client_not_now", "value_awaits_key", "records_unlisted", "records_not_listed",
         "floor_unreadable", "stopped", "alarm", "chain", "recovery_required", "own_recovery_required", "dispatch_recovery_required",
         "dispatch_not_found", "dispatch_stale_generation", "identity_unavailable", "dispatch_unavailable", "dispatch_not_current",
-        "gone", "transport", "homeserver",
+        "gone", "transport", "homeserver", "scope_keys_awaited",
         // Refused or thrown, it came before the payment began. One that may have gone out is `unknown` instead.
         "transport_no_answer",
+        nodeOffCode,
     ]
     /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
@@ -173,6 +174,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isSignedIn: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
     private let isStoreLost: @Sendable () -> Bool
+    /// While Ring's approval is missing for Bitkit's own pubky, nothing is paid by itself. Not part of `isEnabled`, as switching off
+    /// hands requests back.
+    private let isOwnKeyHeldBack: @Sendable () -> Bool
     /// Whether they are on the list of contacts the user deleted.
     private let isListedDeleted: @Sendable (_ peer: Data) -> Bool
     /// Whether the last read of the feed got to its end, with what the user's other devices changed.
@@ -250,14 +254,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isSignedIn: @escaping @Sendable () async -> Bool = { @MainActor in PaykitAutomaticPayments.isSignedIn },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         isStoreLost: @escaping @Sendable () -> Bool = { PaykitWalletService.isStoreLost },
+        isOwnKeyHeldBack: @escaping @Sendable () -> Bool = { PaykitSessionRefusal.isNotedForOwnPubky() },
         isListedDeleted: @escaping @Sendable (_ peer: Data) -> Bool = { peer in
             // The wallet closes, as for a sign-out, so only it can tell.
             guard let owner = PaykitWalletService.openWalletIdentity else { return true }
             return DeletedContacts().contains(peer, of: owner)
         },
         wasReadToEnd: @escaping @Sendable (_ wallet: PaykitAutomaticPaymentsWallet) -> Bool = { PaykitWalletRequests.shared.wasReadToEnd($0) },
-        pay: @escaping Pay = {
-            try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2, isDue: $3)
+        pay: @escaping Pay = { request, record, sats, isDue in
+            try await PaykitAutomaticPayments.waitingWithoutNode {
+                try await PaykitWalletRequests.shared.payAutomatically(request, allowance: record, sats: sats, isDue: isDue)
+            }
         },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
         sendQueued: @escaping @Sendable () -> Void = { PaykitWalletService.sendPasses.ask() },
@@ -273,6 +280,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isSignedIn = isSignedIn
         self.canPay = canPay
         self.isStoreLost = isStoreLost
+        self.isOwnKeyHeldBack = isOwnKeyHeldBack
         self.isListedDeleted = isListedDeleted
         self.wasReadToEnd = wasReadToEnd
         self.pay = pay
@@ -334,6 +342,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     func payWaiting() async -> Task<Void, Never>? {
         guard let wallet = await wallet(), !PaykitWalletPause.shared.stands else { return nil }
         return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
+    }
+
+    /// What Spark can send changed; nil while it can't pay. Once it can, or can send more, what waited for that is paid: on a
+    /// wallet without channels also with the node still off, and with the node on, as that may have started first.
+    @discardableResult
+    func sparkSendableChanged(from before: UInt64?, to now: UInt64?) async -> Task<Void, Never>? {
+        guard let now, before.map({ now > $0 }) ?? true else { return nil }
+        return await payWaiting()
     }
 
     /// Whether anything may be paid from `wallet`: Paykit accounted for all that was paid before it opened, or before its account
@@ -497,7 +513,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if candidate.allowances.isEmpty {
                 // Above what one payment may ever be, the user is asked at once rather than when the node is ready.
                 await reachLimit(candidate)
-            } else if isUserHere, isReconciled, !candidate.usable.isEmpty, await canPay(candidate.sats) {
+            } else if isUserHere, isReconciled, !isOwnKeyHeldBack(), !candidate.usable.isEmpty, await canPay(candidate.sats) {
                 payable.append(candidate)
             } else {
                 Logger.info("A covered request waits until this wallet can pay it", context: Self.context)
@@ -672,7 +688,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// needs: whether the Allowance `record` may still pay the request, as both are now, the wallet can, and the user doesn't
     /// have its payment sheet open.
     private func isDue(_ id: RequestId, sats: UInt64, under record: Data) async -> Bool {
-        guard isEnabled(), await canPay(sats), let wallet = await wallet() else { return false }
+        guard isEnabled(), !isOwnKeyHeldBack(), await canPay(sats), let wallet = await wallet() else { return false }
         do {
             let paying = try await payingAllowances(wallet).allowances
             guard let request = try await wallet.requestNow(id), await openRequest() != id else { return false }
@@ -697,7 +713,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func reachLimit(_ candidate: Candidate) async {
         // It can be over by now, or the user's own.
         let isOpen = await isOpen(candidate.request.id)
-        // It waits for that one then.
+        // It waits for that one then. Also while records can be missing: Paykit can still tell of the one request, but not of all Allowances.
         let isPaidByAnother = await isPaidByAnother(candidate)
         // Last, as the user can delete the contact, another phone take over and the wallet close while the request is looked at
         // again. Also for one that is over: the contact can be back before the next pass.
@@ -1355,11 +1371,53 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// Whether a payment sent now can go out: a channel that reconnected, or Spark once it is connected, covers it. A stopped
-    /// node leaves its last channels listed, so it has to run.
+    /// node leaves its last channels listed, so it has to run, unless this wallet has none and Spark alone can pay.
     @MainActor
     static func canPayNow(_ sats: UInt64) -> Bool {
-        LightningService.shared.status?.isRunning == true && LightningService.shared.canSend(amountSats: sats)
+        guard LightningService.shared.status?.isRunning == true else {
+            return LightningService.shared.sparkAloneCovers(amountSats: sats)
+        }
+        return LightningService.shared.canSendAtOnce(amountSats: sats)
     }
+
+    /// Makes the payment of `pay`. Without the node a hold or refusal can come from that alone, so the request then waits for
+    /// the node: it isn't left to the user, and nothing is told. A limit reached is one with or without it, and what stops a
+    /// payment before it began, as a pause or a wallet that closes, comes through unchanged.
+    static func waitingWithoutNode(
+        isNodeRunning: () -> Bool = { LightningService.shared.isRunning },
+        isStoreLost: () -> Bool = { PaykitWalletService.isStoreLost },
+        pay: () async throws -> PaykitPayResult?
+    ) async throws -> PaykitPayResult? {
+        let wasNodeOff = !isNodeRunning()
+        do {
+            let result = try await pay()
+            // A node that stopped while paying counts as off too.
+            guard case let .refused(code)? = result, missingNodeCodes.contains(code), wasNodeOff || !isNodeRunning(),
+                  !Task.isCancelled, !isStoreLost()
+            else { return result }
+        } catch {
+            guard let code = failureCode(error), missingNodeCodes.contains(code), wasNodeOff || !isNodeRunning(),
+                  !Task.isCancelled, !isStoreLost()
+            else { throw error }
+            Logger.info("A payment waits for the node: \(PaykitWalletService.describe(error))", context: context)
+        }
+        return .refused(code: nodeOffCode)
+    }
+
+    /// What Paykit answers when only the node being off stands in the way: it holds the Allowance back, or the payment method
+    /// submitted nothing, as with an endpoint it can't decide without the node.
+    private static let missingNodeCodes: Set<String> = ["allowance_execution_held", "method_not_submitted"]
+
+    private static func failureCode(_ error: Error) -> String? {
+        switch error {
+        case let WalletError.NotSent(failure), let WalletError.Permanent(failure), let WalletError.NeedsUser(failure),
+             let WalletError.RetryLater(failure), let WalletError.Recovery(failure), let WalletError.OutcomeUnknown(failure):
+            failure.code()
+        default: nil
+        }
+    }
+
+    static let nodeOffCode = "node_off"
 
     /// Whether Paykit held the Allowance for this request after an earlier read of the feed too.
     private func isStillHeld(_ id: RequestId) -> Bool {

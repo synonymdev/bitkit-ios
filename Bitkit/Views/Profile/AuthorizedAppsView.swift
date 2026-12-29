@@ -75,14 +75,15 @@ struct AuthorizedAppsView: View {
             }
         }
 
-        /// What shows after the apps couldn't be read. A list the user already sees stays with `keepsList`, unless nothing of it
-        /// can be disconnected from here any more.
-        func afterFailedLoad(_ error: Error, keepsList: Bool) -> Content {
+        /// What shows after the apps couldn't be read. With `keepsShown`, what the user already sees stays: the list, unless nothing
+        /// of it can be disconnected from here any more, or that another app manages the pubky.
+        func afterFailedLoad(_ error: Error, keepsShown: Bool) -> Content {
             let failed = Content(error)
-            if keepsList, case .apps = self, failed.refusal == nil {
-                return self
+            guard keepsShown, failed.refusal == nil else { return failed }
+            return switch self {
+            case .apps, .otherSigner: self
+            case .loading, .updateRequired, .failed: failed
             }
-            return failed
         }
 
         /// Whether the way to Pubky Ring is offered below the sentence: the Ring on this phone lists the apps.
@@ -119,6 +120,7 @@ struct AuthorizedAppsView: View {
     @State private var offersRing = false
     @State private var offersManageHere = false
     @State private var isManaging = false
+    @State private var isAskingBiometrics = false
     @State private var isCheckingPin = false
     @State private var isShown = false
     @State private var selectedApp: PaykitAuthorizedApp?
@@ -153,14 +155,17 @@ struct AuthorizedAppsView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             // Back from Ring, which may have changed who signs.
             guard content == .otherSigner, !isManaging else { return }
-            Task { await load() }
+            Task { await load(keepsShown: true) }
         }
         .task {
             let changes = NotificationCenter.default.notifications(named: PaykitAuthorizedApps.changedNotification)
-            await waitForManaging()
-            await load()
+            if let running = PaykitManageHere.current {
+                await load(after: running)
+            } else {
+                await load()
+            }
             for await _ in changes {
-                await load(keepsList: true)
+                await load(keepsShown: true)
             }
         }
         .onAppear { isShown = true }
@@ -239,14 +244,17 @@ struct AuthorizedAppsView: View {
 
     /// The app's own check comes first, where one is on.
     private func onManageHere() async {
-        guard !isManaging, !isCheckingPin else { return }
+        guard !isManaging, !isCheckingPin, !isAskingBiometrics else { return }
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled, isBiometricEnabled: settings.useBiometrics, isBiometrySupported: BiometricAuth.isAvailable
         ) {
         case .authCheck:
             isCheckingPin = true
         case .biometrics:
-            switch await BiometricAuth.authenticate() {
+            isAskingBiometrics = true
+            let result = await BiometricAuth.authenticate()
+            isAskingBiometrics = false
+            switch result {
             case .success: await manageHere()
             case .cancelled: return
             case let .failed(message): app.toast(type: .error, title: t("pubky_auth__biometric_failed"), description: message)
@@ -260,6 +268,7 @@ struct AuthorizedAppsView: View {
     private func manageHere() async {
         guard !isManaging else { return }
         isManaging = true
+        defer { isManaging = false }
         do {
             try await PaykitManageHere.follow(PaykitManageHere.start()) {
                 guard isShown else { return }
@@ -274,17 +283,16 @@ struct AuthorizedAppsView: View {
             }
             app.toast(type: .error, title: t("common__error"), description: description)
         }
-        isManaging = false
         // Also after a failure, as signing can have come here before it.
         await load()
     }
 
     /// A screen that comes back while the takeover runs loads nothing until it is over.
-    private func waitForManaging() async {
-        guard let running = PaykitManageHere.current else { return }
+    private func load(after running: Task<Void, Error>) async {
         (content, offersManageHere, isManaging) = (.otherSigner, true, true)
+        defer { isManaging = false }
         _ = await running.result
-        isManaging = false
+        await load()
     }
 
     private var failure: some View {
@@ -304,8 +312,9 @@ struct AuthorizedAppsView: View {
         .padding(.horizontal, 16)
     }
 
-    /// - Parameter keepsList: For a list the user already sees, which stays when it can't be read again.
-    private func load(keepsList: Bool = false) async {
+    /// - Parameter keepsShown: What the user already sees stays when the apps can't be read again. Not after a takeover, which can
+    /// have changed who manages the pubky.
+    private func load(keepsShown: Bool = false) async {
         guard PaykitManageHere.current == nil else { return }
         do {
             try await show(.apps(authorizedApps.load()))
@@ -313,7 +322,7 @@ struct AuthorizedAppsView: View {
             return
         } catch {
             Logger.error("Failed to load the apps: \(PaykitWalletService.describe(error))", context: Self.context)
-            show(content.afterFailedLoad(error, keepsList: keepsList))
+            show(content.afterFailedLoad(error, keepsShown: keepsShown))
         }
     }
 
