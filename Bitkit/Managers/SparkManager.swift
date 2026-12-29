@@ -2442,8 +2442,13 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    private static func deposits(unclaimed: [DepositInfo], claimed: [Payment]) async -> [SparkDeposit] {
-        let confirmations = await onchainConfirmations()
+    static func deposits(
+        unclaimed: [DepositInfo],
+        claimed: [Payment],
+        confirmations read: () async -> [String: UInt32?] = SparkManager.onchainConfirmations
+    ) async -> [SparkDeposit] {
+        // The node's payment list answers only once its start ended, and Spark reads its deposits before it is ready.
+        let confirmations = unclaimed.isEmpty ? [:] : await read()
         let pending = unclaimed.map {
             SparkDeposit(txid: $0.txid, amountSats: $0.amountSats, isClaimed: false, confirmations: confirmations[$0.txid] ?? nil)
         }
@@ -2461,7 +2466,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     /// Confirmations of the on-chain transactions this wallet sent or received, 0 while unconfirmed.
-    private static func onchainConfirmations() async -> [String: UInt32?] {
+    static func onchainConfirmations() async -> [String: UInt32?] {
         let tip = LightningService.shared.status?.currentBestBlock.height
         let payments = await LightningService.shared.listPayments() ?? []
         var result: [String: UInt32?] = [:]
