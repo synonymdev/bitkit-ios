@@ -1378,18 +1378,25 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard !isNodeRunning() else { return try await pay() }
         do {
             let result = try await pay()
-            guard case let .refused(code)? = result, !["allowance_limit", "paused"].contains(code), !Task.isCancelled, !isStoreLost()
-            else { return result }
+            guard case let .refused(code)? = result, missingNodeCodes.contains(code), !Task.isCancelled, !isStoreLost() else { return result }
         } catch {
-            if error is CancellationError || Task.isCancelled || isStoreLost() || PaykitWalletPause.isRefusal(error) {
-                throw error
-            }
-            if case PaykitRequestsError.walletUnavailable = error {
-                throw error
-            }
+            guard let code = failureCode(error), missingNodeCodes.contains(code), !Task.isCancelled, !isStoreLost() else { throw error }
             Logger.info("A payment waits for the node: \(PaykitWalletService.describe(error))", context: context)
         }
         return .refused(code: nodeOffCode)
+    }
+
+    /// What Paykit answers when only the node being off stands in the way: it holds the Allowance back, or the payment method
+    /// submitted nothing, as with an endpoint it can't decide without the node.
+    private static let missingNodeCodes: Set<String> = ["allowance_execution_held", "method_not_submitted"]
+
+    private static func failureCode(_ error: Error) -> String? {
+        switch error {
+        case let WalletError.NotSent(failure), let WalletError.Permanent(failure), let WalletError.NeedsUser(failure),
+             let WalletError.RetryLater(failure), let WalletError.Recovery(failure), let WalletError.OutcomeUnknown(failure):
+            failure.code()
+        default: nil
+        }
     }
 
     static let nodeOffCode = "node_off"

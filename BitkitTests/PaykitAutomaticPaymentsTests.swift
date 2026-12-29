@@ -4469,20 +4469,30 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.filter { $0.allowance == 1 }.count, before + 1, "Paid once, now that the node runs")
     }
 
-    func testWithoutTheNodeARefusalOrErrorWaitsButALimitOrAPaymentAnswerStands() async throws {
+    func testWithoutTheNodeOnlyWhatItsAbsenceCausesWaits() async throws {
         func answer(_ result: Result<PaykitPayResult?, Error>, isNodeRunning: Bool = false) async throws -> PaykitPayResult? {
             try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { isNodeRunning }) { try result.get() }
         }
         let waiting = PaykitPayResult.refused(code: PaykitAutomaticPayments.nodeOffCode)
 
-        let refused = try await answer(.success(.refused(code: "destination")))
-        let thrown = try await answer(.failure(URLError(.notConnectedToInternet)))
+        for code in ["allowance_execution_held", "method_not_submitted"] {
+            let refused = try await answer(.success(.refused(code: code)))
+            let thrown = try await answer(.failure(WalletError.NotSent(failure: PaykitFakeFailure(code: code))))
+            XCTAssertEqual(refused, waiting, code)
+            XCTAssertEqual(thrown, waiting, code)
+        }
+        for code in ["destination", "destination_changed", "allowance_limit"] {
+            let refused = try await answer(.success(.refused(code: code)))
+            XCTAssertEqual(refused, .refused(code: code))
+        }
+        do {
+            _ = try await answer(.failure(URLError(.notConnectedToInternet)))
+            XCTFail("Another error must come through")
+        } catch is URLError {}
         let limit = try await answer(.success(.refused(code: "allowance_limit")))
         let unknown = try await answer(.success(.unknown))
         let withNode = try await answer(.success(.refused(code: "destination")), isNodeRunning: true)
 
-        XCTAssertEqual(refused, waiting)
-        XCTAssertEqual(thrown, waiting)
         XCTAssertEqual(limit, .refused(code: "allowance_limit"))
         XCTAssertEqual(unknown, .unknown)
         XCTAssertEqual(withNode, .refused(code: "destination"))
