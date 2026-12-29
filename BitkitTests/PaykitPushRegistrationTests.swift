@@ -89,14 +89,56 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(calls.last, "took over", "Another phone was registered under the same app meanwhile")
     }
 
+    /// The wallet answers nothing else during such a call.
+    func testAfterAFailedCallTheNextReadsMakeNoneForAPauseThatGrows() async throws {
+        var now = ContinuousClock.now
+        let registration = PaykitPushRegistration(store: store, now: { now })
+        let attempt = PaykitOpenAttempt()
+        var failure: Error? = URLError(.timedOut)
+        var calls = 0
+        func call() async throws -> Bool {
+            let before = calls
+            try await registration.register(context(), token: "token", attempt: attempt) {
+                calls += 1
+                if let failure {
+                    throw failure
+                }
+            }
+            return calls > before
+        }
+        let limited = WalletError.RetryLater(failure: PaykitFakeFailure(code: "rate_limited", retryAfterMs: 600_000))
+        for (error, pause) in [(URLError(.timedOut) as Error, 30), (URLError(.timedOut), 60), (limited, 600), (URLError(.timedOut), 240)] {
+            failure = error
+            var isMade = try await call()
+            XCTAssertTrue(isMade)
+            now = now.advanced(by: .seconds(pause - 1))
+            isMade = try await call()
+            XCTAssertFalse(isMade, "\(pause)")
+            now = now.advanced(by: .seconds(1))
+        }
+        XCTAssertEqual(store.load(), context(), "The extension can read meanwhile")
+
+        // One that wasn't made, as while the user pays, is no failure.
+        failure = CancellationError()
+        for _ in 1 ... 2 {
+            let isMade = try await call()
+            XCTAssertTrue(isMade)
+        }
+        failure = nil
+        let isMade = try await call()
+        XCTAssertTrue(isMade)
+    }
+
     func testFailedWithdrawalSurvivesRestartWithoutNamesOrRequestsUntilSameInstallationCanRetry() async throws {
-        let registration = PaykitPushRegistration(store: store)
+        var now = ContinuousClock.now
+        let registration = PaykitPushRegistration(store: store, now: { now })
         let attempt = PaykitOpenAttempt()
         var calls = 0
         try await registration.register(context(), token: "token", attempt: attempt) {
             calls += 1
             throw URLError(.notConnectedToInternet)
         }
+        now = now.advanced(by: PaykitPushRegistration.retryPauses.first)
         try await registration.register(context(), token: "token", attempt: attempt) { calls += 1 }
         XCTAssertEqual(calls, 2)
         let id = PaykitIncomingRequest.ID(request: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)))
@@ -114,7 +156,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertNil(store.load())
 
         let reopened = PaykitPushContext.Store(directory: store.directory)
-        let restarted = PaykitPushRegistration(store: reopened)
+        let restarted = PaykitPushRegistration(store: reopened, now: { now })
         let old = context().installation
         XCTAssertTrue(reopened.owesWithdrawal(old))
         let saved = try String(contentsOf: store.directory.appendingPathComponent("push.json"), encoding: .utf8)
@@ -123,6 +165,9 @@ final class PaykitPushRegistrationTests: XCTestCase {
         var ready = await restarted.finishWithdrawal(old) { throw URLError(.timedOut) }
         XCTAssertFalse(ready)
         XCTAssertTrue(reopened.owesWithdrawal(old))
+        ready = await restarted.finishWithdrawal(old) { XCTFail("Not again at once") }
+        XCTAssertFalse(ready)
+        now = now.advanced(by: PaykitPushRegistration.retryPauses.first)
         try await restarted.register(context(app: 2), token: "new", attempt: PaykitOpenAttempt()) {}
         for other in [context(app: 2).installation, .init(identity: "another", appId: old.appId)] {
             ready = await restarted.finishWithdrawal(other) { XCTFail("Another installation cannot withdraw it") }

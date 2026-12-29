@@ -7,19 +7,26 @@ import Paykit
 @MainActor
 final class PaykitPushRegistration {
     static let shared = PaykitPushRegistration()
+    /// The first pause after a push call that failed, and the longest.
+    static let retryPauses = (first: Duration.seconds(30), longest: Duration.seconds(3600))
+
     private let store: PaykitPushContext.Store
+    private let now: () -> ContinuousClock.Instant
     private var pending: Task<Void, Never>?
     private var registered: Registration?
     private var active: PaykitPushContext.Installation?
     private var selection = UUID()
+    /// Set while push calls fail.
+    private var retry: (pause: Duration, at: ContinuousClock.Instant)?
 
     private struct Registration: Equatable {
         let installation: PaykitPushContext.Installation
         let token: String
     }
 
-    init(store: PaykitPushContext.Store = .live) {
+    init(store: PaykitPushContext.Store = .live, now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.store = store
+        self.now = now
     }
 
     func refresh(inputs: WakeRegistrationInputs, signedIn: String?, contacts: ContactsManager, contactsChanged: Bool = false) async {
@@ -46,7 +53,9 @@ final class PaykitPushRegistration {
             // Only a normal opening of this installation may finish a withdrawal. It needs no new APNs token.
             let installation = PaykitPushContext.Installation(identity: identity, appId: appId)
             let ready = await finishWithdrawal(installation) {
-                try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent }) { try await wallet.unregisterPush() }
+                try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent && !PaykitStoreBackups.shared.isPayScreenOpen }) {
+                    try await wallet.unregisterPush()
+                }
             }
             guard ready, selection == current, attempt.isCurrent, !Task.isCancelled,
                   WakeRegistrationPolicy.allowsRegistration(
@@ -63,7 +72,9 @@ final class PaykitPushRegistration {
                 body: t("notification__payment_request__body")
             )
             try await register(context, token: token, attempt: attempt) {
-                try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }) {
+                try await Self.callPush(of: wallet, isCurrent: {
+                    attempt.isCurrent && self.selection == current && !PaykitStoreBackups.shared.isPayScreenOpen
+                }) {
                     let relay = WalletPushRelay(origin: origin, platform: .apns(env: .sandbox))
                     _ = try await wallet.registerPush(relay: relay, relayUrl: origin + "/v1/hook", deviceToken: token)
                 }
@@ -80,10 +91,10 @@ final class PaykitPushRegistration {
         let registration = Registration(installation: installation, token: token)
         let task = Task { [pending] in
             await pending?.value
-            guard attempt.isCurrent, registered != registration, active == installation else { return }
+            guard attempt.isCurrent, registered != registration, active == installation, !waitsToRetry else { return }
             registered = nil
             do {
-                try await send()
+                try await makeCall(send)
                 if attempt.isCurrent, active == installation {
                     registered = registration
                 }
@@ -121,6 +132,7 @@ final class PaykitPushRegistration {
 
     func finishWithdrawal(_ installation: PaykitPushContext.Installation, send: @escaping () async throws -> Void) async -> Bool {
         guard store.owesWithdrawal(installation) else { return true }
+        guard !waitsToRetry else { return false }
         await withdraw(installation, send: send)
         return !store.owesWithdrawal(installation)
     }
@@ -135,6 +147,28 @@ final class PaykitPushRegistration {
         selection = UUID()
         await withdraw(installation) {
             try await Self.callPush(of: wallet) { try await wallet.unregisterPush() }
+        }
+    }
+
+    private var waitsToRetry: Bool {
+        retry.map { now() < $0.at } ?? false
+    }
+
+    /// The wallet answers nothing else during a push call, which can take long where a server doesn't answer. So the reads of the feed,
+    /// which come every minute, try one that failed again only after a pause that grows.
+    private func makeCall(_ send: () async throws -> Void) async throws {
+        do {
+            try await send()
+            retry = nil
+        } catch {
+            switch error {
+            // No call was made, or the wallet closed under it.
+            case is CancellationError, WalletError.Closed: break
+            default:
+                let pause = retry.map { min($0.pause * 2, Self.retryPauses.longest) } ?? Self.retryPauses.first
+                retry = (pause, now().advanced(by: max(pause, PaykitWalletService.pauseAsked(by: error))))
+            }
+            throw error
         }
     }
 
@@ -161,7 +195,7 @@ final class PaykitPushRegistration {
             await pending?.value
             guard store.owesWithdrawal(installation) else { return }
             do {
-                try await send()
+                try await makeCall(send)
                 try store.withdrawn(installation)
             } catch {
                 Logger.warn("Could not withdraw request notifications", context: "PaykitPush")
