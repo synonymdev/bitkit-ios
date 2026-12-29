@@ -251,6 +251,19 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(contacts.contact(forPayment: hash), "pubkycontact", "Kept for the row written later")
     }
 
+    func testAPaymentSparkAlreadyMadeIsToldWithoutTheNodesList() async throws {
+        service.nodePayments = {
+            try? await Task.sleep(for: .seconds(30))
+            return nil
+        }
+        _ = try await sendOnSparkOnly()
+        spark.payments = try [Bitkit.ChannelFreeRailPayment(paymentHash: invoiceHash, direction: .outbound, status: .succeeded, preimage: nil)]
+
+        let settled = try await WalletViewModel().waitForLightningPayment(hash: invoiceHash, timeoutSeconds: 5, onTimeout: { _ in })
+
+        try XCTAssertEqual(settled.paymentHash, invoiceHash)
+    }
+
     private func nodeSend(_ hash: String, bolt11: String? = nil, at seconds: UInt64) -> LDKNode.PaymentDetails {
         LDKNode.PaymentDetails(
             id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: bolt11),
