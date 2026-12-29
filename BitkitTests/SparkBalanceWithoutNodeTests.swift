@@ -14,17 +14,19 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     private let defaults = UserDefaults.standard
     private var isExiting = false
     private var transfers: HeldTransferService?
-    private var restore: (() -> Void)!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
+        try await super.setUp()
         snapshotAppDefaultsDomain()
         let (node, spark) = (node, spark)
         let (connected, stateChanged) = (spark.sdk, spark.onStateChanged)
         let (received, confirmed, stored) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
         let (started, urls, supported) = (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported)
         let (rail, attempts, count) = (node.channelFreeRail, node.railAttemptsStore, node.storedChannelCount)
-        restore = {
+        // Runs before the snapshot above is put back, as the wipe also deletes from the app's own preferences.
+        addTeardownBlock { @MainActor in
+            spark.onStateChanged = nil
+            try? await spark.wipe(walletIndex: 97)
             (spark.sdk, spark.onStateChanged) = (connected, stateChanged)
             (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored) = (received, confirmed, stored)
             (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported) = (started, urls, supported)
@@ -32,24 +34,25 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             node.setCachedBalancesForTesting(nil)
         }
         (isExiting, transfers) = (false, nil)
+        // Another test can have left a deposit on its way.
+        try? await spark.wipe(walletIndex: 97)
         spark.sdk = sdk
         node.setCachedBalancesForTesting(nil)
         node.railAttemptsStore = try makeIsolatedDefaults()
-    }
-
-    override func tearDown() async throws {
-        spark.onStateChanged = nil
-        try? await spark.wipe(walletIndex: 97)
-        restore()
-        try await super.tearDown()
     }
 
     /// What a run of the node left, with 50,000 sats in Savings and what Spark held then in the totals.
     private func leave(channels: Int, spark sats: Int, isKnown: Bool = true) {
         defaults.set(channels + sats, forKey: "totalLightningSats")
         defaults.set(50000 + channels + sats, forKey: "totalBalanceSats")
-        defaults.set(isKnown ? channels : -1, forKey: "lightningWithoutSparkSats")
-        defaults.set(isKnown ? 50000 + channels : -1, forKey: "balanceWithoutSparkSats")
+        defaults.set(isKnown ? [channels, 50000 + channels] : nil, forKey: WalletViewModel.satsWithoutSparkKey)
+    }
+
+    private func nodeReports(savings: UInt64, channels: UInt64 = 0) {
+        node.setCachedBalancesForTesting(BalanceDetails(
+            totalOnchainBalanceSats: savings, spendableOnchainBalanceSats: savings, totalAnchorChannelsReserveSats: 0,
+            totalLightningBalanceSats: channels, lightningBalances: [], pendingBalancesFromChannelClosures: []
+        ))
     }
 
     private func openWallet() throws -> WalletViewModel {
@@ -117,6 +120,34 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             defaults.set(lightning, forKey: "totalLightningSats")
             defaults.set(total, forKey: "totalBalanceSats")
             try await assertStays(openWallet(), spending: 29978)
+        }
+    }
+
+    /// The node reports 8,000 sats less in Savings, on their way to Spending, and the app stops at any write of that update.
+    func testADepositCountsOnceWhereverTheAppStoppedInTheNodesUpdate() async throws {
+        leave(channels: 0, spark: 1978)
+        let wallet = try openWallet()
+        wallet.nodeLifecycleState = .running
+        sdk.balanceSats = 1978
+        await spark.onSdkEvent(.synced)
+        await assertStays(wallet, spending: 1978)
+
+        nodeReports(savings: 42000)
+        let stops = StoredValues(of: ["totalOnchainSats", "totalLightningSats", "totalBalanceSats"])
+        await wallet.updateBalanceState()
+        stops.stop()
+        XCTAssertEqual(wallet.totalBalanceSats, 43978)
+        XCTAssertGreaterThan(stops.domains.count, 1)
+        node.setCachedBalancesForTesting(nil)
+
+        sdk.balanceSats = 9978
+        await spark.refreshState()
+        for domain in stops.domains {
+            try defaults.setPersistentDomain(domain, forName: XCTUnwrap(Bundle.main.bundleIdentifier))
+            let reopened = try openWallet()
+            await reopened.updateBalanceState()
+            XCTAssertEqual(reopened.totalLightningSats, 9978)
+            XCTAssertEqual(reopened.totalBalanceSats, 51978)
         }
     }
 
@@ -192,6 +223,32 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await assertStays(wallet, spending: 9978)
     }
 
+    /// What the node reported can still hold what the exit was to bring to Savings.
+    func testAnUpdateFromBeforeAnExitWasCancelledDoesNotTellWhatIsNotSparks() async throws {
+        leave(channels: 0, spark: 9978)
+        let held = try HeldTransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
+        transfers = held
+        let wallet = try openWallet()
+        wallet.nodeLifecycleState = .running
+        sdk.balanceSats = 9978
+        await spark.onSdkEvent(.synced)
+        await assertStays(wallet, spending: 9978)
+
+        nodeReports(savings: 50000)
+        (isExiting, held.holds) = (true, true)
+        let update = Task { await wallet.updateBalanceState() }
+        await held.waitUntilHeld()
+        isExiting = false
+        held.release()
+        await update.value
+        node.setCachedBalancesForTesting(nil)
+
+        wallet.nodeLifecycleState = .stopped
+        sdk.balanceSats = 8470
+        await spark.refreshState()
+        await assertStays(wallet, spending: 9978)
+    }
+
     func testARunningNodesTotalsAreLeftToItsOwnUpdate() async throws {
         leave(channels: 0, spark: 1978)
         let wallet = try openWallet()
@@ -207,10 +264,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         wallet.nodeLifecycleState = .running
         sdk.balanceSats = 1978
         await spark.onSdkEvent(.synced)
-        node.setCachedBalancesForTesting(BalanceDetails(
-            totalOnchainBalanceSats: 50000, spendableOnchainBalanceSats: 50000, totalAnchorChannelsReserveSats: 0,
-            totalLightningBalanceSats: 20000, lightningBalances: [], pendingBalancesFromChannelClosures: []
-        ))
+        nodeReports(savings: 50000, channels: 20000)
         await wallet.updateBalanceState()
         await assertShows(wallet, spending: 21978)
         node.setCachedBalancesForTesting(nil)
@@ -276,6 +330,30 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         sparkPaysAlone()
         wallet.nodeLifecycleState = .running
         XCTAssertFalse(asks(wallet, sats: 9000), "The node runs")
+    }
+}
+
+/// What the app's preferences hold after each write of one of the keys, as an app that stopped there would find them.
+private final class StoredValues: NSObject {
+    private(set) var domains: [[String: Any]] = []
+    private let keys: [String]
+
+    init(of keys: [String]) {
+        self.keys = keys
+        super.init()
+        for key in keys {
+            UserDefaults.standard.addObserver(self, forKeyPath: key, context: nil)
+        }
+    }
+
+    func stop() {
+        for key in keys {
+            UserDefaults.standard.removeObserver(self, forKeyPath: key)
+        }
+    }
+
+    override func observeValue(forKeyPath _: String?, of _: Any?, change _: [NSKeyValueChangeKey: Any]?, context _: UnsafeMutableRawPointer?) {
+        domains.append(Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:])
     }
 }
 

@@ -279,7 +279,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         let transfers = BlockedTransferService(lightningService: service)
         let wallet = makeWallet(FakeNodeLifecycle(), transferService: transfers)
         await wallet.updateBalanceState()
-        XCTAssertEqual(wallet.totalBalanceSats, 70000)
+        XCTAssertEqual(wallet.totalOnchainSats, 50000)
         transfers.blocks = true
         let update = Task { await wallet.updateBalanceState() }
         for await _ in transfers.blocked {
@@ -296,8 +296,7 @@ final class WalletViewModelWipeTests: XCTestCase {
         XCTAssertEqual(wallet.totalOnchainSats, 0)
         XCTAssertEqual(wallet.totalLightningSats, 0)
         // Unknown again, so what the next wallet's Spark holds isn't added to this one's.
-        XCTAssertEqual(UserDefaults.standard.object(forKey: "lightningWithoutSparkSats") as? Int, -1)
-        XCTAssertEqual(UserDefaults.standard.object(forKey: "balanceWithoutSparkSats") as? Int, -1)
+        XCTAssertNil(UserDefaults.standard.object(forKey: WalletViewModel.satsWithoutSparkKey))
     }
 
     func testWipeGivesUpOnAStartThatHangsAndTouchesNothing() async throws {
