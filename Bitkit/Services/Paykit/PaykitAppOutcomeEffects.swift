@@ -153,9 +153,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         // By its ID, as the journal can fail to give the attempt.
         guard await toldPayments.once(attemptId, { await tell(notice, removals: removals) }).value else {
             // Paykit names it again with the next read of the feed, also once its identity is back, as this one isn't handled.
-            if case .paidAutomatically = notice {
-                throw Untold()
-            }
+            // By its Allowance, as the notice doesn't tell when the journal can't give the attempt.
+            guard payment?.allowance == nil, attempt?.allowance == nil else { throw Untold() }
             return
         }
         saveTold(attempt)

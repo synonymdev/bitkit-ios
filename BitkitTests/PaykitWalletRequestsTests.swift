@@ -1055,12 +1055,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     private func paymentEntry(
         _ attemptId: String, stage: PaymentStage = .finished, of request: RequestId? = nil, period: BillingPeriod? = nil,
-        endpoint: String = PaykitBitcoin.lightningBolt11, paidByMethod: Bool = true
+        endpoint: String = PaykitBitcoin.lightningBolt11, paidByMethod: Bool = true, allowance: Data? = nil
     ) -> PaymentEntry {
         PaymentEntry(
             attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]),
             payee: request?.payee ?? Data([2]), requestHash: request?.requestHash,
-            period: period, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
+            period: period, allowance: allowance, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
             commitPending: false, restored: false, paidByMethod: paidByMethod, proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
@@ -2870,14 +2870,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("the app closes before Paykit's answer", .paid, false, nil, .pending(attemptId: "a1"), [notice], [notice]),
             ("still open as Paykit answers", .submitting, false, nil, .pending(attemptId: "a1"), [], [notice]),
             ("failed", .failed, false, nil, .failed(attemptId: "a1", reason: "no route"), [], []),
-            ("signed out", .paid, true, nil, paid, [], [notice]),
+            ("signed out, not read as Paykit answers", .paid, true, { $0.breakStore() }, paid, [], [notice]),
         ]
         for (name, state, leaves, breaks, answer, early, inAll) in cases {
             ledger = PaykitMemoryLedger()
             let wallet = FakeWallet(plans: plans, orders: orders)
             self.wallet = wallet
             await wallet.set(requests: [request])
-            await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [])
+            await wallet.set(payments: [paymentEntry("a1", of: request.id, allowance: Data([1]))], outcomes: [])
             await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: answer), publicFailures: []))
             await wallet.set(begins: "a1")
             await wallet.holdPay()
@@ -2916,6 +2916,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             if leaves {
                 let untold = await wallet.acknowledged
                 XCTAssertEqual(untold, [], "Paykit names it again once its identity is back")
+                store.repairStore()
                 try await host.handleOutcomes(fromFeed: [paid], wallet: wallet)
             }
             if case .pending = answer {
