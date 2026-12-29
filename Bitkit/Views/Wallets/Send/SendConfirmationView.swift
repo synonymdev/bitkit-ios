@@ -518,6 +518,7 @@ struct SendConfirmationView: View {
                 isLoading: isSwipeLoading,
                 swipeProgress: $swipeProgress,
                 resetCount: swipeLock.idleReturns,
+                confirms: swipeConfirms,
                 onComplete: paySwiped
             )
         }
@@ -1127,6 +1128,25 @@ struct SendConfirmationView: View {
         }
     }
 
+    /// What a swipe on this review approves, as shown.
+    private var swipeConfirms: AnyHashable {
+        let terms: [AnyHashable?] = [
+            wallet.sendAmountSats,
+            app.paykitUsesUsdt ? app.paykitReviewedAmount : nil,
+            app.contactPaymentContext?.id,
+            app.scannedOnchainInvoice?.address,
+            app.scannedLightningInvoice?.bolt11,
+            app.selectedWalletToPayFrom,
+            hwSend.walletId,
+            // The fee on screen, as a hardware wallet's is only copied over.
+            app.selectedWalletToPayFrom == .onchain ? displayedTransactionFee : nil,
+            app.paykitRoute?.totalFeeSat,
+            app.paykitSwapRoute?.reviewedFeeSats,
+            tagManager.selectedTagsArray,
+        ]
+        return AnyHashable(terms)
+    }
+
     private func paySwiped() async throws {
         swipeLock.begin()
         defer { swipeLock.end() }
@@ -1540,9 +1560,9 @@ struct SendConfirmationView: View {
     }
 
     /// Whether a payment approved elsewhere can go out as this review has it: not from a hardware wallet, with coins the
-    /// user picks or for a fee that isn't known.
+    /// user picks, for a fee that isn't known, or through Spark to an address or a swap, whose cost this review shows.
     private var paysWithoutReview: Bool {
-        guard !isSwipeDisabled, !hwSend.isActive else { return false }
+        guard !isSwipeDisabled, !hwSend.isActive, app.paykitRoute?.serviceLeg == nil, app.paykitSwapRoute == nil else { return false }
         return app.selectedWalletToPayFrom != .onchain || transactionFee > 0 && settings.coinSelectionMethod != .manual
     }
 
