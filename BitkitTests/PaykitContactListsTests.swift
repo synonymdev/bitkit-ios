@@ -2311,14 +2311,17 @@ final class PaykitContactListsTests: XCTestCase {
             source.update { $0.now += 60 }
             await receive(lists, wallet)
         }
-        // Removed in another app of the identity since.
+        let beforeRemoval = await wallet.withdrawn
+        XCTAssertEqual(beforeRemoval.count, 2)
+        XCTAssertEqual(try PaykitContactListFile(url: file).load().withdrawing, [])
+        // Removed in another app of the identity since, which takes the new list back.
         await wallet.set(contacts: [])
         source.update { $0.now += PaykitContactLists.contactsReadPauseSecs }
         await receive(lists, wallet)
 
         let (published, withdrawn) = await (wallet.published, wallet.withdrawn)
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
-        XCTAssertEqual(withdrawn.count, 2)
+        XCTAssertEqual(withdrawn.count, 3)
     }
 
     func testARemovalFromAWalletThatIsClosedByItsTurnLeavesTheNextOnesList() async throws {
