@@ -4,9 +4,15 @@ import UserNotifications
 /// What the notices need of iOS.
 protocol PaykitNoticeCenter {
     func add(_ request: UNNotificationRequest) async throws
+    func deliveredIds() async -> [String]
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
 }
 
-extension UNUserNotificationCenter: PaykitNoticeCenter {}
+extension UNUserNotificationCenter: PaykitNoticeCenter {
+    func deliveredIds() async -> [String] {
+        await deliveredNotifications().map(\.request.identifier)
+    }
+}
 
 /// What the user hears about an Allowance.
 enum PaykitAllowanceEvent: Equatable {
@@ -20,6 +26,9 @@ enum PaykitAllowanceEvent: Equatable {
 /// Allowance outcomes reach the user as a notification banner when notifications are allowed in iOS and in Bitkit's settings, or as a
 /// toast.
 enum PaykitAllowanceNotifier {
+    /// Not `paykit-allowance-`, whose notifications from Bitkit 3.2 are removed at launch.
+    private static let idPrefix = "allowance-"
+
     /// `skipsWhileActive` posts nothing while the app is in the foreground, for an outcome whose request the app
     /// already shows in-app. Nothing is told once the identity it is for has left.
     @MainActor
@@ -51,12 +60,25 @@ enum PaykitAllowanceNotifier {
             content.sound = .default
             content.userInfo = ["bitkit_action": "paykit_allowance"]
             do {
-                // Not under `paykit-allowance-`, whose notifications from Bitkit 3.2 are removed at launch.
-                try await center.add(UNNotificationRequest(identifier: "allowance-\(UUID().uuidString)", content: content, trigger: nil))
+                let id = idPrefix + UUID().uuidString
+                try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                // `removeAll` can have looked before this one was there.
+                if ToastWindowManager.paymentToastRemovals != removals {
+                    center.removeDeliveredNotifications(withIdentifiers: [id])
+                }
             } catch {
                 guard ToastWindowManager.paymentToastRemovals == removals else { return }
                 fallback()
             }
+        }
+    }
+
+    /// Takes the notices away that iOS still shows, as the identity they are for is gone.
+    @discardableResult
+    static func removeAll(from center: PaykitNoticeCenter = UNUserNotificationCenter.current()) -> Task<Void, Never> {
+        Task {
+            let ids = await center.deliveredIds().filter { $0.hasPrefix(idPrefix) }
+            center.removeDeliveredNotifications(withIdentifiers: ids)
         }
     }
 

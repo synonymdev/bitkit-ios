@@ -69,11 +69,44 @@ final class ForegroundNotificationTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testTheNotificationsOfAnAllowanceGoWithTheIdentityTheyAreFor() async {
+        func post(to center: NoticeCenter) async {
+            await PaykitAllowanceNotifier.post(
+                title: "Paid", body: "Alex", isEnabled: true, authorization: { .authorized }, center: center
+            ) { XCTFail("It is a notification") }?.value
+        }
+        let center = NoticeCenter()
+        center.shown = ["spark-exit-1"]
+        await post(to: center)
+        XCTAssertEqual(center.shown.count, 2)
+        var removal: Task<Void, Never>?
+        ToastWindowManager.shared.removePaymentToasts { removal = PaykitAllowanceNotifier.removeAll(from: center) }
+        await removal?.value
+        XCTAssertEqual(center.shown, ["spark-exit-1"])
+
+        // One that iOS takes only while the identity leaves.
+        center.whileAdding = { ToastWindowManager.shared.removePaymentToasts {} }
+        await post(to: center)
+        XCTAssertEqual(center.shown, ["spark-exit-1"])
+    }
+
     private final class NoticeCenter: PaykitNoticeCenter {
-        private(set) var shown = [String]()
+        var shown = [String]()
+        /// Runs before a notification shows.
+        var whileAdding: @MainActor () -> Void = {}
 
         func add(_ request: UNNotificationRequest) async throws {
+            await whileAdding()
             shown.append(request.identifier)
+        }
+
+        func deliveredIds() async -> [String] {
+            shown
+        }
+
+        func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+            shown.removeAll(where: identifiers.contains)
         }
     }
 
