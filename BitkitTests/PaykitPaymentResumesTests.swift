@@ -215,6 +215,21 @@ final class PaykitPaymentResumesTests: XCTestCase {
         }
     }
 
+    func testAResumeThatFailedWithoutTheNodeIsAskedAgain() async throws {
+        payments.hasNode = false
+        payments.error = URLError(.notConnectedToInternet)
+        var onSpark = attempt(.paid)
+        onSpark.lightningSentOn = .spark
+
+        try await whileOpen(asks: 0) {
+            resumes.ended(onSpark)
+            try await expect(1)
+            payments.error = nil
+            resumes.returned()
+            try await expect(2)
+        }
+    }
+
     /// A pause can end just when a call that came before it cancels it.
     func testAPauseThatIsCancelledAsksNothing() async throws {
         let resumes = PaykitPaymentResumes { _ in try? await Task.sleep(for: .seconds(60)) }
