@@ -319,11 +319,35 @@ final class PaykitPaymentResumesTests: XCTestCase {
             resumes.callEnded(.decided)
             try await expect(5)
 
-            payments.uncertain = []
+            (payments.entries, payments.uncertain) = ([payment(.finished, paidByMethod: true)], [])
             resumes.returned()
             try await expect(6)
             resumes.returned()
             try await expect(6, "Paykit told how it ended")
+        }
+    }
+
+    /// Paykit told that it was paid, but couldn't write that down yet.
+    func testAPaymentSparkMadeThatStaysOpenIsAskedAboutWithTheNextNews() async throws {
+        payments.hasNode = false
+        payments.entries = [payment(.railPaid, paidByMethod: true)]
+        var onSpark = attempt(.paid)
+        onSpark.lightningSentOn = .spark
+        try await whileOpen {
+            resumes.ended(onSpark)
+            try await expect(2)
+            resumes.returned()
+            try await expect(3)
+        }
+
+        resumes.returned()
+        try await whileOpen {
+            try await expect(4)
+            payments.entries = [payment(.finished, paidByMethod: true)]
+            resumes.returned()
+            try await expect(5)
+            resumes.returned()
+            try await expect(5, "It is over")
         }
     }
 
@@ -352,9 +376,11 @@ final class PaykitPaymentResumesTests: XCTestCase {
         }
 
         resumes.returned()
-        payments.error = URLError(.notConnectedToInternet)
+        (payments.error, payments.uncertain) = (URLError(.notConnectedToInternet), [])
+        payments.onResume = { [payments] in payments.onResume = { payments.error = nil } }
         try await whileOpen(asks: 2) {
             try await expect(7, "Paykit wasn't reached the first time")
+            XCTAssertEqual(resumes.uncertain, [])
         }
     }
 

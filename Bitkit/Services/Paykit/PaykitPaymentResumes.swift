@@ -9,6 +9,11 @@ struct PaykitResumedPayments {
     let uncertain: Set<String>
     /// How many whole reads of the feed there were by Paykit's answer, as what the next one brings can decide those.
     let wholeReads: Int
+
+    /// The attempts still open after that, nil when that isn't known.
+    var open: Set<String>? {
+        entries.map { Set($0.filter(\.isOpen).map(\.attemptId)) }
+    }
 }
 
 /// Decides when Paykit asks the payment method how the payments ended. Paykit asks only when told to, and for that it goes through
@@ -60,6 +65,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// closed asks again.
     private var isSettled = false
     private var lastUncertain: Set<String> = []
+    /// Those still open when it asked last, among them one that was paid but whose end it couldn't write.
+    private var lastOpen: Set<String> = []
     private var readsAnswered = 0
     /// The last whole read of which all it brought is handled, by its number.
     private var readHandled = 0
@@ -185,12 +192,12 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         }
     }
 
-    /// The attempts Spark paid that Paykit is to be asked about without the node, nil for none: each once, and one it couldn't tell
-    /// of again with later news.
+    /// The attempts Spark paid that Paykit is to be asked about without the node, nil for none: each once, and one that stayed open
+    /// again with later news.
     private func takeSparkPaid() -> Set<String>? {
         lock.withLock {
             if newsCount != newsAsked {
-                askedSparkPaid.subtract(lastUncertain)
+                askedSparkPaid.subtract(lastOpen)
                 newsAsked = newsCount
             }
             let new = sparkPaid.subtracting(askedSparkPaid)
@@ -221,6 +228,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             wasOpened = false
             isSettled = false
             lastUncertain = []
+            lastOpen = []
             uncertainSince = [:]
             isPaymentNew = false
             reports = [:]
@@ -313,7 +321,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         Logger.info("Paykit asks how the payments ended: \(reason.rawValue)", context: "PaykitPaymentResumes")
         do {
             let resumed = try await resume()
-            let open = resumed.entries.map { Set($0.filter(\.isOpen).map(\.attemptId)) }
+            let open = resumed.open
             let hadNode = isNodeRunning()
             lock.withLock {
                 noteUncertain(resumed, after: reason)
@@ -341,6 +349,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             uncertainSince[attemptId] = resumed.wholeReads
         }
         lastUncertain = resumed.uncertain
+        lastOpen = resumed.open ?? sparkPaid
     }
 
     /// Why Paykit has to ask now, nil when nothing can have ended without it. While it makes a payment, which can take long, only what
