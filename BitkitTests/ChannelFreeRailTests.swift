@@ -15,6 +15,7 @@ final class ChannelFreeRailTests: XCTestCase {
     private var previousAttemptsStore: UserDefaults!
     private var previousRailSupported: (@Sendable () async -> Bool)!
     private var previousNow: (() -> Date)!
+    private var previousNodePayments: (() async -> [PaymentDetails]?)!
     /// The host app's saved attempts, put back after each test.
     private var savedAttempts: Data?
 
@@ -34,6 +35,7 @@ final class ChannelFreeRailTests: XCTestCase {
         previousRailSupported = service.channelFreeRailSupported
         service.channelFreeRailSupported = { true }
         previousNow = service.now
+        previousNodePayments = service.nodePayments
     }
 
     override func tearDown() {
@@ -44,6 +46,7 @@ final class ChannelFreeRailTests: XCTestCase {
         service.railAttemptsStore = previousAttemptsStore
         service.channelFreeRailSupported = previousRailSupported
         service.now = previousNow
+        service.nodePayments = previousNodePayments
         service.clearEventCallback()
         service.channelFreeRail = previousRail
         rail = nil
@@ -1566,7 +1569,8 @@ extension ChannelFreeRailTests {
 
     // MARK: - Restore
 
-    /// Marks the wallet restored `offset` seconds after the fixture invoice was created.
+    /// Marks the wallet restored `offset` seconds after the fixture invoice was created. Its node has no payment to list,
+    /// which it does before Spark is asked about an earlier one.
     private func restore(secondsAfterTheInvoice offset: Int) throws {
         let createdAt = try Int(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch())
         let service = Bitkit.LightningService.shared
@@ -1574,6 +1578,7 @@ extension ChannelFreeRailTests {
         snapshotAppDefaults("channelCount")
         service.markSparkHistoryUnseeded()
         service.now = previousNow
+        service.nodePayments = { [] }
     }
 
     /// Sets the clock two minutes past the fixture invoice's creation, while it can still be paid.
@@ -1699,9 +1704,9 @@ extension ChannelFreeRailTests {
         )
         let service = Bitkit.LightningService.shared
         let nodePayments = service.nodePayments
-        service.nodePayments = { [paid] }
         defer { service.nodePayments = nodePayments }
         try restore(secondsAfterTheInvoice: 60)
+        service.nodePayments = { [paid] }
         service.now = { Date(timeIntervalSince1970: createdAt + 120) }
         rail.syncedAfter = { _ in true }
         await service.listRailSendsIfUnseeded()

@@ -191,7 +191,15 @@ final class SparkAlonePaymentTests: XCTestCase {
         service.markSparkHistoryUnseeded()
         spark.sendStatus = .succeeded
 
-        await assertRefused()
+        // An ordinary send asks the node, which lists nothing, so Spark's operators decide.
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected nothing to be sent")
+        } catch {
+            XCTAssertTrue((error as? Bitkit.ChannelFreeRailSendRefused)?.isRestoredInvoiceUnverified == true, "\(error)")
+        }
+        XCTAssertEqual(nodeAsked, 1)
+        XCTAssertEqual(spark.sends, 0)
     }
 
     func testARestoreForgetsWhatWasKnownOfTheNodeSoItsNextListingAddsEverySend() async throws {
@@ -205,6 +213,7 @@ final class SparkAlonePaymentTests: XCTestCase {
 
         service.markSparkHistoryUnseeded()
 
+        XCTAssertNil(UserDefaults.standard.object(forKey: "channelCount"))
         XCTAssertFalse(sparkAlone())
         let older = String(repeating: "cd", count: 32)
         XCTAssertEqual(service.keptLdkAttempt(paymentHash: older, asksNode: true), .unlisted)
@@ -218,7 +227,8 @@ final class SparkAlonePaymentTests: XCTestCase {
 
     func testAnInvoiceListedWhileSparkPreparesAnOrdinarySendIsNotSentOverSpark() async throws {
         let service = service
-        let paid = try nodeSend(invoiceHash, at: 1)
+        // Stamped now, as the send's own listing comes first and the next one adds only what changed since about then.
+        let paid = try nodeSend(invoiceHash, at: UInt64(service.now().timeIntervalSince1970))
         spark.whilePreparing = {
             // Another send of the invoice reads the node's list, which keeps it.
             service.nodePayments = { [paid] }
@@ -229,6 +239,7 @@ final class SparkAlonePaymentTests: XCTestCase {
             _ = try await service.send(bolt11: Self.invoice)
             XCTFail("Expected nothing to be sent")
         } catch {}
+        XCTAssertTrue(try service.hasLdkAttempt(paymentHash: invoiceHash))
         XCTAssertEqual(spark.sends, 0)
     }
 
