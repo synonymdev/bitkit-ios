@@ -106,7 +106,8 @@ struct PaykitContactListRecords: Codable, Equatable {
     /// Whether a contact may still hold a list that this app of `identity` gave them, which it takes back when it leaves this
     /// device. Older records don't name their app.
     func hasListsToWithdraw(of identity: String, appId: Data) -> Bool {
-        PubkyPublicKeyFormat.matches(self.identity, identity) && (self.appId ?? appId) == appId && !(lists.isEmpty && withdrawing.isEmpty)
+        PubkyPublicKeyFormat.matches(self.identity, identity) && (self.appId ?? appId) == appId
+            && !(lists.isEmpty && withdrawing.isEmpty && given?.isEmpty != false)
     }
 }
 
@@ -515,8 +516,11 @@ actor PaykitContactLists {
             {
                 $0.begin(for: identity, appId: appId)
             }
+            // Also one whose list was dropped here: they can still hold the one before.
             $0.withdrawing.formUnion($0.lists.keys)
+            $0.withdrawing.formUnion($0.given ?? [])
             $0.lists = [:]
+            $0.given = nil
         }
         let contacts = (try? file.load().withdrawing.sorted()) ?? []
         await passEnded()

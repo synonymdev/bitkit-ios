@@ -2651,6 +2651,25 @@ final class PaykitContactListsTests: XCTestCase {
     }
 
     /// The feed was asked to send it, and ended before it did.
+    func testLeavingTakesBackFromAContactWhoseNewerListWasDroppedHere() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .used)])
+        await wallet.failNextPublishes([WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
+        await receive(lists, wallet)
+        let identity = try key(99).publicKey
+        XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, [:])
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity, appId: Data([1])))
+
+        await lists.withdrawAll(wallet)
+
+        let withdrawn = await wallet.withdrawn
+        XCTAssertEqual(withdrawn, [alice.bytes])
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity, appId: Data([1])))
+    }
+
     func testLeavingSendsTheWithdrawalOfAContactRemovedJustBefore() async throws {
         let bob = try key(2)
         let wallet = try makeWallet([bob])
