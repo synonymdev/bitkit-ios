@@ -1815,8 +1815,12 @@ class LightningService: NodeLifecycleService {
                     recheckBeforeSubmission: recheckBeforeSubmission,
                     beforeSubmission: { [weak self] in
                         try beforeSubmission()
-                        // Spark checks again before it retries the same attempt, which is already admitted.
-                        guard !didRecordAttempt else { return }
+                        // Spark checks again before it retries the same attempt, which is already admitted. The node may have
+                        // listed a send of the invoice since.
+                        guard !didRecordAttempt else {
+                            try self?.refuseKeptLdkAttempt(paymentHash: paymentHash, asksNode: asksNode)
+                            return
+                        }
                         do {
                             try self?.admitSend(paymentHash: paymentHash, on: .channelFree, since: mark, asksNode: asksNode)
                         } catch {
@@ -2330,6 +2334,20 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// The look at the kept hashes right before a Spark send, and before Spark tries one again.
+    private func refuseKeptLdkAttempt(paymentHash: String?, asksNode: Bool) throws {
+        guard let hash = paymentHash?.lowercased() else { return }
+        try eventCallbackLock.withLock { try lockedRefuseKeptLdkAttempt(paymentHash: hash, asksNode: asksNode) }
+    }
+
+    /// Callers hold `eventCallbackLock`.
+    private func lockedRefuseKeptLdkAttempt(paymentHash hash: String, asksNode: Bool) throws {
+        let kept = lockedKeptLdkAttempt(paymentHash: hash, asksNode: asksNode)
+        if !asksNode || kept == .held {
+            try refuseKeptLdkAttempt(kept, paymentHash: hash)
+        }
+    }
+
     /// An invoice must never go out on both rails: an earlier attempt still pending on `rails` refuses the payment as a
     /// duplicate, as LDK does its own, and a settled one returns its hash as paid. A failed or unknown one lets the
     /// payment go. While either rail can't list its payments, an invoice it was sent over is refused as pending too.
@@ -2763,10 +2781,7 @@ class LightningService: NodeLifecycleService {
                 throw Self.pendingDuplicate(paymentHash: hash)
             }
             if rail == .channelFree {
-                let kept = lockedKeptLdkAttempt(paymentHash: hash, asksNode: asksNode)
-                if !asksNode || kept == .held {
-                    try refuseKeptLdkAttempt(kept, paymentHash: hash)
-                }
+                try lockedRefuseKeptLdkAttempt(paymentHash: hash, asksNode: asksNode)
             }
             if rail == .ldk {
                 ldkSendsInFlight[hash, default: 0] += 1

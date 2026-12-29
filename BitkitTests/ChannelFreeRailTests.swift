@@ -2294,6 +2294,22 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(rail.sends, 1)
     }
 
+    func testASparkSendIsNotTriedAgainOnceTheNodeListedTheInvoice() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        rail.balanceSats = 100_000
+        rail.submissionChecks = 2
+        rail.beforeRetry = { service.recordLdkAttempt(paymentHash: hash) }
+
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected no second try")
+        } catch {}
+
+        XCTAssertEqual(rail.sends, 0)
+        XCTAssertNotNil(service.railSendHolds[hash], "The first try may have gone out")
+    }
+
     func testASparkSendFailingBeforeItRecordsItsAttemptTakesNoHold() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
@@ -3185,6 +3201,8 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
     var beforeSubmit: (() -> Void)?
     /// How often the send checks `beforeSubmission`, as Spark does again before each retry of the same attempt.
     var submissionChecks = 1
+    /// Runs before each check that follows the first.
+    var beforeRetry: (() -> Void)?
     /// Thrown after the send was submitted, as when the connection drops inside Spark's send.
     var errorAfterSubmission: Error?
     /// Whether the rail's last sync reached it, after the given seconds when there are any.
@@ -3221,7 +3239,10 @@ private final class FakeRail: Bitkit.ChannelFreeLightningRail {
         }
         try await recheckBeforeSubmission()
         beforeSubmit?()
-        for _ in 0 ..< submissionChecks {
+        for check in 0 ..< submissionChecks {
+            if check > 0 {
+                beforeRetry?()
+            }
             try beforeSubmission()
         }
         if let refusalAfterSubmission {
