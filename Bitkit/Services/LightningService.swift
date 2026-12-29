@@ -290,6 +290,7 @@ class LightningService: NodeLifecycleService {
     /// Counts attempts recorded in this run, so a listing drops a hash just when the hash was recorded before the
     /// listing was read, never a retry recorded while it was read.
     private var attemptRecords = 0
+    private var ldkWipes = 0
     /// Per store key, the `attemptRecords` count at each hash's latest record.
     private var attemptRecordedAt: [String: [String: Int]] = [:]
     /// Node sends under way, counted per hash, so a listing that shows only an earlier failed attempt doesn't drop their
@@ -875,6 +876,8 @@ class LightningService: NodeLifecycleService {
         let directory = Env.ldkStorage(walletIndex: walletIndex)
         guard FileManager.default.fileExists(atPath: directory.path) else {
             Logger.warn("No directory found to wipe: \(directory.path)")
+            // The app may have ended right after the folder was removed.
+            forgetLdkAttempts()
             return
         }
 
@@ -1909,8 +1912,11 @@ class LightningService: NodeLifecycleService {
     /// Set once the node's own list has filled `ldkAttemptsKey`, as node payments made before it was kept carry no hash
     /// there. Until then an unlistable node refuses every Spark payment.
     static let ldkAttemptsSeededKey = "ldkAttemptedPaymentHashesSeeded"
-    /// Set once a node listing left every pending and paid send of the node kept, until the limit drops one.
-    static let ldkAttemptsCompleteKey = "ldkAttemptedPaymentHashesComplete"
+    /// When, in seconds, the last node listing that left every pending and paid send of the node kept was read; no value
+    /// before one did, and once the limit dropped one.
+    static let ldkAttemptsListedAtKey = "ldkAttemptedPaymentHashesListedAt"
+    /// How far before the last listing a send may have changed and still be added by the next one.
+    private static let ldkAttemptsListingOverlapSeconds = 86400
     /// When the wallet was restored, in seconds since 1970, until Spark lists its sends after a sync since. No backup
     /// keeps `railAttemptsKey`, so that listing fills it, and the sends Spark listed hold the node after a relaunch.
     static let sparkHistoryUnseededSinceKey = "sparkHistoryUnseededSince"
@@ -2020,7 +2026,6 @@ class LightningService: NodeLifecycleService {
                 || !listed.contains(hash) && isExpired(hash, Self.unlistedAttemptSettleSeconds))
         }
         var excess = unsettled.count - Self.railAttemptsLimit
-        let overLimit = max(0, excess)
         var kept: [String] = []
         for hash in unsettled {
             if excess > 0, !live.contains(hash), expiries[hash] == nil, paid.contains(hash) || !listed.contains(hash) {
@@ -2029,8 +2034,8 @@ class LightningService: NodeLifecycleService {
                 kept.append(hash)
             }
         }
-        if key == Self.ldkAttemptsKey, excess < overLimit {
-            railAttemptsStore.set(false, forKey: Self.ldkAttemptsCompleteKey)
+        if key == Self.ldkAttemptsKey, kept.count < unsettled.count {
+            railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)
         }
         guard kept.count < hashes.count else { return }
         let keptSet = Set(kept)
@@ -2059,7 +2064,9 @@ class LightningService: NodeLifecycleService {
     /// The attempts recorded so far and the sends in flight, read before a listing so a trim or release from it skips
     /// the retries recorded since, and the ones in flight then that ended while it was read.
     var attemptMark: AttemptMark {
-        eventCallbackLock.withLock { AttemptMark(records: attemptRecords, railInFlight: railSendsInFlight, ldkInFlight: Set(ldkSendsInFlight.keys)) }
+        eventCallbackLock.withLock {
+            AttemptMark(records: attemptRecords, wipes: ldkWipes, railInFlight: railSendsInFlight, ldkInFlight: Set(ldkSendsInFlight.keys))
+        }
     }
 
     /// Skipped when a node send of the invoice is in flight, or was recorded since `mark`, as that send holds it again.
@@ -2131,7 +2138,8 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.ldkAttemptsKey))
             attemptRecordedAt[Self.ldkAttemptsKey] = nil
             railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
-            railAttemptsStore.set(true, forKey: Self.ldkAttemptsCompleteKey)
+            railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)
+            ldkWipes += 1
         }
     }
 
@@ -2140,33 +2148,27 @@ class LightningService: NodeLifecycleService {
     @discardableResult
     private func listNodePaymentsKeepingAttempts() async -> (payments: [PaymentDetails], live: Set<String>, mark: AttemptMark)? {
         let mark = attemptMark
+        let readAt = Int(now().timeIntervalSince1970)
         guard let payments = await nodePayments() else { return nil }
-        let live = keepLdkAttempts(from: payments, since: mark)
+        let live = keepLdkAttempts(from: payments, since: mark, readAt: readAt)
         return (payments, live, mark)
     }
 
     /// Keeps the hashes of the node's pending and paid outbound payments, once, so those made before hashes were kept
     /// hold Spark while the node can't list them. Then drops the ones listed only as failed that were recorded before
     /// the listing was read (`mark`), and trims paid ones past the limit. Returns the hashes still live.
-    private func keepLdkAttempts(from payments: [PaymentDetails], since mark: AttemptMark) -> Set<String> {
+    private func keepLdkAttempts(from payments: [PaymentDetails], since mark: AttemptMark, readAt: Int) -> Set<String> {
         let outbound = payments.filter { $0.direction == .outbound }
         let sends = outbound
             .filter { $0.status != .failed }
             .sorted { $0.latestUpdateTimestamp < $1.latestUpdateTimestamp }
         let hashes = { (status: PaymentStatus) in Set(outbound.filter { $0.status == status }.map { $0.id.lowercased() }) }
         return eventCallbackLock.withLock {
-            let isComplete = railAttemptsStore.bool(forKey: Self.ldkAttemptsCompleteKey)
-            if !isComplete || !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) {
-                let kept = railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? []
-                let seeded = sends.map { $0.id.lowercased() }.filter { !kept.contains($0) }
-                railAttemptsStore.set(seeded + kept, forKey: Self.ldkAttemptsKey)
-                railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
-            }
-            if !isComplete {
-                keepExpiries(of: sends, key: Self.ldkAttemptsKey)
-                // The trim below takes it back if the limit drops one.
-                railAttemptsStore.set(true, forKey: Self.ldkAttemptsCompleteKey)
-            }
+            // A listing read before a wipe is the old wallet's.
+            guard mark.wipes == ldkWipes else { return hashes(.pending) }
+            addListedSends(sends)
+            // The trim below takes it back if the limit drops one.
+            railAttemptsStore.set(readAt, forKey: Self.ldkAttemptsListedAtKey)
             let live = hashes(.pending).union(attemptsLive(since: mark, key: Self.ldkAttemptsKey))
             let paid = hashes(.succeeded).subtracting(live)
             let listed = Set(outbound.map { $0.id.lowercased() })
@@ -2175,6 +2177,23 @@ class LightningService: NodeLifecycleService {
             )
             return live
         }
+    }
+
+    /// Adds the node's pending and paid sends that aren't kept, with their expiries: all of them while no listing left them
+    /// all kept, and on the first one ever, otherwise those that changed since the last listing, as when the same wallet
+    /// paid on another phone. So old invoices aren't parsed at every start. Under `eventCallbackLock`.
+    private func addListedSends(_ sends: [PaymentDetails]) {
+        let listedAt = railAttemptsStore.object(forKey: Self.ldkAttemptsListedAtKey) as? Int
+        let isFirst = listedAt == nil || !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey)
+        let changedSince = isFirst ? 0 : max(0, (listedAt ?? 0) - Self.ldkAttemptsListingOverlapSeconds)
+        let recent = sends.filter { $0.latestUpdateTimestamp >= UInt64(changedSince) }
+        let kept = railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? []
+        let known = Set(kept)
+        let added = recent.map { $0.id.lowercased() }.filter { !known.contains($0) }
+        // The limit drops from the front, where the node's older sends go and newer ones don't.
+        railAttemptsStore.set(isFirst ? added + kept : kept + added, forKey: Self.ldkAttemptsKey)
+        railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
+        keepExpiries(of: recent, key: Self.ldkAttemptsKey)
     }
 
     /// Keeps the expiry of each listed send's invoice where none is kept yet. Under `eventCallbackLock`.
@@ -2210,7 +2229,7 @@ class LightningService: NodeLifecycleService {
     }
 
     var hasCompleteLdkAttempts: Bool {
-        eventCallbackLock.withLock { railAttemptsStore.bool(forKey: Self.ldkAttemptsCompleteKey) }
+        eventCallbackLock.withLock { railAttemptsStore.object(forKey: Self.ldkAttemptsListedAtKey) != nil }
     }
 
     var hasSeededLdkAttempts: Bool {
@@ -4016,6 +4035,8 @@ extension LightningService {
 /// The attempts recorded and the sends in flight on each rail when a listing was about to be read.
 struct AttemptMark {
     let records: Int
+    /// How often the node's sends had been forgotten.
+    let wipes: Int
     let railInFlight: Set<String>
     let ldkInFlight: Set<String>
 }
