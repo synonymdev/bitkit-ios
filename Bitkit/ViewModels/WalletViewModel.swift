@@ -33,8 +33,8 @@ class WalletViewModel: ObservableObject {
 
     /// The same for `balanceInTransferToSpending`, which isn't stored; nil before the first update of a launch.
     private var transferToSpendingWithoutSparkSats: Int?
-    /// Counts the wipes, so an update that began before one shows nothing after it.
-    private var balanceWipes = 0
+    /// Counts the wipes, so an update that began before one shows nothing after it, also one of an earlier view model.
+    private static var balanceWipes = 0
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
     @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
 
@@ -1768,7 +1768,7 @@ class WalletViewModel: ObservableObject {
     }
 
     func updateBalanceState() async {
-        let wipes = balanceWipes
+        let wipes = Self.balanceWipes
         let beganExiting = isSparkExiting()
         if nodeLifecycleState != .running {
             // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit and the totals
@@ -1788,7 +1788,7 @@ class WalletViewModel: ObservableObject {
         do {
             try? await transferService.syncTransferStates()
             let state = try await balanceManager.deriveBalanceState(exitInTransfer: SparkExitManager.shared.inTransfer)
-            guard wipes == balanceWipes else { return }
+            guard wipes == Self.balanceWipes else { return }
             let spark = SparkManager.shared
             balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
             transferToSpendingWithoutSparkSats = Int(state.balanceInTransferToSpending)
@@ -1824,7 +1824,7 @@ class WalletViewModel: ObservableObject {
                 monitoredTypes: monitoredTypes
             ) {
                 let fundableSats = await Int(maxChannelFundableAmount(fundableBalance: fundableBalance))
-                guard wipes == balanceWipes else { return }
+                guard wipes == Self.balanceWipes else { return }
                 channelFundableBalanceSats = fundableSats
             }
 
@@ -2594,7 +2594,7 @@ class WalletViewModel: ObservableObject {
         probeOutcomes.removeAll()
 
         // Reset AppStorage display values
-        balanceWipes += 1
+        Self.balanceWipes += 1
         totalBalanceSats = 0
         totalOnchainSats = 0
         totalLightningSats = 0
