@@ -10,6 +10,8 @@ protocol PaykitListsWallet: PaykitContactsWallet {
     func identity() async throws -> Data
     func appId() async throws -> Data
     func publishListTo(recipient: Data, endpoints: [PrivateListEndpoint]) async throws
+    /// From the wallet's own copy of the contacts, so another device's change shows once a read of the feed brought it.
+    func keptPeer(peer: Data) async throws -> KeptPeer
     /// From the wallet's own copy, as Paykit knows it after a read of the feed. `used` is what the contact says and doesn't
     /// show that money arrived.
     func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints]
@@ -74,6 +76,8 @@ struct PaykitContactListRecords: Codable, Equatable {
     var paymentHashes: [String: [String]] = [:]
     /// Contacts who ever sent this app a list, also after they were removed.
     var senders: Set<String>?
+    /// Contacts this app gave a list, or tried to, and hasn't taken it back from.
+    var given: Set<String>?
 
     /// Starts anew for another identity, and without the lists of an app of it that was removed since.
     mutating func begin(for identity: String, appId: Data) {
@@ -81,8 +85,15 @@ struct PaykitContactListRecords: Codable, Equatable {
             self = PaykitContactListRecords(identity: identity)
         }
         if self.appId != appId {
-            (self.appId, lists, withdrawing, senders) = (appId, [:], [], nil)
+            (self.appId, lists, withdrawing, senders, given) = (appId, [:], [], nil, nil)
         }
+    }
+
+    /// Drops the contact's list, which Paykit then has to take back.
+    mutating func endList(of contact: String) {
+        lists[contact] = nil
+        given?.remove(contact)
+        withdrawing.insert(contact)
     }
 
     mutating func give(_ list: List, to contact: String) {
@@ -436,8 +447,7 @@ actor PaykitContactLists {
         retries[contact] = nil
         // Before the withdrawal, so a removal cut short leaves a contact without a list, who gets a new one.
         try? file.update {
-            $0.lists[contact] = nil
-            $0.withdrawing.insert(contact)
+            $0.endList(of: contact)
         }
         await withdrawList(of: contact, wallet)
         sendQueued()
@@ -626,14 +636,58 @@ actor PaykitContactLists {
         let unsettled = Set(unsettledRemovals.keys)
         // The end of the save starts the pass that sends the list just made, so nothing else holds that one up.
         guard added.isEmpty else { return }
-        let contacts = try await readContacts(wallet).filter { !unsettled.contains($0) }
+        var contacts = try await readContacts(wallet).filter { !unsettled.contains($0) }
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
+        contacts = try await endLists(contacts, waiting: waiting, wallet, attempt)
         let outdated = try await renewLists(contacts, waiting: waiting, wallet, attempt)
         let ready = contacts.filter { !outdated.contains($0) && canTry($0) }
         try await backUpLists(of: ready, attempt)
         try await sendLists(to: ready, wallet, attempt)
         try await repeatWithdrawals(except: contacts, wallet, attempt)
+    }
+
+    /// Takes back the list of each contact who was removed or blocked on another device. Paykit is asked about those who got
+    /// one and are no contact any more, and those it says wait for a new one, before they get it. Returns `contacts` without
+    /// the ones it took back or gives none. A pass runs only once a whole read of the feed was made, and the contacts are
+    /// read again before Paykit is asked: one added elsewhere in between would otherwise lose their list.
+    private func endLists(
+        _ contacts: [String], waiting: [ListWaitingForEndpoints], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
+    ) async throws -> [String] {
+        let given = try file.load().given ?? []
+        let waiting = Set(waiting.compactMap { (try? PaykitWalletContacts.publicKey($0.recipient)).map(Self.key) })
+            .intersection(contacts)
+        guard !given.isSubset(of: contacts) || !waiting.isEmpty else { return contacts }
+        let changes = contactChanges
+        let entries = try await PaykitWalletContacts.contacts(in: wallet.allowList())
+        try attempt.check()
+        // Kept, so the next pass doesn't go by the older read and give an ended one a new list.
+        contactsRead(entries, of: wallet, asOf: changes)
+        let listed = entries.map { Self.key($0.publicKey) }
+        var ended: Set<String> = []
+        for contact in given.subtracting(listed).union(waiting).sorted() {
+            let standing: KeptPeer
+            do {
+                standing = try await wallet.keptPeer(peer: PaykitWalletContacts.peer(contact))
+            } catch {
+                Logger.warn("Contact of a private payment list not checked: \(PaykitWalletService.describe(error))", context: Self.context)
+                continue
+            }
+            try attempt.check()
+            // Saved or removed here meanwhile.
+            guard changes == contactChanges, added[contact] == nil, !removed.contains(contact) else { continue }
+            switch standing {
+            case .notKept, .blocked:
+                ended.insert(contact)
+                if try file.load().given?.contains(contact) == true {
+                    retries[contact] = nil
+                    try file.update { $0.endList(of: contact) }
+                }
+            case .kept, .unknown:
+                break
+            }
+        }
+        return contacts.filter { !ended.contains($0) }
     }
 
     /// Gives the contacts just added here their list before anything else is read. One whose save hasn't ended by the time the
@@ -845,6 +899,8 @@ actor PaykitContactLists {
             }
             // Removed meanwhile.
             guard try file.load().lists[contact] == list, !removed.contains(contact) else { continue }
+            // Before it goes out, so one whose answer is lost is taken back too.
+            try file.update { $0.given = ($0.given ?? []).union([contact]) }
             let send = Task {
                 let peer = try PaykitWalletContacts.peer(contact)
                 do {
