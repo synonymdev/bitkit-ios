@@ -1494,6 +1494,7 @@ struct AppScene: View {
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
         if returnedFromBackground {
             paymentRequestPresenter.forgetFailed()
+            SparkManager.shared.appReturnedFromBackground()
         }
 
         if newPhase == .active {

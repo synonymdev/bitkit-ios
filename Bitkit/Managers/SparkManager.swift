@@ -70,6 +70,11 @@ final class SparkManager: ChannelFreeLightningRail {
         isBalanceFromBeforeAway = true
     }
 
+    /// Spark can have synced while the app was still away, and money can have come after that.
+    func appReturnedFromBackground() {
+        isBalanceFromBeforeAway = true
+    }
+
     /// As `readySendableSats`, but observed.
     var sendableNowSats: UInt64? {
         canPayAlone ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
