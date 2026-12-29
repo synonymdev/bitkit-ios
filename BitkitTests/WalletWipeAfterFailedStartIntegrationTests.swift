@@ -87,6 +87,10 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
             return XCTFail("Expected errorStarting, got \(wallet.nodeLifecycleState)")
         }
         XCTAssertTrue(lightning.hasNode, "A failed start leaves the node built")
+        // The wallet's start also started Spark, which goes on by itself and may still be syncing into its folder. A
+        // wipe in the middle of that can fail to delete the folder, so Spark's start ends first: this one joins it, and
+        // the sync it asks for ends after the one already under way.
+        await SparkManager.shared.start(walletIndex: walletIndex)
 
         let store = FakePinLockoutStore()
         let executor = NodeWipeExecutor(wallet: wallet, store: store)

@@ -525,9 +525,11 @@ final class LnurlPayConfirmTests: XCTestCase {
         let (continuing, amount) = (SendAmountContinue(), AmountInputViewModel())
         let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
         amount.updateFromSats(1500, currency: currency)
+        let wallet = WalletViewModel()
+        wallet.maxSendLightningSats = 10000
         let view = LnurlPayAmount(navigationPath: .constant([]), amountViewModel: amount, continuing: continuing)
             .environmentObject(app)
-            .environmentObject(WalletViewModel())
+            .environmentObject(wallet)
             .environmentObject(currency)
             .environmentObject(SettingsViewModel.shared)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -538,6 +540,8 @@ final class LnurlPayConfirmTests: XCTestCase {
             window.rootViewController = nil
         }
         window.rootViewController?.view.layoutIfNeeded()
+        // The screen notices an edit only once it has appeared, which it shows by capping the amount.
+        await eventually("the screen is up") { amount.maxAmountOverride != nil }
         let hold = AsyncStream.makeStream(of: Void.self)
         var end: Error?
         let lookup = Task {
