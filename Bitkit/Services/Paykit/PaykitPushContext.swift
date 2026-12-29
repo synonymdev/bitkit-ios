@@ -43,7 +43,7 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
     }
 
     static func settledIDs(_ requests: [PaykitIncomingRequest]) -> Set<PaykitIncomingRequest.ID> {
-        Set(requests.compactMap { [.paid, .cancelled, .declined, .expired].contains($0.status) ? $0.id : nil })
+        Set(requests.compactMap { [.paid, .cancelled, .declined, .expired, .blocked].contains($0.status) ? $0.id : nil })
     }
 
     func forgetNotified(_ settled: Set<PaykitIncomingRequest.ID>) {

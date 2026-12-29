@@ -95,8 +95,9 @@ final class PaykitPushWakeTests: XCTestCase {
 
     func testOnlyTheAlertsOfTheIdentitysOwnSettledRequestsGo() {
         let (paid, open) = (request(.paid, hash: 1), request(hash: 2))
-        let settled = PaykitPushContext.settledIDs([paid, open, request(.cancelled, hash: 3), request(.expired, hash: 4)])
-        XCTAssertEqual(settled.count, 3)
+        let others = [request(.cancelled, hash: 3), request(.expired, hash: 4), request(.blocked, hash: 5)]
+        let settled = PaykitPushContext.settledIDs([paid, open] + others)
+        XCTAssertEqual(settled, Set(([paid] + others).map(\.id)))
         func goes(_ request: PaykitIncomingRequest, for identity: String) -> Bool {
             let info = [PaykitPushContext.identityKey: self.identity, PaykitPushContext.requestKey: PaykitShownRequests.text(request.id)]
             return PaykitPushWake.isAlert(info, of: settled, for: identity)
