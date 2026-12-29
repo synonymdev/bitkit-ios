@@ -2894,7 +2894,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
                     isToldByApp: { _, _ in false }, noteToldPaid: { try journal.noteToldPaid($0) }
                 )
             }
-            let host = host(destinations: destinations, effects: effects(journal), journal: journal)
+            let first = effects(journal)
+            let host = host(destinations: destinations, effects: first, journal: journal)
             let payment = Task { try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true }) }
             await eventually("Paykit pays, \(name)") { await wallet.isPaying }
             if leaves {
@@ -2903,13 +2904,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             try journal.update("a1") { $0.state = state }
 
-            if early.isEmpty {
-                try await Task.sleep(for: .milliseconds(50))
-            } else {
-                await eventually("it is told, \(name)") { !told.withLock { $0 }.isEmpty }
-                await eventually("that is saved, \(name)") { store.saved.first?.isToldPaid == true }
-            }
+            await first.toldPayments.settled()
             XCTAssertEqual(told.withLock { $0 }, early, name)
+            XCTAssertEqual(store.saved.first?.isToldPaid == true, !early.isEmpty, name)
             breaks?(store)
 
             await wallet.endPay()

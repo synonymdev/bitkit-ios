@@ -427,25 +427,21 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
     func testAWalletThatClosesWaitsUntilItIsSavedThatAPaymentWasTold() async throws {
         let (payment, attempt, _) = try automaticPayment()
         var effects = effects(on: PaykitMemoryJournalStore([attempt])) { _ in true }
-        let (saving, release) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
+        let (saving, closed) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
+        let isSaved = OSAllocatedUnfairLock(initialState: false)
         effects.noteToldPaid = { _ in
             saving.fulfill()
-            release.wait()
+            // Only a close that doesn't wait ends before this does.
+            _ = closed.wait(timeout: .now() + 0.5)
+            isSaved.withLock { $0 = true }
         }
         effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
         await fulfillment(of: [saving], timeout: 5)
 
-        let isSaved = OSAllocatedUnfairLock(initialState: false)
-        let closing = Task { [toldPayments = effects.toldPayments] in
-            await PaykitWalletService.drain(toldPayments: toldPayments)
-            return isSaved.withLock { $0 }
-        }
-        try await Task.sleep(for: .milliseconds(50))
-        isSaved.withLock { $0 = true }
-        release.signal()
+        await PaykitWalletService.drain(toldPayments: effects.toldPayments)
 
-        let waited = await closing.value
-        XCTAssertTrue(waited)
+        XCTAssertTrue(isSaved.withLock { $0 })
+        closed.signal()
     }
 
     /// A sign-out keeps the payment, whose outcome can come once the same identity is back. Its notice counts only once iOS took it or
