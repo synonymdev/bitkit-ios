@@ -1883,23 +1883,35 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAPaymentTheRailReportsIsNews() throws {
         let service = Bitkit.LightningService.shared
+        // What the app itself keeps about its sends over the rail, which the report here must leave as it is.
+        let keys = [
+            "channelFreeRailAttemptedPaymentHashes", "channelFreeRailAttemptedPaymentHashesExpiries",
+            "channelFreeRailUncertainSendFailedAt",
+        ]
+        snapshotAppDefaults(keys[0], keys[1], keys[2])
+        for key in keys {
+            UserDefaults.standard.set([key], forKey: key)
+        }
         let attempts = service.railAttemptsStore
         service.railAttemptsStore = try makeIsolatedDefaults()
         defer { service.railAttemptsStore = attempts }
         let hash = String(repeating: "ab", count: 32)
         let heard = OSAllocatedUnfairLock(initialState: [String]())
-        let listening = Bitkit.LightningService.shared.paymentEnds.sink { hash in heard.withLock { $0.append(hash) } }
+        let listening = service.paymentEnds.sink { hash in heard.withLock { $0.append(hash) } }
         defer {
             listening.cancel()
-            Bitkit.LightningService.shared.clearEventCallback()
-            Bitkit.LightningService.shared.forgetRailAttempts()
+            service.clearEventCallback()
         }
 
-        Bitkit.LightningService.shared.emitChannelFreeRailEvent(
+        service.emitChannelFreeRailEvent(
             .paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0)
         )
+        service.forgetRailAttempts()
 
         XCTAssertEqual(heard.withLock { $0 }, [hash])
+        for key in keys {
+            XCTAssertEqual(UserDefaults.standard.stringArray(forKey: key), [key], key)
+        }
     }
 
     func testALightningSendNothingLeftFailsTheAttempt() async throws {
