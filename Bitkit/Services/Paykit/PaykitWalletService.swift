@@ -1028,6 +1028,7 @@ final class PaykitWalletService: Sendable {
         // From here on, as the wallet is closed for most of it.
         await PaykitWalletStarts.shared.begin()
         defer { PaykitWalletStarts.end() }
+        await PaykitPushRegistration.shared.forgetRegistration()
         guard enrollment.replaced == nil else { return try await Self.openWithNewestBackup() }
         try await PaykitTakeBack(
             newestBackup: {

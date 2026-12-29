@@ -113,6 +113,12 @@ final class PaykitPushRegistration {
         }
     }
 
+    /// This phone carries on with a wallet that another one had, which registered itself for the same app meanwhile. So the next refresh
+    /// registers this phone again.
+    func forgetRegistration() {
+        registered = nil
+    }
+
     func finishWithdrawal(_ installation: PaykitPushContext.Installation, send: @escaping () async throws -> Void) async -> Bool {
         guard store.owesWithdrawal(installation) else { return true }
         await withdraw(installation, send: send)

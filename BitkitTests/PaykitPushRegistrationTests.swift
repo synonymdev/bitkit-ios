@@ -84,6 +84,9 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let second = PaykitPushRegistration(store: store)
         try await second.register(context(app: 2), token: "new", attempt: attempt) { calls.append("launch") }
         XCTAssertEqual(calls, ["initial", "refresh", "replacement", "launch"])
+        second.forgetRegistration()
+        try await second.register(context(app: 2), token: "new", attempt: attempt) { calls.append("took over") }
+        XCTAssertEqual(calls.last, "took over", "Another phone was registered under the same app meanwhile")
     }
 
     func testFailedWithdrawalSurvivesRestartWithoutNamesOrRequestsUntilSameInstallationCanRetry() async throws {
