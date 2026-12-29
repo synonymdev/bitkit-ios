@@ -300,48 +300,81 @@ final class PaykitPaymentResumesTests: XCTestCase {
 
     func testAPaymentSparkMadeThatPaykitCantTellOfIsAskedAboutAgainWithEachNewsOrReturn() async throws {
         payments.hasNode = false
+        payments.entries = [payment(.paying)]
         payments.uncertain = ["a1"]
         var onSpark = attempt(.paid)
         onSpark.lightningSentOn = .spark
 
-        try await whileOpen(asks: 0) {
+        try await whileOpen {
             resumes.ended(onSpark)
-            try await expect(1)
+            try await expect(2)
             XCTAssertEqual(resumes.uncertain, ["a1"])
             resumes.feedWasRead()
-            try await expect(1, "A read alone is no news of a payment")
+            try await expect(2, "A read alone is no news of a payment")
             resumes.returned()
-            try await expect(2)
-            resumes.ended(attempt(.failed, "a2"))
             try await expect(3)
+            resumes.ended(attempt(.failed, "a2"))
+            try await expect(4)
             resumes.callBegan()
             resumes.callEnded(.decided)
-            try await expect(4)
+            try await expect(5)
 
             payments.uncertain = []
             resumes.returned()
-            try await expect(5)
+            try await expect(6)
             resumes.returned()
-            try await expect(5, "Paykit told how it ended")
+            try await expect(6, "Paykit told how it ended")
+        }
+    }
+
+    /// The wallet closes in the background, and opens as the app comes back.
+    func testAReturnToAClosedWalletWithoutTheNodeAsksOnce() async throws {
+        payments.hasNode = false
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        var onSpark = attempt(.paid)
+        onSpark.lightningSentOn = .spark
+        try await whileOpen {
+            resumes.ended(onSpark)
+            try await expect(2)
+        }
+
+        resumes.returned()
+        try await whileOpen {
+            try await expect(3)
+            XCTAssertEqual(resumes.uncertain, ["a1"])
+        }
+
+        resumes.returned()
+        payments.onResume = { [resumes] in resumes.returned() }
+        try await whileOpen(asks: 2) {
+            try await expect(5, "The app came back once more while Paykit was asked")
+        }
+
+        resumes.returned()
+        payments.error = URLError(.notConnectedToInternet)
+        try await whileOpen(asks: 2) {
+            try await expect(7, "Paykit wasn't reached the first time")
         }
     }
 
     func testAReturnWhilePaykitIsAskedWithoutTheNodeHasItAskAgain() async throws {
         payments.hasNode = false
+        payments.entries = [payment(.paying)]
         payments.uncertain = ["a1"]
-        payments.onResume = { [resumes] in resumes.returned() }
         var onSpark = attempt(.paid)
         onSpark.lightningSentOn = .spark
 
-        try await whileOpen(asks: 0) {
+        try await whileOpen {
+            payments.onResume = { [resumes] in resumes.returned() }
             resumes.ended(onSpark)
-            try await expect(2)
+            try await expect(3)
         }
     }
 
     /// The one that the read has it ask, which needs the node, still comes.
     func testAPaymentAskedAboutWithoutTheNodeIsAskedAboutAtOnceAsTheNodeStartsAfterARead() async throws {
-        payments.entries = [payment(.paying)]
+        payments.entries = [payment(.paying), payment(.paying, "a2")]
         payments.uncertain = ["a1"]
         var onSpark = attempt(.paid, "a2")
         onSpark.lightningSentOn = .spark
@@ -349,13 +382,16 @@ final class PaykitPaymentResumesTests: XCTestCase {
         try await whileOpen {
             payments.hasNode = false
             resumes.feedWasRead()
+            payments.uncertain = ["a1", "a2"]
             resumes.ended(onSpark)
             try await expect(2)
             payments.hasNode = true
             resumes.nodeStarted()
             try await expect(3, "Not only after the pause")
             resumes.feedWasRead()
-            try await expect(3)
+            try await expect(4, "The next read can tell of the second one")
+            resumes.feedWasRead()
+            try await expect(4)
         }
     }
 
