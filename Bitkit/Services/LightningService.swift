@@ -1931,10 +1931,15 @@ class LightningService: NodeLifecycleService {
     /// keeps `railAttemptsKey`, so that listing fills it, and the sends Spark listed hold the node after a relaunch.
     static let sparkHistoryUnseededSinceKey = "sparkHistoryUnseededSince"
 
-    /// Called as a wallet is restored, before Spark starts.
+    /// Called as a wallet is restored, before the node or Spark starts. A backup of the device brings the preferences without
+    /// the wallet, so what they say of the node's sends and channels may be out of date: both are unknown until it lists and
+    /// publishes them again. The kept hashes stay, as they only hold more.
     func markSparkHistoryUnseeded() {
         let since = Int(now().timeIntervalSince1970)
+        UserDefaults.standard.removeObject(forKey: "channelCount")
         eventCallbackLock.withLock {
+            railAttemptsStore.removeObject(forKey: Self.ldkAttemptsSeededKey)
+            railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)
             railAttemptsStore.set(since, forKey: Self.sparkHistoryUnseededSinceKey)
             railAttemptsStore.set(since, forKey: Self.sparkRestoredAtKey)
         }

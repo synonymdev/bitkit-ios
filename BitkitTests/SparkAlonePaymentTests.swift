@@ -187,10 +187,33 @@ final class SparkAlonePaymentTests: XCTestCase {
 
     func testAnInvoiceFromBeforeARestoreIsStillRefused() async {
         // The restore is a second after the invoice was made.
+        snapshotAppDefaults("channelCount")
         service.markSparkHistoryUnseeded()
         spark.sendStatus = .succeeded
 
         await assertRefused()
+    }
+
+    func testARestoreForgetsWhatWasKnownOfTheNodeSoItsNextListingAddsEverySend() async throws {
+        snapshotAppDefaults("channelCount")
+        UserDefaults.standard.set(0, forKey: "channelCount")
+        service.storedChannelCount = { UserDefaults.standard.object(forKey: "channelCount") as? Int }
+        let listedAt = 1_000_000
+        service.railAttemptsStore.set(listedAt, forKey: Self.listedAtKey)
+        service.railAttemptsStore.set(true, forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+        XCTAssertTrue(sparkAlone())
+
+        service.markSparkHistoryUnseeded()
+
+        XCTAssertFalse(sparkAlone())
+        let older = String(repeating: "cd", count: 32)
+        XCTAssertEqual(service.keptLdkAttempt(paymentHash: older, asksNode: true), .unlisted)
+        XCTAssertEqual(service.keptLdkAttempt(paymentHash: older, asksNode: false), .unlisted)
+        let paid = [nodeSend(older, at: UInt64(listedAt - 2 * 86400))]
+        service.nodePayments = { paid }
+        _ = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertTrue(service.hasLdkAttempt(paymentHash: older))
     }
 
     func testANodeListingMakesTheKeptHistoryCompleteWithinItsLimit() async throws {

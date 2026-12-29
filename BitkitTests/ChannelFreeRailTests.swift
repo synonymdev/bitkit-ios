@@ -1571,6 +1571,7 @@ extension ChannelFreeRailTests {
         let createdAt = try Int(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch())
         let service = Bitkit.LightningService.shared
         service.now = { Date(timeIntervalSince1970: TimeInterval(createdAt + offset)) }
+        snapshotAppDefaults("channelCount")
         service.markSparkHistoryUnseeded()
         service.now = previousNow
     }
