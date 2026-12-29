@@ -261,6 +261,28 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(contacts.contact(forPayment: hash), "pubkycontact", "Kept for the row written later")
     }
 
+    func testAnAutomaticPaymentWaitsUntilSparkListedItsPayments() {
+        let previous = service.status
+        defer { service.setCachedStatusForTesting(previous) }
+        service.setCachedStatusForTesting(NodeStatus(
+            isRunning: true,
+            currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 1),
+            latestLightningWalletSyncTimestamp: nil,
+            latestOnchainWalletSyncTimestamp: nil,
+            latestFeeRateCacheUpdateTimestamp: nil,
+            latestRgsSnapshotTimestamp: nil,
+            latestPathfindingScoresSyncTimestamp: nil,
+            latestNodeAnnouncementBroadcastTimestamp: nil,
+            latestChannelMonitorArchivalHeight: nil
+        ))
+
+        spark.listsPayments = false
+        XCTAssertFalse(PaykitAutomaticPayments.canPayNow(20), "Spark would refuse it, and it would be the user's")
+
+        spark.listsPayments = true
+        XCTAssertTrue(PaykitAutomaticPayments.canPayNow(20))
+    }
+
     func testAPaymentSparkAlreadyMadeIsToldWithoutTheNodesList() async throws {
         service.nodePayments = {
             try? await Task.sleep(for: .seconds(30))

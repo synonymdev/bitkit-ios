@@ -339,12 +339,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
     }
 
-    /// Spark got ready, which on a wallet without channels pays while the node is still off. With the node on, what starts
-    /// with it and with its channels asks.
+    /// Spark can pay, which on a wallet without channels it does with the node still off. With the node on, what waited for
+    /// Spark goes on too, as the node may have started first.
     @discardableResult
-    func sparkBecameReady(isNodeRunning: Bool = LightningService.shared.isRunning) async -> Task<Void, Never>? {
-        guard !isNodeRunning else { return nil }
-        return await payWaiting()
+    func sparkBecameReady() async -> Task<Void, Never>? {
+        await payWaiting()
     }
 
     /// Whether anything may be paid from `wallet`: Paykit accounted for all that was paid before it opened, or before its account
@@ -1364,7 +1363,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard LightningService.shared.status?.isRunning == true else {
             return LightningService.shared.sparkAloneCovers(amountSats: sats)
         }
-        return LightningService.shared.canSend(amountSats: sats)
+        return LightningService.shared.canSendAtOnce(amountSats: sats)
     }
 
     /// Makes the payment of `pay`. Without the node a hold or refusal can come from that alone, so the request then waits for

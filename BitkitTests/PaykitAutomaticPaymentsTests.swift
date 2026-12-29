@@ -4499,18 +4499,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertTrue(PaykitAutomaticPayments.waitingCodes.contains(PaykitAutomaticPayments.nodeOffCode))
     }
 
-    func testSparkGettingReadyWhileTheNodeIsOffPaysWhatWaited() async throws {
+    func testSparkGettingReadyPaysWhatWaitedOnce() async throws {
         let service = try await service(paying: [allowance()])
         canPay.withLock { $0 = false }
         try await read([request()], by: service)
         canPay.withLock { $0 = true }
 
-        let withNode = await service.sparkBecameReady(isNodeRunning: true)
-        XCTAssertNil(withNode)
-        XCTAssertEqual(payer.payments, [])
-
-        await service.sparkBecameReady(isNodeRunning: false)?.value
-        await service.sparkBecameReady(isNodeRunning: false)?.value
+        await service.sparkBecameReady()?.value
+        await service.sparkBecameReady()?.value
 
         XCTAssertEqual(payer.payments.count, 1)
     }

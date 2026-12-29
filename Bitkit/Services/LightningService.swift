@@ -1601,6 +1601,16 @@ class LightningService: NodeLifecycleService {
         return canSendWithChannels(amountSats: amountSats)
     }
 
+    /// As `canSend`, for a payment nobody looks at: where no channel covers it, Spark must also have listed its payments.
+    /// It refuses to pay before that, and a refused automatic payment becomes the user's to make.
+    @MainActor
+    func canSendAtOnce(amountSats: UInt64) -> Bool {
+        if let sendable = channelFreeRail?.readySendableSats, sendable >= max(1, amountSats) {
+            return true
+        }
+        return canSendWithChannels(amountSats: amountSats)
+    }
+
     @MainActor
     private func canSendWithChannels(amountSats: UInt64) -> Bool {
         guard let channels, channels.contains(where: \.isUsable) else {

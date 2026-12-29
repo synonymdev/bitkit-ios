@@ -995,6 +995,7 @@ final class PaykitLightningRailTests: XCTestCase {
 final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var isReady = true
     var balanceSats: UInt64 = 100_000
+    var listsPayments = true
     var payments: [Bitkit.ChannelFreeRailPayment] = []
     /// When its last sync ended, in seconds.
     var syncedAt = UInt64.max
@@ -1008,7 +1009,7 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     /// What the operators show of a send of any invoice.
     var sendStatus: LDKNode.PaymentStatus?
     nonisolated var readySendableSats: UInt64? {
-        MainActor.assumeIsolated { isReady ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
+        MainActor.assumeIsolated { isReady && listsPayments ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
     }
 
     var routingFeeSats: UInt64 = 0
