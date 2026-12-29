@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import SwiftUI
 import XCTest
@@ -488,7 +489,9 @@ final class LnurlPayConfirmTests: XCTestCase {
             metadataStr: "[]", commentAllowed: 12, allowsNostr: false, nostrPubkey: nil
         )
         var path: [SendRoute] = []
-        let view = LnurlPayAmount(navigationPath: Binding(get: { path }, set: { path = $0 }))
+        let amount = AmountInputViewModel()
+        wallet.maxSendLightningSats = 10000
+        let view = LnurlPayAmount(navigationPath: Binding(get: { path }, set: { path = $0 }), amountViewModel: amount)
             .environmentObject(app)
             .environmentObject(wallet)
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
@@ -502,7 +505,8 @@ final class LnurlPayConfirmTests: XCTestCase {
             window.rootViewController = nil
         }
         host.view.layoutIfNeeded()
-        await Task.yield()
+        // The context is reset under a screen that has appeared, which it shows by capping the amount.
+        await eventually("the screen is up") { amount.maxAmountOverride != nil }
         app.resetSendState()
         await Task.yield()
         host.view.setNeedsLayout()
@@ -543,11 +547,13 @@ final class LnurlPayConfirmTests: XCTestCase {
         // The screen notices an edit only once it has appeared, which it shows by capping the amount.
         await eventually("the screen is up") { amount.maxAmountOverride != nil }
         let hold = AsyncStream.makeStream(of: Void.self)
+        let isQuoting = OSAllocatedUnfairLock(initialState: false)
         var end: Error?
         let lookup = Task {
             await continuing.run {
                 do {
                     try await continuing.quote {
+                        isQuoting.withLock { $0 = true }
                         for await _ in hold.stream {}
                         throw URLError(.timedOut)
                     }
@@ -556,7 +562,7 @@ final class LnurlPayConfirmTests: XCTestCase {
                 }
             }
         }
-        await eventually("the first is under way") { continuing.isRunning }
+        await eventually("the first is under way") { isQuoting.withLock { $0 } }
 
         await continuing.run { XCTFail("A second one began") }
         amount.updateFromSats(1600, currency: currency)
