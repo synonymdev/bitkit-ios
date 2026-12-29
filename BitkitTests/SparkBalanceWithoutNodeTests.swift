@@ -249,6 +249,48 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await assertStays(wallet, spending: 9978)
     }
 
+    /// The stopped node's last report is from before the exit ended, or was cancelled with its funding still to come back.
+    func testAnExitThatEndsWhileTheNodeIsStoppedKeepsTheLastTotalUntilTheNodeReports() async throws {
+        let walletIndex = 9993
+        let store = SparkExitStore(walletIndex: walletIndex)
+        defer { try? store.deleteWithCopies() }
+        // It lets go of its last leaf as nobody paid that one's fee.
+        var ending = SparkExitFixtures.record()
+        ending.adopt(SparkExitFixtures.recovery([SparkExitFixtures.tx("n1", status: .confirmed(blockHeight: 990))]), at: .distantPast)
+        (ending.phase, ending.waitingLeafIds, ending.retrySince) = (.needsFunding(requiredSats: 3136), ["leaf-2"], 1000)
+        for (record, isCancelled) in [(ending, false), (SparkExitFixtures.record(), true)] {
+            let chain = FakeSparkExitChain()
+            chain.tip = 1000 + SparkExitDriver.releaseBlocks
+            if isCancelled {
+                chain.utxosByAddress["bcrt1qfunding"] = [SparkExitFixtures.utxo("late", value: 5000, confirmed: false)]
+            }
+            try store.save(record)
+            let exit = SparkExitManager(
+                walletIndex: walletIndex, chain: chain, attempts: OnchainSendAttemptService(store: MemoryAttemptStore())
+            )
+            let wallet = try openWallet()
+            wallet.isSparkExiting = { exit.isExiting }
+            nodeReports(savings: 50000)
+            sdk.balanceSats = 9978
+            await spark.onSdkEvent(.synced)
+            await assertShows(wallet, spending: 9978)
+            exit.load(walletIndex: walletIndex)
+            XCTAssertTrue(exit.isExiting)
+
+            if isCancelled {
+                await exit.cancel()
+            } else {
+                await exit.tick()
+                sdk.balanceSats = 0
+                await spark.refreshState()
+            }
+
+            XCTAssertEqual(exit.record?.isActive, false)
+            await assertStays(wallet, spending: 9978)
+            XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+        }
+    }
+
     /// What the node reported can still hold what the exit was to bring to Savings.
     func testAnUpdateFromBeforeAnExitWasCancelledDoesNotTellWhatIsNotSparks() async throws {
         leave(channels: 0, spark: 9978)
@@ -623,6 +665,11 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
 
     override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
         ListPaymentsResponse(payments: [])
+    }
+
+    /// An exit then asks the chain.
+    override func recommendedFees() async throws -> BreezSdkSpark.RecommendedFees {
+        throw URLError(.timedOut)
     }
 
     override func disconnect() async throws {}
