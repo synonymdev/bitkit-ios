@@ -1081,6 +1081,17 @@ final class PaykitWalletService: Sendable {
         return await !isLeaving()
     }
 
+    /// A read of the feed that began at `version` found the account running. If it was lost before, the registration for request
+    /// notifications went with it, whoever started the account again.
+    static func accountRuns(
+        at version: Int, _ lost: PaykitAccountLoss = .shared,
+        pushEnded: @MainActor () -> Void = { PaykitPushRegistration.shared.forgetRegistration() }
+    ) async {
+        if lost.found(.none, at: version) {
+            await pushEnded()
+        }
+    }
+
     private static let newestBackupWanted = OSAllocatedUnfairLock(initialState: false)
 
     /// Whether the user asked for this phone to go on with the wallet, whichever phone stored the backup.
@@ -2409,7 +2420,7 @@ final class PaykitWalletService: Sendable {
                     await lookForLoss(of: wallet, at: lossVersion)
                     guard !Task.isCancelled else { return }
                 } else {
-                    PaykitAccountLoss.shared.found(.none, at: lossVersion)
+                    await accountRuns(at: lossVersion)
                 }
                 if reconciledGeneration != report.generation {
                     PaykitAutomaticPayments.shared.awaitReconciliation()
