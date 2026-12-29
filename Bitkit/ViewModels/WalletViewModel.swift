@@ -142,6 +142,8 @@ class WalletViewModel: ObservableObject {
     @Published var channels: [ChannelDetails]?
     private var eventHandlers: [String: (Event) -> Void] = [:]
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
+    private var sentPaymentBalanceUpdate: Task<Void, Never>?
+    private var updatesSentPaymentBalanceAgain = false
     private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
     private static let channelUsabilityRefreshDelay: UInt64 = 5_000_000_000
@@ -521,7 +523,11 @@ class WalletViewModel: ObservableObject {
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
                     }
 
-                case .paymentSuccessful, .paymentFailed:
+                case .paymentSuccessful:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
+                    self.updateBalanceAfterPaymentSent()
+
+                case .paymentFailed:
                     PaykitAttemptLookups.shared.attemptMayHaveChanged()
 
                 // MARK: Onchain Transaction Events
@@ -2034,6 +2040,20 @@ class WalletViewModel: ObservableObject {
         await refreshAndSyncState()
         await PaykitContactLists.shared.railsChanged()
         try? await refreshBip21(forceRefreshBolt11: forceRefreshLightning, reportsError: false)
+    }
+
+    /// Shows the balance without a sent payment at once: the node reports a changed balance only after its next on-chain sync,
+    /// which also brings the channels up to date. The payments sent while an update runs share one more after it.
+    private func updateBalanceAfterPaymentSent() {
+        updatesSentPaymentBalanceAgain = true
+        guard sentPaymentBalanceUpdate == nil else { return }
+        sentPaymentBalanceUpdate = Task {
+            while updatesSentPaymentBalanceAgain {
+                updatesSentPaymentBalanceAgain = false
+                await updateBalanceState()
+            }
+            sentPaymentBalanceUpdate = nil
+        }
     }
 
     func refreshAfterPaymentReceived(paymentHash: String) async {
