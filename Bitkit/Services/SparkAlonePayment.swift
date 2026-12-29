@@ -10,7 +10,7 @@ extension LightningService {
     func sparkAloneCovers(amountSats: UInt64) -> Bool {
         guard amountSats > 0, let sendable = channelFreeRail?.readySendableSats, sendable >= amountSats else { return false }
         return !ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: storedChannelCount())
-            && hasSeededLdkAttempts
+            && hasCompleteLdkAttempts
     }
 
     /// The same for one BOLT11 invoice: also none of its sends went over the node, as only the node tells how that ended.

@@ -1895,6 +1895,8 @@ class LightningService: NodeLifecycleService {
     /// Set once the node's own list has filled `ldkAttemptsKey`, as node payments made before it was kept carry no hash
     /// there. Until then an unlistable node refuses every Spark payment.
     static let ldkAttemptsSeededKey = "ldkAttemptedPaymentHashesSeeded"
+    /// Set once a node listing left every pending and paid send of the node kept, until the limit drops one.
+    static let ldkAttemptsCompleteKey = "ldkAttemptedPaymentHashesComplete"
     /// When the wallet was restored, in seconds since 1970, until Spark lists its sends after a sync since. No backup
     /// keeps `railAttemptsKey`, so that listing fills it, and the sends Spark listed hold the node after a relaunch.
     static let sparkHistoryUnseededSinceKey = "sparkHistoryUnseededSince"
@@ -2004,6 +2006,7 @@ class LightningService: NodeLifecycleService {
                 || !listed.contains(hash) && isExpired(hash, Self.unlistedAttemptSettleSeconds))
         }
         var excess = unsettled.count - Self.railAttemptsLimit
+        let overLimit = max(0, excess)
         var kept: [String] = []
         for hash in unsettled {
             if excess > 0, !live.contains(hash), expiries[hash] == nil, paid.contains(hash) || !listed.contains(hash) {
@@ -2011,6 +2014,9 @@ class LightningService: NodeLifecycleService {
             } else {
                 kept.append(hash)
             }
+        }
+        if key == Self.ldkAttemptsKey, excess < overLimit {
+            railAttemptsStore.set(false, forKey: Self.ldkAttemptsCompleteKey)
         }
         guard kept.count < hashes.count else { return }
         let keptSet = Set(kept)
@@ -2111,6 +2117,7 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.ldkAttemptsKey))
             attemptRecordedAt[Self.ldkAttemptsKey] = nil
             railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
+            railAttemptsStore.set(true, forKey: Self.ldkAttemptsCompleteKey)
         }
     }
 
@@ -2134,11 +2141,17 @@ class LightningService: NodeLifecycleService {
             .sorted { $0.latestUpdateTimestamp < $1.latestUpdateTimestamp }
         let hashes = { (status: PaymentStatus) in Set(outbound.filter { $0.status == status }.map { $0.id.lowercased() }) }
         return eventCallbackLock.withLock {
-            if !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) {
+            let isComplete = railAttemptsStore.bool(forKey: Self.ldkAttemptsCompleteKey)
+            if !isComplete || !railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) {
                 let kept = railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey) ?? []
                 let seeded = sends.map { $0.id.lowercased() }.filter { !kept.contains($0) }
                 railAttemptsStore.set(seeded + kept, forKey: Self.ldkAttemptsKey)
                 railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
+            }
+            if !isComplete {
+                keepExpiries(of: sends, key: Self.ldkAttemptsKey)
+                // The trim below takes it back if the limit drops one.
+                railAttemptsStore.set(true, forKey: Self.ldkAttemptsCompleteKey)
             }
             let live = hashes(.pending).union(attemptsLive(since: mark, key: Self.ldkAttemptsKey))
             let paid = hashes(.succeeded).subtracting(live)
@@ -2148,6 +2161,20 @@ class LightningService: NodeLifecycleService {
             )
             return live
         }
+    }
+
+    /// Keeps the expiry of each listed send's invoice where none is kept yet. Under `eventCallbackLock`.
+    private func keepExpiries(of sends: [PaymentDetails], key: String) {
+        var expiries = attemptExpiries(key: key)
+        for send in sends {
+            guard case let .bolt11(_, _, _, _, bolt11?) = send.kind, let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11) else {
+                continue
+            }
+            let hash = send.id.lowercased()
+            expiries[hash] = expiries[hash]
+                ?? Int(clamping: min(invoice.secondsSinceEpoch(), .max - invoice.expiryTimeSeconds()) + invoice.expiryTimeSeconds())
+        }
+        railAttemptsStore.set(expiries, forKey: Self.expiriesKey(key))
     }
 
     /// Trims the rail's settled hashes, so a payment that may still be pending, a send in flight when the listing was
@@ -2166,6 +2193,10 @@ class LightningService: NodeLifecycleService {
             )
             return live
         }
+    }
+
+    var hasCompleteLdkAttempts: Bool {
+        eventCallbackLock.withLock { railAttemptsStore.bool(forKey: Self.ldkAttemptsCompleteKey) }
     }
 
     var hasSeededLdkAttempts: Bool {

@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class SparkAlonePaymentTests: XCTestCase {
     private static let invoice = ChannelFreeRailTests.invoice
+    private static let completeKey = "ldkAttemptedPaymentHashesComplete"
 
     private let service = Bitkit.LightningService.shared
     private var spark: FakeSpark!
@@ -93,9 +94,9 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(service.sparkAloneCovers(amountSats: 20), "Other payments still can")
         service.forgetLdkAttempts()
 
-        service.railAttemptsStore.removeObject(forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
-        XCTAssertFalse(sparkAlone(), "The node never listed its payments on this install")
-        service.railAttemptsStore.set(true, forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+        service.railAttemptsStore.removeObject(forKey: Self.completeKey)
+        XCTAssertFalse(sparkAlone(), "The kept history isn't known to be complete")
+        service.railAttemptsStore.set(true, forKey: Self.completeKey)
 
         XCTAssertFalse(service.sparkAlonePays(bolt11: "lnbcrt1broken", amountSats: 20))
         let afterExpiry = Date.distantFuture
@@ -153,6 +154,43 @@ final class SparkAlonePaymentTests: XCTestCase {
         spark.sendStatus = .succeeded
 
         await assertRefused()
+    }
+
+    func testANodeListingMakesTheKeptHistoryCompleteWithinItsLimit() async throws {
+        service.railAttemptsStore.removeObject(forKey: Self.completeKey)
+        XCTAssertFalse(service.sparkAloneCovers(amountSats: 20))
+
+        _ = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertTrue(service.sparkAloneCovers(amountSats: 20))
+    }
+
+    func testAListingPastTheKeptLimitLeavesTheHistoryIncomplete() async throws {
+        service.railAttemptsStore.removeObject(forKey: Self.completeKey)
+        let paid = (0 ..< 501).map { nodeSend(String(format: "%064x", $0), at: UInt64($0)) }
+        service.nodePayments = { paid }
+
+        _ = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertFalse(service.sparkAloneCovers(amountSats: 20))
+    }
+
+    func testAListingKeepsAPaidInvoiceUntilItExpires() async throws {
+        service.railAttemptsStore.removeObject(forKey: Self.completeKey)
+        let oldest = try nodeSend(invoiceHash, bolt11: Self.invoice, at: 0)
+        let paid = [oldest] + (1 ... 500).map { nodeSend(String(format: "%064x", $0), at: UInt64($0)) }
+        service.nodePayments = { paid }
+
+        _ = try? await service.send(bolt11: Self.invoice)
+
+        XCTAssertTrue(try service.hasLdkAttempt(paymentHash: invoiceHash))
+    }
+
+    private func nodeSend(_ hash: String, bolt11: String? = nil, at seconds: UInt64) -> LDKNode.PaymentDetails {
+        LDKNode.PaymentDetails(
+            id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: bolt11),
+            amountMsat: 20000, feePaidMsat: nil, direction: .outbound, status: .succeeded, latestUpdateTimestamp: seconds
+        )
     }
 
     private func assertRefused(file: StaticString = #filePath, line: UInt = #line) async {
