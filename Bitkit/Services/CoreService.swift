@@ -1190,6 +1190,20 @@ class ActivityService {
         existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
     }
 
+    /// Whether an update brings the fee of a sent payment stored without one, as Spark can report a send before it knows
+    /// its fee: the row shows what it would for this payment with no fee.
+    static func bringsMissingFee(_ payment: PaymentDetails, to existing: LightningActivity) -> Bool {
+        guard payment.direction == .outbound, payment.status != .failed, (payment.feePaidMsat ?? 0) >= 1000 else { return false }
+        var withoutFee = existing
+        withoutFee.value = payment.amountSats ?? 0
+        withoutFee.fee = 0
+        // A swap's hold payment shows the delivered amount, and the swap's cost as its fee.
+        if withoutFee.value != existing.value, let shown = swapHoldActivity(withoutFee) {
+            withoutFee = shown
+        }
+        return existing.value == withoutFee.value && (existing.fee ?? 0) == withoutFee.fee
+    }
+
     /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
     /// the update is an older open read of a settled order, else the update, keeping the stored source key, and for the
     /// same settled order the delivered amount and transaction, it lacks.
@@ -1255,7 +1269,8 @@ class ActivityService {
             return
         }
 
-        // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing
+        // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing, or
+        // the update brings a missing fee
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
             // Seeing a row moves its `updatedAt` past Spark's payment time, so an order turning to refund-needed would
@@ -1269,7 +1284,7 @@ class ActivityService {
             }
             let isLaterRailFailure = isRailFailureOverFailure && paymentTimestamp > existing.timestamp
             if existingUpdatedAt > paymentTimestamp && !statusChanging && !crossChainChanging && !needsPrivateContactAttribution &&
-                !isLaterRailFailure
+                !isLaterRailFailure && !Self.bringsMissingFee(payment, to: existing)
             {
                 return
             }
