@@ -1190,6 +1190,29 @@ class ActivityService {
         existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
     }
 
+    /// `existing` with the fee `payment` brings, nil where it brings none that is missing: Spark can report a send before it
+    /// knows its fee, and the stored payment then shows what it would for this one with no fee.
+    static func addingMissingFee(of payment: PaymentDetails, to existing: LightningActivity) -> LightningActivity? {
+        // Attempts to pay one invoice share their activity, and only one of them settles. A USDT send has its own, which
+        // Spark reports as pending until the delivery, or for good where that can't be read.
+        let isUsdtSend = existing.invoice.lowercased().hasPrefix("ethereum:")
+        let isSameAttempt = isUsdtSend
+            ? existing.status != .failed && payment.status != .failed
+            : existing.status == .succeeded && payment.status == .succeeded
+        let feeSats = (payment.feePaidMsat ?? 0) / 1000
+        guard isSameAttempt, existing.txType == .sent, payment.direction == .outbound, feeSats > 0 else { return nil }
+        var reported = existing
+        (reported.value, reported.fee) = (payment.amountSats ?? 0, 0)
+        // A swap's hold payment shows the delivered amount, and the swap's cost as its fee.
+        guard [reported, swapHoldActivity(reported)].contains(where: { $0?.value == existing.value && $0?.fee == existing.fee ?? 0 })
+        else { return nil }
+        reported.fee = feeSats
+        let shown = swapHoldActivity(reported) ?? reported
+        var updated = existing
+        (updated.value, updated.fee) = (shown.value, shown.fee)
+        return updated
+    }
+
     /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
     /// the update is an older open read of a settled order, else the update, keeping the stored source key, and for the
     /// same settled order the delivered amount and transaction, it lacks.
@@ -1217,6 +1240,18 @@ class ActivityService {
     ) async throws {
         try await withReceiptContacts(for: payment) { canAttribute in
             try await self.storeLightningPayment(payment, rail: rail, crossChain: crossChain, canAttribute: canAttribute)
+        }
+    }
+
+    /// Stores only the fee an older report of a sent payment brings. The row is read and written in one step, so whatever
+    /// changed on it since the report was read stays.
+    private func storeMissingFee(of payment: PaymentDetails) async throws {
+        try await ServiceQueue.background(.core) {
+            guard case let .lightning(existing)? = try getActivityById(walletId: WalletScope.default, activityId: payment.id),
+                  let updated = Self.addingMissingFee(of: payment, to: existing)
+            else { return }
+            try updateActivity(activityId: payment.id, activity: .lightning(updated))
+            self.activitiesChangedSubject.send()
         }
     }
 
@@ -1271,6 +1306,7 @@ class ActivityService {
             if existingUpdatedAt > paymentTimestamp && !statusChanging && !crossChainChanging && !needsPrivateContactAttribution &&
                 !isLaterRailFailure
             {
+                try await storeMissingFee(of: payment)
                 return
             }
         }
@@ -2027,7 +2063,14 @@ class ActivityService {
         return Set(activities.map(ActivityScope.walletId(of:)))
     }
 
-    func setContact(_ publicKey: String?, forActivity id: String, walletId: String = WalletScope.default) async throws {
+    /// Sets the contact of an activity, or removes it for nil. With `onlyIfNone`, for a contact the user didn't choose, one
+    /// the activity has stays, and one the user removed stays away.
+    func setContact(
+        _ publicKey: String?,
+        forActivity id: String,
+        walletId: String = WalletScope.default,
+        onlyIfNone: Bool = false
+    ) async throws {
         let normalizedContact = publicKey.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
 
         try await ServiceQueue.background(.core) {
@@ -2038,7 +2081,18 @@ class ActivityService {
                 throw AppError(message: "Activity not found", debugMessage: "Activity with ID \(id) not found")
             }
 
-            self.setContactDetached(normalizedContact == nil, activityId: ActivityScope.id(of: activity), walletId: walletId)
+            let activityId = ActivityScope.id(of: activity)
+            if onlyIfNone {
+                let current = switch activity {
+                case let .lightning(lightning): lightning.contact
+                case let .onchain(onchain): onchain.contact
+                }
+                guard !self.isContactDetached(activityId: activityId, walletId: walletId),
+                      current == nil || PubkyPublicKeyFormat.matches(current, normalizedContact)
+                else { return }
+            } else {
+                self.setContactDetached(normalizedContact == nil, activityId: activityId, walletId: walletId)
+            }
             switch activity {
             case var .lightning(lightning):
                 guard lightning.contact != normalizedContact else { return }
@@ -2058,7 +2112,8 @@ class ActivityService {
                 let replacementContactChanged = try self.updateReplacementContactIfNeeded(
                     for: onchain,
                     normalizedContact: normalizedContact,
-                    walletId: walletId
+                    walletId: walletId,
+                    onlyIfNone: onlyIfNone
                 )
                 // The contact kept for the payment follows, or it would come back once the payment is stored anew.
                 let key = "\(walletId):\(onchain.id)"
@@ -2076,7 +2131,8 @@ class ActivityService {
     private func updateReplacementContactIfNeeded(
         for activity: OnchainActivity,
         normalizedContact: String?,
-        walletId: String = WalletScope.default
+        walletId: String,
+        onlyIfNone: Bool
     ) throws -> Bool {
         guard !activity.doesExist, activity.txType == .sent else { return false }
 
@@ -2094,6 +2150,9 @@ class ActivityService {
         var didUpdate = false
         for case var .onchain(replacement) in activities where replacement.boostTxIds.contains(activity.txId) {
             guard replacement.contact != normalizedContact else { continue }
+            if onlyIfNone, replacement.contact != nil || isContactDetached(activityId: replacement.id, walletId: walletId) {
+                continue
+            }
             replacement.contact = normalizedContact
             replacement.updatedAt = UInt64(Date().timeIntervalSince1970)
             try updateActivity(activityId: replacement.id, activity: .onchain(replacement))

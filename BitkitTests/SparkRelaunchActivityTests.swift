@@ -250,4 +250,198 @@ final class SparkRelaunchActivityTests: XCTestCase {
         XCTAssertEqual(lightning.value, 300)
         XCTAssertEqual(lightning.timestamp, 200)
     }
+
+    func testAFeeKnownOnlyLaterReachesARowThatChangedMeanwhile() async throws {
+        snapshotAppDefaults("activityDetachedContacts")
+        let suite = "SparkRelaunchActivityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let previous = ActivityService.sentPaymentContacts
+        ActivityService.sentPaymentContacts = SentPaymentContacts(defaults: defaults)
+        defer { ActivityService.sentPaymentContacts = previous }
+        let activity = CoreService.shared.activity
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        let delivery = CrossChainTransfer(
+            provider: "orchestra", orderId: "order", quoteId: nil, sourcePubkey: nil, chain: "arbitrum", chainId: "42161", asset: "USDT",
+            assetDecimals: 6, assetContract: nil, recipient: "0x1111111111111111111111111111111111111111", estimatedAmount: "9900000",
+            deliveredAmount: "9900000", txHash: "0xabc", status: .completed
+        )
+
+        for status in [LDKNode.PaymentStatus.pending, .succeeded] {
+            for isContactRemoved in [false, true] {
+                let send = sentPayment(status: status, bolt11: "ethereum:0x1")
+                addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+                try await activity.recordChannelFreeRailPayment(send, crossChain: delivery)
+                try await activity.setContact(contact, forActivity: send.id)
+                if isContactRemoved {
+                    try await activity.setContact(nil, forActivity: send.id)
+                    ActivityService.sentPaymentContacts.remember(contact, forPayment: send.id)
+                }
+                let isNoted = try await activity.setStoredNoteIfEmpty(id: send.id, walletId: WalletScope.default, note: "Lunch")
+                XCTAssertTrue(isNoted)
+                try await activity.appendTags(toActivity: send.id, ["food"])
+                await activity.markActivityAsSeen(id: send.id, seenAt: 150)
+
+                // Spark's later report, read before the row's other details changed.
+                var listed = sentPayment(id: send.id, status: status, preimage: "other", bolt11: "lnbcrt2", at: 90)
+                listed.feePaidMsat = 5000
+                try await activity.recordChannelFreeRailPayment(listed)
+
+                let row = try await sentRow(send.id)
+                let name = "\(status), contact removed: \(isContactRemoved)"
+                XCTAssertEqual(row.invoice, "ethereum:0x1", name)
+                XCTAssertEqual(row.preimage, "preimage", name)
+                XCTAssertEqual(row.timestamp, 100, name)
+                XCTAssertEqual(row.fee, 5, name)
+                XCTAssertEqual(row.value, 300, name)
+                XCTAssertEqual(row.status, status == .pending ? .pending : .succeeded, name)
+                XCTAssertEqual(row.contact, isContactRemoved ? nil : contact, name)
+                XCTAssertEqual(row.message, "Lunch", name)
+                XCTAssertEqual(row.seenAt, 150, name)
+                XCTAssertEqual(row.crossChain, delivery, name)
+                let tags = try await activity.tags(forActivity: send.id)
+                XCTAssertEqual(tags, ["food"], name)
+            }
+        }
+    }
+
+    /// Attempts to pay one invoice share their row, so an earlier one's report must not name the fee of the one that settled.
+    func testAnEarlierPendingReportBringsNoFeeToASettledPayment() async throws {
+        let activity = CoreService.shared.activity
+        let send = sentPayment()
+        addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+        try await activity.recordChannelFreeRailPayment(send)
+        await activity.markActivityAsSeen(id: send.id, seenAt: 150)
+
+        var earlier = sentPayment(id: send.id, status: .pending, preimage: nil, at: 90)
+        earlier.feePaidMsat = 5000
+        // As it is when the payment settled after this report was read
+        let settled = try await sentRow(send.id)
+        XCTAssertNil(ActivityService.addingMissingFee(of: earlier, to: settled))
+        try await activity.recordChannelFreeRailPayment(earlier)
+        let unchanged = try await sentRow(send.id)
+        XCTAssertEqual(unchanged, settled)
+
+        var listed = send
+        listed.feePaidMsat = 2000
+        try await activity.recordChannelFreeRailPayment(listed)
+        let row = try await sentRow(send.id)
+        XCTAssertEqual(row.fee, 2)
+        XCTAssertEqual(row.status, .succeeded)
+    }
+
+    func testAFeeGoesOnlyToTheSameAttemptOfASentPayment() async throws {
+        let activity = CoreService.shared.activity
+        let send = sentPayment()
+        addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+        try await activity.recordChannelFreeRailPayment(send)
+        let settled = try await sentRow(send.id)
+        let states: [(BitkitCore.PaymentState, LDKNode.PaymentStatus)] = [
+            (.succeeded, .succeeded), (.succeeded, .pending), (.pending, .succeeded), (.pending, .pending), (.failed, .succeeded),
+            (.failed, .failed),
+        ]
+
+        for (invoice, taken) in [("lnbcrt1", [true, false, false, false, false, false]), ("ethereum:0x1", [true, true, true, true, false, false])] {
+            for ((stored, reported), isTaken) in zip(states, taken) {
+                var row = settled
+                (row.status, row.invoice) = (stored, invoice)
+                var listed = sentPayment(id: send.id, status: reported, preimage: "other", bolt11: "lnbcrt2", at: 90)
+                listed.feePaidMsat = 5000
+                var withFee = row
+                withFee.fee = 5
+                let name = "\(invoice), \(stored), \(reported)"
+                XCTAssertEqual(ActivityService.addingMissingFee(of: listed, to: row), isTaken ? withFee : nil, name)
+                row.txType = .received
+                XCTAssertNil(ActivityService.addingMissingFee(of: listed, to: row), name)
+            }
+        }
+    }
+
+    /// A payment to the wallet's own invoice, received over a channel and sent over Spark.
+    func testAReceivedPaymentTakesNoFeeOfASendWithItsHash() async throws {
+        let activity = CoreService.shared.activity
+        let send = sentPayment()
+        addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+        var received = send
+        received.direction = .inbound
+        try await activity.recordChannelFreeRailPayment(received)
+        await activity.markActivityAsSeen(id: send.id, seenAt: 150)
+
+        var listed = send
+        listed.feePaidMsat = 5000
+        try await activity.recordChannelFreeRailPayment(listed)
+
+        let row = try await sentRow(send.id)
+        XCTAssertEqual(row.txType, .received)
+        XCTAssertEqual(row.fee, 0)
+        XCTAssertEqual(row.value, 300)
+    }
+
+    func testAFeeKnownOnlyLaterJoinsTheCostOfASwap() async throws {
+        let previous = ActivityService.swapHoldActivity
+        defer { ActivityService.swapHoldActivity = previous }
+        let activity = CoreService.shared.activity
+        let send = sentPayment()
+        addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+        ActivityService.swapHoldActivity = { $0.id == send.id ? PaykitSwapHold(deliveredSats: 200, note: "Lunch").shown($0) : nil }
+        try await activity.recordChannelFreeRailPayment(send)
+        await activity.markActivityAsSeen(id: send.id, seenAt: 150)
+
+        var listed = send
+        listed.feePaidMsat = 5000
+        try await activity.recordChannelFreeRailPayment(listed)
+
+        let row = try await sentRow(send.id)
+        XCTAssertEqual(row.fee, 105)
+        XCTAssertEqual(row.value, 200)
+        XCTAssertEqual(row.message, "Lunch")
+    }
+
+    func testAnUpdateThatBringsNoMissingFeeStillLeavesAChangedRow() async throws {
+        let activity = CoreService.shared.activity
+        let cases: [(name: String, storedFeeMsat: UInt64, status: LDKNode.PaymentStatus, change: (inout PaymentDetails) -> Void)] = [
+            ("another fee", 3000, .succeeded, { $0.feePaidMsat = 5000 }),
+            ("no fee", 3000, .succeeded, { $0.feePaidMsat = 0 }),
+            ("another amount", 0, .succeeded, { ($0.feePaidMsat, $0.amountMsat) = (5000, 310_000) }),
+            ("a failed payment", 0, .failed, { $0.feePaidMsat = 5000 }),
+        ]
+        for (name, storedFeeMsat, status, change) in cases {
+            var payment = sentPayment(status: status)
+            payment.feePaidMsat = storedFeeMsat
+            let id = payment.id
+            addTeardownBlock { _ = try? await activity.delete(id: id) }
+            try await activity.recordChannelFreeRailPayment(payment)
+            await activity.markActivityAsSeen(id: id, seenAt: 150)
+
+            change(&payment)
+            try await activity.recordChannelFreeRailPayment(payment)
+
+            let row = try await sentRow(id)
+            XCTAssertEqual(row.fee, storedFeeMsat / 1000, name)
+            XCTAssertEqual(row.value, 300, name)
+        }
+    }
+
+    /// A send of 300 sats that Spark reports without its fee, under a fresh hash, as the activity store outlives a test run.
+    private func sentPayment(
+        id: String? = nil,
+        status: LDKNode.PaymentStatus = .succeeded,
+        preimage: String? = "preimage",
+        bolt11: String = "lnbcrt1",
+        at timestamp: UInt64 = 100
+    ) -> PaymentDetails {
+        let hash = id ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+        return PaymentDetails(
+            id: hash,
+            kind: .bolt11(hash: hash, preimage: preimage, secret: nil, description: nil, bolt11: bolt11),
+            amountMsat: 300_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: timestamp
+        )
+    }
+
+    private func sentRow(_ id: String) async throws -> LightningActivity {
+        guard case let .lightning(row)? = try await CoreService.shared.activity.getActivity(id: id) else {
+            throw AppError(message: "The send wasn't recorded", debugMessage: nil)
+        }
+        return row
+    }
 }
