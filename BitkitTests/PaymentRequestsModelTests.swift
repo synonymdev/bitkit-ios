@@ -235,6 +235,17 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(model.isOpening(received(1).id))
     }
 
+    func testATappedAlertOpensItsRequestAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {
+        let pending = try tapped(received(1).id)
+        host.incoming = [received(2), received(1)]
+        damageTheFileOfTheSentRequests()
+
+        await model.openNotified(of: pending, canOpen: { true }, onEnded: { _ in XCTFail("It can be paid") })
+
+        XCTAssertNil(pending.tap)
+        XCTAssertTrue(model.isOpening(received(1).id))
+    }
+
     func testOldNotificationOpensNoOtherRequestAndTellsWhyItsOwnCantBePaid() async throws {
         var waiting = received(1)
         waiting.awaitsAutomaticPayment = true
