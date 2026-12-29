@@ -3145,7 +3145,11 @@ extension LightningService {
                 cachedBalances = newBalances
                 cachedPeers = newPeers
                 cachedChannels = newChannels
-                keepChannelCount(newChannels.count, readAfterWipes: wipes)
+                // This read can be older than the one that saved a new channel, so it never saves none. A count too high
+                // only has a payment wait for the node.
+                if !newChannels.isEmpty {
+                    keepChannelCount(newChannels.count, readAfterWipes: wipes)
+                }
             }
         } catch {
             Logger.error("Failed to refresh cache: \(error)", context: "LightningService")
