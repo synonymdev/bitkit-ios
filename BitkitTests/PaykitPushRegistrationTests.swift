@@ -207,6 +207,20 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertTrue(isMade)
     }
 
+    func testAfterOptingOutAndInAgainNoCallWaitsForAnEarlierPause() async throws {
+        let now = ContinuousClock.now
+        let registration = PaykitPushRegistration(store: store, now: { now })
+        let attempt = PaykitOpenAttempt()
+        try await registration.register(context(), token: "token", attempt: attempt) { throw URLError(.timedOut) }
+        registration.suspend()
+
+        var calls = [String]()
+        let isReady = await registration.finishWithdrawal(context().installation) { calls.append("withdrew") }
+        XCTAssertTrue(isReady)
+        try await registration.register(context(), token: "token", attempt: attempt) { calls.append("registered") }
+        XCTAssertEqual(calls, ["withdrew", "registered"])
+    }
+
     func testFailedWithdrawalSurvivesRestartWithoutNamesOrRequestsUntilSameInstallationCanRetry() async throws {
         var now = ContinuousClock.now
         let registration = PaykitPushRegistration(store: store, now: { now })

@@ -20,7 +20,7 @@ final class PaykitPushRegistration {
     private var registered: (registration: Registration, at: Date)?
     private var active: PaykitPushContext.Installation?
     private var selection = UUID()
-    /// Set while push calls fail.
+    /// Set while push calls fail, until the user opts out or the identity leaves.
     private var retry: (pause: Duration, at: ContinuousClock.Instant)?
 
     private struct Registration: Equatable {
@@ -124,6 +124,7 @@ final class PaykitPushRegistration {
 
     func suspend() {
         selection = UUID()
+        retry = nil
         active = nil
         registered = nil
         if let installation = store.load()?.installation {
@@ -163,6 +164,7 @@ final class PaykitPushRegistration {
         let installation = PaykitPushContext.Installation(identity: identity, appId: appId)
         guard store.mayBeRegistered(installation) else { return }
         selection = UUID()
+        retry = nil
         await withdraw(installation) {
             try await Self.callPush(of: wallet) { try await wallet.unregisterPush() }
         }
