@@ -18,6 +18,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let attemptId: String
             let tags: [String]
             let journaled: PaykitMethodAttempt?
+            let sparkOnly: Bool
             /// The attempt as saved once the rail admitted its send; nil for one never admitted.
             var admitted: PaykitMethodAttempt?
         }
@@ -318,13 +319,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             maxFeeMsats: UInt64?,
             attemptId: String,
             tags: [String],
+            sparkOnly: Bool,
             onAdmitted: @escaping @Sendable (PaykitLightningRail) throws -> Void
         ) async throws {
             let journaled = try? journal.attempt(attemptId)
             let error = locked {
                 _lightningSends.append(LightningSend(
                     bolt11: bolt11, amountMsats: amountMsats, maxFeeMsats: maxFeeMsats, attemptId: attemptId, tags: tags,
-                    journaled: journaled
+                    journaled: journaled, sparkOnly: sparkOnly
                 ))
                 return _lightningSendError
             }
@@ -375,7 +377,39 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func lightningPayment(paymentHash _: String) async throws -> PaykitRailPayment? {
-            locked { _lightningPayment }
+            locked {
+                _nodeLookups += 1
+                return _lightningPayment
+            }
+        }
+
+        private var _sparkAlone: Set<String> = []
+        private var _sparkPayment: PaykitRailPayment?
+        private var _nodeLookups = 0
+
+        /// The invoices Spark alone pays.
+        var sparkAlone: Set<String> {
+            get { locked { _sparkAlone } }
+            set { locked { _sparkAlone = newValue } }
+        }
+
+        /// What Spark lists of any invoice.
+        var sparkPaymentStatus: PaykitRailPayment? {
+            get { locked { _sparkPayment } }
+            set { locked { _sparkPayment = newValue } }
+        }
+
+        /// How often the node's payments were asked for.
+        var nodeLookups: Int {
+            locked { _nodeLookups }
+        }
+
+        func sparkAlonePays(bolt11: String, amountSats _: UInt64) -> Bool {
+            sparkAlone.contains(bolt11)
+        }
+
+        func sparkPayment(paymentHash _: String) async throws -> PaykitRailPayment? {
+            sparkPaymentStatus
         }
 
         func sendOnchain(
@@ -4517,6 +4551,156 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.history, [], "Nothing is saved")
         XCTAssertEqual(rails.begun, [], "The plan isn't taken, so the user can pay once the node runs")
         XCTAssertEqual(rails.lightningSends.count + rails.onchainSends.count + usdt.sent.count, 0)
+    }
+
+    // MARK: Spark alone, without the node
+
+    /// The node is off and Spark alone pays `lnbcrt1`, which it then lists as `status`.
+    private func sparkAlone(_ status: PaykitRailPayment?) {
+        rails.nodeRuns = false
+        rails.sparkAlone = ["lnbcrt1"]
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, paysFor: "request-1")
+        rails.sentOn = .spark
+        rails.sparkPaymentStatus = status
+        rails.setHash(preimageHash, for: "lnbcrt1")
+    }
+
+    private var sparkProof: MethodOutcome {
+        .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42)
+    }
+
+    func testAnInvoiceSparkAlonePaysIsOfferedAndPaidOnceWithoutTheNode() async throws {
+        sparkAlone(lightningPaid())
+        let subject = method()
+        let candidates = [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)].map {
+            $0.id == 1 ? EndpointCandidate(id: 1, identifier: $0.identifier, payload: "lnbcrt1") : $0
+        }
+
+        let selected = try subject.selectEndpoints(candidates: candidates, requestedAmount: PaykitBitcoin.amount(sats: 1500))
+        let sent = payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+        let outcome = try await subject.pay(payment: sent)
+        let again = await methodError { try await subject.pay(payment: sent) }
+        let lookup = try await subject.payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(selected.payable, [1])
+        XCTAssertEqual(selected.undecided.map(\.id), [2], "Anything else waits for the node")
+        XCTAssertEqual(outcome, sparkProof)
+        XCTAssertTrue(isUnknown(again), "One the journal has isn't paid again")
+        XCTAssertEqual(lookup, sparkProof, "What ended is answered without the node")
+        XCTAssertEqual(rails.lightningSends.map(\.sparkOnly), [true])
+        XCTAssertEqual(rails.nodeLookups, 0)
+    }
+
+    func testANodeThatStartsAroundTheHandOverDoesNotSendAgain() async throws {
+        for moment in ["before", "during"] {
+            setUpJournal()
+            sparkAlone(lightningPaid())
+            rails.lightningPaymentStatus = lightningPaid()
+            let rails = try XCTUnwrap(rails)
+            if moment == "before" {
+                rails.beforeAdmission = { rails.nodeRuns = true }
+            } else {
+                rails.lightningGate = { rails.nodeRuns = true }
+            }
+            let subject = method()
+
+            let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+            let lookup = try await subject.payment(attemptId: "attempt-1")
+
+            XCTAssertEqual(outcome, sparkProof, moment)
+            XCTAssertEqual(lookup, sparkProof, moment)
+            XCTAssertEqual(rails.lightningSends.map(\.sparkOnly), [true], moment)
+        }
+    }
+
+    func testAfterARestartWithoutTheNodeASparkAttemptEndsOnlyAsPaid() async throws {
+        sparkAlone(PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 2))
+        // The last to send the invoice, so that Spark's success can be its own.
+        var onSpark = sender("spark", order: 4)
+        onSpark.lightningSentOn = .spark
+        var unadmitted = sender("unadmitted", order: 1)
+        unadmitted.lightningSentOn = nil
+        unadmitted.awaitsLightningAdmission = true
+        var failed = sender("failed", order: 2, state: .failed)
+        failed.lightningSentOn = .ldk
+        store = PaykitMemoryJournalStore([onSpark, unadmitted, sender("node", order: 3), failed])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        sparkAlone(PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 2))
+        let subject = method()
+
+        for status in [PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 2), nil,
+                       PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2)]
+        {
+            rails.sparkPaymentStatus = status
+            let open = await methodError { try await subject.payment(attemptId: "spark") }
+            XCTAssertTrue(isUnknown(open), "Only paid is judged without the node")
+        }
+        for id in ["unadmitted", "node", "missing"] {
+            let answer = await methodError { try await subject.payment(attemptId: id) }
+            XCTAssertTrue(isUnknown(answer), id)
+        }
+        let ended = try await subject.payment(attemptId: "failed")
+        XCTAssertEqual(ended, .failed)
+        XCTAssertEqual(store.saved.map(\.state), [.submitting, .submitting, .submitting, .failed], "None is ended")
+
+        rails.sparkPaymentStatus = lightningPaid()
+        let paid = try await subject.payment(attemptId: "spark")
+        XCTAssertEqual(paid, sparkProof)
+        XCTAssertEqual(rails.lightningSends.count, 0)
+        XCTAssertEqual(rails.nodeLookups, 0)
+
+        store.makeLoads(.fail, after: 0)
+        let unreadable = await methodError { try await subject.payment(attemptId: "failed") }
+        XCTAssertTrue(isUnknown(unreadable))
+    }
+
+    /// A first attempt for a request failed on the node: the invoice goes out again over Spark, through the wallet's own
+    /// check for that node payment.
+    func testARequestWhoseFirstAttemptFailedOnTheNodeIsPaidAgainOverSparkOnce() async throws {
+        store = PaykitMemoryJournalStore([sender("first", order: 0, state: .failed)])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        sparkAlone(lightningPaid())
+        let subject = method()
+
+        let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "second"))
+
+        XCTAssertEqual(outcome, sparkProof)
+        XCTAssertEqual(rails.lightningSends.map(\.sparkOnly), [true])
+    }
+
+    func testAnAllowancePaysAPeriodBySparkOnceWithoutTheNode() async throws {
+        sparkAlone(lightningPaid())
+        var plan = allowancePlan(payload: "lnbcrt1")
+        plan.paysFor = "request-1@period"
+        rails.plan = plan
+        let subject = method()
+
+        let outcome = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        let again = try await subject.pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-2"))
+
+        XCTAssertEqual(outcome, sparkProof)
+        XCTAssertEqual(again, .failed, "The invoice is paid once")
+        XCTAssertEqual(rails.lightningSends.count, 1)
+        XCTAssertEqual(store.saved.first?.allowance, "a1")
+        XCTAssertEqual(store.saved.first?.paysFor, "request-1@period")
+    }
+
+    func testWithoutTheNodeOnlyAPlanOverLightningIsPaidBySpark() async {
+        let plans: [PaykitPaymentPlan] = [
+            PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 3, savingsFeeCapSats: 500),
+            .usdt(units: 1_000_000, feeCap: 20),
+            // A contact without a request.
+            PaykitPaymentPlan(rail: .lightning, amountSats: 1500),
+        ]
+        for plan in plans {
+            sparkAlone(lightningPaid())
+            rails.plan = plan
+            let refusal = await methodError { try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")) }
+            XCTAssertTrue(isNotSubmitted(refusal))
+        }
+        XCTAssertEqual(store.history, [])
     }
 
     func testAPaymentHandedOverWithTheNodeOffAndAnUnreadableJournalIsUnknown() async {

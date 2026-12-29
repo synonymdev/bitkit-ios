@@ -252,6 +252,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// The public key of the identity whose wallet is open.
     private let identity: @Sendable () -> Data?
     private let automaticPayments: PaykitAutomaticPayments
+    private let isNodeRunning: @Sendable () -> Bool
     private let isEnabled: @Sendable () -> Bool
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     /// Asks for a backup of Paykit's store and for a pass over what waits to be sent, for what this wallet did itself: its feed
@@ -285,6 +286,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         walletBackup: PaykitWalletBackupStore = .keychain,
         identity: @escaping @Sendable () -> Data? = { PaykitWalletService.openWalletIdentity.flatMap { try? PaykitWalletContacts.peer($0) } },
         automaticPayments: PaykitAutomaticPayments = .shared,
+        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning },
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
         storeChanged: @escaping @Sendable () -> Void = {
@@ -309,6 +311,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         self.walletBackup = walletBackup
         self.identity = identity
         self.automaticPayments = automaticPayments
+        self.isNodeRunning = isNodeRunning
         self.isEnabled = isEnabled
         self.tell = tell
         self.storeChanged = storeChanged
@@ -963,7 +966,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure):
             switch failure.code() {
             case "allowance_not_resumed_after_restore": return true
-            case "allowance_execution_held" where isComplete: return await needsNewOne(allowance, wallet: wallet)
+            // Without the node Paykit holds one for any payment it can't be told the end of, which says nothing about it.
+            case "allowance_execution_held" where isComplete && isNodeRunning(): return await needsNewOne(allowance, wallet: wallet)
             default: return false
             }
         default:

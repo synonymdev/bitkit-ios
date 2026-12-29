@@ -67,6 +67,9 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     private var isPaymentNew = false
     /// How attempts ended by the payment method, since the payments were last looked at.
     private var reports: [String: PaykitMethodAttempt.State] = [:]
+    /// Attempts Spark paid, and those of them Paykit was asked about while the node was off.
+    private var sparkPaid: Set<String> = []
+    private var askedSparkPaid: Set<String> = []
 
     init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.sleep = sleep
@@ -118,7 +121,21 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     /// The payment method learned how `attempt` ended.
     func ended(_ attempt: PaykitMethodAttempt) {
-        news { $0.reports[attempt.attemptId] = attempt.state }
+        news {
+            $0.reports[attempt.attemptId] = attempt.state
+            if attempt.state == .paid, attempt.rail == .lightning, attempt.lightningSentOn == .spark {
+                $0.sparkPaid.insert(attempt.attemptId)
+            }
+        }
+    }
+
+    /// Whether Spark paid an attempt Paykit wasn't asked about without the node yet.
+    private func takeSparkPaid() -> Set<String>? {
+        lock.withLock {
+            let new = sparkPaid.subtracting(askedSparkPaid)
+            askedSparkPaid.formUnion(new)
+            return new.isEmpty ? nil : new
+        }
     }
 
     /// The wallet answered a read of its feed to the end, with no message left waiting. Counts here, as Paykit can answer how the
@@ -145,6 +162,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             uncertainSince = nil
             isPaymentNew = false
             reports = [:]
+            sparkPaid = []
+            askedSparkPaid = []
         }
     }
 
@@ -181,6 +200,15 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             _ = try? await resume()
         }
         for await _ in wakes {
+            // Spark can tell of a payment without the node, so Paykit is asked once for each.
+            if !isNodeRunning(), let taken = takeSparkPaid() {
+                do {
+                    _ = try await resume()
+                } catch {
+                    // Asked again at the next wake, as Paykit didn't hear of them.
+                    lock.withLock { askedSparkPaid.subtract(taken) }
+                }
+            }
             while isNodeRunning(), let reason = await due(open: open, payments) {
                 // Until it is known, so that a wallet that closes meanwhile asks when it opens again.
                 lock.withLock { isSettled = false }

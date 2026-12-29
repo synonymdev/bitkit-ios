@@ -572,6 +572,53 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertFalse(app.contactPaymentAwaitsNode, "Read again with the node, it goes on to its review")
     }
 
+    /// A wallet without channels needs no node for an invoice Spark alone pays.
+    @MainActor
+    func testAContactsInvoiceReadWhileTheNodeIsOffWaitsUnlessSparkAlonePaysIt() async throws {
+        snapshotAppDefaultsDomain()
+        for (isRequest, sparkAlonePays) in [(true, false), (true, true), (false, true)] {
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(),
+                navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: {
+                        ScanPaymentState(
+                            isNodeRunning: false, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 10000,
+                            hasChannels: false, hasUsableChannels: false, hasChannelFreeRail: true
+                        )
+                    },
+                    canSendLightning: { $0 <= 10000 },
+                    decodeInvoice: { value in
+                        .lightning(invoice: LightningInvoice(
+                            bolt11: value, paymentHash: Data([1]), amountSatoshis: 1000, timestampSeconds: 1, expirySeconds: 3600,
+                            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+                        ))
+                    },
+                    sparkAlonePays: { _, _ in sparkAlonePays }
+                )
+            )
+            let request = PaykitIncomingRequest(
+                OneTimeRequest(
+                    id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                    amount: PaykitBitcoin.amount(sats: 1000), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil,
+                    status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+                ),
+                payee: "contact"
+            )
+            let context = ContactPaymentContext(
+                publicKey: "contact", incomingPaymentRequest: isRequest ? request : nil,
+                destinations: [Self.destination(PaykitBitcoin.lightningBolt11, "lnbcrt1fake", sats: isRequest ? 1000 : 0)]
+            )
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+
+            try await app.handleScannedData("lnbcrt1fake", claimedContactPaymentContext: context)
+
+            XCTAssertEqual(app.scannedLightningInvoice?.bolt11, "lnbcrt1fake")
+            XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+            XCTAssertEqual(app.contactPaymentAwaitsNode, !(isRequest && sparkAlonePays))
+        }
+    }
+
     @MainActor
     func testAScannedLnurlIsStillRefusedWhileTheNodeIsOff() async throws {
         snapshotAppDefaultsDomain()
@@ -1561,9 +1608,9 @@ final class PaykitRouteTests: XCTestCase {
     }
 
     /// A contact names no amount, so each endpoint is priced by what the user enters.
-    private static func destination(_ endpoint: String, _ payload: String) -> PaykitDestination {
+    private static func destination(_ endpoint: String, _ payload: String, sats: UInt64 = 0) -> PaykitDestination {
         PaykitDestination(
-            appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 0)
+            appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: sats)
         )
     }
 }

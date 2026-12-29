@@ -313,6 +313,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             lock.withLock { answers += results }
         }
 
+        private var holdingAllowance: UInt8?
+
+        /// The Allowance Paykit holds, until nil.
+        var heldAllowance: UInt8? {
+            get { lock.withLock { holdingAllowance } }
+            set { lock.withLock { holdingAllowance = newValue } }
+        }
+
         func holdNext() {
             lock.withLock { holdsNext = true }
         }
@@ -335,8 +343,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         func pay(_ request: OneTimeRequest, _ record: Data, _ sats: UInt64) async throws -> PaykitPayResult? {
             let attemptId = "a\(payments.count + 1)"
-            let answer = lock.withLock {
+            let answer: Result<PaykitPayResult?, Error> = lock.withLock {
                 made.append(Payment(request: request.id, allowance: record[0], sats: sats))
+                if holdingAllowance == record[0] {
+                    return .success(.refused(code: "allowance_execution_held"))
+                }
                 return answers.isEmpty ? .success(.outcome(.paid(attemptId: attemptId, proofMessageId: nil))) : answers.removeFirst()
             }
             if lock.withLock({ holdsNext }) {
@@ -474,7 +485,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         canPay ready: (@Sendable (UInt64) async -> Bool)? = nil,
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in },
         whileAskingForWallet: @escaping @Sendable () -> Void = {},
-        isWalletOpen: Bool = true
+        isWalletOpen: Bool = true,
+        isNodeRunning: @escaping @Sendable () -> Bool = { true }
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
         let (whileAskedToPay, whileAskedIfOpen) = (whileAskedToPay, whileAskedIfOpen)
@@ -508,8 +520,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             isListedDeleted: { Self.deletedContacts.contains($0, of: Self.owner) },
             wasReadToEnd: { [isReadToEnd] _ in isReadToEnd.withLock { $0 } },
             pay: { request, record, sats, isDue in
-                guard await isDue() else { return nil }
-                return try await payer.pay(request, record, sats)
+                try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: isNodeRunning) {
+                    guard await isDue() else { return nil }
+                    return try await payer.pay(request, record, sats)
+                }
             },
             tell: { event in told.withLock { $0.append(event) } },
             sendQueued: { [asks] in asks.withLock { $0 += 1 } },
@@ -4421,6 +4435,118 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(handedBack.withLock { $0 }, 1)
         let covered = await service.covered(among: [request])
         XCTAssertEqual(covered, .init(), "It is the user's now")
+    }
+
+    /// Without the node Paykit holds an Allowance with an attempt it can't be told the end of, which only the node can
+    /// lift: the request waits for it, while another Allowance pays.
+    func testARequestHeldWhileTheNodeIsOffWaitsForItAndIsPaidOnceWhileAnotherAllowancePays() async throws {
+        let isNodeRunning = OSAllocatedUnfairLock(initialState: false)
+        payer.heldAllowance = 1
+        let service = service(isNodeRunning: { isNodeRunning.withLock { $0 } })
+        try await wallet.set(allowances: [allowance(), allowance(2, of: 5)])
+        await read([], by: service)
+        await read([], by: service)
+        let requests = try [request(), request(2, from: 5)]
+        let handedBack = OSAllocatedUnfairLock(initialState: 0)
+        let handBacks = PaykitAutomaticPayments.handBacks.sink { handedBack.withLock { $0 += 1 } }
+        defer { handBacks.cancel() }
+
+        for _ in 0 ..< 3 {
+            await read(requests, by: service)
+            await service.payWaiting()?.value
+        }
+
+        XCTAssertEqual(handedBack.withLock { $0 }, 0, "Nothing is left to the user, however often it was held")
+        XCTAssertEqual(told.withLock { $0.count }, 0, "And nothing is told")
+        XCTAssertTrue(payer.payments.contains { $0.allowance == 2 }, "The other Allowance pays")
+
+        isNodeRunning.withLock { $0 = true }
+        payer.heldAllowance = nil
+        let before = payer.payments.filter { $0.allowance == 1 }.count
+        await service.payWaiting()?.value
+        await read(requests, by: service)
+
+        XCTAssertEqual(payer.payments.filter { $0.allowance == 1 }.count, before + 1, "Paid once, now that the node runs")
+    }
+
+    func testWithoutTheNodeOnlyWhatItsAbsenceCausesWaits() async throws {
+        func answer(_ result: Result<PaykitPayResult?, Error>, isNodeRunning: Bool = false) async throws -> PaykitPayResult? {
+            try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { isNodeRunning }) { try result.get() }
+        }
+        let waiting = PaykitPayResult.refused(code: PaykitAutomaticPayments.nodeOffCode)
+
+        for code in ["allowance_execution_held", "method_not_submitted"] {
+            let refused = try await answer(.success(.refused(code: code)))
+            let thrown = try await answer(.failure(WalletError.NotSent(failure: PaykitFakeFailure(code: code))))
+            XCTAssertEqual(refused, waiting, code)
+            XCTAssertEqual(thrown, waiting, code)
+        }
+        for code in ["destination", "destination_changed", "allowance_limit"] {
+            let refused = try await answer(.success(.refused(code: code)))
+            XCTAssertEqual(refused, .refused(code: code))
+        }
+        do {
+            _ = try await answer(.failure(URLError(.notConnectedToInternet)))
+            XCTFail("Another error must come through")
+        } catch is URLError {}
+        let limit = try await answer(.success(.refused(code: "allowance_limit")))
+        let unknown = try await answer(.success(.unknown))
+        let withNode = try await answer(.success(.refused(code: "destination")), isNodeRunning: true)
+
+        XCTAssertEqual(limit, .refused(code: "allowance_limit"))
+        XCTAssertEqual(unknown, .unknown)
+        XCTAssertEqual(withNode, .refused(code: "destination"))
+        XCTAssertTrue(PaykitAutomaticPayments.waitingCodes.contains(PaykitAutomaticPayments.nodeOffCode))
+    }
+
+    func testANodeThatStopsWhilePayingCountsAsOff() async throws {
+        let waiting = PaykitPayResult.refused(code: PaykitAutomaticPayments.nodeOffCode)
+        for code in ["allowance_execution_held", "method_not_submitted"] {
+            var isNodeRunning = true
+            let refused = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { isNodeRunning }) {
+                isNodeRunning = false
+                return .refused(code: code)
+            }
+            isNodeRunning = true
+            let thrown = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { isNodeRunning }) {
+                isNodeRunning = false
+                throw WalletError.NotSent(failure: PaykitFakeFailure(code: code))
+            }
+
+            XCTAssertEqual(refused, waiting, code)
+            XCTAssertEqual(thrown, waiting, code)
+        }
+    }
+
+    /// There is no node here, so this doesn't show that a running one holds nothing back.
+    func testSparkGettingReadyPaysWhatWaitedOnce() async throws {
+        let service = try await service(paying: [allowance()])
+        canPay.withLock { $0 = false }
+        try await read([request()], by: service)
+        canPay.withLock { $0 = true }
+
+        await service.sparkBecameReady()?.value
+        await service.sparkBecameReady()?.value
+
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    func testWithoutTheNodeAPauseACancelledTaskAndAClosedWalletComeThrough() async throws {
+        let paused = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }) { .refused(code: "paused") }
+        let lost = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }, isStoreLost: { true }) {
+            .refused(code: "destination")
+        }
+        XCTAssertEqual(paused, .refused(code: "paused"))
+        XCTAssertEqual(lost, .refused(code: "destination"))
+
+        for error: Error in [PaykitRequestsError.walletPaused, PaykitRequestsError.walletUnavailable, CancellationError()] {
+            do {
+                _ = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }) { throw error }
+                XCTFail("\(error) must come through")
+            } catch let thrown {
+                XCTAssertEqual(String(describing: thrown), String(describing: error))
+            }
+        }
     }
 
     /// As when the node starts, which has what follows a read go by the last one again.

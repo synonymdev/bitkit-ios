@@ -427,6 +427,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         )
     }
 
+    private let isNodeRunning = OSAllocatedUnfairLock(initialState: true)
+
     override func setUp() {
         super.setUp()
         wallet = FakeWallet()
@@ -457,6 +459,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let firstRead: ContinuousClock.Instant? = isJustOpened ? nil : .now
         return PaykitWalletAllowances(
             wallet: { wallet }, state: stateFile, walletBackup: walletBackup, identity: { open }, automaticPayments: idlePayments(),
+            isNodeRunning: { [isNodeRunning] in isNodeRunning.withLock { $0 } },
             isEnabled: { isEnabled.withLock { $0 } },
             tell: { event in told.withLock { $0.append(event) } },
             storeChanged: { storeChanges.withLock { $0 += 1 } },
@@ -2438,6 +2441,22 @@ final class PaykitWalletAllowancesTests: XCTestCase {
                 XCTAssertTrue(shown.canEnd, "\(reason) \(step.name)")
             }
         }
+    }
+
+    /// Without the node Paykit holds an Allowance with a payment it can't be told the end of, which says nothing about it.
+    func testAHoldWithoutTheNodeAsksForNoNewAllowance() async throws {
+        var granted = try view(1)
+        granted.executorAppId = Data([7])
+        let held = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held"))
+        await wallet.set(views: [granted], resumeErrors: [Data([1]): held])
+        await wallet.set(resumes: [Data([1]): .notOffered(reason: .noExecutorState)])
+        isNodeRunning.withLock { $0 = false }
+        let host = host()
+
+        await host.afterReceive(wallet, isComplete: true)
+
+        let allowances = try await host.allowances()
+        XCTAssertEqual(try XCTUnwrap(allowances.first).needsNewOne, false)
     }
 
     func testAnAllowanceHeldForNowStaysActiveAndIsAskedAboutAgain() async throws {

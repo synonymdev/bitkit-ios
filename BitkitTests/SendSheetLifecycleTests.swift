@@ -846,6 +846,81 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(flow.channelWaitExpired)
     }
 
+    /// A request opened before Spark is ready, on a wallet without channels.
+    func testARequestHeldWithoutTheNodeIsReadAgainOnceSparkAlonePaysItAndStaysAsReviewed() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.isReady = false
+        let operations = node.operations(decoding: Self.invoice(sats: 1500), spark: spark, sparkAlone: true)
+        let (app, sheets, prompt, window, wallet) = makeHost(scanPaymentOperations: operations)
+        defer { close(sheets, window) }
+        connect(spark)
+        wallet.channelCount = 0
+        let flow = try await openHeldPayment(
+            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, "invoice")]), app: app, sheets: sheets, wallet: wallet
+        )
+        XCTAssertEqual(node.reads, 1)
+
+        await waitForReread(node, flow: flow) { spark.isReady = true }
+
+        XCTAssertEqual(node.reads, 2, "Read again without the node")
+        XCTAssertFalse(app.contactPaymentAwaitsNode)
+        XCTAssertFalse(flow.isReadingHeldPayment)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertEqual(wallet.sendAmountSats, 1500)
+
+        let running = expectation(description: "Send observes the running node")
+        prompt.onNodeChange = { state in
+            if state == .running {
+                running.fulfill()
+            }
+        }
+        node.start(wallet)
+        await fulfillment(of: [running], timeout: 5)
+        try await Task.sleep(for: .seconds(1))
+
+        XCTAssertEqual(node.reads, 2, "The open review isn't read again")
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertEqual(wallet.sendAmountSats, 1500)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+    }
+
+    /// Without channels and without Spark nothing pays it, which the node then says as before.
+    func testARequestSparkNeverGetsReadyForIsReadAgainWithTheNode() async throws {
+        let node = NodeStub()
+        let spark = SparkStub()
+        spark.isReady = false
+        let operations = node.operations(decoding: Self.invoice(sats: 1500), spark: spark, sparkAlone: true)
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
+        defer { close(sheets, window) }
+        connect(spark)
+        wallet.channelCount = 0
+        _ = try await openHeldPayment(
+            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, "invoice")]), app: app, sheets: sheets, wallet: wallet
+        )
+        XCTAssertEqual(node.reads, 1)
+
+        node.start(wallet)
+        try await waitUntil { sheets.activeSheetConfiguration == nil }
+
+        XCTAssertEqual(node.reads, 2)
+        XCTAssertNil(sheets.activeSheetConfiguration)
+    }
+
+    /// The node off, the node started before the app saw it run, and the node running.
+    func testAReviewSparkAlonePaysNeverWaitsWhileTheNodeComesUp() {
+        func waits(isNodeRunning: Bool, isPaykitPayment: Bool) -> Bool {
+            SendSheet.waitsForNode(
+                isNodeRunning: isNodeRunning, isLightningPayment: true, hasAnyChannels: false, hasUsableChannels: false, sparkCanPay: true,
+                isPaykitPayment: isPaykitPayment
+            )
+        }
+        for isNodeRunning in [false, true] {
+            XCTAssertFalse(waits(isNodeRunning: isNodeRunning, isPaykitPayment: false))
+        }
+        XCTAssertTrue(waits(isNodeRunning: false, isPaykitPayment: true), "A Paykit payment Spark alone can't make")
+    }
+
     func testAContactPaymentReadWithoutTheNodeWaitsForIt() {
         XCTAssertEqual(SendSheet.contactPaymentWaits(awaitsNode: true, picksSourceOnAmount: false, isNodeRunning: false), true)
         XCTAssertEqual(
@@ -877,6 +952,10 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertTrue(canRead(lightning: false))
         XCTAssertTrue(canRead(spark: true))
         XCTAssertTrue(canRead(ignoresWait: true))
+        XCTAssertTrue(SendSheet.canReadContactPaymentAgain(
+            isNodeRunning: false, takesLightning: true, hasAnyChannels: false, hasUsableChannels: false, sparkCanPay: true,
+            ignoreChannelWait: false, sparkAlonePays: true
+        ))
     }
 
     /// Reads a contact's payment while the node is off and opens it in Send.
@@ -1390,7 +1469,7 @@ private final class NodeStub {
 
     /// Every payment reads as `decoded`, or by its text without one.
     func operations(
-        decoding decoded: BitkitCore.Scanner? = nil, spark: SparkStub? = nil, canRouteThroughSpark: Bool = false
+        decoding decoded: BitkitCore.Scanner? = nil, spark: SparkStub? = nil, canRouteThroughSpark: Bool = false, sparkAlone: Bool = false
     ) -> ScanPaymentOperations {
         ScanPaymentOperations(
             state: { [self] in
@@ -1415,6 +1494,7 @@ private final class NodeStub {
                     ))
                     : .onChain(invoice: OnChainInvoice(address: text, amountSatoshis: 0, label: nil, message: nil, params: nil))
             },
+            sparkAlonePays: { _, sats in sparkAlone && spark?.isReady == true && (sats ?? 0) <= spark?.sendableSats ?? 0 },
             canRouteThroughSpark: { canRouteThroughSpark }
         )
     }
@@ -1424,6 +1504,10 @@ private final class NodeStub {
 @Observable
 private final class SparkStub: Bitkit.ChannelFreeLightningRail {
     var isReady = true
+    nonisolated var readySendableSats: UInt64? {
+        MainActor.assumeIsolated { isReady ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
+    }
+
     var balanceSats: UInt64 = 100_000
 
     func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {
