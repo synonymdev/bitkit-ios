@@ -30,8 +30,9 @@ struct PaykitPushWake: Sendable {
         if let session = state.ringSession {
             return state.ringSessionEnded != true && !session.isEmpty
         }
-        // After signing in again with its own key the app can have a Ring-managed enrollment but no Ring session.
-        return PubkyPublicKeyFormat.matches(localIdentity(), context.identity)
+        // After signing in again with its own key the app can have a Ring-managed enrollment but no Ring session. So can one with the key
+        // that Ring shares, for which only the app can tell: it takes the context away before that identity leaves.
+        return context.isLinkedFromRing || PubkyPublicKeyFormat.matches(localIdentity(), context.identity)
     }
 
     func read() async -> [PaykitIncomingRequest]? {

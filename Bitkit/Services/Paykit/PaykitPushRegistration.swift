@@ -61,15 +61,17 @@ final class PaykitPushRegistration {
                   WakeRegistrationPolicy.allowsRegistration(
                       authorizationStatus: inputs.authorizationStatus, notificationsEnabled: inputs.notificationsEnabled
                   ), let token = inputs.pushToken, !token.isEmpty else { return }
+            let isLinkedFromRing = PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
             if !contactsChanged, registered == Registration(installation: installation, token: token),
-               let stored = store.load(), stored.installation == installation, stored.includesUsdt == Env.isUsdtEnabled
+               let stored = store.load(), stored.installation == installation, stored.includesUsdt == Env.isUsdtEnabled,
+               stored.isLinkedFromRing == isLinkedFromRing
             {
                 return
             }
             let context = PaykitPushContext(
                 identity: identity, appId: appId, includesUsdt: Env.isUsdtEnabled,
                 names: contacts.pushNames(of: identity), title: t("notification__payment_request__title"),
-                body: t("notification__payment_request__body")
+                body: t("notification__payment_request__body"), isLinkedFromRing: isLinkedFromRing
             )
             try await register(context, token: token, attempt: attempt) {
                 try await Self.callPush(of: wallet, isCurrent: {

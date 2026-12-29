@@ -12,6 +12,8 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
     let names: [String: String]
     let title: String
     let body: String
+    /// Pubky Ring keeps the identity's key, which the extension can't read.
+    var isLinkedFromRing = false
 
     /// All that survives a failed withdrawal. Only that installation may retry it.
     struct Installation: Codable, Hashable, Sendable {

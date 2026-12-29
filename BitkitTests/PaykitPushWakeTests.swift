@@ -8,10 +8,10 @@ final class PaykitPushWakeTests: XCTestCase {
     private let payee = "pubky" + String(repeating: "b", count: 52)
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func wake(name: String = "Alice") -> PaykitPushWake {
+    private func wake(name: String = "Alice", isLinkedFromRing: Bool = false) -> PaykitPushWake {
         PaykitPushWake(context: PaykitPushContext(
             identity: identity, appId: Data([4]), includesUsdt: false,
-            names: [payee: name], title: "New Payment Request", body: "{name} requests a payment."
+            names: [payee: name], title: "New Payment Request", body: "{name} requests a payment.", isLinkedFromRing: isLinkedFromRing
         ))
     }
 
@@ -145,6 +145,21 @@ final class PaykitPushWakeTests: XCTestCase {
         XCTAssertTrue(wake.matches(state) { self.identity })
         state.removedAppId = state.appId
         XCTAssertFalse(wake.matches(state) { self.identity })
+    }
+
+    /// The end of the session Ring granted takes the context away too, so one that is there was written after the next sign-in.
+    func testAnIdentitySignedInAgainWithTheKeyRingSharesNeedsNoLocalKey() {
+        let wake = wake(isLinkedFromRing: true)
+        var state = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: identity
+        )
+        state.ringSessionEnded = true
+        XCTAssertTrue(wake.matches(state) { nil })
+        state.isSessionRefused = true
+        XCTAssertFalse(wake.matches(state) { nil })
+        state.isSessionRefused = nil
+        state.identity = payee
+        XCTAssertFalse(wake.matches(state) { nil })
     }
 
     func testNeverClaimsBlockedPaidUncertainStaleOrShownRequests() {
