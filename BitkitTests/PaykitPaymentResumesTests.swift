@@ -193,6 +193,28 @@ final class PaykitPaymentResumesTests: XCTestCase {
         XCTAssertTrue(condition(), message, line: line)
     }
 
+    /// Without the node Paykit is asked once about each payment Spark made, and about nothing else.
+    func testWithoutTheNodePaykitIsAskedOnceAboutAPaymentSparkMade() async throws {
+        payments.hasNode = false
+        var onSpark = attempt(.paid)
+        onSpark.lightningSentOn = .spark
+        var onNode = attempt(.paid, "a2")
+        onNode.lightningSentOn = .ldk
+        var failed = attempt(.failed, "a3")
+        failed.lightningSentOn = .spark
+
+        try await whileOpen(asks: 0) {
+            resumes.ended(onNode)
+            resumes.ended(failed)
+            try await expect(0)
+            resumes.ended(onSpark)
+            try await expect(1)
+            resumes.ended(onSpark)
+            resumes.returned()
+            try await expect(1)
+        }
+    }
+
     /// A pause can end just when a call that came before it cancels it.
     func testAPauseThatIsCancelledAsksNothing() async throws {
         let resumes = PaykitPaymentResumes { _ in try? await Task.sleep(for: .seconds(60)) }

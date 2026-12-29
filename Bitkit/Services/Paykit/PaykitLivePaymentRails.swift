@@ -106,6 +106,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     // MARK: Lightning
 
+    func sparkAlonePays(bolt11: String, amountSats: UInt64) -> Bool {
+        lightning.sparkAlonePays(bolt11: bolt11, amountSats: amountSats)
+    }
+
     func invoiceRefusal(bolt11: String, amountMsats: UInt64?) -> PaykitPaymentRefusal? {
         Self.invoiceRefusal(bolt11: bolt11, amountMsats: amountMsats, now: lightning.now())
     }
@@ -131,6 +135,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         maxFeeMsats: UInt64?,
         attemptId _: String,
         tags: [String],
+        sparkOnly: Bool,
         onAdmitted: @escaping @Sendable (PaykitLightningRail) throws -> Void
     ) async throws {
         guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11) else {
@@ -148,7 +153,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         let invoiceHash = String(invoice.paymentHash())
         try await tagged(tags, invoiceHash) { keepTags in
-            try await submitLightning(bolt11, sats: sats, invoiceHash: invoiceHash, maxFeeMsats: maxFeeMsats) { rail in
+            try await submitLightning(bolt11, sats: sats, invoiceHash: invoiceHash, maxFeeMsats: maxFeeMsats, sparkOnly: sparkOnly) { rail in
                 try onAdmitted(rail)
                 keepTags()
             }
@@ -156,7 +161,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func submitLightning(
-        _ bolt11: String, sats: UInt64?, invoiceHash: String, maxFeeMsats: UInt64?,
+        _ bolt11: String, sats: UInt64?, invoiceHash: String, maxFeeMsats: UInt64?, sparkOnly: Bool,
         onAdmitted: @escaping @Sendable (PaykitLightningRail) throws -> Void
     ) async throws {
         let admitted = SubmissionMark()
@@ -169,6 +174,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                         maxTotalRoutingFeeMsat: $0, maxTotalCltvExpiryDelta: 1008, maxPathCount: 10, maxChannelSaturationPowerOfHalf: 2
                     )
                 },
+                sparkOnly: sparkOnly,
                 // A send in doubt is another payment's, which keeps its own retry.
                 retriesSendInDoubt: false,
                 recheckBeforeSubmission: { try PaykitRailCancellation.check() },
@@ -187,7 +193,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             let isDuplicate = Self.isDuplicatePayment(error)
             guard !admitted.isSet || isDuplicate || Self.sentNothing(error) else { throw error }
             Logger.info("Paykit Lightning send refused before submission: \(error)", context: "PaykitRails")
-            if isDuplicate, await (try? lightningPayment(paymentHash: invoiceHash))?.status == .succeeded {
+            // Asking the node would wait for its start.
+            if isDuplicate,
+               await (try? sparkOnly && !isNodeRunning()
+                   ? sparkPayment(paymentHash: invoiceHash) : lightningPayment(paymentHash: invoiceHash))?.status == .succeeded
+            {
                 throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
             }
             throw PaykitRailError.notSent(isRestoredInvoiceRefusal(error) ? PaykitPaymentRefusal.restoredInvoice.rawValue : "lightning send refused")
@@ -297,6 +307,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         let ldk = await ldkOutbound(paymentHash: paymentHash)
         let rail = await railOutbound(paymentHash: paymentHash)
         return try Self.combined(ldk: ldk, rail: rail, latestAttempt: lightning.attemptRail(paymentHash: paymentHash)).payment
+    }
+
+    func sparkPayment(paymentHash: String) async throws -> PaykitRailPayment? {
+        switch await railOutbound(paymentHash: paymentHash) {
+        case let .found(payment): return payment
+        case .unknown: return nil
+        case .unavailable: throw ChannelFreeRailUnavailable()
+        }
     }
 
     private func ldkOutbound(paymentHash: String) async -> LookedUp {

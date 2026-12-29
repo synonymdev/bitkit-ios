@@ -3156,6 +3156,10 @@ extension ChannelFreeRailTests {
 
 private final class FakeRail: Bitkit.ChannelFreeLightningRail {
     var isReady = true
+    nonisolated var readySendableSats: UInt64? {
+        MainActor.assumeIsolated { isReady ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
+    }
+
     var balanceSats: UInt64 = 9572
     var payments: [Bitkit.ChannelFreeRailPayment] = []
     var routingFeeSats: UInt64 = 0

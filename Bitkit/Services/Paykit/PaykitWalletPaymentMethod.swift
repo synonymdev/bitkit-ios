@@ -6,8 +6,10 @@ import Paykit
 
 /// The wallet's rails as the Paykit payment method uses them. The synchronous reads answer from local state only.
 protocol PaykitPaymentRails: Sendable {
-    /// Whether the node runs. While it doesn't, no payment is made and none is judged.
+    /// Whether the node runs. While it doesn't, only Spark alone pays, and only what Spark shows paid is judged.
     func isNodeRunning() -> Bool
+    /// Whether Spark alone pays this BOLT11 invoice now, as the node is off and the wallet has no channel.
+    func sparkAlonePays(bolt11: String, amountSats: UInt64) -> Bool
     /// What each rail can send now, read from a cache with no network.
     func spendableSats() -> (lightning: UInt64, onchain: UInt64)
     /// The choice the user made for the payment Paykit is about to make, if one is staged.
@@ -35,8 +37,11 @@ protocol PaykitPaymentRails: Sendable {
         maxFeeMsats: UInt64?,
         attemptId: String,
         tags: [String],
+        sparkOnly: Bool,
         onAdmitted: @escaping @Sendable (PaykitLightningRail) throws -> Void
     ) async throws
+    /// The newest outbound attempt of `paymentHash` Spark lists, without asking the node. Throws when Spark can't be read.
+    func sparkPayment(paymentHash: String) async throws -> PaykitRailPayment?
     /// The newest outbound attempt of `paymentHash` on any Lightning rail, nil when none is known.
     func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment?
     /// How many outbound attempts of `paymentHash` Spark lists; nil when Spark can't be read now.
@@ -470,9 +475,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), undecided: [])
         }
         guard rails.isNodeRunning() else {
-            return SelectedEndpoints(
-                payable: [], undecided: candidates.map { UndecidedEndpoint(id: $0.id, error: .NotSubmitted(reason: Self.nodeIsOff)) }
-            )
+            let plan = rails.stagedPlan()
+            let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp) ?? plan?.amountSats
+            let payable = candidates.filter {
+                isPayable($0, amount: amount, judgesAmount: true, hasRates: false)
+                    && sparkAlonePays($0.identifier, payload: $0.payload, sats: sats, plan: plan)
+            }.map(\.id)
+            return SelectedEndpoints(payable: payable, undecided: candidates.filter { !payable.contains($0.id) }.map {
+                UndecidedEndpoint(id: $0.id, error: .NotSubmitted(reason: Self.nodeIsOff))
+            })
         }
         let plan = rails.stagedPlan()
         var payable: [(id: UInt32, rank: Int)] = []
@@ -526,6 +537,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             ? Self.covers(balances.onchain, sats, fee: plan.savingsFeeCapSats ?? 0)
             : Self.covers(balances.lightning, sats, fee: 0)
         return isCovered ? .payable : .notNow(Self.balanceTooLow)
+    }
+
+    /// Whether the plan pays `payload` from spending over Lightning, and Spark alone pays it now.
+    private func sparkAlonePays(_ endpoint: String, payload: String, sats: UInt64?, plan: PaykitPaymentPlan?) -> Bool {
+        guard endpoint == PaykitBitcoin.lightningBolt11, let plan, plan.covers(.lightning), plan.signedTransaction == nil, let sats else {
+            return false
+        }
+        return rails.sparkAlonePays(bolt11: payload, amountSats: sats)
     }
 
     private static func covers(_ balance: UInt64?, _ amount: UInt64, fee: UInt64) -> Bool {
@@ -653,9 +672,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Nil, sending nothing, for an attempt that was saved before: its record answers.
     private func payNew(_ payment: MethodPayment) async throws -> MethodOutcome? {
-        // Nothing new is paid, nor journaled, while the node is off. An attempt journaled before may have gone out.
-        guard rails.isNodeRunning() else {
-            throw try isJournaled(payment.attemptId) ? MethodError.Unknown(reason: Self.nodeIsOff) : .NotSubmitted(reason: Self.nodeIsOff)
+        // While the node is off only what Spark alone pays is paid or journaled. An attempt journaled before may have gone out.
+        let isNodeOn = rails.isNodeRunning()
+        if !isNodeOn {
+            guard try !isJournaled(payment.attemptId) else { throw MethodError.Unknown(reason: Self.nodeIsOff) }
+            let sats = PaykitBitcoin.msats(payment.amount).map(PaykitBitcoin.satsRoundedUp(msats:))
+            guard sparkAlonePays(payment.endpoint, payload: payment.payload, sats: sats, plan: rails.stagedPlan(for: payment)) else {
+                throw MethodError.NotSubmitted(reason: Self.nodeIsOff)
+            }
         }
         if payment.endpoint == PaykitUsdt.identifier {
             return try await payUsdt(payment)
@@ -707,7 +731,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let bolt11 = payment.endpoint == PaykitBitcoin.lightningLnurl ? plan.lnurlInvoice : payment.payload
         return try await whilePayable(plan.request) {
             switch rail {
-            case .lightning: try await payLightning(begun.attempt, bolt11: bolt11, msats: msats)
+            case .lightning: try await payLightning(begun.attempt, bolt11: bolt11, msats: msats, sparkOnly: !isNodeOn)
             // An address gets whole sats: the reviewed ones, which are the payment's amount rounded up.
             case .onchain: try await payOnchain(begun.attempt, sats: plan.amountSats)
             case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
@@ -734,7 +758,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
     }
 
-    private func payLightning(_ attempt: PaykitMethodAttempt, bolt11: String?, msats: UInt64) async throws -> MethodOutcome {
+    private func payLightning(
+        _ attempt: PaykitMethodAttempt, bolt11: String?, msats: UInt64, sparkOnly: Bool
+    ) async throws -> MethodOutcome {
         try failIfCancelled(attempt)
         guard let bolt11 else { return try markFailed(attempt, reason: "no invoice of the LNURL") }
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
@@ -766,7 +792,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         do {
             try await rails.payLightning(
                 bolt11: bolt11, amountMsats: msats, maxFeeMsats: attempt.lightningFeeCapMsats, attemptId: attempt.attemptId,
-                tags: attempt.tags ?? []
+                tags: attempt.tags ?? [], sparkOnly: sparkOnly
             ) { [journal, rails] rail in
                 // Read here, where no earlier send of the invoice can still end before this one goes out, so its failure is
                 // never taken for this one's.
@@ -1036,10 +1062,27 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         try lookupFailed(attempt, reason: "never sent", since: mark, with: Self.giveUpLightningPlace)
     }
 
-    /// Unknown while the node is off, also for an attempt the journal lacks: nil or Failed would let Paykit pay it again.
     func payment(attemptId: String) async throws -> MethodOutcome? {
-        guard rails.isNodeRunning() else { throw MethodError.Unknown(reason: Self.nodeIsOff) }
+        guard rails.isNodeRunning() else { return try await paymentWithoutNode(attemptId) }
         return try await lookUp(attemptId)
+    }
+
+    /// Without the node: how an attempt the journal holds as ended did, and an open one that Spark shows paid. Unknown for
+    /// every other, also one the journal lacks: nil or Failed would let Paykit pay it again.
+    private func paymentWithoutNode(_ attemptId: String) async throws -> MethodOutcome {
+        let attempt: PaykitMethodAttempt?
+        do {
+            attempt = try journal.attempt(attemptId)
+        } catch {
+            throw MethodError.Unknown(reason: "journal unavailable")
+        }
+        if let attempt, attempt.state != .submitting || attempt.lightningSentOn == .spark,
+           let outcome = try await lookUp(attemptId), outcome != .pending
+        {
+            return outcome
+        }
+        guard lock.withLock({ paying[attemptId] != nil }) else { throw MethodError.Unknown(reason: Self.nodeIsOff) }
+        return .pending
     }
 
     /// Looks up the attempts still open whenever `lookups` tells to, so the journal learns how each ended also when Paykit doesn't ask.
@@ -1109,7 +1152,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             }
             let payment: PaykitRailPayment?
             do {
-                payment = try await rails.lightningPayment(paymentHash: paymentHash)
+                if rails.isNodeRunning() {
+                    payment = try await rails.lightningPayment(paymentHash: paymentHash)
+                } else {
+                    // Without the node only a payment Spark shows paid is judged.
+                    guard attempt.lightningSentOn == .spark else { return .pending }
+                    payment = try await rails.sparkPayment(paymentHash: paymentHash)
+                    guard payment?.status == .succeeded else { return .pending }
+                }
             } catch {
                 return .pending
             }

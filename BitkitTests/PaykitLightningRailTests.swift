@@ -277,7 +277,7 @@ final class PaykitLightningRailTests: XCTestCase {
             amountMsats: Self.sats * 1000,
             maxFeeMsats: nil,
             attemptId: "attempt-1",
-            tags: []
+            tags: [], sparkOnly: false
         ) { rail in
             admissions.withLock { $0.append(rail) }
         }
@@ -378,7 +378,8 @@ final class PaykitLightningRailTests: XCTestCase {
         let invoice =
             "lnbcrt1p4d5kcvpp5ldcnltt7re50tv7a7jjxv0nzh9xl3e3ktuxqzf09nh2tgxdqdnmssp5xzj6kuaug34a3aqgdvnqge85vdhy9rmsvxnq8s5wpct0u2fxe49shp5plegz60wa3rk9cxru5wtzfdxq32hh50rga6aa6eeh2gl6q0z9g8qxqrrsscqpj9qyysgqt6m4mumhw8emmnw9rcrfhazxk9pewm30yyhhf9ynzl039jwt5xfn4u3n79m6z77pteygwqs57qljk26ztlm27jr5644zfm8spp3yvvqqedvrtd"
 
-        _ = try await rails.payLightning(bolt11: invoice, amountMsats: 20001, maxFeeMsats: nil, attemptId: "attempt-1", tags: []) { _ in }
+        _ = try await rails
+            .payLightning(bolt11: invoice, amountMsats: 20001, maxFeeMsats: nil, attemptId: "attempt-1", tags: [], sparkOnly: false) { _ in }
 
         XCTAssertEqual(spark.sends, 1)
         XCTAssertEqual(spark.sentSats, 21)
@@ -389,7 +390,7 @@ final class PaykitLightningRailTests: XCTestCase {
         let rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam, isNodeOn: { true })
         func pay(tags: [String] = ["Rent"]) async throws {
             try await rails.payLightning(
-                bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: tags
+                bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: tags, sparkOnly: false
             ) { _ in }
         }
 
@@ -436,7 +437,7 @@ final class PaykitLightningRailTests: XCTestCase {
         let sends: [(String, () async throws -> Void)] = [
             ("invoice", { [rails] in
                 try await rails?.payLightning(
-                    bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: []
+                    bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: [], sparkOnly: false
                 ) { _ in }
             }),
             ("swap hold invoice", { try await PaykitSwaps.live(.shared).payHoldInvoice(Self.invoice, nil) {} }),
@@ -498,7 +499,14 @@ final class PaykitLightningRailTests: XCTestCase {
         struct Unsaved: Error {}
         do {
             try await rails
-                .payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: []) { _ in
+                .payLightning(
+                    bolt11: Self.invoice,
+                    amountMsats: Self.sats * 1000,
+                    maxFeeMsats: nil,
+                    attemptId: "attempt-1",
+                    tags: [],
+                    sparkOnly: false
+                ) { _ in
                     throw Unsaved()
                 }
             XCTFail("A send whose admission isn't saved must not go out")
@@ -507,7 +515,14 @@ final class PaykitLightningRailTests: XCTestCase {
         }
         XCTAssertEqual(spark.sends, 0)
 
-        try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-2", tags: []) { _ in }
+        try await rails.payLightning(
+            bolt11: Self.invoice,
+            amountMsats: Self.sats * 1000,
+            maxFeeMsats: nil,
+            attemptId: "attempt-2",
+            tags: [],
+            sparkOnly: false
+        ) { _ in }
         XCTAssertEqual(spark.sends, 1, "The refused send must not hold the invoice")
     }
 
@@ -784,7 +799,7 @@ final class PaykitLightningRailTests: XCTestCase {
                 amountMsats: Self.sats * 1000,
                 maxFeeMsats: limit,
                 attemptId: "attempt-1",
-                tags: []
+                tags: [], sparkOnly: false
             ) { _ in }
             XCTFail("A payment whose routing costs more than its limit must not go out")
         } catch {
@@ -794,7 +809,14 @@ final class PaykitLightningRailTests: XCTestCase {
 
         spark.routingFeeSats = 5
         try await rails
-            .payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: limit, attemptId: "attempt-2", tags: []) { _ in }
+            .payLightning(
+                bolt11: Self.invoice,
+                amountMsats: Self.sats * 1000,
+                maxFeeMsats: limit,
+                attemptId: "attempt-2",
+                tags: [],
+                sparkOnly: false
+            ) { _ in }
         XCTAssertEqual(spark.sends, 1)
         XCTAssertEqual(spark.sentFeeLimitSats, 5, "Spark keeps its own quote within the limit too")
     }
@@ -983,6 +1005,12 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var sends = 0
     /// Whether each send went out under a derived key.
     var hasKeyedSends = false
+    /// What the operators show of a send of any invoice.
+    var sendStatus: LDKNode.PaymentStatus?
+    nonisolated var readySendableSats: UInt64? {
+        MainActor.assumeIsolated { isReady ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
+    }
+
     var routingFeeSats: UInt64 = 0
     var sentSats: UInt64?
     var sentFeeLimitSats: UInt64?
@@ -1034,7 +1062,7 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func lightningSendStatus(bolt11 _: String) async throws -> LDKNode.PaymentStatus? {
-        nil
+        sendStatus
     }
 
     func mayPayBySparkTransfer(bolt11 _: String, sats _: UInt64?) async throws -> Bool {

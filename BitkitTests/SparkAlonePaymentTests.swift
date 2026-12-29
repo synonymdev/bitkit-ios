@@ -1,0 +1,165 @@
+@testable import Bitkit
+import LDKNode
+import XCTest
+
+/// Paying over Spark while the node is off. The node here is never set up, as while it starts, and its payment list only
+/// counts how often it was asked: the live one answers once the start ended.
+@MainActor
+final class SparkAlonePaymentTests: XCTestCase {
+    private static let invoice = ChannelFreeRailTests.invoice
+
+    private let service = Bitkit.LightningService.shared
+    private var spark: FakeSpark!
+    private var nodeAsked = 0
+    private var channelCount: Int?
+    private var restore: (() -> Void)!
+
+    private var invoiceHash: String {
+        get throws { try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash()) }
+    }
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let service = Bitkit.LightningService.shared
+        let (rail, attempts, supported) = (service.channelFreeRail, service.railAttemptsStore, service.channelFreeRailSupported)
+        let (now, nodePayments, storedCount) = (service.now, service.nodePayments, service.storedChannelCount)
+        spark = FakeSpark()
+        nodeAsked = 0
+        channelCount = 0
+        service.channelFreeRail = spark
+        service.railAttemptsStore = UserDefaults(suiteName: "SparkAlonePaymentTests")!
+        service.channelFreeRailSupported = { true }
+        let forget = {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.clearSparkRestore()
+        }
+        forget()
+        restore = {
+            forget()
+            service.channelFreeRail = rail
+            service.railAttemptsStore = attempts
+            service.channelFreeRailSupported = supported
+            service.now = now
+            service.nodePayments = nodePayments
+            service.storedChannelCount = storedCount
+        }
+        let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
+        let created = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch()) + 1)
+        service.now = { created }
+        service.storedChannelCount = { [unowned self] in channelCount }
+        service.nodePayments = { [unowned self] in
+            nodeAsked += 1
+            return []
+        }
+    }
+
+    override func tearDown() {
+        restore()
+        super.tearDown()
+    }
+
+    private func sparkAlone(_ sats: UInt64? = nil) -> Bool {
+        service.sparkAlonePays(bolt11: Self.invoice, amountSats: sats)
+    }
+
+    private func sendOnSparkOnly() async throws -> PaymentHash {
+        try await service.send(bolt11: Self.invoice, sparkOnly: true)
+    }
+
+    func testSparkAlonePaysOnlyWhatAWalletKnownToHaveNoChannelCanPayOverIt() throws {
+        XCTAssertTrue(sparkAlone())
+
+        channelCount = nil
+        XCTAssertFalse(sparkAlone(), "Before the node first published its channels, as after a restore")
+        channelCount = 1
+        XCTAssertFalse(sparkAlone(), "Any channel")
+        channelCount = 0
+
+        spark.isReady = false
+        XCTAssertFalse(sparkAlone(), "Spark not ready")
+        spark.isReady = true
+
+        spark.balanceSats = 19
+        XCTAssertFalse(sparkAlone(), "Too little")
+        spark.balanceSats = 100_000
+
+        service.channelFreeRail = nil
+        XCTAssertFalse(sparkAlone(), "Spark is leaving")
+        service.channelFreeRail = spark
+
+        try service.recordLdkAttempt(paymentHash: invoiceHash)
+        XCTAssertFalse(sparkAlone(), "Only the node can tell how its send ended")
+        XCTAssertTrue(service.sparkAloneCovers(amountSats: 20), "Other payments still can")
+        service.forgetLdkAttempts()
+
+        service.railAttemptsStore.removeObject(forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+        XCTAssertFalse(sparkAlone(), "The node never listed its payments on this install")
+        service.railAttemptsStore.set(true, forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+
+        XCTAssertFalse(service.sparkAlonePays(bolt11: "lnbcrt1broken", amountSats: 20))
+        let afterExpiry = Date.distantFuture
+        service.now = { afterExpiry }
+        XCTAssertFalse(sparkAlone(), "Expired")
+    }
+
+    func testASparkOnlySendGoesOutWithoutAskingTheNode() async throws {
+        let paid = try await sendOnSparkOnly()
+
+        try XCTAssertEqual(paid, invoiceHash)
+        XCTAssertEqual(spark.sends, 1)
+        XCTAssertEqual(nodeAsked, 0)
+    }
+
+    func testAnOrdinarySendStillAsksTheNode() async throws {
+        _ = try await service.send(bolt11: Self.invoice)
+
+        XCTAssertEqual(nodeAsked, 1)
+        XCTAssertEqual(spark.sends, 1)
+    }
+
+    func testASparkOnlySendThatSparkCantMakeSendsNothing() async {
+        spark.balanceSats = 19
+
+        await assertRefused()
+        XCTAssertEqual(nodeAsked, 0)
+    }
+
+    func testAKeptNodeSendOfTheInvoiceRefusesASparkOnlyOne() async throws {
+        try service.recordLdkAttempt(paymentHash: invoiceHash)
+
+        await assertRefused()
+        XCTAssertEqual(nodeAsked, 0)
+    }
+
+    func testASparkOnlySendIsRefusedBeforeTheNodeEverListedItsPayments() async {
+        service.railAttemptsStore.removeObject(forKey: Bitkit.LightningService.ldkAttemptsSeededKey)
+
+        await assertRefused()
+        XCTAssertEqual(nodeAsked, 0)
+    }
+
+    func testAnInvoiceTheNodeSentBeforeTheHandOverIsNotSentOverSpark() async throws {
+        let service = service
+        let hash = try invoiceHash
+        spark.whilePreparing = { service.recordLdkAttempt(paymentHash: hash) }
+
+        await assertRefused()
+    }
+
+    func testAnInvoiceFromBeforeARestoreIsStillRefused() async {
+        // The restore is a second after the invoice was made.
+        service.markSparkHistoryUnseeded()
+        spark.sendStatus = .succeeded
+
+        await assertRefused()
+    }
+
+    private func assertRefused(file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await sendOnSparkOnly()
+            XCTFail("Expected nothing to be sent", file: file, line: line)
+        } catch {}
+        XCTAssertEqual(spark.sends, 0, file: file, line: line)
+    }
+}

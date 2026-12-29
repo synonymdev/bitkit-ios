@@ -1354,6 +1354,10 @@ private final class NodeStub {
 @Observable
 private final class SparkStub: Bitkit.ChannelFreeLightningRail {
     var isReady = true
+    nonisolated var readySendableSats: UInt64? {
+        MainActor.assumeIsolated { isReady ? Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil }
+    }
+
     var balanceSats: UInt64 = 100_000
 
     func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {

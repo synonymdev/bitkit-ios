@@ -5,6 +5,7 @@ import Combine
 import Foundation
 import LDKNode
 import Observation
+import os
 
 /// Lightning without channels, through the Breez SDK on Spark. Savings to Spending funds this wallet,
 /// receives fall back to it when no channel has the inbound capacity, and sends fall back to it when no
@@ -48,12 +49,23 @@ final class SparkManager: ChannelFreeLightningRail {
     private nonisolated static let depositClaimFeeLeewaySatPerVbyte: UInt64 = 2
     private nonisolated static let depositClaimFeePpm: UInt32 = 2000
 
-    private(set) var isReady = false
+    private(set) var isReady = false {
+        didSet { noteReadySendable() }
+    }
+
+    @ObservationIgnored private nonisolated let readySendable = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
+    nonisolated var readySendableSats: UInt64? {
+        readySendable.withLock { $0 }
+    }
+
     /// The last start failed; the next start clears it when it begins.
     private(set) var hasStartFailed = false
     private(set) var walletIndex = 0
     /// What Spark read, which sends and withdrawals use.
-    private(set) var balanceSats: UInt64 = 0
+    private(set) var balanceSats: UInt64 = 0 {
+        didSet { noteReadySendable() }
+    }
+
     /// The last balance shown, kept while Spark reads 0 after a failed withdrawal or a failed sync; display only.
     private(set) var keptBalanceSats: UInt64?
     /// The kept balance when an exit started, shown again should the exit be cancelled.
@@ -184,6 +196,11 @@ final class SparkManager: ChannelFreeLightningRail {
     /// balance counts as in transfer to savings.
     var isExiting: Bool {
         SparkExitManager.shared.isExiting
+    }
+
+    private func noteReadySendable() {
+        let sendable = isReady ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
+        readySendable.withLock { $0 = sendable }
     }
 
     /// Takes Spark off the Lightning rail for an emergency exit, so no payment moves leaves the exit is spending. A rail
