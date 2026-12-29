@@ -64,6 +64,8 @@ final class PaykitSigningWallet: Sendable {
     let progress: PaykitAppApprovalProgress
     /// Whether a run goes on with the disconnects that were cut short.
     let isFinishingDisconnects = OSAllocatedUnfairLock(initialState: false)
+    /// Whether another installation signs for the identity, as noted last.
+    private let isSignedElsewhere: OSAllocatedUnfairLock<Bool>
     /// Nil where Pubky Ring signs for the identity.
     private let signerCare: SignerCare?
     private let host: PaykitAppApprovalHost
@@ -83,6 +85,7 @@ final class PaykitSigningWallet: Sendable {
         let earlier = earlier?.publicKey == publicKey ? earlier : nil
         shopAnswers = earlier?.shopAnswers ?? OSAllocatedUnfairLock(initialState: [:])
         progress = earlier?.progress ?? PaykitAppApprovalProgress()
+        isSignedElsewhere = earlier?.isSignedElsewhere ?? OSAllocatedUnfairLock(initialState: false)
         self.host = host
         self.signerCare = signerCare
         self.publicKey = publicKey
@@ -139,6 +142,14 @@ final class PaykitSigningWallet: Sendable {
             try signerCare?.noteSigner(isElsewhere)
         } catch {
             Logger.warn("Who signs for the Paykit identity not kept: \(PaykitWalletService.describe(error))", context: "PaykitSigningWallet")
+        }
+        let wasElsewhere = isSignedElsewhere.withLock { noted in
+            defer { noted = isElsewhere }
+            return noted
+        }
+        if isElsewhere != wasElsewhere {
+            // An open list of the apps shows who signs.
+            NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil)
         }
     }
 
@@ -235,11 +246,27 @@ struct PaykitAppSigner {
 final class PaykitIdentityUpdates: Sendable {
     static let shared = PaykitIdentityUpdates()
 
-    func note(in events: [WalletEvent]) {}
+    private let isNew = OSAllocatedUnfairLock(initialState: false)
+
+    func note(in events: [WalletEvent]) {
+        let isUpdated = events.contains {
+            if case .account(.identityUpdated) = $0.data {
+                true
+            } else {
+                false
+            }
+        }
+        if isUpdated {
+            isNew.withLock { $0 = true }
+        }
+    }
 
     /// Whether there was one since the last call.
     func take() -> Bool {
-        false
+        isNew.withLock { isNew in
+            defer { isNew = false }
+            return isNew
+        }
     }
 }
 
@@ -550,15 +577,18 @@ struct PaykitAppApproval: Sendable {
 
     /// Goes on with the approvals that were cut short, for the app's start and its return to the front. It asks nothing, and
     /// what fails is tried again the next time. Answers those whose outcome is new.
-    /// - Parameter onlyPending: For an app that just stays open: goes on with a pending approval, at most once a minute. Paykit
-    ///   ends one that stays pending.
+    /// - Parameter onlyPending: For an app that just stays open: goes on with a pending approval, or after a newer version of the
+    ///   identity's document, at most once a minute. Paykit ends an approval that stays pending.
     @discardableResult
     func resume(onlyPending: Bool = false) async -> [ResumedAppApproval] {
-        guard !isOwnKeyHeldBack(), let wallet = await wallet() else { return [] }
+        guard !isOwnKeyHeldBack(), await !isDeletingProfile(), let wallet = await wallet() else { return [] }
         return await wallet.takeTurn {
-            // Again: a refusal can have been noted while another call had its turn.
-            guard !isOwnKeyHeldBack() else { return [] }
+            // Again: a refusal can have been noted, or a deletion begun, while another call had its turn.
+            guard !isOwnKeyHeldBack(), await !isDeletingProfile() else { return [] }
             let progress = wallet.progress
+            if identityUpdates.take() {
+                progress.resumeSoon()
+            }
             // Asked before the key is read: the feed resumes after each of its reads.
             guard progress.beginResume(now: now(), onlyPending: onlyPending) else { return [] }
             guard let secretKeyHex = secretKeyHex(), let signer = Self.signer(secretKeyHex, for: wallet) else {

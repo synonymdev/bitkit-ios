@@ -180,6 +180,7 @@ extension NativeWallet: PaykitBackupWallet {
             // Before whoever waits for a list hears of it.
             PaykitContactLists.shared.listsReceived(from: PaykitWalletRequests.listSenders(in: report.events))
             PaykitWalletRequests.noteLists(in: report.events)
+            identityUpdates.note(in: report.events)
             if waitsForPause {
                 try await checkPause(at: version)
             } else {
