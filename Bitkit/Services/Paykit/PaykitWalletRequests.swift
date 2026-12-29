@@ -212,6 +212,9 @@ protocol PaykitOutcomeEffects: Sendable {
     /// Keeps, also across a restart, that `attempt` may have paid the request or Billing Period `id`: it began, and Paykit
     /// didn't answer how it ended.
     func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) async throws
+    /// Tells that `attempt`, made under an Allowance, paid `payee`, unless that was told before. `removals` are those from before the
+    /// payment.
+    func tellPaid(_ attempt: PaykitMethodAttempt, to payee: Data, removals: Int)
 }
 
 enum PaykitRequestsError: LocalizedError {
@@ -1911,12 +1914,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 journal.stopWaiting(for: attemptId)
             }
         }
+        let removals = ToastWindowManager.paymentToastRemovals
         var result: PaykitPayResult
         do {
             result = try await decide(wallet: wallet, isShown: isShown, hasBegun: { attemptId != nil }) {
-                try await plans.during(plan, hasBegun: { [resumes] id in
+                try await plans.during(plan, hasBegun: { [resumes, journal, effects] id in
                     begun.withLock { $0 = id }
                     resumes.callBegan(attemptId: id)
+                    if plan.allowance != nil, let payee = plan.payee {
+                        // As by hand, the user doesn't wait for what Paykit writes once the payment method has paid.
+                        journal.whenPaid(id) { effects()?.tellPaid($0, to: payee, removals: removals) }
+                    }
                     hasBegun(id)
                 }) {
                     // Not while it waits for its turn, as nothing in the feed is about it until then.

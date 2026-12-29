@@ -38,6 +38,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
     }
 
+    /// Saves that an automatic payment is told as paid, see `PaykitMethodJournal.noteToldPaid`.
+    var noteToldPaid: @Sendable (_ attemptId: String) throws -> Bool? = { try PaykitMethodJournal.live.noteToldPaid($0) }
+
     /// Whether the app itself knows an attempt it follows as paid. Only looks.
     var isPaidInApp: @Sendable (_ attemptId: String) async -> Bool = { attemptId in
         await AppViewModel.followingPayments?.isPaid(attempt: attemptId) ?? false
@@ -136,11 +139,31 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             await isToldByApp(attemptId, PaykitOutcomeRank(outcome) == .paid)
         }
         guard !isKnown else { return }
-        await MainActor.run {
-            // The identity that paid can have left meanwhile.
-            guard ToastWindowManager.paymentToastRemovals == removals else { return }
-            notify(notice)
+        // One that can't be saved is told all the same, as nobody else would.
+        if PaykitOutcomeRank(outcome) == .paid, attempt?.allowance != nil, (try? noteToldPaid(attemptId)) == false {
+            return
         }
+        await tell(notice, removals: removals)
+    }
+
+    /// Saved first, so that it is told once, also when the app closes before Paykit's outcome comes. Where it can't be saved, that outcome
+    /// tells it.
+    func tellPaid(_ attempt: PaykitMethodAttempt, to payee: Data, removals: Int) {
+        guard let notice = Self.automaticNotice(payee: payee, attempt: attempt), ToastWindowManager.paymentToastRemovals == removals
+        else { return }
+        do {
+            guard try noteToldPaid(attempt.attemptId) == true else { return }
+        } catch {
+            return Logger.warn("An automatic payment is told only with its outcome: \(error)", context: Self.context)
+        }
+        Task { await tell(notice, removals: removals) }
+    }
+
+    @MainActor
+    private func tell(_ notice: Notice, removals: Int) {
+        // The identity that paid can have left meanwhile.
+        guard ToastWindowManager.paymentToastRemovals == removals else { return }
+        notify(notice)
     }
 
     func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) throws {
@@ -150,9 +173,13 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     private static func paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) -> Notice {
-        guard let payment, let attempt, attempt.allowance != nil, let sats = attempt.sats,
-              let counterparty = try? PaykitWalletContacts.publicKey(payment.payee)
-        else { return .paid }
+        guard let payment, let attempt else { return .paid }
+        return automaticNotice(payee: payment.payee, attempt: attempt) ?? .paid
+    }
+
+    private static func automaticNotice(payee: Data, attempt: PaykitMethodAttempt) -> Notice? {
+        guard attempt.allowance != nil, let sats = attempt.sats, let counterparty = try? PaykitWalletContacts.publicKey(payee)
+        else { return nil }
         return .paidAutomatically(counterparty: counterparty, sats: sats)
     }
 

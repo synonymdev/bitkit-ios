@@ -83,6 +83,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var isOnchainSendAsked: Bool?
     /// Why the attempt failed.
     var failureReason: String?
+    /// Whether the user was told that this one, made under an Allowance, was paid.
+    var isToldPaid: Bool?
 
     /// The bitcoin amount paid; nil for USDT.
     var sats: UInt64? {
@@ -336,6 +338,16 @@ final class PaykitMethodJournal: @unchecked Sendable {
             }
         }
         return updated
+    }
+
+    /// Saves that the user is told now that the attempt was paid, and answers whether nobody told it before. Nil for one it doesn't hold.
+    func noteToldPaid(_ attemptId: String) throws -> Bool? {
+        var isFirst: Bool?
+        try update(attemptId) {
+            isFirst = $0.isToldPaid != true
+            $0.isToldPaid = true
+        }
+        return isFirst
     }
 
     /// Runs `body` once the payment of the attempt just begun went through, unless `stopWaiting` comes first.
