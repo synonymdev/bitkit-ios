@@ -1,7 +1,7 @@
 @testable import Bitkit
 import BitkitCore
-import CryptoKit
 import Combine
+import CryptoKit
 import LDKNode
 import os
 import Paykit
