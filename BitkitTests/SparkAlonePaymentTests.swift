@@ -300,6 +300,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     func testSparkPaysAloneOnlyOnceItCanListItsPayments() async throws {
         // The wipe at the end forgets this run's readiness, and with it what the app keeps about Spark.
         try keepSparkRecords()
+        keepExitReminders()
         let manager = SparkManager.shared
         let previous = manager.sdk
         let history = service.channelFreePaymentHistory

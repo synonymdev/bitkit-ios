@@ -1888,10 +1888,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             "channelFreeRailAttemptedPaymentHashes", "channelFreeRailAttemptedPaymentHashesExpiries",
             "channelFreeRailUncertainSendFailedAt",
         ]
-        snapshotAppDefaults(keys[0], keys[1], keys[2])
-        for key in keys {
-            UserDefaults.standard.set([key], forKey: key)
-        }
+        guardAppDefaults(keys[0], keys[1], keys[2])
         let attempts = service.railAttemptsStore
         service.railAttemptsStore = try makeIsolatedDefaults()
         defer { service.railAttemptsStore = attempts }

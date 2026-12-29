@@ -56,16 +56,16 @@ final class WalletWipeAfterFailedStartIntegrationTests: XCTestCase {
         try skipIfNotRegtest()
         // Creating the wallet and wiping it write the address types and cached balances to the host app's preferences.
         snapshotAppDefaultsDomain()
+        // Teardown blocks run last added first, so the wallet is wiped before the preferences are put back.
+        addTeardownBlock { [lightning, walletIndex] in
+            try? await lightning.stop()
+            try? await lightning.wipeStorage(walletIndex: walletIndex)
+            try Keychain.wipeEntireKeychain()
+        }
+        keepExitReminders()
         // A start would otherwise run the one-time routing data cleanup against VSS.
         UserDefaults.standard.set(true, forKey: WalletViewModel.routingDataCleanupDoneKey(walletIndex: 0))
         try Keychain.wipeEntireKeychain()
-    }
-
-    override func tearDown() async throws {
-        try? await lightning.stop()
-        try? await lightning.wipeStorage(walletIndex: walletIndex)
-        try Keychain.wipeEntireKeychain()
-        try await super.tearDown()
     }
 
     private func skipIfNotRegtest() throws {

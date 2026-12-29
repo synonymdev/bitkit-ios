@@ -483,9 +483,14 @@ final class WalletViewModelWipeTests: XCTestCase {
 
         release.yield()
         // Each try waits the same short time, too little on a busy machine for one try to be sure.
-        for _ in 0 ..< 50 {
-            guard await (try? wallet.stopForWipe()) == nil else { break }
+        var hasRetried = false
+        for _ in 0 ..< 50 where !hasRetried {
+            do {
+                try await wallet.stopForWipe()
+                hasRetried = true
+            } catch is WipeWaitTimeoutError {}
         }
+        XCTAssertTrue(hasRetried)
         XCTAssertNil(wallet.acceptedSendSettle, "The retry waits the settle out")
     }
 
