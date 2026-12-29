@@ -1905,7 +1905,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             listening.cancel()
             // Cleared again, so setting the callback back doesn't hand it the report that waits.
             service.clearEventCallback()
-            if let earlier { service.setEventCallback(earlier) }
+            if let earlier {
+                service.setEventCallback(earlier)
+            }
         }
 
         service.emitChannelFreeRailEvent(
