@@ -518,6 +518,7 @@ struct SendConfirmationView: View {
                 isLoading: isSwipeLoading,
                 swipeProgress: $swipeProgress,
                 resetCount: swipeLock.idleReturns,
+                confirms: swipeConfirms,
                 onComplete: paySwiped
             )
         }
@@ -1125,6 +1126,25 @@ struct SendConfirmationView: View {
             )
             app.selectedWalletToPayFrom = .onchain
         }
+    }
+
+    /// What a swipe on this review approves, as shown.
+    private var swipeConfirms: AnyHashable {
+        let terms: [AnyHashable?] = [
+            wallet.sendAmountSats,
+            app.paykitUsesUsdt ? app.paykitReviewedAmount : nil,
+            app.contactPaymentContext?.id,
+            app.scannedOnchainInvoice?.address,
+            app.scannedLightningInvoice?.bolt11,
+            app.selectedWalletToPayFrom,
+            hwSend.walletId,
+            // The fee on screen, as a hardware wallet's is only copied over.
+            app.selectedWalletToPayFrom == .onchain ? displayedTransactionFee : nil,
+            app.paykitRoute?.totalFeeSat,
+            app.paykitSwapRoute?.reviewedFeeSats,
+            tagManager.selectedTagsArray,
+        ]
+        return AnyHashable(terms)
     }
 
     private func paySwiped() async throws {
