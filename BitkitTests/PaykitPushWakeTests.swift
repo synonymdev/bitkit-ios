@@ -107,6 +107,24 @@ final class PaykitPushWakeTests: XCTestCase {
         XCTAssertFalse(PaykitPushWake.isAlert(["wake": "encrypted"], of: settled, for: identity))
     }
 
+    func testOnlyTheRemindersOfASubscriptionThatEndedGo() {
+        func subscription(_ hash: UInt8, _ status: RecurringRequestStatus) -> RecurringRequest {
+            RecurringRequest(
+                id: RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: hash, count: 32)), record: Data([hash]),
+                amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: nil, acceptanceCreatedAtMs: 1,
+                status: status, recurrence: Recurrence(every: 1, unit: .day, anchor: 1, startsAt: 1, endsAt: nil), periods: []
+            )
+        }
+        func reminder(_ hash: UInt8, at periodStart: UInt64) -> String {
+            PaykitSubscriptionReminders.Reminder(requestHash: Data(repeating: hash, count: 32), periodStart: periodStart).id
+        }
+        let ended = PaykitPushWake.endedReminders(
+            [reminder(1, at: 5), reminder(2, at: 5), reminder(2, at: 6), reminder(3, at: 5), "another"],
+            subscriptions: [subscription(1, .subscribed), subscription(2, .cancelled)]
+        )
+        XCTAssertEqual(ended, [reminder(2, at: 5), reminder(2, at: 6)], "One that isn't listed says nothing")
+    }
+
     func testOnlyTheExactRelayEnvelopeTriggersAWalletRead() {
         let alert = ["title": "New notification", "body": "Open the app to view."]
         let aps: [String: Any] = ["mutable-content": 1, "alert": alert]

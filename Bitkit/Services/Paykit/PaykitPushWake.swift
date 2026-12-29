@@ -1,9 +1,13 @@
 import BitkitCore
 import Foundation
+import Paykit
 import UserNotifications
 
 /// A relay alert only asks the extension to read the wallet. All details come from the local installation.
 struct PaykitPushWake: Sendable {
+    /// What the identifiers of all payment reminders start with, which the app plans for its subscriptions.
+    static let reminderIdPrefix = "paykit-subscription-"
+
     let context: PaykitPushContext
     let store = PaykitNotificationStore()
 
@@ -115,6 +119,13 @@ struct PaykitPushWake: Sendable {
         let identifiers = delivered.map(\.request).filter { isAlert($0.content.userInfo, of: settled, for: context.identity) }.map(\.identifier)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         context.forgetNotified(settled)
+    }
+
+    /// Those of the `planned` reminders whose subscription asks for no more payments, as once the contact cancelled it. The app plans
+    /// them for days ahead and may not open before.
+    static func endedReminders(_ planned: [String], subscriptions: [RecurringRequest]) -> [String] {
+        let ended = subscriptions.filter { !$0.asksForPeriods }.map { "\(reminderIdPrefix)\($0.id.requestHash.hex)-" }
+        return planned.filter { reminder in ended.contains { reminder.hasPrefix($0) } }
     }
 
     static func isAlert(_ info: [AnyHashable: Any], of settled: Set<PaykitIncomingRequest.ID>, for identity: String) -> Bool {

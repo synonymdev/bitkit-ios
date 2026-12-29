@@ -1,6 +1,7 @@
 import BitkitCore
 import Foundation
 import Paykit
+import UserNotifications
 
 /// What a push wake does with the wallet: it reads the feed and lists the requests. No payment resumes and no Allowance pays.
 protocol PaykitWakeWallet: Sendable {
@@ -276,6 +277,7 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
         guard list.complete else { throw NotListed() }
         guard let notificationAppId else { return list.entries }
         guard list.leftOut == 0, try await wallet.paused() == nil else { throw NotListed() }
+        await removeEndedReminders()
         // A restored request may not itself carry the blocked status.
         let blocked = try await Set(wallet.blockedCounterparties())
         if !blocked.isEmpty, let context = PaykitPushContext.load(), context.appId == notificationAppId {
@@ -284,6 +286,13 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
         let visible = list.entries.filter { !blocked.contains($0.id.payee) }
         guard visible.contains(where: { $0.status == .open && !$0.manualOnly }) else { return visible }
         return try await PaykitWalletWake.notificationRequests(visible, allowances: wallet.allowances())
+    }
+
+    private func removeEndedReminders() async {
+        let center = UNUserNotificationCenter.current()
+        let planned = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(PaykitPushWake.reminderIdPrefix) }
+        guard !planned.isEmpty, let subscriptions = try? await wallet.recurringRequests().entries else { return }
+        center.removePendingNotificationRequests(withIdentifiers: PaykitPushWake.endedReminders(planned, subscriptions: subscriptions))
     }
 
     func shutdown() async {
