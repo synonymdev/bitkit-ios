@@ -6481,6 +6481,39 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(wallet.flushCount, 1)
     }
 
+    func testASignOutTakesBackTheListsAndThenTheNotifications() async throws {
+        try isolatePaykitStorage()
+        let lost = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        for (wallet, calls) in [
+            (ResetWallet(), ["withdraw", "withdraw", "flush", "push"]),
+            (ResetWallet(flushError: lost), ["withdraw", "withdraw", "flush"]),
+            (ResetWallet(holdsWithdrawals: true), ["withdraw"]),
+        ] {
+            try keepListsToWithdraw(2)
+            await PaykitWalletService.takeBackAtSignOut(from: wallet) { try? await $0.unregisterPush() }
+            XCTAssertEqual(wallet.calls, calls)
+            wallet.release()
+        }
+    }
+
+    /// The pubky's next sign-in here ends what a sign-out without a connection left, and doesn't wait for it.
+    @MainActor
+    func testAfterASignOutNoCallForTheNotificationsWaitsForAnEarlierPause() async throws {
+        try isolatePaykitStorage()
+        try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+        let context = PaykitPushContext(
+            identity: "pubky" + String(repeating: "y", count: 52), appId: Data([1]), includesUsdt: false, names: [:], title: "", body: ""
+        )
+        try PaykitPushContext.Store.live.save(context)
+        let registration = PaykitPushRegistration.shared
+        await registration.withdraw(context.installation) { throw URLError(.timedOut) }
+
+        await PaykitWalletService.operations.otherClosed()
+
+        let isEnded = await registration.finishWithdrawal(context.installation) {}
+        XCTAssertTrue(isEnded)
+    }
+
     func testAWipeTakesBackTheEndpointsTheListsAndThenTheNotificationsOnceItsServerAnswers() async throws {
         try isolatePaykitStorage()
         let refused = WalletError.NotSent(failure: PaykitFakeFailure(code: "list_delivery_unknown"))
@@ -6585,12 +6618,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     private func callsOfAWipe(
         _ wallet: ResetWallet, lists: PaykitContactLists = .shared, contacts count: Int = 2, endpoints: (@Sendable () async -> Bool)? = nil
     ) async throws -> [String] {
-        let records = try PaykitContactListFile.live.load()
-        addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
-        let contacts = try (1 ... count).map {
-            try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "0\($0)", count: 32)))
-        }
-        try PaykitContactListFile.live.update { $0.withdrawing = Set(contacts) }
+        try keepListsToWithdraw(count)
         await PaykitWalletService.takeBackOnce(
             from: wallet, lists: lists, answersWithin: .milliseconds(200), push: { try? await $0.unregisterPush() },
             endpoints: endpoints ?? { await wallet.withdrawEndpoints() }
@@ -6598,6 +6626,15 @@ final class PaykitWalletServiceTests: XCTestCase {
         let calls = wallet.calls
         wallet.release()
         return calls
+    }
+
+    private func keepListsToWithdraw(_ count: Int) throws {
+        let records = try PaykitContactListFile.live.load()
+        addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
+        let contacts = try (1 ... count).map {
+            try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "0\($0)", count: 32)))
+        }
+        try PaykitContactListFile.live.update { $0.withdrawing = Set(contacts) }
     }
 
     func testAReceiptAPassDeliversNoLongerShowsAsBeingSent() async throws {

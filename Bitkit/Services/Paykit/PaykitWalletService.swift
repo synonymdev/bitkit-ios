@@ -580,10 +580,32 @@ final class PaykitWalletService: Sendable {
             return
         }
         guard await withDeadline(endpointWithdrawalLimit, endpoints) == true else { return }
+        await takeBackLists(from: wallet, lists: lists, push: push)
+    }
+
+    /// As in a wipe, at a sign-out, where the public endpoints are taken back meanwhile. What the sending delivers is noted at once, as the
+    /// limit can end the rest.
+    static func takeBackAtSignOut(
+        from wallet: NativeWallet,
+        push: @escaping @Sendable (NativeWallet) async -> Void = { await PaykitPushRegistration.shared.leave(wallet: $0) }
+    ) async {
+        // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
+        openSigningWallet.withLock { $0 }?.close()
+        await takeBackLists(from: wallet, lists: .shared, partSent: { await PaykitWalletRequests.shared.followDeliveries(wallet) }, push: push)
+    }
+
+    /// Takes back the contacts' payment lists, sends what waits, and ends the request notifications last, all within one limit. `partSent`
+    /// runs while that is sent and once more after it.
+    private static func takeBackLists(
+        from wallet: NativeWallet, lists: PaykitContactLists, partSent: @escaping @Sendable () async -> Void = {},
+        push: @escaping @Sendable (NativeWallet) async -> Void
+    ) async {
         let end = ContinuousClock.now.advanced(by: listWithdrawalLimit)
         // With many contacts, the last second is for sending what was taken back until then.
         _ = await withDeadline(end) {
-            guard await lists.withdrawAll(wallet, startsUntil: end - .seconds(1)), !Task.isCancelled else { return }
+            let answers = await lists.withdrawAll(wallet, startsUntil: end - .seconds(1), partSent: partSent)
+            await partSent()
+            guard answers, !Task.isCancelled else { return }
             await push(wallet)
         }
     }
@@ -705,6 +727,7 @@ final class PaykitWalletService: Sendable {
             PaykitWalletPause.shared.set(false)
         }
         PaykitAccountLoss.shared.reset()
+        await PaykitPushRegistration.shared.forgetRegistration()
         leavesLostAccount.withLock { $0 = false }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
@@ -1144,18 +1167,7 @@ final class PaykitWalletService: Sendable {
                 Logger.info("Asked to leave the identity of a deleted profile: \(outcome)", context: PaykitWalletService.context)
             }
         },
-        identityLeaves: { wallet in
-            // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
-            openSigningWallet.withLock { $0 }?.close()
-            _ = await withDeadline(listWithdrawalLimit) {
-                async let withdrawal: Void = PaykitPushRegistration.shared.leave(wallet: wallet)
-                let followDeliveries = { @Sendable in await PaykitWalletRequests.shared.followDeliveries(wallet) }
-                // The limit can end the rest.
-                await PaykitContactLists.shared.withdrawAll(wallet, partSent: followDeliveries)
-                await followDeliveries()
-                await withdrawal
-            }
-        },
+        identityLeaves: { await takeBackAtSignOut(from: $0) },
         leaving: {
             // Neither its requests nor its contacts' names show from here on, however long the rest takes. The lists wait for no payment any
             // more, and none starts.
