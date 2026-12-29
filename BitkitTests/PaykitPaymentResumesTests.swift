@@ -16,6 +16,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             var uncertain: Set<String> = []
             var areUnread = false
             var onResume: (() -> Void)?
+            var onLook: (() -> Void)?
             var onAnswer: (@Sendable () -> Void)?
             var hold: AsyncStream<Void>?
             var holdEnd: AsyncStream<Void>.Continuation?
@@ -60,6 +61,17 @@ final class PaykitPaymentResumesTests: XCTestCase {
         var onResume: (() -> Void)? {
             get { state.withLockUnchecked { $0.onResume } }
             set { state.withLockUnchecked { $0.onResume = newValue } }
+        }
+
+        /// Runs after each look at whether the node runs, before its answer counts.
+        var onLook: (() -> Void)? {
+            get { state.withLockUnchecked { $0.onLook } }
+            set { state.withLockUnchecked { $0.onLook = newValue } }
+        }
+
+        func isNodeRunning() -> Bool {
+            defer { onLook?() }
+            return hasNode
         }
 
         /// Runs once Paykit answered, before what it learned is handled.
@@ -162,7 +174,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
     private func whileOpen(asks first: Int = 1, _ check: () async throws -> Void) async throws {
         let before = payments.resumes
         let task = Task { [resumes, payments] in
-            await resumes.run(isNodeRunning: { payments.hasNode }, payments: { try payments.list() }, resume: {
+            await resumes.run(isNodeRunning: { payments.isNodeRunning() }, payments: { try payments.list() }, resume: {
                 try await payments.resume(for: resumes)
             })
         }
@@ -237,6 +249,30 @@ final class PaykitPaymentResumesTests: XCTestCase {
             XCTAssertTrue(resumes.isOwed)
             payments.release()
             try await waitUntil { !resumes.isOwed }
+        }
+
+        resumes.forget()
+        payments.hasNode = false
+        try await whileOpen(asks: 0) {
+            payments.hold()
+            let looks = OSAllocatedUnfairLock(initialState: 0)
+            payments.onLook = { [payments, resumes] in
+                // The last one after a wake.
+                guard looks.withLock({
+                    $0 += 1
+                    return $0 == 3
+                }) else { return }
+                payments.hasNode = true
+                let started = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    resumes.nodeStarted()
+                    started.signal()
+                }
+                _ = started.wait(timeout: .now() + 0.1)
+            }
+            resumes.returned()
+            try await expect(2)
+            XCTAssertTrue(resumes.isOwed, "It started right after it was seen off")
         }
     }
 

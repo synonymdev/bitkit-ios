@@ -291,8 +291,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
                 pause = reason == .stillOpen ? min(pause * 2, Self.longestPause) : Self.firstPause
                 timer = open?.isEmpty == true ? nil : wake(after: pause)
             }
-            let isWithoutNode = !isNodeRunning()
-            noteAsked { ($0.isAskingOwed, $0.isWithoutNode) = (false, isWithoutNode) }
+            // Looked at with the lock held, so that a node that starts meanwhile is noted after it.
+            noteAsked { ($0.isAskingOwed, $0.isWithoutNode) = (false, !isNodeRunning()) }
         }
     }
 
