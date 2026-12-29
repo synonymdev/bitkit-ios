@@ -146,6 +146,17 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(calls.last, "took over", "Another phone was registered under the same app meanwhile")
     }
 
+    func testRegistersAgainOnceTheLastTimeIsOverADayAgoOrInTheFuture() async throws {
+        var date = Date(timeIntervalSince1970: 1_800_000_000)
+        let registration = PaykitPushRegistration(store: store, date: { date })
+        var calls = 0
+        for (passed, expected) in [(0.0, 1), (86399, 1), (1, 2), (86399, 2), (-86400, 3), (60, 3)] {
+            date += passed
+            try await registration.register(context(), token: "token", attempt: PaykitOpenAttempt()) { calls += 1 }
+            XCTAssertEqual(calls, expected, "\(passed)")
+        }
+    }
+
     /// The wallet answers nothing else during such a call.
     func testAfterAFailedCallTheNextReadsMakeNoneForAPauseThatGrows() async throws {
         var now = ContinuousClock.now

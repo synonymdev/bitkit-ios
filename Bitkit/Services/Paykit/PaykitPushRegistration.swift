@@ -10,10 +10,14 @@ final class PaykitPushRegistration {
     /// The first pause after a push call that failed, and the longest.
     static let retryPauses = (first: Duration.seconds(30), longest: Duration.seconds(3600))
 
+    /// How long a registration counts. The relay can drop one, and nobody tells the app.
+    static let registrationLife: TimeInterval = 24 * 3600
+
     private let store: PaykitPushContext.Store
     private let now: () -> ContinuousClock.Instant
+    private let date: () -> Date
     private var pending: Task<Void, Never>?
-    private var registered: Registration?
+    private var registered: (registration: Registration, at: Date)?
     private var active: PaykitPushContext.Installation?
     private var selection = UUID()
     /// Set while push calls fail.
@@ -24,9 +28,13 @@ final class PaykitPushRegistration {
         let token: String
     }
 
-    init(store: PaykitPushContext.Store = .live, now: @escaping () -> ContinuousClock.Instant = { .now }) {
+    init(
+        store: PaykitPushContext.Store = .live, now: @escaping () -> ContinuousClock.Instant = { .now },
+        date: @escaping () -> Date = { Date() }
+    ) {
         self.store = store
         self.now = now
+        self.date = date
     }
 
     func refresh(inputs: WakeRegistrationInputs, signedIn: String?, contacts: ContactsManager, contactsChanged: Bool = false) async {
@@ -60,7 +68,7 @@ final class PaykitPushRegistration {
                       authorizationStatus: inputs.authorizationStatus, notificationsEnabled: inputs.notificationsEnabled
                   ), let token = inputs.pushToken, !token.isEmpty else { return }
             let isLinkedFromRing = PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
-            if !contactsChanged, registered == Registration(installation: installation, token: token),
+            if !contactsChanged, isRegistered(Registration(installation: installation, token: token)),
                let stored = store.load(), stored.installation == installation, stored.includesUsdt == Env.isUsdtEnabled,
                stored.isLinkedFromRing == isLinkedFromRing
             {
@@ -88,12 +96,12 @@ final class PaykitPushRegistration {
         let registration = Registration(installation: installation, token: token)
         let task = Task { [pending] in
             await pending?.value
-            guard attempt.isCurrent, registered != registration, active == installation, !waitsToRetry else { return }
+            guard attempt.isCurrent, !isRegistered(registration), active == installation, !waitsToRetry else { return }
             registered = nil
             do {
                 try await makeCall(send)
                 if attempt.isCurrent, active == installation {
-                    registered = registration
+                    registered = (registration, date())
                 }
             } catch {
                 Logger.warn("Request notification registration did not complete", context: "PaykitPush")
@@ -101,6 +109,12 @@ final class PaykitPushRegistration {
         }
         pending = task
         await task.value
+    }
+
+    private func isRegistered(_ registration: Registration) -> Bool {
+        guard let registered, registered.registration == registration else { return false }
+        // The clock can have been set back since.
+        return (0 ..< Self.registrationLife).contains(date().timeIntervalSince(registered.at))
     }
 
     /// Stop the extension immediately, even if there is no open wallet to unregister with.
