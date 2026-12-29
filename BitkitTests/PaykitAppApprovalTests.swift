@@ -573,6 +573,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         let start = Date()
         approval.now = { start }
         let changes = countAppListChanges()
+        host.onResume = { XCTAssertEqual(changes(), self.resumes(host) - 1, "It hasn't ended yet") }
         await approval.resume()
         XCTAssertEqual(changes(), 1)
 
@@ -700,6 +701,40 @@ final class PaykitAppApprovalTests: XCTestCase {
             approval.now = { start + 661 }
             await approval.resume(onlyPending: true)
             XCTAssertEqual(resumes(host), 2, name)
+        }
+    }
+
+    /// One that came within the minute after a resume isn't taken before that is over, so it still waits then.
+    func testANewerDocumentHeardWithinTheMinuteWaitsForADeletionThatBeginsBeforeItIsOver() async {
+        let host = FakeAppHost()
+        var approval = approval(host)
+        let start = Date()
+        approval.now = { start }
+        await approval.resume()
+
+        identityUpdated(host)
+        for (seconds, isDeleting, count) in [(20.0, false, 1), (60, true, 1), (61, false, 2), (121, false, 2)] {
+            approval.isDeletingProfile = { isDeleting }
+            approval.now = { start + seconds }
+            await approval.resume(onlyPending: true)
+            XCTAssertEqual(resumes(host), count, "after \(seconds) seconds")
+        }
+    }
+
+    /// Whatever a resume began for, it looks at the document as well.
+    func testAResumeThatIsDueAnywayTakesTheNewerDocument() async {
+        let host = FakeAppHost()
+        host.resumeErrors = [WalletError.Storage(failure: .Unavailable)]
+        var approval = approval(host)
+        let start = Date()
+        approval.now = { start }
+        await approval.resume()
+
+        identityUpdated(host)
+        for (seconds, count) in [(60.0, 2), (120, 2)] {
+            approval.now = { start + seconds }
+            await approval.resume(onlyPending: true)
+            XCTAssertEqual(resumes(host), count, "after \(seconds) seconds")
         }
     }
 

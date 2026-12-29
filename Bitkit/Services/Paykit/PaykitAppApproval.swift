@@ -318,22 +318,16 @@ final class PaykitAppApprovalProgress: Sendable {
 
     /// Whether to resume now. A pending approval stands for an hour from the user's yes, so it doesn't wait for the interval.
     /// With `onlyPending` nothing else is due than that and what a failure may have left.
-    func beginResume(now: Date, onlyPending: Bool) -> Bool {
-        state.withLock {
-            let isPending = $0.newest.values.contains { $0.outcome == .pending }
-            guard isPending || $0.isUnfinished || !onlyPending else { return false }
-            let wait: TimeInterval = if onlyPending {
-                Self.pendingInterval
-            } else if isPending || $0.isUnfinished {
-                0
-            } else {
-                Self.interval
-            }
-            if let resumedAt = $0.resumedAt, now < resumedAt + wait {
-                return false
-            }
-            $0.resumedAt = now
-            $0.isUnfinished = false
+    /// - Parameter takesNews: Takes news that counts like a pending approval, and tells whether there was any. Called only where that
+    ///   begins the resume, so none is taken for nothing.
+    func beginResume(now: Date, onlyPending: Bool, takesNews: @Sendable () -> Bool = { false }) -> Bool {
+        state.withLock { state in
+            let sinceLast = state.resumedAt.map { now.timeIntervalSince($0) } ?? .infinity
+            guard sinceLast >= (onlyPending ? Self.pendingInterval : 0) else { return false }
+            let isDue = takesNews() || state.isUnfinished || state.newest.values.contains { $0.outcome == .pending }
+            guard isDue || (!onlyPending && sinceLast >= Self.interval) else { return false }
+            state.resumedAt = now
+            state.isUnfinished = false
             return true
         }
     }
@@ -577,11 +571,10 @@ struct PaykitAppApproval: Sendable {
             guard !isOwnKeyHeldBack() else { return [] }
             let progress = wallet.progress
             // Until these are over a newer document stays noted. What was cut short goes on also meanwhile.
-            if await !isDeletingProfile(), !isTakingOver(), !accountLoss.state.isRunning, identityUpdates.take() {
-                progress.resumeSoon()
-            }
+            let mayLook = await !isDeletingProfile() && !isTakingOver() && !accountLoss.state.isRunning
             // Asked before the key is read: the feed resumes after each of its reads.
-            guard progress.beginResume(now: now(), onlyPending: onlyPending) else { return [] }
+            guard progress.beginResume(now: now(), onlyPending: onlyPending, takesNews: { mayLook && identityUpdates.take() })
+            else { return [] }
             // However it ends, an open list of the apps then shows who signs.
             defer { NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil) }
             guard let secretKeyHex = secretKeyHex(), let signer = Self.signer(secretKeyHex, for: wallet) else {
