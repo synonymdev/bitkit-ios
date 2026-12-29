@@ -195,8 +195,9 @@ final class WalletViewModelWipeTests: XCTestCase {
                 onEvent(.paymentSuccessful(paymentId: "\(payments)", paymentHash: "\(payments)", paymentPreimage: nil, feePaidMsat: nil))
             }
         }
-        // The start has updates of its own.
-        try await Task.sleep(for: .milliseconds(300))
+        // The start has queued updates of its own, which run before anything queued now. Spark would bring more at any time.
+        SparkManager.shared.onStateChanged = nil
+        await Task {}.value
         wallet.holds = true
 
         pay(3)
@@ -214,6 +215,8 @@ final class WalletViewModelWipeTests: XCTestCase {
         pay(1)
         await waitUntil { wallet.updates == 3 }
         wallet.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.updates, 3, "None once all are over")
     }
 
     /// Its coins can be spent again, or its payment never arrive.
