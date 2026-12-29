@@ -3,6 +3,14 @@ import SwiftUI
 struct ContactImportOverviewView: View {
     let profile: PubkyProfile
     let contacts: [PubkyContact]
+    /// Redraws the screen as names and pictures come, which `contacts`' equality doesn't see.
+    private let looks: [PubkyContact.Look]
+
+    init(profile: PubkyProfile, contacts: [PubkyContact]) {
+        self.profile = profile
+        self.contacts = contacts
+        looks = contacts.map(\.look)
+    }
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel

@@ -1217,13 +1217,108 @@ final class ContactsManagerTests: XCTestCase {
         let placeholder = Bitkit.PubkyContact(publicKey: bobKey, profile: .placeholder(publicKey: bobKey))
         try await manager.loadContacts(for: "owner")
         try await manager.importContacts(contacts: [makeContact(publicKey: aliceKey), placeholder])
+        await manager.waitForProfileRefreshForTesting()
 
         try await manager.loadContacts(for: "owner")
         await manager.waitForProfileRefreshForTesting()
 
         let fetched = await lookups.fetchedKeys
-        XCTAssertEqual(fetched, [bobKey], "Only the follow whose profile was not found is looked up")
+        XCTAssertEqual(Set(fetched), [bobKey], "Only the follow whose profile was not found is looked up")
         XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
+    }
+
+    // MARK: - Import names
+
+    func testAnImportOffersEveryFollowBeforeItsNameIsRead() async throws {
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeImportManager(follows: [aliceKey, bobKey], lookups: lookups)
+
+        let preparation = await manager.prepareImport(profile: nil, publicKey: carolKey)
+
+        XCTAssertTrue(preparation.isReady)
+        XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey).sorted(), [aliceKey, bobKey].sorted())
+        XCTAssertTrue(manager.pendingImportContacts.allSatisfy(\.profile.isPlaceholder))
+
+        await waitForLookups(lookups, held: 2)
+        await lookups.release()
+        await manager.waitForImportLookupsForTesting()
+
+        XCTAssertEqual(manager.pendingImportContacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
+        XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.first { $0.publicKey == bobKey }).profile.isPlaceholder)
+    }
+
+    func testAnImportLooksUpSixNamesAtOnceAndNoMoreOnceLeft() async {
+        let follows = "abcdefgh".map { "pubky" + String(repeating: $0, count: 52) }
+        let lookups = HeldProfileLookups(profiles: [:])
+        await lookups.hold()
+        let manager = makeImportManager(follows: follows, lookups: lookups)
+
+        await manager.prepareImport(profile: nil, publicKey: carolKey)
+        await waitForLookups(lookups, held: ContactsManager.maxConcurrentImportLookups)
+        manager.clearPendingImport()
+        await lookups.release()
+        try? await Task.sleep(for: .milliseconds(50))
+
+        let fetched = await lookups.fetchedKeys
+        XCTAssertEqual(fetched.count, ContactsManager.maxConcurrentImportLookups)
+    }
+
+    func testANameThatTakesTooLongLeavesTheFollowImportable() async throws {
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let host = FakeContactsHost(saved: [])
+        let manager = makeImportManager(follows: [aliceKey], lookups: lookups, host: host, timeout: .milliseconds(20))
+
+        await manager.prepareImport(profile: nil, publicKey: carolKey)
+        await manager.waitForImportLookupsForTesting()
+        XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.first).profile.isPlaceholder)
+        try await manager.importContacts(contacts: manager.pendingImportContacts)
+        await lookups.release()
+
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved, [aliceKey])
+    }
+
+    func testANameStillMissingAtImportShowsInTheContactListOnceRead() async throws {
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeImportManager(follows: [aliceKey], lookups: lookups)
+        guard case let .ready(token) = await manager.prepareImport(profile: nil, publicKey: carolKey) else {
+            return XCTFail("The import should be ready")
+        }
+
+        try await manager.importContacts(contacts: manager.pendingImportContacts)
+        XCTAssertTrue(manager.completePendingImport(token: token))
+        XCTAssertTrue(try XCTUnwrap(manager.contacts.first).profile.isPlaceholder)
+
+        await waitForLookups(lookups, held: 2)
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"])
+    }
+
+    private func makeImportManager(
+        follows: [String], lookups: HeldProfileLookups, host: FakeContactsHost = FakeContactsHost(saved: []), timeout: Duration = .seconds(10)
+    ) -> ContactsManager {
+        ContactsManager(
+            contactsHost: host,
+            fetchFollows: { _ in follows },
+            fetchRemoteProfile: { try await lookups.fetch($0) },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
+            importLookupTimeout: timeout
+        )
+    }
+
+    private func waitForLookups(_ lookups: HeldProfileLookups, held: Int, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await lookups.heldCount < held {
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("The lookups never started", file: file, line: line)
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     // MARK: - Discovery
@@ -1246,6 +1341,7 @@ final class ContactsManagerTests: XCTestCase {
                 XCTAssertFalse(PubkyPublicKeyFormat.matches(publicKey, aliceKey))
                 return friend.profile
             })
+            await manager.waitForImportLookupsForTesting()
 
             XCTAssertEqual(manager.pendingImportContacts, expected)
             try await manager.importContacts(contacts: manager.pendingImportContacts)
@@ -1271,6 +1367,7 @@ final class ContactsManagerTests: XCTestCase {
                 XCTAssertFalse(moderationKeys.contains { PubkyPublicKeyFormat.matches(publicKey, $0) })
                 return friend.profile
             })
+            await manager.waitForImportLookupsForTesting()
 
             XCTAssertEqual(manager.pendingImportContacts, expected)
         }
@@ -1283,6 +1380,7 @@ final class ContactsManagerTests: XCTestCase {
         await manager.discoverRemoteContacts(
             publicKey: aliceKey, fetchContactKeys: { _ in [friend.publicKey, friend.publicKey] }, resolveProfile: { _ in friend.profile }
         )
+        await manager.waitForImportLookupsForTesting()
 
         XCTAssertEqual(manager.pendingImportContacts, [friend])
     }
@@ -1304,6 +1402,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(preparation.isReady)
         XCTAssertTrue(manager.hasPendingImport)
         XCTAssertEqual(manager.pendingImportProfile?.publicKey, carolKey)
+        await manager.waitForImportLookupsForTesting()
         XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [aliceKey, bobKey])
         XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.last).profile.isPlaceholder)
     }

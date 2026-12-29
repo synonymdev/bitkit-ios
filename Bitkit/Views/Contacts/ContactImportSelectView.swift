@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContactImportSelectView: View {
     let contacts: [PubkyContact]
+    /// Redraws the rows as names and pictures come, which `contacts`' equality doesn't see.
+    private let looks: [PubkyContact.Look]
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
@@ -10,6 +12,19 @@ struct ContactImportSelectView: View {
 
     @State private var selectedKeys: Set<String> = []
     @State private var isImporting = false
+    /// The order the screen opened with. Names that come later move no row, so nobody taps the wrong one.
+    @State private var rowOrder: [String]
+
+    init(contacts: [PubkyContact]) {
+        self.contacts = contacts
+        looks = contacts.map(\.look)
+        _rowOrder = State(initialValue: contacts.map(\.publicKey))
+    }
+
+    private var rows: [PubkyContact] {
+        let byKey = Dictionary(contacts.map { ($0.publicKey, $0) }) { first, _ in first }
+        return rowOrder.compactMap { byKey[$0] }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,7 +49,7 @@ struct ContactImportSelectView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     CustomDivider()
 
-                    ForEach(contacts) { contact in
+                    ForEach(rows) { contact in
                         contactSelectRow(contact)
                         CustomDivider()
                     }

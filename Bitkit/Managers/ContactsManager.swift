@@ -238,8 +238,10 @@ class ContactsManager: ObservableObject {
         walletStarts: PaykitWalletStarts? = nil,
         openWalletIdentity: @escaping () -> String? = { PaykitWalletService.openWalletIdentity },
         currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" },
-        isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }
+        isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled },
+        importLookupTimeout: Duration = .seconds(10)
     ) {
+        self.importLookupTimeout = importLookupTimeout
         self.currentSignIn = currentSignIn
         self.isPaykitUIEnabled = isPaykitUIEnabled
         self.walletStarts = walletStarts ?? .shared
@@ -299,6 +301,13 @@ class ContactsManager: ObservableObject {
     /// Moves on with each import prepared or cleared, so an earlier discovery, also of the same identity, writes nothing.
     private(set) var importGeneration = 0
     @Published var pendingImportContacts: [PubkyContact] = []
+    /// The names still being looked up for the pending import, and those found but not shown yet.
+    private var importLookups: Task<Void, Never>?
+    private var importNames: [String: PubkyProfile] = [:]
+    private var importNamesFlush: Task<Void, Never>?
+    private let importLookupTimeout: Duration
+
+    static let maxConcurrentImportLookups = 6
 
     var hasPendingImport: Bool {
         pendingImportProfile != nil && !pendingImportContacts.isEmpty
@@ -378,6 +387,7 @@ class ContactsManager: ObservableObject {
 
     func clearPendingImport() {
         importGeneration += 1
+        stopImportLookups()
         pendingImportProfile = nil
         pendingImportContacts = []
     }
@@ -920,6 +930,10 @@ class ContactsManager: ObservableObject {
             await profileRefresh?.task.value
         }
 
+        func waitForImportLookupsForTesting() async {
+            await importLookups?.value
+        }
+
         var batchedProfileCountForTesting: Int {
             profileRefresh?.batchedProfiles.count ?? 0
         }
@@ -1149,10 +1163,14 @@ class ContactsManager: ObservableObject {
             rememberResolvedProfile(contact.profile, for: contact.publicKey)
         }
         let currentKeys = Set(contacts.map(\.publicKey))
-        let added = imported.filter { !currentKeys.contains($0.publicKey) }
+        // A name can have been read since the tap.
+        let added = imported.filter { !currentKeys.contains($0.publicKey) }.map { contact in
+            resolvedProfiles[contact.publicKey].map { PubkyContact(publicKey: contact.publicKey, profile: $0.profile) } ?? contact
+        }
         if !added.isEmpty {
             contacts = (contacts + added).sorted(by: Self.isOrderedByName)
         }
+        lookUpImportedContacts(added.filter(\.profile.isPlaceholder).map(\.publicKey))
         Logger.info("Imported \(imported.count) new contacts", context: "ContactsManager")
         if let failure {
             throw failure
@@ -1572,7 +1590,8 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Remote Contact Discovery
 
-    /// Stops quietly, with nothing pending, when a sign-out or another identity's load overtakes the discovery.
+    /// Returns once the follows are listed. Their names are read after that, and neither the import screens nor the import
+    /// wait for them. Stops quietly, with nothing pending, when a sign-out or another identity's load overtakes the discovery.
     @discardableResult
     func prepareImport(profile: PubkyProfile?, publicKey: String) async -> ImportPreparation {
         clearPendingImport()
@@ -1626,47 +1645,97 @@ class ContactsManager: ObservableObject {
 
             // A key listed twice, in either form or case, is one contact.
             var seen = Set<String>()
-            let discoveryResult: (contacts: [PubkyContact], failures: Int) = await withTaskGroup(of: Result<PubkyContact, Error>.self) { group in
-                for key in contactKeys {
-                    guard let pk = PubkyPublicKeyFormat.normalized(key), seen.insert(pk).inserted, !PubkyPublicKeyFormat.matches(pk, prefixedKey),
-                          !PubkyModerationBot.matches(pk)
-                    else { continue }
-                    group.addTask {
-                        do {
-                            let profile = try await resolveProfile(pk)
-                            return .success(PubkyContact(publicKey: pk, profile: profile))
-                        } catch {
-                            return .failure(error)
-                        }
-                    }
-                }
-
-                var results: [PubkyContact] = []
-                var failures = 0
-
-                for await result in group {
-                    switch result {
-                    case let .success(contact):
-                        results.append(contact)
-                    case .failure:
-                        failures += 1
-                    }
-                }
-
-                return (results, failures)
-            }
-
-            if discoveryResult.failures > 0 {
-                Logger.warn("Skipped \(discoveryResult.failures) remote contacts during discovery", context: "ContactsManager")
+            let keys = contactKeys.compactMap { key -> String? in
+                guard let pk = PubkyPublicKeyFormat.normalized(key), seen.insert(pk).inserted, !PubkyPublicKeyFormat.matches(pk, prefixedKey),
+                      !PubkyModerationBot.matches(pk)
+                else { return nil }
+                return pk
             }
 
             guard isCurrent() else { return }
-            pendingImportContacts = discoveryResult.contacts.sorted(by: Self.isOrderedByName)
+            pendingImportContacts = keys.map { PubkyContact(publicKey: $0, profile: .placeholder(publicKey: $0)) }
+                .sorted(by: Self.isOrderedByName)
+            lookUpImportNames(of: keys, resolveProfile: resolveProfile)
         } catch {
             guard isCurrent() else { return }
             Logger.warn("Failed to discover remote contacts: \(error)", context: "ContactsManager")
             pendingImportContacts = []
         }
+    }
+
+    /// A few at a time and each for a limited time. A follow whose name isn't found stays listed under its key.
+    private func lookUpImportNames(of keys: [String], resolveProfile: @escaping @Sendable (String) async throws -> PubkyProfile) {
+        stopImportLookups()
+        let generation = resolvedProfilesGeneration
+        let importGeneration = importGeneration
+        let timeout = importLookupTimeout
+        importLookups = Task { [weak self] in
+            await withTaskGroup(of: (String, PubkyProfile?).self) { group in
+                let lookUp: @Sendable (String) async -> (String, PubkyProfile?) = { key in
+                    await (key, withDeadline(timeout) { try? await resolveProfile(key) } ?? nil)
+                }
+                var waiting = keys.makeIterator()
+                for _ in 0 ..< Self.maxConcurrentImportLookups {
+                    guard let key = waiting.next() else { break }
+                    group.addTask { await lookUp(key) }
+                }
+                while let (key, profile) = await group.next() {
+                    guard !Task.isCancelled, let self, self.resolvedProfilesGeneration == generation,
+                          self.importGeneration == importGeneration
+                    else { return group.cancelAll() }
+                    if let profile, !profile.isPlaceholder {
+                        self.collectImportName(profile, of: key)
+                    }
+                    if let key = waiting.next() {
+                        group.addTask { await lookUp(key) }
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self?.showImportNames()
+        }
+    }
+
+    /// Names are shown in batches, as a list that sorts itself again for each of them never holds still.
+    private func collectImportName(_ profile: PubkyProfile, of key: String) {
+        rememberResolvedProfile(profile, for: key)
+        importNames[key] = profile
+        guard importNamesFlush == nil else { return }
+        importNamesFlush = Task { [weak self] in
+            try? await Task.sleep(for: Self.contactRefreshBatchWindow)
+            guard !Task.isCancelled else { return }
+            self?.showImportNames()
+        }
+    }
+
+    private func showImportNames() {
+        importNamesFlush?.cancel()
+        importNamesFlush = nil
+        let names = importNames
+        importNames = [:]
+        guard !names.isEmpty else { return }
+        pendingImportContacts = pendingImportContacts.map { contact in
+            names[contact.publicKey].map { PubkyContact(publicKey: contact.publicKey, profile: $0) } ?? contact
+        }.sorted(by: Self.isOrderedByName)
+        // Contacts imported meanwhile are listed under their keys.
+        applyResolvedProfiles(names)
+    }
+
+    private func stopImportLookups() {
+        importLookups?.cancel()
+        importLookups = nil
+        importNamesFlush?.cancel()
+        importNamesFlush = nil
+        importNames = [:]
+    }
+
+    /// Looks up the contacts imported under their keys, beside those a running refresh still looks up.
+    private func lookUpImportedContacts(_ publicKeys: [String]) {
+        guard !publicKeys.isEmpty else { return }
+        if let refresh = profileRefresh {
+            applyBatchedProfiles(of: refresh.id)
+        }
+        refreshContactProfiles(for: publicKeys + Array(profileRefresh?.pendingKeys ?? []))
     }
 
     private struct ResolvedContactProfile {
@@ -1804,7 +1873,7 @@ class ContactsManager: ObservableObject {
         return true
     }
 
-    private nonisolated static func isOrderedByName(_ lhs: PubkyContact, _ rhs: PubkyContact) -> Bool {
+    nonisolated static func isOrderedByName(_ lhs: PubkyContact, _ rhs: PubkyContact) -> Bool {
         lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
     }
 
