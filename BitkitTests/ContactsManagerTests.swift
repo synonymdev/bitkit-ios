@@ -1168,7 +1168,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(Set(manager.contacts), Set(prepared))
     }
 
-    func testImportListsTheContactsSavedBeforeAFailureAndRetriesTheRest() async throws {
+    func testImportSavesTheOthersAfterAFailureAndRetriesOnlyTheFailedOne() async throws {
         let host = FakeContactsHost(saved: [])
         await host.failSaves(of: [bobKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
@@ -1180,13 +1180,102 @@ final class ContactsManagerTests: XCTestCase {
             try await manager.importContacts(contacts: [existing] + prepared)
             XCTFail("Import should report the failed save")
         } catch {}
-        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey], "The contact saved before the failure is listed")
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey, carolKey], "The other contacts are saved and listed")
 
         await host.failSaves(of: [])
         try await manager.importContacts(contacts: [existing] + prepared)
         let attempts = await host.saveAttempts
-        XCTAssertEqual(attempts, [aliceKey, bobKey, bobKey, carolKey])
+        XCTAssertEqual(attempts, [aliceKey, bobKey, carolKey, bobKey])
         XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey, bobKey, carolKey])
+    }
+
+    func testImportStopsAtAFailureThatEveryOtherSaveWouldMeet() async {
+        let failures: [Error] = [
+            PaykitContactsError.walletUnavailable,
+            PaykitRequestsError.walletPaused,
+            PubkyServiceError.identityChanged,
+            WalletError.Closed,
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
+        ]
+        for failure in failures {
+            let host = FakeContactsHost(saved: [])
+            await host.failSaves(of: [bobKey], with: failure)
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+            do {
+                try await manager.importContacts(contacts: [aliceKey, bobKey, carolKey].map(makeContact))
+                XCTFail("Import should report \(failure)")
+            } catch {}
+
+            let attempts = await host.saveAttempts
+            XCTAssertEqual(attempts, [aliceKey, bobKey], "\(failure)")
+            XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "What is saved stays")
+        }
+    }
+
+    func testAnImportHoldsThePaymentListsFromItsFirstSaveToItsLast() async {
+        for failure: Error in [TransportError(), WalletError.Closed] {
+            let host = FakeContactsHost(saved: [])
+            await host.failSaves(of: [bobKey], with: failure)
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+            _ = try? await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+
+            let calls = await host.savingManyCalls
+            XCTAssertEqual(calls, ["true after 0", "false after 2"], "\(failure)")
+        }
+    }
+
+    func testAnImportLeavesOutWhoIsNoContactOnceTheSavesEnded() async throws {
+        let host = FakeContactsHost(saved: [])
+        await host.unlist([bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        try await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        let leftOut = await host.leftOut
+        XCTAssertEqual(leftOut, [bobKey])
+    }
+
+    func testAnImportThatCantReadTheContactsAfterwardsListsAllAndLeavesTheListsToTheNextPass() async throws {
+        let host = FakeContactsHost(saved: [])
+        await host.failReads(with: TransportError())
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        try await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [aliceKey, bobKey])
+        let leftOut = await host.leftOut
+        XCTAssertEqual(leftOut, [aliceKey, bobKey])
+    }
+
+    func testARateLimitedFirstReadStopsTheImport() async {
+        let host = FakeContactsHost(saved: [])
+        let failure = PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: 30000)
+        await host.failRunReads(with: WalletError.RetryLater(failure: failure))
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        do {
+            try await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+            XCTFail("Import should report the failed read")
+        } catch {}
+
+        let attempts = await host.saveAttempts
+        XCTAssertTrue(attempts.isEmpty)
+        XCTAssertFalse(manager.isImportingContacts)
+    }
+
+    func testAnImportSavesThoseTheRunDidNotListWithoutAnotherRead() async throws {
+        let host = FakeContactsHost(saved: [])
+        await host.listForRuns([bobKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+        try await manager.importContacts(contacts: [aliceKey, bobKey, carolKey].map(makeContact))
+
+        let (new, attempts) = await (host.newSaves, host.saveAttempts)
+        XCTAssertEqual(new, [aliceKey, carolKey])
+        XCTAssertEqual(attempts, [aliceKey, bobKey, carolKey])
     }
 
     func testImportThatAResetOvertakesPublishesNothingAndIsCancelled() async {
@@ -1217,13 +1306,108 @@ final class ContactsManagerTests: XCTestCase {
         let placeholder = Bitkit.PubkyContact(publicKey: bobKey, profile: .placeholder(publicKey: bobKey))
         try await manager.loadContacts(for: "owner")
         try await manager.importContacts(contacts: [makeContact(publicKey: aliceKey), placeholder])
+        await manager.waitForProfileRefreshForTesting()
 
         try await manager.loadContacts(for: "owner")
         await manager.waitForProfileRefreshForTesting()
 
         let fetched = await lookups.fetchedKeys
-        XCTAssertEqual(fetched, [bobKey], "Only the follow whose profile was not found is looked up")
+        XCTAssertEqual(Set(fetched), [bobKey], "Only the follow whose profile was not found is looked up")
         XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
+    }
+
+    // MARK: - Import names
+
+    func testAnImportOffersEveryFollowBeforeItsNameIsRead() async throws {
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeImportManager(follows: [aliceKey, bobKey], lookups: lookups)
+
+        let preparation = await manager.prepareImport(profile: nil, publicKey: carolKey)
+
+        XCTAssertTrue(preparation.isReady)
+        XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey).sorted(), [aliceKey, bobKey].sorted())
+        XCTAssertTrue(manager.pendingImportContacts.allSatisfy(\.profile.isPlaceholder))
+
+        await waitForLookups(lookups, held: 2)
+        await lookups.release()
+        await manager.waitForImportLookupsForTesting()
+
+        XCTAssertEqual(manager.pendingImportContacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
+        XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.first { $0.publicKey == bobKey }).profile.isPlaceholder)
+    }
+
+    func testAnImportLooksUpSixNamesAtOnceAndNoMoreOnceLeft() async {
+        let follows = "abcdefgh".map { "pubky" + String(repeating: $0, count: 52) }
+        let lookups = HeldProfileLookups(profiles: [:])
+        await lookups.hold()
+        let manager = makeImportManager(follows: follows, lookups: lookups)
+
+        await manager.prepareImport(profile: nil, publicKey: carolKey)
+        await waitForLookups(lookups, held: ContactsManager.maxConcurrentImportLookups)
+        manager.clearPendingImport()
+        await lookups.release()
+        try? await Task.sleep(for: .milliseconds(50))
+
+        let fetched = await lookups.fetchedKeys
+        XCTAssertEqual(fetched.count, ContactsManager.maxConcurrentImportLookups)
+    }
+
+    func testANameThatTakesTooLongLeavesTheFollowImportable() async throws {
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let host = FakeContactsHost(saved: [])
+        let manager = makeImportManager(follows: [aliceKey], lookups: lookups, host: host, timeout: .milliseconds(20))
+
+        await manager.prepareImport(profile: nil, publicKey: carolKey)
+        await manager.waitForImportLookupsForTesting()
+        XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.first).profile.isPlaceholder)
+        try await manager.importContacts(contacts: manager.pendingImportContacts)
+        await lookups.release()
+
+        let saved = await host.savedKeys
+        XCTAssertEqual(saved, [aliceKey])
+    }
+
+    func testANameStillMissingAtImportShowsInTheContactListOnceRead() async throws {
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeImportManager(follows: [aliceKey], lookups: lookups)
+        guard case let .ready(token) = await manager.prepareImport(profile: nil, publicKey: carolKey) else {
+            return XCTFail("The import should be ready")
+        }
+
+        try await manager.importContacts(contacts: manager.pendingImportContacts)
+        XCTAssertTrue(manager.completePendingImport(token: token))
+        XCTAssertTrue(try XCTUnwrap(manager.contacts.first).profile.isPlaceholder)
+
+        await waitForLookups(lookups, held: 2)
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+
+        XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice"])
+    }
+
+    private func makeImportManager(
+        follows: [String], lookups: HeldProfileLookups, host: FakeContactsHost = FakeContactsHost(saved: []), timeout: Duration = .seconds(10)
+    ) -> ContactsManager {
+        ContactsManager(
+            contactsHost: host,
+            fetchFollows: { _ in follows },
+            fetchRemoteProfile: { try await lookups.fetch($0) },
+            shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
+            importLookupTimeout: timeout
+        )
+    }
+
+    private func waitForLookups(_ lookups: HeldProfileLookups, held: Int, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await lookups.heldCount < held {
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("The lookups never started", file: file, line: line)
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     // MARK: - Discovery
@@ -1246,6 +1430,7 @@ final class ContactsManagerTests: XCTestCase {
                 XCTAssertFalse(PubkyPublicKeyFormat.matches(publicKey, aliceKey))
                 return friend.profile
             })
+            await manager.waitForImportLookupsForTesting()
 
             XCTAssertEqual(manager.pendingImportContacts, expected)
             try await manager.importContacts(contacts: manager.pendingImportContacts)
@@ -1271,6 +1456,7 @@ final class ContactsManagerTests: XCTestCase {
                 XCTAssertFalse(moderationKeys.contains { PubkyPublicKeyFormat.matches(publicKey, $0) })
                 return friend.profile
             })
+            await manager.waitForImportLookupsForTesting()
 
             XCTAssertEqual(manager.pendingImportContacts, expected)
         }
@@ -1283,6 +1469,7 @@ final class ContactsManagerTests: XCTestCase {
         await manager.discoverRemoteContacts(
             publicKey: aliceKey, fetchContactKeys: { _ in [friend.publicKey, friend.publicKey] }, resolveProfile: { _ in friend.profile }
         )
+        await manager.waitForImportLookupsForTesting()
 
         XCTAssertEqual(manager.pendingImportContacts, [friend])
     }
@@ -1304,6 +1491,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(preparation.isReady)
         XCTAssertTrue(manager.hasPendingImport)
         XCTAssertEqual(manager.pendingImportProfile?.publicKey, carolKey)
+        await manager.waitForImportLookupsForTesting()
         XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [aliceKey, bobKey])
         XCTAssertTrue(try XCTUnwrap(manager.pendingImportContacts.last).profile.isPlaceholder)
     }
@@ -2752,8 +2940,11 @@ private actor FakeContactsHost: PaykitContactsHost {
     private(set) var blockedKeys: [String]
     private(set) var reads = 0
     private(set) var saveAttempts: [String] = []
+    /// Each call of `savingMany`, with the saves tried before it.
+    private(set) var savingManyCalls: [String] = []
     private var readError: Error?
     private var failingSaves: Set<String> = []
+    private var saveError: Error = TransportError()
     private var failingRemovals: Set<String> = []
     private var removalError: Error = TransportError()
     private var failsBeforeRemoval = false
@@ -2803,8 +2994,9 @@ private actor FakeContactsHost: PaykitContactsHost {
         readError = error
     }
 
-    func failSaves(of keys: Set<String>) {
+    func failSaves(of keys: Set<String>, with error: Error = TransportError()) {
         failingSaves = keys
+        saveError = error
     }
 
     /// `beforeRemoval` is before the wallet would be asked to remove them.
@@ -2854,7 +3046,51 @@ private actor FakeContactsHost: PaykitContactsHost {
             throw readError
         }
         defer { staleRead = nil }
-        return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+        return (staleRead ?? savedKeys).filter { !unlisted.contains($0) }.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+    }
+
+    /// What a run that saves many reads as listed; nil until set, as for a host without that read.
+    private var listedForRuns: Set<String>?
+    private(set) var newSaves: [String] = []
+
+    func listForRuns(_ keys: Set<String>) {
+        listedForRuns = keys
+    }
+
+    func keptOrBlocked() throws -> Set<String>? {
+        if let runReadError {
+            throw runReadError
+        }
+        return listedForRuns
+    }
+
+    func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
+        newSaves.append(publicKey)
+        try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
+    }
+
+    /// Whom the last run was told to give no payment list.
+    private(set) var leftOut: [String] = []
+    /// Saved, and then not listed, as when they were blocked or deleted elsewhere meanwhile.
+    private var unlisted: Set<String> = []
+    private var runReadError: Error?
+
+    func unlist(_ keys: Set<String>) {
+        unlisted = keys
+    }
+
+    func failRunReads(with error: Error) {
+        runReadError = error
+    }
+
+    func beginSavingMany() -> UUID {
+        savingManyCalls.append("true after \(saveAttempts.count)")
+        return UUID()
+    }
+
+    func endSavingMany(_: UUID, leaving notContacts: [String]) {
+        savingManyCalls.append("false after \(saveAttempts.count)")
+        leftOut = notContacts
     }
 
     func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
@@ -2863,7 +3099,7 @@ private actor FakeContactsHost: PaykitContactsHost {
             await withCheckedContinuation { heldSaveContinuations.append($0) }
         }
         if failingSaves.contains(publicKey) {
-            throw TransportError()
+            throw saveError
         }
         blockedKeys.removeAll { $0 == publicKey }
         if !savedKeys.contains(publicKey) {

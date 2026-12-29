@@ -30,6 +30,30 @@ protocol PaykitContactsHost: Sendable {
     func removeContact(
         publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool, willRemove: @escaping @Sendable () async throws -> Void
     ) async throws
+    /// Called before many contacts are saved one after the other, to hold their payment lists back until `endSavingMany`.
+    func beginSavingMany() async -> UUID
+    /// Once the last save ended. `notContacts` were saved and aren't contacts any more, or that can't be told.
+    func endSavingMany(_ hold: UUID, leaving notContacts: [String]) async
+    /// Who is a contact or blocked, read once for a run that saves many. Nil where each save reads that for itself.
+    func keptOrBlocked() async throws -> Set<String>?
+    /// As `saveContact`, of one who wasn't in `keptOrBlocked` when the run read it, without another read of the list.
+    func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
+}
+
+extension PaykitContactsHost {
+    func beginSavingMany() async -> UUID {
+        UUID()
+    }
+
+    func endSavingMany(_: UUID, leaving _: [String]) async {}
+
+    func keptOrBlocked() async throws -> Set<String>? {
+        nil
+    }
+
+    func saveNewContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
+        try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
+    }
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {

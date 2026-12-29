@@ -10838,6 +10838,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         // The reminders follow the accepted subscription.
         try await waitUntil { self.scheduled.withLock { $0.count } == 2 }
 
+        // Another phone accepted it a day ago and paid the first period, while this one still shows the proposal.
+        await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: Date().paykitMs - dayMs - dayMs / 2)])
+        await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: "subscribed")))
+        let paying = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
+        let acceptance = try await paying.acceptSubscription(id, isHoldShown: false)
+        guard case .sent(nil) = acceptance else { return XCTFail("The period due now is the user's to approve") }
+
         await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: "expired")))
         do {
             try await host().acceptSubscription(id, isHoldShown: false)
@@ -12443,12 +12450,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         _ amount: Bitkit.PaykitAmount = Bitkit.PaykitAmount(asset: .btc, atomic: 100_000),
         endpoints: [String]? = [PaykitBitcoin.lightningBolt11],
         description: String = "",
-        expiresIn: TimeInterval = 60,
+        expiration: PaymentRequestExpiration = .hour,
         iconData: Data? = nil
     ) -> PaykitSubscriptionDraft {
         PaykitSubscriptionDraft(
             amount: amount, acceptedPaymentEndpointIdentifiers: endpoints, name: " Monthly support ", description: description,
-            frequency: .monthly, expiresAt: Date().addingTimeInterval(expiresIn), iconData: iconData
+            frequency: .monthly, expiration: expiration, iconData: iconData
         )
     }
 
@@ -12456,6 +12463,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
         msgId: "m1", delivery: .kept(batchId: Data([1])),
         request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data([5]))
     )
+
+    /// The draft can have been filled in long before, and a month is the one that follows the proposal.
+    func testAProposalsOfferCountsFromWhenItIsProposed() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let calendar = Calendar.current
+        let proposed = try XCTUnwrap(calendar.date(from: DateComponents(year: 2030, month: 3, day: 1, hour: 12)))
+        let monthLater = try XCTUnwrap(calendar.date(from: DateComponents(year: 2030, month: 4, day: 1, hour: 12)))
+
+        let order = try await host(now: { proposed }).sendSubscription(proposal(expiration: .month), to: key(2).publicKey)
+
+        XCTAssertEqual(order.expiresAt, monthLater)
+        let drafts = await wallet.drafts
+        XCTAssertEqual(drafts.first?.draft.proposalExpiresAtMs, UInt64(monthLater.timeIntervalSince1970 * 1000))
+    }
 
     func testAnUnansweredProposalLinksOnlyToARecordOfTheSameTerms() async throws {
         await wallet.set(recordsOfSent: { sent in
@@ -12499,7 +12520,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(sent.paymentReference, "Monthly support")
         XCTAssertEqual(sent.acceptedEndpointIdentifiers, savings)
         XCTAssertNil(sent.conversion)
-        XCTAssertEqual(sent.proposalExpiresAtMs, UInt64(draft.expiresAt.timeIntervalSince1970 * 1000))
+        XCTAssertEqual(sent.proposalExpiresAtMs, try UInt64(XCTUnwrap(order.expiresAt).timeIntervalSince1970 * 1000))
         let start = UInt64(order.createdAt.timeIntervalSince1970 * 1000)
         XCTAssertEqual(sent.recurrence, Recurrence(every: 1, unit: .month, anchor: start, startsAt: start, endsAt: nil))
         XCTAssertEqual(PaykitSubscriptionMetadata(json: sent.metadataJson).description, "Thank you")
@@ -13303,24 +13324,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         for change in ["unchanged", "expired", "cleared", "identity"] {
             let open = OSAllocatedUnfairLock<PaykitRequestsWallet?>(initialState: wallet)
             let uploads = OSAllocatedUnfairLock<[(icon: Data, identity: String)]>(initialState: [])
+            let clock = OSAllocatedUnfairLock(initialState: Date())
             try orders.save([])
             let before = await wallet.drafts.count
             let service = host(
                 uploadIcon: { icon, identity in
                     uploads.withLock { $0.append((icon, identity)) }
                     switch change {
-                    case "expired": try await Task.sleep(for: .milliseconds(300))
+                    case "expired": clock.withLock { $0 += 2 * 60 * 60 }
                     case "cleared": open.withLock { $0 = nil }
                     case "identity": open.withLock { $0 = other }
                     default: break
                     }
                     return "pubky://creator/icon"
                 },
-                openWallet: { open.withLock { $0 } }
+                openWallet: { open.withLock { $0 } },
+                now: { clock.withLock { $0 } }
             )
             do {
                 let order = try await service.sendSubscription(
-                    proposal(expiresIn: change == "expired" ? 0.2 : 60, iconData: Data([1])), to: key(2).publicKey
+                    proposal(iconData: Data([1])), to: key(2).publicKey
                 )
                 XCTAssertEqual(change, "unchanged")
                 XCTAssertEqual(PaykitSubscription(order)?.metadata.iconURI, "pubky://creator/icon")

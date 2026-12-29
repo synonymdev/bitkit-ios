@@ -1883,21 +1883,34 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAPaymentTheRailReportsIsNews() throws {
         let service = Bitkit.LightningService.shared
+        // What the app itself keeps about its sends over the rail, which the report here must leave as it is.
+        let keys = [
+            "channelFreeRailAttemptedPaymentHashes", "channelFreeRailAttemptedPaymentHashesExpiries",
+            "channelFreeRailUncertainSendFailedAt",
+        ]
+        guardAppDefaults(keys[0], keys[1], keys[2])
         let attempts = service.railAttemptsStore
         service.railAttemptsStore = try makeIsolatedDefaults()
         defer { service.railAttemptsStore = attempts }
         let hash = String(repeating: "ab", count: 32)
         let heard = OSAllocatedUnfairLock(initialState: [String]())
-        let listening = Bitkit.LightningService.shared.paymentEnds.sink { hash in heard.withLock { $0.append(hash) } }
+        let listening = service.paymentEnds.sink { hash in heard.withLock { $0.append(hash) } }
+        // Without the app's own callback while the report is made, so it doesn't reach the app.
+        let earlier = service.storedEventCallback
+        service.clearEventCallback()
         defer {
             listening.cancel()
-            Bitkit.LightningService.shared.clearEventCallback()
-            Bitkit.LightningService.shared.forgetRailAttempts()
+            // Cleared again, so setting the callback back doesn't hand it the report that waits.
+            service.clearEventCallback()
+            if let earlier {
+                service.setEventCallback(earlier)
+            }
         }
 
-        Bitkit.LightningService.shared.emitChannelFreeRailEvent(
+        service.emitChannelFreeRailEvent(
             .paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0)
         )
+        service.forgetRailAttempts()
 
         XCTAssertEqual(heard.withLock { $0 }, [hash])
     }
