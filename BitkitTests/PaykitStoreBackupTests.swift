@@ -316,6 +316,27 @@ final class PaykitStoreBackupsTests: XCTestCase {
         XCTAssertTrue(backups.needsBackup)
     }
 
+    func testANewNoticeOfAPaymentPaykitCreditsNothingForIsBackedUpOnce() {
+        let backups = launch()
+        let other = WalletNotice.fake("other", .possiblyDelivered)
+        let elsewhere = WalletNotice.fake("elsewhere", .settlementCreditedElsewhere)
+        let duplicate = WalletNotice.fake("duplicate", .duplicatePaymentProof)
+
+        backups.noticesStand([])
+        backups.noticesStand([other])
+        XCTAssertEqual(asked, 0, "No news of a credit")
+        backups.noticesStand([other, elsewhere])
+        XCTAssertEqual(asked, 1)
+        backups.noticesStand([other, elsewhere])
+        XCTAssertEqual(asked, 1, "It still stands")
+        backups.noticesStand([elsewhere, duplicate])
+        XCTAssertEqual(asked, 2)
+
+        backups.closed()
+        backups.noticesStand([elsewhere])
+        XCTAssertEqual(asked, 3, "Of a wallet opened since")
+    }
+
     func testAChangeWhoseBackupNeverWentOutIsBackedUpAfterTheNextLaunch() async throws {
         let first = launch()
         try await first.received(FakeBackupWallet(), cursor: cursor(1))

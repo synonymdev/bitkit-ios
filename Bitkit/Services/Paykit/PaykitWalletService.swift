@@ -2186,7 +2186,9 @@ final class PaykitWalletService: Sendable {
                 }
             }
             do {
-                for notice in try await wallet.notices() {
+                let notices = try await wallet.notices()
+                PaykitStoreBackups.shared.noticesStand(notices)
+                for notice in notices {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
             } catch {

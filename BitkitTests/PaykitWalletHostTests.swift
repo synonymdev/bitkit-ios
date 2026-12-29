@@ -6757,6 +6757,23 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testANoticeThatStandsAfterALaterReadIsBackedUpOnce() async throws {
+        let wallet = FeedWallet()
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "notices") == 1 && wallet.count(of: "history") == 2 }
+            let asked = OSAllocatedUnfairLock(initialState: 0)
+            let listener = PaykitStoreBackups.shared.changedPublisher.sink { asked.withLock { $0 += 1 } }
+            defer { listener.cancel() }
+            wallet.standingNotices = [.fake("elsewhere", .settlementCreditedElsewhere)]
+            for reads in [2, 3] {
+                wallet.endWait()
+                try await waitUntil { wallet.count(of: "notices") == reads }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(asked.withLock { $0 }, 1, "\(reads) reads")
+            }
+        }
+    }
+
     func testTheHistoryWaitsWhileAPaymentScreenIsOpen() async throws {
         PaykitStoreBackups.shared.isPayScreenOpen = true
         defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
@@ -8903,8 +8920,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         noticesRead.fulfill()
         calls.withLock { $0.append("notices") }
         await waitForRelease()
-        return []
+        return standingNotices
     }
+
+    var standingNotices: [WalletNotice] = []
 
     /// Like a Paykit call, this ignores cancellation.
     private func waitForRelease() async {
