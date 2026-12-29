@@ -1,6 +1,13 @@
 import UIKit
 import UserNotifications
 
+/// What the notices need of iOS.
+protocol PaykitNoticeCenter {
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+extension UNUserNotificationCenter: PaykitNoticeCenter {}
+
 /// What the user hears about an Allowance.
 enum PaykitAllowanceEvent: Equatable {
     /// This wallet accepted the Allowances these contacts offered it.
@@ -10,7 +17,8 @@ enum PaykitAllowanceEvent: Equatable {
     case limitReached(counterparty: String, sats: UInt64)
 }
 
-/// Allowance outcomes reach the user as a notification banner when notifications are allowed, or as a toast.
+/// Allowance outcomes reach the user as a notification banner when notifications are allowed in iOS and in Bitkit's settings, or as a
+/// toast.
 enum PaykitAllowanceNotifier {
     /// `skipsWhileActive` posts nothing while the app is in the foreground, for an outcome whose request the app
     /// already shows in-app. Nothing is told once the identity it is for has left.
@@ -20,16 +28,18 @@ enum PaykitAllowanceNotifier {
         title: String,
         body: String,
         skipsWhileActive: Bool = false,
+        isEnabled: Bool = UserDefaults.standard.bool(forKey: "enableNotifications"),
         authorization: @escaping () async -> UNAuthorizationStatus = {
             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         },
+        center: PaykitNoticeCenter = UNUserNotificationCenter.current(),
         fallback: @escaping @MainActor () -> Void
     ) -> Task<Void, Never>? {
         guard shouldPost(skipsWhileActive: skipsWhileActive, isAppActive: UIApplication.shared.applicationState == .active)
         else { return nil }
         let removals = ToastWindowManager.paymentToastRemovals
         return Task {
-            let status = await authorization()
+            let status = isEnabled ? await authorization() : .denied
             guard ToastWindowManager.paymentToastRemovals == removals else { return }
             guard status == .authorized || status == .provisional else {
                 fallback()
@@ -42,8 +52,7 @@ enum PaykitAllowanceNotifier {
             content.userInfo = ["bitkit_action": "paykit_allowance"]
             do {
                 // Not under `paykit-allowance-`, whose notifications from Bitkit 3.2 are removed at launch.
-                try await UNUserNotificationCenter.current()
-                    .add(UNNotificationRequest(identifier: "allowance-\(UUID().uuidString)", content: content, trigger: nil))
+                try await center.add(UNNotificationRequest(identifier: "allowance-\(UUID().uuidString)", content: content, trigger: nil))
             } catch {
                 guard ToastWindowManager.paymentToastRemovals == removals else { return }
                 fallback()

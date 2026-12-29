@@ -36,12 +36,27 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOutcomeIsANotificationOnlyWhileIOSAndBitkitAllowThem() async {
+        for (isEnabled, status) in [(true, .authorized), (true, .denied), (false, .authorized)] as [(Bool, UNAuthorizationStatus)] {
+            let center = NoticeCenter()
+            var isToast = false
+            await PaykitAllowanceNotifier.post(
+                title: "Paid", body: "Alex", isEnabled: isEnabled, authorization: { status }, center: center
+            ) { isToast = true }?.value
+
+            let isNotice = isEnabled && status == .authorized
+            XCTAssertEqual(center.shown.count, isNotice ? 1 : 0)
+            XCTAssertEqual(isToast, !isNotice)
+        }
+    }
+
+    @MainActor
     func testAMessageStillOnItsWayIsNotShownOnceItsIdentityLeft() async {
         for leaves in [false, true] {
             var isShown = false
             let (settings, answer) = AsyncStream<UNAuthorizationStatus>.makeStream()
             let posted = PaykitAllowanceNotifier.post(
-                title: "Paid", body: "Alex", authorization: { await settings.first { _ in true } ?? .denied }
+                title: "Paid", body: "Alex", isEnabled: true, authorization: { await settings.first { _ in true } ?? .denied }
             ) { isShown = true }
 
             if leaves {
@@ -51,6 +66,14 @@ final class ForegroundNotificationTests: XCTestCase {
 
             await posted?.value
             XCTAssertEqual(isShown, !leaves)
+        }
+    }
+
+    private final class NoticeCenter: PaykitNoticeCenter {
+        private(set) var shown = [String]()
+
+        func add(_ request: UNNotificationRequest) async throws {
+            shown.append(request.identifier)
         }
     }
 
