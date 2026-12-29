@@ -1756,7 +1756,8 @@ struct AppScene: View {
             try await app.handleScannedData(
                 PaykitDestination.paymentRequest(from: destinations),
                 claimedContactPaymentContext: context,
-                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
+                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                isCurrentScan: { isCurrent(preparation) }
             )
             // Leaving Send cancels the reading, so what was read isn't a payment and took Send's place.
             guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return .unavailable }

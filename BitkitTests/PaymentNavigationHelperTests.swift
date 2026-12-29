@@ -1,5 +1,7 @@
 @testable import Bitkit
 import BitkitCore
+import struct LDKNode.BestBlock
+import struct LDKNode.NodeStatus
 import os
 import Paykit
 import SwiftUI
@@ -356,6 +358,40 @@ final class PaymentNavigationHelperTests: XCTestCase {
         _ = await read.result
         XCTAssertTrue(app.ownsContactPaymentContext(reopened.context))
         XCTAssertNil(app.scannedOnchainInvoice, "The closed one's answer is not for this one")
+    }
+
+    /// As the app reads a request. One that was left meanwhile gives no obstacle, so it opens by itself again.
+    func testWhatIsNoPaymentTakesSendsPlaceOnlyWhileTheRequestIsStillThere() async throws {
+        let node = Bitkit.LightningService.shared
+        let status = node.status
+        defer { node.setCachedStatusForTesting(status) }
+        node.setCachedStatusForTesting(NodeStatus(
+            isRunning: true, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
+            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: nil, latestFeeRateCacheUpdateTimestamp: nil,
+            latestRgsSnapshotTimestamp: nil, latestPathfindingScoresSyncTimestamp: nil, latestNodeAnnouncementBroadcastTimestamp: nil,
+            latestChannelMonitorArchivalHeight: nil
+        ))
+        for isLeft in [false, true] {
+            let sheets = SheetViewModel()
+            var isCurrent = true
+            let app = contactPayApp(sheets: sheets) {
+                isCurrent = !isLeft
+                return .nodeId(url: $0, network: .regtest)
+            }
+            let (context, preparation, obstacle) = try openRequest(in: app, destinations: [destination(PaykitBitcoin.lightningLnurl, "node")])
+            XCTAssertNil(obstacle)
+            sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
+
+            do {
+                try await app.handleScannedData("node", claimedContactPaymentContext: context, isCurrentScan: { isCurrent })
+                XCTAssertFalse(isLeft)
+            } catch {
+                XCTAssertTrue(isLeft)
+                XCTAssertNil(PaymentRequestObstacle(opening: error))
+            }
+
+            XCTAssertEqual(preparation.ownsSheet(sheets), isLeft, "left: \(isLeft)")
+        }
     }
 
     private func openRequest(
