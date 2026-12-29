@@ -2654,6 +2654,104 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
+    /// The pauses of a dispatch wait, a second each in the app, which here end as the test says.
+    private final class ManualPauses: Sendable {
+        private let counts = OSAllocatedUnfairLock(initialState: (asked: 0, ended: 0))
+
+        var dispatchWait: PaykitDispatchWait {
+            PaykitDispatchWait(pause: { [counts] in
+                let pause = counts.withLock { counts in
+                    counts.asked += 1
+                    return counts.asked
+                }
+                while counts.withLock({ $0.ended < pause }) {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+            })
+        }
+
+        /// Ends `count` pauses, one after the other, each with the stop that follows it.
+        func end(_ count: Int) async {
+            for _ in 0 ..< count {
+                await nextBegins()
+                counts.withLock { $0.ended += 1 }
+                await nextBegins()
+            }
+        }
+
+        private func nextBegins() async {
+            while counts.withLock({ $0.asked <= $0.ended }) {
+                await Task.yield()
+            }
+        }
+    }
+
+    /// What comes before the hand-over, as the read of the feed, can take longer than the seconds Paykit is given: a read of 6 s,
+    /// and a payment call of 2 s that answers `wait_ended` once it is stopped.
+    func testAPaymentHandedOverLateIsNotStoppedAtOnce() async throws {
+        let contact = try key(1)
+        let waitEnded = WalletError.RetryLater(failure: PaykitFakeFailure(code: "wait_ended"))
+        for isPeriod in [false, true] {
+            wallet = FakeWallet(plans: plans, orders: orders)
+            if isPeriod {
+                await wallet.set(recurring: [recurring(status: .subscribed, payee: contact.bytes, startsAt: Date().paykitMs - dayMs / 2)])
+            }
+            let pauses = ManualPauses()
+            let host = host(dispatchWait: pauses.dispatchWait)
+            let period = isPeriod ? try await host.incomingRequests().first(where: \.isPayable) : nil
+            XCTAssertEqual(period != nil, isPeriod)
+            let (unread, read) = AsyncStream<Void>.makeStream()
+            await wallet.set(duringCatchUp: { for await _ in unread {} })
+            await wallet.set(beforePaying: { [wallet = wallet!] in
+                let before = wallet.dispatchStops.count
+                await pauses.end(2)
+                if wallet.dispatchStops.count > before {
+                    await wallet.set(payResult: PaymentResult(decision: .error(error: waitEnded), publicFailures: []))
+                }
+            })
+
+            let payment = Task {
+                if let period {
+                    try await host.payPeriod(of: period, plan: self.lightningPlan)
+                } else {
+                    try await host.pay(self.requestId, plan: self.lightningPlan)
+                }
+            }
+            await pauses.end(6)
+            read.finish()
+            let result = try await payment.value.result
+
+            XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")), isPeriod ? "Billing Period" : "Request")
+        }
+    }
+
+    /// Until Paykit is told to pay, another call of the user that holds the wallet is stopped from the fifth second after the
+    /// tap. Its own call then gets its five seconds.
+    func testTheSecondsCountAnewOncePaykitIsToldToPay() async throws {
+        let pauses = ManualPauses()
+        let (unread, read) = AsyncStream<Void>.makeStream()
+        await wallet.set(duringCatchUp: { for await _ in unread {} })
+        await wallet.holdPay()
+        let host = host(dispatchWait: pauses.dispatchWait)
+
+        let payment = Task { try await host.pay(self.requestId, plan: self.lightningPlan) }
+        await pauses.end(4)
+        XCTAssertEqual(wallet.dispatchStops.count, 0)
+        await pauses.end(4)
+        XCTAssertEqual(wallet.dispatchStops.count, 4)
+
+        read.finish()
+        await eventually("Paykit pays") { await self.wallet.isPaying }
+        // The first of these pauses began before the hand-over.
+        await pauses.end(5)
+        XCTAssertEqual(wallet.dispatchStops.count, 4)
+        await pauses.end(2)
+        XCTAssertEqual(wallet.dispatchStops.count, 6)
+
+        await wallet.endPay()
+        _ = try await payment.value
+    }
+
     func testAnAutomaticPaymentIsNeverStopped() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
