@@ -1955,7 +1955,8 @@ final class PaykitWalletService: Sendable {
 
     static func runFeed(
         _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses = sendPasses, resumes: PaykitPaymentResumes = .shared,
-        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning }
+        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning },
+        isPaymentAwaited: @escaping @Sendable () -> Bool = { PaykitAutomaticPayments.shared.isAnyAwaited }
     ) async {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
@@ -1976,7 +1977,7 @@ final class PaykitWalletService: Sendable {
                 beside.addTask {
                     for await _ in firstRead.stream {}
                     guard !Task.isCancelled else { return }
-                    await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
+                    await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning, isPaymentAwaited: isPaymentAwaited)
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
                 beside.addTask {
@@ -2155,13 +2156,17 @@ final class PaykitWalletService: Sendable {
         return true
     }
 
-    /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first.
+    /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first, unless they wait for a payment under
+    /// an Allowance: how the earlier ones ended counts for that.
     private static func followPayments(
-        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, _ passes: PaykitSendPasses, isNodeRunning: @Sendable () -> Bool
+        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, _ passes: PaykitSendPasses, isNodeRunning: @Sendable () -> Bool,
+        isPaymentAwaited: @Sendable () -> Bool
     ) async {
         let requests = PaykitWalletRequests.shared
         await resumes.run(isNodeRunning: isNodeRunning, payments: { try await requests.payments(of: wallet) }, resume: {
-            await PaykitScreenReads.shared.areDone()
+            if !isPaymentAwaited() {
+                await passes.screenReads.areDone()
+            }
             // It only queues what it has for contacts, also when it fails or has no outcome.
             defer { passes.ask() }
             return try await requests.resumePayments(wallet, for: resumes)
@@ -2381,6 +2386,8 @@ final class PaykitWalletService: Sendable {
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
+                // Before anything tells the lists of it, or their reads come between a request and its payment.
+                PaykitAutomaticPayments.shared.requestsCame(from: PaykitWalletRequests.requestSenders(in: report.events))
                 // Paykit calls don't stop for cancellation, so a feed that teardown cancelled meanwhile handles nothing more.
                 let pending = try await wallet.unacknowledgedEvents()
                 guard !Task.isCancelled else { return }

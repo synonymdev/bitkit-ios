@@ -5335,6 +5335,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(paid.count, 0)
     }
 
+    func testARequestInTheFeedTellsWhoSentIt() throws {
+        let (contact, other) = try (key(1).bytes, key(2).bytes)
+        let receipt = EntryReceipt(entryId: Data([1]), inviteCodeHash: nil, serviceKey: Data([2]), readAtMs: 1)
+        let events = [("paykit.payment_request", contact), ("paykit.private_payment_list", other)].map { kind, sender in
+            WalletEvent(id: Data([1]), owners: [], data: .inbox(event: .messageReceived(
+                receipt: receipt, seq: 1, kind: kind, msgId: "m1", sender: sender
+            )))
+        }
+
+        XCTAssertEqual(PaykitWalletRequests.requestSenders(in: events), [contact])
+        XCTAssertEqual(PaykitWalletRequests.listSenders(in: events), [other])
+    }
+
     func testAContactsListIsToldToWhoeverWaitsForItUntilTheWaitIsOver() async throws {
         let (contact, other) = try (key(1), key(2))
         let host = host()

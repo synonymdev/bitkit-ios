@@ -5182,6 +5182,34 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// The lists wait for the payment, which counts what the earlier ones took from its Allowance.
+    func testEarlierPaymentsResumeBeforeTheListsReadWhileAPaymentUnderAnAllowanceIsAwaited() async throws {
+        for isAwaited in [false, true] {
+            let wallet = FeedWallet()
+            let screenReads = PaykitScreenReads(limit: .seconds(30))
+            screenReads.start()
+            screenReads.readEnded(screenReads.change)
+            let (news, newsEnds) = AsyncStream<Void>.makeStream()
+            wallet.receiveEnds = news
+            try await whileTheFeedRuns(
+                wallet, passes: PaykitSendPasses(screenReads: screenReads), isNodeRunning: { true }, isPaymentAwaited: { isAwaited }
+            ) {
+                try await waitUntil { wallet.receives == 1 }
+                NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+                newsEnds.finish()
+
+                if isAwaited {
+                    try await waitUntil { wallet.paymentResumes == 1 }
+                } else {
+                    try await Task.sleep(for: .milliseconds(200))
+                    XCTAssertEqual(wallet.paymentResumes, 0, "The lists show first")
+                }
+                screenReads.stop()
+                try await waitUntil { wallet.paymentResumes == 1 }
+            }
+        }
+    }
+
     /// What waits behind the event the feed stopped at could cancel its request.
     func testAPaymentUnderWayBeforeARestartIsSettledOnceAReadGetsToTheEndOfTheFeed() async throws {
         try isolateLoss()
@@ -7626,12 +7654,14 @@ final class PaykitWalletServiceTests: XCTestCase {
     private func whileTheFeedRuns(
         _ wallet: FeedWallet, passes: PaykitSendPasses = PaykitSendPasses(screenReads: PaykitScreenReads()),
         resumes: PaykitPaymentResumes = PaykitPaymentResumes(), isNodeRunning: @escaping @Sendable () -> Bool = { false },
-        _ check: () async throws -> Void
+        isPaymentAwaited: @escaping @Sendable () -> Bool = { false }, _ check: () async throws -> Void
     ) async throws {
         wallet.release()
         let attempt = PaykitOpenAttempt()
         let feed = Task {
-            await PaykitWalletService.runFeed(wallet, attempt: attempt, passes: passes, resumes: resumes, isNodeRunning: isNodeRunning)
+            await PaykitWalletService.runFeed(
+                wallet, attempt: attempt, passes: passes, resumes: resumes, isNodeRunning: isNodeRunning, isPaymentAwaited: isPaymentAwaited
+            )
         }
         let result: Result<Void, Error>
         do { result = try await .success(check()) } catch { result = .failure(error) }

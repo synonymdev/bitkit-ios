@@ -1689,8 +1689,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Whose private lists a read of the feed brought.
     static func listSenders(in events: [WalletEvent]) -> [Data] {
+        senders(of: "paykit.private_payment_list", in: events)
+    }
+
+    /// Who asked for a payment in what a read of the feed brought.
+    static func requestSenders(in events: [WalletEvent]) -> [Data] {
+        senders(of: "paykit.payment_request", in: events)
+    }
+
+    private static func senders(of kind: String, in events: [WalletEvent]) -> [Data] {
         events.compactMap {
-            guard case let .inbox(.messageReceived(_, _, "paykit.private_payment_list", _, sender)) = $0.data else { return nil }
+            guard case let .inbox(.messageReceived(_, _, received, _, sender)) = $0.data, received == kind else { return nil }
             return sender
         }
     }
