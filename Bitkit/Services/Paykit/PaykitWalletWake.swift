@@ -128,11 +128,11 @@ struct PaykitWalletWake {
         self.load = load
     }
 
-    /// The installed wallet's App ID: nil unless the enrollment marker names the identity (and the scopes, when given) and
-    /// its store is on disk.
+    /// The installed wallet's App ID: nil unless the enrollment marker names the identity (and the scopes, when given), whose signer
+    /// didn't remove the app, and its store is on disk.
     func installedAppId() -> Data? {
         guard let identity = identity(), let state = try? enrollment.load(), PubkyPublicKeyFormat.matches(state.identity, identity),
-              scopes.map({ state.matches(identity: identity, scopes: $0) }) ?? true, let appId = state.appId,
+              !state.isRemoved, scopes.map({ state.matches(identity: identity, scopes: $0) }) ?? true, let appId = state.appId,
               FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: directory).path)
         else { return nil }
         return appId

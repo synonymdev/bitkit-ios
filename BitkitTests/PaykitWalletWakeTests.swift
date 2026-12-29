@@ -79,11 +79,13 @@ final class PaykitWalletWakeTests: XCTestCase {
     }
 
     private func wake(
-        enrolledAs name: String? = nil, forNotification: Bool = false, _ load: @escaping (URL, Data) async throws -> PaykitWakeWallet
+        enrolledAs name: String? = nil, removedAppId: Data? = nil, forNotification: Bool = false,
+        _ load: @escaping (URL, Data) async throws -> PaykitWakeWallet
     ) -> PaykitWalletWake {
-        let state = PaykitEnrollmentState(
+        var state = PaykitEnrollmentState(
             reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: name ?? identity, scopes: "s"
         )
+        state.removedAppId = removedAppId
         return PaykitWalletWake(
             isEnabled: { true }, identity: { [identity] in identity }, directory: directory, enrollment: MemoryStateStore(state: state),
             forNotification: forNotification, load: load
@@ -199,6 +201,13 @@ final class PaykitWalletWakeTests: XCTestCase {
     func testAWakeFindsTheWalletAlsoWhereTheMarkerNamesItsPubkyWithoutThePrefix() {
         for (name, appId) in [(String(identity.dropFirst(5)), Data([4])), (String(repeating: "b", count: 52), nil)] {
             XCTAssertEqual(wake(enrolledAs: name) { _, _ in throw CancellationError() }.installedAppId(), appId)
+        }
+    }
+
+    /// One removed before is of no matter to the app that came after it.
+    func testAWakeOpensNoWalletWhoseAppItsSignerRemoved() {
+        for (removed, appId) in [(Data([4]), nil), (Data([5]), Data([4]))] {
+            XCTAssertEqual(wake(removedAppId: removed) { _, _ in throw CancellationError() }.installedAppId(), appId)
         }
     }
 
