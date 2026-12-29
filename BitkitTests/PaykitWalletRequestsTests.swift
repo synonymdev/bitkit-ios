@@ -818,6 +818,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
             unanswered.append(id)
         }
+
+        nonisolated func tellPaid(_: PaykitMethodAttempt, to _: Data, removals _: Int) {}
     }
 
     private struct Key {
@@ -2832,6 +2834,82 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let applied = await effects.applied
             XCTAssertEqual(applied.last.map { PaykitOutcomeRank($0.outcome) }, .paid, "\(decision)")
             XCTAssertEqual(applied.filter { !$0.isShown }, [], "\(decision)")
+        }
+    }
+
+    /// Nobody looks at it, so a notice tells it. Paykit still writes its records then, and the app can close before they are done.
+    @MainActor
+    func testAPaymentUnderAnAllowanceIsToldOnceAndAsSoonAsItWentThrough() async throws {
+        let payee = try key(1)
+        let request = oneTime(payee: payee.bytes)
+        let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        let notice = PaykitAppOutcomeEffects.Notice.paidAutomatically(counterparty: payee.publicKey, sats: 1500)
+        var attempt = openAttempt
+        attempt.allowance = "01"
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        typealias Notices = [PaykitAppOutcomeEffects.Notice]
+        typealias Change = (PaykitMemoryJournalStore) -> Void
+        let cases: [(
+            name: String, state: PaykitMethodAttempt.State, leaves: Bool, breaks: Change?, answer: PaymentOutcome, early: Notices, inAll: Notices
+        )] = [
+            ("paid", .paid, false, nil, paid, [notice], [notice]),
+            ("not written as Paykit answers", .paid, false, { $0.breakSaves() }, paid, [notice], [notice]),
+            ("not read as Paykit answers", .paid, false, { $0.breakStore() }, paid, [notice], [notice]),
+            ("the app closes before Paykit's answer", .paid, false, nil, .pending(attemptId: "a1"), [notice], [notice]),
+            ("still open as Paykit answers", .submitting, false, nil, .pending(attemptId: "a1"), [], [notice]),
+            ("failed", .failed, false, nil, .failed(attemptId: "a1", reason: "no route"), [], []),
+            ("signed out", .paid, true, nil, paid, [], []),
+        ]
+        for (name, state, leaves, breaks, answer, early, inAll) in cases {
+            ledger = PaykitMemoryLedger()
+            let wallet = FakeWallet(plans: plans, orders: orders)
+            self.wallet = wallet
+            await wallet.set(requests: [request])
+            await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [])
+            await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: answer), publicFailures: []))
+            await wallet.set(begins: "a1")
+            await wallet.holdPay()
+            let store = PaykitMemoryJournalStore([attempt])
+            let journal = PaykitMethodJournal(store: store)
+            let told = OSAllocatedUnfairLock(initialState: Notices())
+            func effects(_ journal: PaykitMethodJournal) -> PaykitAppOutcomeEffects {
+                PaykitAppOutcomeEffects(
+                    checks: noChecks, linkContact: { _, _ in }, notify: { notice in told.withLock { $0.append(notice) } },
+                    isToldByApp: { _, _ in false }, noteToldPaid: { try journal.noteToldPaid($0) }
+                )
+            }
+            let host = host(destinations: destinations, effects: effects(journal), journal: journal)
+            let payment = Task { try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true }) }
+            await eventually("Paykit pays, \(name)") { await wallet.isPaying }
+            if leaves {
+                ToastWindowManager.shared.removePaymentToasts()
+            }
+
+            try journal.update("a1") { $0.state = state }
+
+            if early.isEmpty {
+                try await Task.sleep(for: .milliseconds(50))
+            } else {
+                await eventually("it is told, \(name)") { !told.withLock { $0 }.isEmpty }
+                await eventually("that is saved, \(name)") { store.saved.first?.isToldPaid == true }
+            }
+            XCTAssertEqual(told.withLock { $0 }, early, name)
+            breaks?(store)
+
+            await wallet.endPay()
+            _ = try await payment.value
+            await host.outcomesHandled()
+            if case .pending = answer {
+                // As after a restart, when Paykit has written the end of it.
+                try journal.update("a1") { $0.state = .paid }
+                ledger = PaykitMemoryLedger()
+                let reopened = PaykitMethodJournal(store: store)
+                try await self.host(effects: effects(reopened), journal: reopened).handleOutcomes(fromFeed: [paid], wallet: wallet)
+            }
+
+            XCTAssertEqual(told.withLock { $0 }, inAll, name)
+            let acknowledged = await wallet.acknowledged
+            XCTAssertEqual(acknowledged.last, state == .failed ? answer : paid, name)
         }
     }
 
