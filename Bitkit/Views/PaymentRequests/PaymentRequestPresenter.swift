@@ -23,6 +23,9 @@ final class PaymentRequestPresenter {
 
     @ObservationIgnored private var check: Task<Void, Never>?
     @ObservationIgnored private var rerunRequested = false
+    /// Those that opened by themselves and couldn't be prepared. They wait in the list, or each closing of Send would open them
+    /// again.
+    @ObservationIgnored private var failed: Set<PaykitIncomingRequest.ID> = []
     private let host: PaykitRequestsHost
     private let shown: PaykitShownRequests
 
@@ -49,8 +52,19 @@ final class PaymentRequestPresenter {
         return task
     }
 
+    /// The request opened by itself, and Send closed as it couldn't be prepared.
+    func openingFailed(_ id: PaykitIncomingRequest.ID) {
+        failed.insert(id)
+    }
+
+    /// Those that failed may open by themselves again: the app came back to the front, or has a new session.
+    func forgetFailed() {
+        failed = []
+    }
+
     /// A sign-out or identity switch: its check presents nothing. What each identity was shown stays with it.
     func reset() {
+        forgetFailed()
         check?.cancel()
         check = nil
         rerunRequested = false
@@ -91,7 +105,7 @@ final class PaymentRequestPresenter {
             }
         }
         // Send marks its request shown once it appears, so one that never came up, or can't be paid yet, opens later.
-        for request in Self.unshown(requests, shown: shown.load(identity)) {
+        for request in Self.unshown(requests, shown: shown.load(identity)) where !failed.contains(request.id) {
             guard live.isReady() else { return }
             let destinations = try? await host.destinations(of: request)
             guard !Task.isCancelled, live.session() == session else { return }

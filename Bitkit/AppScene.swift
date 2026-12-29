@@ -462,6 +462,7 @@ struct AppScene: View {
                 }
             }
             .onChange(of: pubkyProfile.automaticPaykitSession, initial: true) {
+                paymentRequestPresenter.forgetFailed()
                 presentIfReady()
                 PaykitAutomaticPayments.profile = pubkyProfile
                 Task { await PaykitAutomaticPayments.shared.payWaiting() }
@@ -1493,6 +1494,9 @@ struct AppScene: View {
         PaykitBackgroundClose.shared.sceneChanged(to: newPhase)
 
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
+        if returnedFromBackground {
+            paymentRequestPresenter.forgetFailed()
+        }
 
         if newPhase == .active {
             WakeManager.shared.sceneBecameActive()
@@ -1694,7 +1698,7 @@ struct AppScene: View {
 
     /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
     /// opened, so with an `opening`, says why it can't be paid now; one that opened by itself, with its `destinations`, tries
-    /// again later. Returns whether Send shows it.
+    /// again once the app next comes back to the front. Returns whether Send shows it.
     @discardableResult
     private func openPaymentRequest(
         _ request: PaykitIncomingRequest, opening: PaymentRequestsModel.Opening? = nil, destinations: [PaykitDestination] = []
@@ -1726,17 +1730,24 @@ struct AppScene: View {
             }
             let wasCurrent = isCurrent(preparation)
             endPaymentRequestPreparation(preparation)
-            if wasCurrent, opening != nil {
-                obstacle?.toast(in: app)
-                if obstacle == .alreadyPaid || obstacle == .unavailable {
-                    PaykitWalletRequests.shared.foundEnded()
+            guard opening != nil else {
+                // A way to pay that turns out to be something else lets go of the request, which isn't current any more then.
+                if wasCurrent || obstacle != nil {
+                    paymentRequestPresenter.openingFailed(request.id)
                 }
+                return
+            }
+            guard wasCurrent else { return }
+            obstacle?.toast(in: app)
+            if obstacle == .alreadyPaid || obstacle == .unavailable {
+                PaykitWalletRequests.shared.foundEnded()
             }
         }
         return true
     }
 
-    /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can or the user was told already.
+    /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can, the user was told already or
+    /// Send was left meanwhile.
     private func prepare(
         _ request: PaykitIncomingRequest, for preparation: PaymentRequestPreparation, destinations: () async throws -> [PaykitDestination]
     ) async -> PaymentRequestObstacle? {
@@ -1752,7 +1763,8 @@ struct AppScene: View {
                 claimedContactPaymentContext: context,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
             )
-            guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return nil }
+            // Leaving Send cancels the reading, so what was read isn't a payment and took Send's place.
+            guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return .unavailable }
             let approvedRoute = preparation.firstPayment == nil ? nil : PaymentNavigationHelper.approvedUsdtRoute(context)
             guard PaymentNavigationHelper.appropriateSendRoute(app: app, currency: currency, settings: settings) != nil,
                   let route = approvedRoute ?? PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
@@ -1769,6 +1781,7 @@ struct AppScene: View {
             app.toast(error)
             return nil
         } catch {
+            guard preparation.ownsSheet(sheets) else { return nil }
             return PaymentRequestObstacle(opening: error)
         }
     }
@@ -1779,7 +1792,7 @@ struct AppScene: View {
     }
 
     private func isCurrent(_ preparation: PaymentRequestPreparation) -> Bool {
-        scenePhase == .active && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
+        isSceneActive && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
             !app.showDrawer && preparation.ownsSheet(sheets) &&
             preparation.visibleRequest(identity: PaykitWalletService.openWalletIdentity, paymentContext: app.contactPaymentContext) != nil
     }
