@@ -1278,12 +1278,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async throws -> PaykitPayment {
         let (answers, answer) = AsyncStream<Result<PaykitPayment, Error>>.makeStream()
         let attempt = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let handOvers = OSAllocatedUnfairLock(initialState: 0)
         let call = Task {
             do {
-                let payment = try await pay { [journal] attemptId in
-                    attempt.withLock { $0 = attemptId }
-                    journal.whenPaid(attemptId) {
-                        answer.yield(.success(PaykitPayment(result: .outcome(.paidUnreported(attemptId: attemptId)), attempt: $0)))
+                let payment = try await PaykitDispatchWait.$handsOver.withValue({ handOvers.withLock { $0 += 1 } }) {
+                    try await pay { [journal] attemptId in
+                        attempt.withLock { $0 = attemptId }
+                        journal.whenPaid(attemptId) {
+                            answer.yield(.success(PaykitPayment(result: .outcome(.paidUnreported(attemptId: attemptId)), attempt: $0)))
+                        }
                     }
                 }
                 answer.yield(.success(payment))
@@ -1291,10 +1294,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 answer.yield(.failure(error))
             }
         }
-        // Until it is answered: also while it waits behind another call, before and after the method's `pay`.
+        // Until it is answered: also while it waits behind another call, before and after the method's `pay`. Counted anew from the
+        // hand-over, as a read or an invoice before it can take longer than Paykit's own call is given.
         let stops = Task { [dispatchWait, journal, wallet] in
             await dispatchWait.run(
-                pays: { attempt.withLock { $0 }.map(journal.pays(of:)) ?? (false, 0) },
+                pays: {
+                    let pays = attempt.withLock { $0 }.map(journal.pays(of:)) ?? (isRunning: false, changes: 0)
+                    return (pays.isRunning, pays.changes + handOvers.withLock { $0 })
+                },
                 stop: { await wallet()?.stopWaitingForDispatch() }
             )
         }
@@ -1908,6 +1915,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }) {
                     // Not while it waits for its turn, as nothing in the feed is about it until then.
                     lock.withLock { paymentsOnScreen[screen] = isShown ? begun : nil }
+                    PaykitDispatchWait.handsOver()
                     let answer = try await body()
                     if attemptId == nil, case let .outcome(outcome) = answer.decision {
                         plans.refuse(attemptId: PaykitOutcomeRank.attemptId(outcome))

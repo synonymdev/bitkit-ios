@@ -6,6 +6,9 @@ struct PaykitDispatchWait: Sendable {
     /// Whether the screen that waits for the call is still there.
     @TaskLocal static var isShown: @MainActor @Sendable () -> Bool = { true }
 
+    /// Called as Paykit is told to pay, from which the pauses of the payment that the user waits for count anew.
+    @TaskLocal static var handsOver: @Sendable () -> Void = {}
+
     /// Pauses for a second.
     var pause: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
 
