@@ -536,7 +536,11 @@ final class PaykitWalletService: Sendable {
                     await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
                 } ?? nil
             }
-        }, then: { Self.endRingSession(of: identity) })
+        }, then: {
+            // Also for a wallet that wasn't open: no alert reads its store from here on.
+            PaykitPushContext.suspend(identity: identity)
+            Self.endRingSession(of: identity)
+        })
         await Self.forgetIdentityState()
     }
 
@@ -559,12 +563,14 @@ final class PaykitWalletService: Sendable {
         }, then: body)
     }
 
-    /// Takes back the public endpoints, with `endpoints`, and then the contacts' payment lists. Those come last, as they first wait for an
-    /// update of theirs under way. Asks nothing of a server that doesn't answer, and no more of one that stops answering, so at most one
-    /// call without an answer holds the close. Offline that question gets an answer as well, so `endpoints` tells whether to go on.
-    /// Nothing is taken back once another phone goes on with the wallet.
+    /// Takes back the public endpoints, with `endpoints`, and then the contacts' payment lists. Those come after them, as they first wait
+    /// for an update of theirs under way. The request notifications end last, with `push`, as nobody can pay through them. Asks nothing
+    /// of a server that doesn't answer, and no more of one that stops answering, so at most one call without an answer holds the close.
+    /// Offline that question gets an answer as well, so `endpoints` tells whether to go on. Nothing is taken back once another phone goes
+    /// on with the wallet.
     static func takeBackOnce(
         from wallet: NativeWallet, lists: PaykitContactLists = .shared, answersWithin limit: Duration = answerLimit,
+        push: @escaping @Sendable (NativeWallet) async -> Void = { await PaykitPushRegistration.shared.leave(wallet: $0) },
         endpoints: @escaping @Sendable () async -> Bool
     ) async {
         // Before the wallet closes, so no approval goes on for the pubky meanwhile.
@@ -576,7 +582,10 @@ final class PaykitWalletService: Sendable {
         guard await withDeadline(endpointWithdrawalLimit, endpoints) == true else { return }
         let end = ContinuousClock.now.advanced(by: listWithdrawalLimit)
         // With many contacts, the last second is for sending what was taken back until then.
-        _ = await withDeadline(end) { await lists.withdrawAll(wallet, startsUntil: end - .seconds(1)) }
+        _ = await withDeadline(end) {
+            guard await lists.withdrawAll(wallet, startsUntil: end - .seconds(1)), !Task.isCancelled else { return }
+            await push(wallet)
+        }
     }
 
     /// Whether no other phone took over the wallet, no other call holds it and its server answers. The question itself holds up no call,

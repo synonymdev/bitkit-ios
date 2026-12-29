@@ -464,10 +464,11 @@ actor PaykitContactLists {
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires. The feed
     /// that has them sent ended, so that is done here, with what a payment, a request or a removed contact left to send. `partSent`
     /// runs meanwhile, as some of it can be out long before the rest. With `end`, as in a wipe, it starts no withdrawal after that, and
-    /// asks nothing more once one found no connection to the wallet's server.
+    /// asks nothing more once one found no connection to the wallet's server. Answers with whether that server can be asked for more.
+    @discardableResult
     func withdrawAll(
         _ wallet: PaykitListsWallet, startsUntil end: ContinuousClock.Instant? = nil, partSent: @escaping @Sendable () async -> Void = {}
-    ) async {
+    ) async -> Bool {
         walletClosed()
         let enrollment = try? sources.enrollment()
         try? file.update {
@@ -485,15 +486,17 @@ actor PaykitContactLists {
         for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands && (end.map { ContinuousClock.now < $0 } ?? true) {
             let failure = await withdrawList(of: contact, wallet)
             if end != nil, let failure, PaykitWalletService.lacksConnection(failure) {
-                return
+                return false
             }
         }
-        guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
+        guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return false }
         hasQueued = false
         do {
             try await PaykitSendPasses.sendAll(partSent: partSent) { try await wallet.flush() }
+            return true
         } catch {
             Logger.warn("What waits for contacts not sent before the wallet closes: \(PaykitWalletService.describe(error))", context: Self.context)
+            return !PaykitWalletService.lacksConnection(error)
         }
     }
 
