@@ -476,13 +476,15 @@ actor PaykitContactLists {
     /// `notContacts` don't get a list for having been saved. One of them who is a contact all the same gets it once the
     /// contacts are read. A hold ends once, and not at all after its wallet closed.
     func endSavingMany(_ hold: UUID, leaving notContacts: [String] = []) {
+        // What a closed wallet's run leaves out is not about what was added since.
+        guard holds.remove(hold) != nil else { return }
         if !notContacts.isEmpty {
             for publicKey in notContacts {
                 added[Self.key(publicKey)] = nil
             }
             contactsChanged()
         }
-        if holds.remove(hold) != nil, holds.isEmpty {
+        if holds.isEmpty {
             startPass()
         }
     }

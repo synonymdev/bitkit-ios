@@ -1252,7 +1252,8 @@ final class ContactsManagerTests: XCTestCase {
 
     func testARateLimitedFirstReadStopsTheImport() async {
         let host = FakeContactsHost(saved: [])
-        await host.failRunReads(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")))
+        let failure = PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: 30000)
+        await host.failRunReads(with: WalletError.RetryLater(failure: failure))
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
 
         do {

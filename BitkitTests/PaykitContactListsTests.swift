@@ -467,6 +467,26 @@ final class PaykitContactListsTests: XCTestCase {
 
         let wallet = try makeWallet([alice])
         await receive(lists, wallet)
+
+        // Before the run ends, which would drop its hold anyway.
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes])
+        await lists.endSavingMany(hold)
+        await lists.passEnded()
+    }
+
+    func testTheHoldOfAClosedWalletDropsNoContactAddedSince() async throws {
+        let alice = try key(1)
+        let lists = makeLists()
+        let old = await lists.beginSavingMany()
+        await lists.walletClosed()
+
+        let wallet = try makeWallet([])
+        await receive(lists, wallet)
+        let hold = await lists.beginSavingMany()
+        await lists.contactSaving(alice.publicKey, in: wallet)
+        await lists.contactSaved(alice.publicKey, in: wallet)
+        await lists.endSavingMany(old, leaving: [alice.publicKey])
         await lists.endSavingMany(hold)
         await lists.passEnded()
 
