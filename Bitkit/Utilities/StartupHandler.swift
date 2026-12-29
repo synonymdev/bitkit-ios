@@ -12,6 +12,7 @@ class StartupHandler {
     static func createNewWallet(bip39Passphrase: String?, walletIndex: Int = 0) async throws -> String {
         let mnemonic = generateEntropyMnemonic(wordCount: .words12)
 
+        try await deleteEarlierSparkStorage(walletIndex: walletIndex)
         try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
 
         // Normalize empty strings to nil - empty passphrase should be treated as no passphrase
@@ -34,6 +35,13 @@ class StartupHandler {
         return mnemonic
     }
 
+    /// An earlier wallet's Spark database may be left, as when an older version was reset after the move out of the App
+    /// Group.
+    private static func deleteEarlierSparkStorage(walletIndex: Int) async throws {
+        guard try !Keychain.exists(key: .bip39Mnemonic(index: walletIndex)) else { return }
+        try await SparkStorage(walletIndex: walletIndex).delete()
+    }
+
     /// Restores a wallet from a mnemonic and saves it to the keychain
     /// - Parameters:
     ///   - mnemonic: 12 or 24 word mnemonic
@@ -45,6 +53,7 @@ class StartupHandler {
             throw AppError(message: "Mnemonic must be either 12 or 24 words", debugMessage: nil)
         }
 
+        try await deleteEarlierSparkStorage(walletIndex: walletIndex)
         try Keychain.saveString(key: .bip39Mnemonic(index: walletIndex), str: mnemonic)
 
         // Normalize empty strings to nil - empty passphrase should be treated as no passphrase

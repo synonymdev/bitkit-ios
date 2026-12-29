@@ -58,15 +58,91 @@ final class SparkStorageTests: XCTestCase {
         XCTAssertFalse(exists(staging))
     }
 
-    func testKeepsTheMovedDatabaseWhenDeletingTheOldOneWasInterrupted() throws {
+    func testTakesTheDatabaseOfAnOlderVersionThatRanAfterTheMove() throws {
+        for rename in [storage.rename, { _, _ in throw POSIXError(.EXDEV) }] {
+            relaunch()
+            try writeFiles(in: storage.directory, tag: "earlier wallet")
+            let files = try writeFiles(in: storage.sharedDirectory, tag: "restored wallet")
+            storage.rename = rename
+
+            XCTAssertEqual(try storage.prepare(), storage.directory)
+
+            XCTAssertEqual(try contents(storage.directory), files)
+            XCTAssertFalse(exists(storage.sharedDirectory))
+        }
+    }
+
+    func testCleansUpACopiedDatabaseWhoseDeletionWasInterrupted() throws {
         let files = try writeFiles(in: storage.directory)
-        try FileManager.default.createDirectory(at: storage.sharedDirectory, withIntermediateDirectories: true)
-        try Data("rest".utf8).write(to: storage.sharedDirectory.appendingPathComponent("storage.sql-wal"))
+        let copied = storage.sharedDirectory.appendingPathExtension("moved")
+        try FileManager.default.createDirectory(at: copied, withIntermediateDirectories: true)
+        try Data("rest".utf8).write(to: copied.appendingPathComponent("storage.sql-wal"))
 
         XCTAssertEqual(try storage.prepare(), storage.directory)
 
         XCTAssertEqual(try contents(storage.directory), files)
+        XCTAssertFalse(exists(copied))
+    }
+
+    func testANewWalletNeverOpensAnEarlierWalletsDatabase() async throws {
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        let live = SparkStorage(walletIndex: 7)
+        snapshotAppDefaultsDomain()
+        try? Keychain.delete(key: .bip39Mnemonic(index: 7))
+        defer {
+            try? live.delete()
+            try? Keychain.delete(key: .bip39Mnemonic(index: 7))
+        }
+
+        try writeFiles(in: live.directory, tag: "earlier wallet")
+        _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: 7)
+        XCTAssertFalse(exists(live.directory))
+
+        // The wallet is there now: a second attempt fails and leaves its database alone.
+        let files = try writeFiles(in: live.directory)
+        do {
+            try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: nil, walletIndex: 7)
+            XCTFail("Restored over an existing wallet")
+        } catch {}
+        XCTAssertEqual(try contents(live.directory), files)
+
+        try Keychain.delete(key: .bip39Mnemonic(index: 7))
+        try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: nil, walletIndex: 7)
+        XCTAssertFalse(exists(live.directory))
+    }
+
+    func testUsesTheAppGroupWhenItCannotReplaceTheMovedDatabase() throws {
+        try writeFiles(in: storage.directory, tag: "earlier wallet")
+        let files = try writeFiles(in: storage.sharedDirectory, tag: "restored wallet")
+        var failing = try XCTUnwrap(storage)
+        failing.rename = { _, _ in throw POSIXError(.EPERM) }
+        failing.copy = { _, _ in throw POSIXError(.ENOSPC) }
+
+        XCTAssertEqual(try contents(failing.prepare()), files)
+    }
+
+    /// Both folders are whole after this failure: the SDK writes to the App Group's, so the next launch takes that one.
+    func testUsesTheAppGroupWhenItCannotBeSetAsideAfterTheCopy() throws {
+        try writeFiles(in: storage.sharedDirectory)
+        let copied = storage.sharedDirectory.appendingPathExtension("moved")
+        var failing = try XCTUnwrap(storage)
+        failing.rename = { _, _ in throw POSIXError(.EXDEV) }
+        failing.copy = { source, destination in
+            try FileManager.default.copyItem(at: source, to: destination)
+            // A folder that is not empty can't be renamed over.
+            try FileManager.default.copyItem(at: source, to: copied)
+        }
+
+        XCTAssertEqual(try failing.prepare(), storage.sharedDirectory)
+        XCTAssertTrue(exists(storage.directory))
+        try Data("newer".utf8).write(to: storage.sharedDirectory.appendingPathComponent("storage.sql"))
+        let files = try contents(storage.sharedDirectory)
+
+        relaunch()
+        XCTAssertEqual(try storage.prepare(), storage.directory)
+        XCTAssertEqual(try contents(storage.directory), files)
         XCTAssertFalse(exists(storage.sharedDirectory))
+        XCTAssertFalse(exists(copied))
     }
 
     func testUsesTheAppGroupAfterAFailedMoveUntilTheNextLaunch() throws {
@@ -124,14 +200,15 @@ final class SparkStorageTests: XCTestCase {
 
     func testDeleteRemovesTheDatabaseFromBothPlaces() throws {
         let staging = storage.directory.appendingPathExtension("moving")
-        for directory in [storage.directory, storage.sharedDirectory, staging] {
+        let copied = storage.sharedDirectory.appendingPathExtension("moved")
+        for directory in [storage.directory, storage.sharedDirectory, staging, copied] {
             try writeFiles(in: directory)
         }
         SparkStorage.sharedDirectoriesInUse = [storage.sharedDirectory.path]
 
         try storage.delete()
 
-        for directory in [storage.directory, storage.sharedDirectory, staging] {
+        for directory in [storage.directory, storage.sharedDirectory, staging, copied] {
             XCTAssertFalse(exists(directory))
         }
         XCTAssertEqual(try storage.prepare(), storage.directory, "the next wallet starts in the app container")

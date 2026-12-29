@@ -18,6 +18,11 @@ struct SparkStorage {
         directory.appendingPathExtension("moving")
     }
 
+    /// The App Group's folder once it is copied: renamed first, so `sharedDirectory` never exists half deleted.
+    private var copiedDirectory: URL {
+        sharedDirectory.appendingPathExtension("moved")
+    }
+
     /// The folder to open the SDK with, after moving the database out of the App Group. When the move fails the database
     /// is still whole in the App Group and is used from there, and the next launch tries again.
     @MainActor
@@ -29,7 +34,7 @@ struct SparkStorage {
             try moveFromAppGroup()
         } catch {
             Logger.error("Failed to move Spark storage out of the App Group: \(error)", context: "SparkStorage")
-            if !exists(directory) {
+            if exists(sharedDirectory) {
                 Self.sharedDirectoriesInUse.insert(sharedDirectory.path)
                 return sharedDirectory
             }
@@ -43,17 +48,18 @@ struct SparkStorage {
         // The App Group's first, so a delete cut short can't leave it to be moved in again.
         try SparkManager.removeIfPresent(sharedDirectory)
         Self.sharedDirectoriesInUse.remove(sharedDirectory.path)
+        try SparkManager.removeIfPresent(copiedDirectory)
         try SparkManager.removeIfPresent(stagingDirectory)
         try SparkManager.removeIfPresent(directory)
     }
 
     private func moveFromAppGroup() throws {
+        try? SparkManager.removeIfPresent(copiedDirectory)
         guard exists(sharedDirectory) else { return }
         try SparkManager.removeIfPresent(stagingDirectory)
-        // `directory` only ever appears complete, so the App Group's is what a copy cut short before its end left.
-        guard !exists(directory) else {
-            return try FileManager.default.removeItem(at: sharedDirectory)
-        }
+        // While `sharedDirectory` exists it is whole and the newest: a move takes it away in one step, so with both here
+        // either the last move was cut short or an older version ran since, maybe with another wallet.
+        try SparkManager.removeIfPresent(directory)
         try FileManager.default.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
         do {
             // One step for the database with its -wal and -shm files, so it is never split between the two folders.
@@ -63,7 +69,8 @@ struct SparkStorage {
             defer { try? SparkManager.removeIfPresent(stagingDirectory) }
             try copy(sharedDirectory, stagingDirectory)
             try Self.renameAtomically(from: stagingDirectory, to: directory)
-            try FileManager.default.removeItem(at: sharedDirectory)
+            try Self.renameAtomically(from: sharedDirectory, to: copiedDirectory)
+            try? SparkManager.removeIfPresent(copiedDirectory)
         }
         Logger.info("Moved Spark storage out of the App Group", context: "SparkStorage")
     }
