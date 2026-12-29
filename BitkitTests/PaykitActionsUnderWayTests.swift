@@ -574,14 +574,14 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         answerLimit: Duration? = nil, askAboutNotifications: @escaping () -> Void = {},
         app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }, model: SubscriptionsModel? = nil,
         paymentRequests: PaymentRequestsModel? = nil, swipes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher(),
-        acceptanceEnded: @escaping () -> Void = {}
+        acceptanceEnded: @escaping () -> Void = {}, decidePermission: @escaping () async -> Void = {}
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
         let config = try XCTUnwrap(sheets.subscriptionSheetItem)
         let sheet = SubscriptionSheet(
             config: config, allowances: allowances, model: model, answerLimit: answerLimit,
-            askAboutNotifications: askAboutNotifications, isInBackground: isInBackground, decidePermission: {}, swipes: swipes,
+            askAboutNotifications: askAboutNotifications, isInBackground: isInBackground, decidePermission: decidePermission, swipes: swipes,
             acceptanceEnded: acceptanceEnded
         )
         .environmentObject(app ?? AppViewModel())

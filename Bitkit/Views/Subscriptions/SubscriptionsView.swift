@@ -985,12 +985,14 @@ struct SubscriptionSheet: View {
         // For tests, which can't make the swipe.
         .onReceive(swipes) {
             guard case let .review(subscription) = route else { return }
-            Task { try? await accept(subscription) }
+            Task { try? await subscribe(subscription) }
         }
         .task(id: awaited) {
             guard var waited = awaited else { return }
             let limit = answerLimit ?? Self.answerLimit(for: waited.subject)
-            var deadline = ContinuousClock.now + limit
+            // Its own swipe's wait counts from the last step, also when SwiftUI starts this late. A sheet opened again meanwhile
+            // pays nothing, so it waits in full.
+            var deadline = (isAccepting ? waited.steppedAt ?? .now : .now) + limit
             while true {
                 try? await Task.sleep(until: deadline, clock: .continuous)
                 // The answer, or a step towards it, can have come just now.
@@ -1103,9 +1105,14 @@ struct SubscriptionSheet: View {
         if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
             app.toast(error)
         }
-        if let ended = error as? PaykitRequestsError, [.requestUnavailable, .requestExpired].contains(ended) {
+        if leavesNothingToAnswer(error) {
             close("Subscription is no longer available")
         }
+    }
+
+    private static func leavesNothingToAnswer(_ error: Error) -> Bool {
+        guard let ended = error as? PaykitRequestsError else { return false }
+        return [.requestUnavailable, .requestExpired].contains(ended)
     }
 
     private func review(_ subscription: PaykitSubscription) -> some View {
@@ -1118,15 +1125,21 @@ struct SubscriptionSheet: View {
                 previousRoute = route
                 route = .details(subscription)
             },
-            onSubscribe: {
-                do {
-                    try await accept(subscription)
-                } catch {
-                    Self.report(error, app: app, close: close)
-                    throw error
-                }
-            }
+            onSubscribe: { try await subscribe(subscription) }
         )
+    }
+
+    private func subscribe(_ subscription: PaykitSubscription) async throws {
+        do {
+            try await accept(subscription)
+        } catch {
+            // It says "Subscribed" already, as Paykit took it: a list that couldn't be read since has nothing to add to that.
+            if case .success = route, !Self.leavesNothingToAnswer(error) {
+                return
+            }
+            Self.report(error, app: app, close: close)
+            throw error
+        }
     }
 
     private func accept(_ subscription: PaykitSubscription) async throws {
@@ -1148,6 +1161,8 @@ struct SubscriptionSheet: View {
         isAskingPermission = true
         await decidePermission()
         isAskingPermission = false
+        // The question waits for the user, so the wait for the payment's list starts after it.
+        acceptedAt = .now
         // It says "Subscribed" already, as the lists took too long: nothing is paid from it any more, so the payment stays due.
         if case .success = route {
             return

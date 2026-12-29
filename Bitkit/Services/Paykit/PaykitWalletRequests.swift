@@ -1081,6 +1081,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The sheet waits anew after each step: here Paykit's turn has come.
             await PaykitActionsUnderWay.shared.finishedStep(on: subject)
             let proposal = try? await wallet.recurringRequestNow(id)
+            await PaykitActionsUnderWay.shared.finishedStep(on: subject)
             let held = isHoldShown ? proposal?.held : nil
             let due = await duePeriod(of: proposal, held: held)
             await PaykitActionsUnderWay.shared.finishedStep(on: subject)
@@ -1853,6 +1854,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             confirmed.append(doubt)
             shown = try await ways(confirmed)
         }
+        await PaykitActionsUnderWay.shared.finishedStepOfCall()
         let reviewable = shown.filter { $0.confirmations.allSatisfy(PaykitDestination.isShownInReview) }
         guard shown.isEmpty || !reviewable.isEmpty else {
             throw PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused"))
@@ -1873,7 +1875,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var payable: [PaykitDestination] = []
         for destination in destinations {
             if destination.kind == .lnurl {
-                guard let limits = try? await lnurl.limits(destination.payload) else { continue }
+                let limits = try? await lnurl.limits(destination.payload)
+                await PaykitActionsUnderWay.shared.finishedStepOfCall()
+                guard let limits else { continue }
                 if judgesAmount, let msats = PaykitBitcoin.msats(destination.amount), limits.refusal(amountMsats: msats) != nil {
                     continue
                 }

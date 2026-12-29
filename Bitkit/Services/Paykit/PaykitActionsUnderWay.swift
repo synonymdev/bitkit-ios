@@ -111,6 +111,12 @@ final class PaykitActionsUnderWay {
         underWay[subject]?.steppedAt = .now
     }
 
+    /// As `finishedStep(on:)`, for a step of a call that doesn't know what it is about.
+    func finishedStepOfCall() {
+        guard let subject = underWay.first(where: { $0.value.id == Self.calling })?.key else { return }
+        finishedStep(on: subject)
+    }
+
     func finishedSteps(on subject: Subject) -> Int {
         underWay[subject]?.finishedSteps ?? 0
     }
