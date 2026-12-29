@@ -1886,6 +1886,7 @@ class LightningService: NodeLifecycleService {
         guard wipes == wipeCount else { return }
         UserDefaults.standard.set(count, forKey: "channelCount")
     }
+
     /// The clock a trim checks invoice expiries against; tests set it.
     var now: () -> Date = Date.init
     private static let railAttemptsKey = "channelFreeRailAttemptedPaymentHashes"

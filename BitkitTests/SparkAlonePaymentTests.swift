@@ -202,7 +202,6 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(manager.canPayAlone)
         XCTAssertNotNil(manager.readySendableSats)
 
-
         try? await manager.wipe(walletIndex: 97)
         manager.sdk = previous
     }
