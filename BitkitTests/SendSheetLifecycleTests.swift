@@ -890,7 +890,8 @@ final class SendSheetLifecycleTests: XCTestCase {
         let node = NodeStub()
         let spark = SparkStub()
         spark.balanceSats = 100
-        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: node.operations(decoding: Self.invoice(sats: 1500)))
+        let operations = node.operations(decoding: Self.invoice(sats: 1500), spark: spark, knowsNoChannel: true)
+        let (app, sheets, _, window, wallet) = makeHost(scanPaymentOperations: operations)
         defer { close(sheets, window) }
         connect(spark)
         await knowNoChannel()
@@ -898,7 +899,11 @@ final class SendSheetLifecycleTests: XCTestCase {
 
         try await showWithoutNode(
             requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice)]), route: .confirm, app: app,
-            sheets: sheets, wallet: wallet
+            sheets: sheets, wallet: wallet,
+            beforeSend: {
+                XCTAssertNil(ToastWindowManager.shared.currentToast, "Send decides, not the scan")
+                XCTAssertNotNil(app.scannedLightningInvoice)
+            }
         )
         try await waitUntil { sheets.activeSheetConfiguration == nil }
 
@@ -1552,13 +1557,14 @@ private final class NodeStub {
 
     /// Every payment reads as `decoded`, or by its text without one.
     func operations(
-        decoding decoded: BitkitCore.Scanner? = nil, spark: SparkStub? = nil, canRouteThroughSpark: Bool = false, sparkAlone: Bool = false
+        decoding decoded: BitkitCore.Scanner? = nil, spark: SparkStub? = nil, canRouteThroughSpark: Bool = false, sparkAlone: Bool = false,
+        knowsNoChannel: Bool = false
     ) -> ScanPaymentOperations {
         ScanPaymentOperations(
             state: { [self] in
                 ScanPaymentState(
                     isNodeRunning: isRunning, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: spark?.balanceSats ?? 0,
-                    hasChannels: false, hasUsableChannels: false, hasChannelFreeRail: spark?.isReady == true
+                    hasChannels: false, hasUsableChannels: false, hasChannelFreeRail: spark?.isReady == true, hasKnownChannels: !knowsNoChannel
                 )
             },
             canSendLightning: { spark?.isReady == true && $0 <= spark?.sendableSats ?? 0 },
