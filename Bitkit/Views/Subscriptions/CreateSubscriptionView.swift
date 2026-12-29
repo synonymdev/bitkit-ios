@@ -317,7 +317,8 @@ struct SubscriptionRecipientView: View {
         Menu {
             ForEach(PaymentRequestExpiration.allCases) { expiration in
                 Button(expiration.description) {
-                    draft.expiresAt = expiration.date(from: Date())
+                    let now = Date()
+                    draft.expiresIn = expiration.date(from: now).timeIntervalSince(now)
                 }
             }
         } label: {

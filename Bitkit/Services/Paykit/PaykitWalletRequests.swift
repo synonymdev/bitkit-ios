@@ -2295,7 +2295,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard draft.amount.atomic > 0, !draft.trimmedName.isEmpty,
               let endpoints = draft.acceptedPaymentEndpointIdentifiers, !endpoints.isEmpty
         else { throw PaykitRequestsError.requestUnavailable }
-        guard draft.expiresAt > now() else { throw PaykitRequestsError.requestExpired }
+        let expiresAt = now().addingTimeInterval(draft.expiresIn)
+        guard draft.expiresIn > 0 else { throw PaykitRequestsError.requestExpired }
         // USDT counts as one dollar, so a dollar price needs no market rate.
         let rates = try PaykitRequestPricing.rates(requested: draft.amount.asset, endpoints: endpoints, market: nil, at: now())
         let wallet = try await openWallet()
@@ -2307,11 +2308,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // It can have ended while the wallet opened.
             try send.checkGoesOn()
             metadata = try await draft.metadataJson(iconURI: uploadIcon(icon, identity))
-            guard draft.expiresAt > now() else { throw PaykitRequestsError.requestExpired }
+            guard expiresAt > now() else { throw PaykitRequestsError.requestExpired }
         }
         var order = PaykitSentRequest(
             id: UUID(), payer: payer, sats: draft.amount.asset == .btc ? draft.amount.atomic : 0, note: draft.trimmedName,
-            createdAt: now(), expiresAt: draft.expiresAt, invoice: nil, address: nil
+            createdAt: now(), expiresAt: expiresAt, invoice: nil, address: nil
         )
         order.usdCents = draft.amount.asset == .usd ? draft.amount.atomic : nil
         order.frequency = draft.frequency

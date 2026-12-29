@@ -12326,7 +12326,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     ) -> PaykitSubscriptionDraft {
         PaykitSubscriptionDraft(
             amount: amount, acceptedPaymentEndpointIdentifiers: endpoints, name: " Monthly support ", description: description,
-            frequency: .monthly, expiresAt: Date().addingTimeInterval(expiresIn), iconData: iconData
+            frequency: .monthly, expiresIn: expiresIn, iconData: iconData
         )
     }
 
@@ -12334,6 +12334,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
         msgId: "m1", delivery: .kept(batchId: Data([1])),
         request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data([5]))
     )
+
+    /// The draft can have been filled in long before.
+    func testAProposalsOfferCountsFromWhenItIsProposed() async throws {
+        let draft = proposal(expiresIn: 3600)
+        let later = Date().addingTimeInterval(7200)
+
+        let order = try await host(now: { later }).sendSubscription(draft, to: key(2).publicKey)
+
+        XCTAssertEqual(order.expiresAt, later.addingTimeInterval(3600))
+    }
 
     func testAnUnansweredProposalLinksOnlyToARecordOfTheSameTerms() async throws {
         await wallet.set(recordsOfSent: { sent in
@@ -12377,7 +12387,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(sent.paymentReference, "Monthly support")
         XCTAssertEqual(sent.acceptedEndpointIdentifiers, savings)
         XCTAssertNil(sent.conversion)
-        XCTAssertEqual(sent.proposalExpiresAtMs, UInt64(draft.expiresAt.timeIntervalSince1970 * 1000))
+        XCTAssertEqual(sent.proposalExpiresAtMs, try UInt64(XCTUnwrap(order.expiresAt).timeIntervalSince1970 * 1000))
         let start = UInt64(order.createdAt.timeIntervalSince1970 * 1000)
         XCTAssertEqual(sent.recurrence, Recurrence(every: 1, unit: .month, anchor: start, startsAt: start, endsAt: nil))
         XCTAssertEqual(PaykitSubscriptionMetadata(json: sent.metadataJson).description, "Thank you")

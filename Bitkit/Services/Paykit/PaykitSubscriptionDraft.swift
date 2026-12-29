@@ -16,13 +16,14 @@ struct PaykitSubscriptionDraft: Hashable {
     var name: String
     var description: String
     var frequency: SubscriptionFrequency
-    var expiresAt: Date
+    /// How long the offer stays open, counted from when it is proposed.
+    var expiresIn: TimeInterval
     var iconData: Data?
 
     static var empty: PaykitSubscriptionDraft {
         PaykitSubscriptionDraft(
             amount: PaykitAmount(asset: .btc, atomic: 0), name: "", description: "", frequency: .monthly,
-            expiresAt: Date().addingTimeInterval(7 * 24 * 60 * 60), iconData: nil
+            expiresIn: 7 * 24 * 60 * 60, iconData: nil
         )
     }
 
