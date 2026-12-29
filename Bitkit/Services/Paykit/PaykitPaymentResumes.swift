@@ -35,6 +35,12 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         case read
         /// A payment was open when Paykit asked last.
         case stillOpen
+
+        /// Whether it is about the payments from before, and put off while another one is made. `read` waits here once the node stopped
+        /// while Paykit was asked.
+        var waitsForPayments: Bool {
+            [.opened, .returned, .read].contains(self)
+        }
     }
 
     enum CallEnd {
@@ -73,6 +79,11 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// Rises with each return and each news of a payment, and what it was when Paykit was last asked while the node was off.
     private var newsCount = 0
     private var newsAsked = 0
+    /// Whether Paykit is asked right now for what `isOwed` tells of.
+    private var isAskingOwed = false
+    /// Whether the node was off when that was last looked at, so that Paykit isn't asked before it runs.
+    private var isWithoutNode = false
+    private var waits: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.sleep = sleep
@@ -98,7 +109,44 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     /// The payment method can tell how a payment ended only while the node runs.
     func nodeStarted() {
-        news { _ in }
+        news { $0.isWithoutNode = false }
+    }
+
+    /// Whether Paykit is still to hear how the earlier payments ended, as the wallet opened, the app came back or the feed was read: from
+    /// Paykit's answer to that read on, though it is asked only once what the read brought is handled. A payment that begins meanwhile
+    /// has it asked only later, and one that never went out can count until then for what an Allowance pays.
+    var isOwed: Bool {
+        lock.withLock { isOwedNow }
+    }
+
+    /// Called with the lock held.
+    private var isOwedNow: Bool {
+        guard waking != nil, !isWithoutNode else { return false }
+        return isAskingOwed || reason?.waitsForPayments == true || uncertainSince.map { readsAnswered > $0 } ?? false
+    }
+
+    /// Returns once nothing of that is owed, or at `deadline`.
+    func owedAreAsked(by deadline: ContinuousClock.Instant) async {
+        let (id, (asked, end)) = (UUID(), AsyncStream<Void>.makeStream())
+        let isOwed = lock.withLock {
+            guard isOwedNow else { return false }
+            waits[id] = end
+            return true
+        }
+        guard isOwed else { return }
+        _ = await withDeadline(deadline) { for await _ in asked {} }
+        lock.withLock { waits[id] = nil }
+    }
+
+    /// Ends the waits once a `change` leaves nothing owed.
+    private func noteAsked(_ change: (PaykitPaymentResumes) -> Void) {
+        let over: [AsyncStream<Void>.Continuation] = lock.withLock {
+            change(self)
+            guard !isOwedNow else { return [] }
+            defer { waits = [:] }
+            return Array(waits.values)
+        }
+        over.forEach { $0.finish() }
     }
 
     func callBegan() {
@@ -161,7 +209,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         }
     }
 
-    /// What the whole read with this number brought is handled.
+    /// What the whole read with this number brought is handled, or won't be before the next read.
     func feedWasRead(_ number: Int) {
         news { $0.readHandled = max($0.readHandled, number) }
     }
@@ -201,12 +249,15 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             self.waking = waking
             reason = wasOpened ? reason ?? .returned : .opened
             wasOpened = true
+            isWithoutNode = false
+            // Nothing handles any more what a feed read that ended before it could.
+            readHandled = readsAnswered
         }
         waking.yield()
         var timer: Task<Void, Never>?
         defer {
             timer?.cancel()
-            lock.withLock { self.waking = nil }
+            noteAsked { ($0.waking, $0.isAskingOwed) = (nil, false) }
         }
         var pause = Self.firstPause
         // The attempts still open when Paykit asked last, nil while that isn't known.
@@ -240,6 +291,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
                 pause = reason == .stillOpen ? min(pause * 2, Self.longestPause) : Self.firstPause
                 timer = open?.isEmpty == true ? nil : wake(after: pause)
             }
+            let isWithoutNode = !isNodeRunning()
+            noteAsked { ($0.isAskingOwed, $0.isWithoutNode) = (false, isWithoutNode) }
         }
     }
 
@@ -301,6 +354,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
                 reports = reports.filter { ended[$0.key] == nil }
             }
             let isReadSince = uncertainSince.map { readHandled > $0 } ?? false
+            isAskingOwed = isReadSince || reason?.waitsForPayments == true
             return (reason ?? (isReadSince ? .read : nil), isPaymentNew, isPaying, ended)
         }
         switch news.reason {

@@ -132,6 +132,7 @@ struct AppScene: View {
     @State private var paykitShutdown: Task<Void, Never>?
     @State private var paymentRequests: PaymentRequestsModel
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
+    @State private var checkAfterPayments = PaykitReadAfterPayments()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
     @State private var hasPendingExpiryToast = false
 
@@ -1591,13 +1592,13 @@ struct AppScene: View {
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
     /// coming to the foreground, the main view coming up, as after an unlock, a feed read, a new request in the list or a
-    /// sheet closing. Everything is read again after the wallet answers.
+    /// sheet closing. Everything is read again after the wallet answers. While an Allowance is about to pay, that comes first.
     private func presentIfReady() {
         guard PaykitSubscriptionReminders.Tap.shared.due == nil else {
             Task { await openDueSubscriptionPayment() }
             return
         }
-        Task {
+        checkAfterPayments.run {
             guard await !presentSubscriptionProposal(), await !presentAllowanceProposal() else { return }
             paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
                 session: { pubkyProfile.automaticPaykitSession },
