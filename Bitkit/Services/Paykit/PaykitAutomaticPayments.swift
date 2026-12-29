@@ -1374,12 +1374,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isStoreLost: () -> Bool = { PaykitWalletService.isStoreLost },
         pay: () async throws -> PaykitPayResult?
     ) async throws -> PaykitPayResult? {
-        guard !isNodeRunning() else { return try await pay() }
+        let wasNodeOff = !isNodeRunning()
         do {
             let result = try await pay()
-            guard case let .refused(code)? = result, missingNodeCodes.contains(code), !Task.isCancelled, !isStoreLost() else { return result }
+            // A node that stopped while paying counts as off too.
+            guard case let .refused(code)? = result, missingNodeCodes.contains(code), wasNodeOff || !isNodeRunning(),
+                  !Task.isCancelled, !isStoreLost()
+            else { return result }
         } catch {
-            guard let code = failureCode(error), missingNodeCodes.contains(code), !Task.isCancelled, !isStoreLost() else { throw error }
+            guard let code = failureCode(error), missingNodeCodes.contains(code), wasNodeOff || !isNodeRunning(),
+                  !Task.isCancelled, !isStoreLost()
+            else { throw error }
             Logger.info("A payment waits for the node: \(PaykitWalletService.describe(error))", context: context)
         }
         return .refused(code: nodeOffCode)

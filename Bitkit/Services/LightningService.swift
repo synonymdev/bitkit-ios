@@ -2703,8 +2703,9 @@ class LightningService: NodeLifecycleService {
     /// The last check before a send leaves on `rail`, under the same lock that marks the other rail's sends in flight,
     /// so of two sends of one invoice only the first admitted goes out. Refuses while the other rail has one in flight,
     /// or recorded one since `mark`, and a Spark send also once Spark recorded one since `mark`, as Spark doesn't refuse
-    /// a repeat. A send that didn't ask the node goes by the kept hashes again, as the starting node's list may have added
-    /// the invoice since. An admitted node send stays in flight until `endLdkSend`; a Spark send already is.
+    /// a repeat. A Spark send goes by the kept hashes again, as a node list may have added the invoice since: where they
+    /// hold it, and for one that didn't ask the node also while they aren't all of its sends. An admitted node send stays in
+    /// flight until `endLdkSend`; a Spark send already is.
     func admitSend(paymentHash: String?, on rail: LightningPaymentRail, since mark: AttemptMark, asksNode: Bool = true) throws {
         guard let hash = paymentHash?.lowercased() else { return }
         try eventCallbackLock.withLock {
@@ -2718,8 +2719,11 @@ class LightningService: NodeLifecycleService {
                 Logger.warn("Refused paying '\(hash)', Spark sent it meanwhile", context: "LightningService")
                 throw Self.pendingDuplicate(paymentHash: hash)
             }
-            if !asksNode {
-                try refuseKeptLdkAttempt(lockedKeptLdkAttempt(paymentHash: hash, asksNode: false), paymentHash: hash)
+            if rail == .channelFree {
+                let kept = lockedKeptLdkAttempt(paymentHash: hash, asksNode: asksNode)
+                if !asksNode || kept == .held {
+                    try refuseKeptLdkAttempt(kept, paymentHash: hash)
+                }
             }
             if rail == .ldk {
                 ldkSendsInFlight[hash, default: 0] += 1

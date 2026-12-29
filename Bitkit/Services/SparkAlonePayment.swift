@@ -20,6 +20,6 @@ extension LightningService {
               PaykitLivePaymentRails.invoiceRefusal(bolt11: bolt11, amountMsats: nil, now: now()) == nil,
               let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         else { return false }
-        return !hasLdkAttempt(paymentHash: String(invoice.paymentHash()))
+        return keptLdkAttempt(paymentHash: String(invoice.paymentHash()), asksNode: false) == .clear
     }
 }

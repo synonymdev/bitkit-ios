@@ -216,6 +216,22 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(service.hasLdkAttempt(paymentHash: older))
     }
 
+    func testAnInvoiceListedWhileSparkPreparesAnOrdinarySendIsNotSentOverSpark() async throws {
+        let service = service
+        let paid = try nodeSend(invoiceHash, at: 1)
+        spark.whilePreparing = {
+            // Another send of the invoice reads the node's list, which keeps it.
+            service.nodePayments = { [paid] }
+            _ = try? await service.send(bolt11: Self.invoice)
+        }
+
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected nothing to be sent")
+        } catch {}
+        XCTAssertEqual(spark.sends, 0)
+    }
+
     func testANodeListingMakesTheKeptHistoryCompleteWithinItsLimit() async throws {
         markNeverListed()
         XCTAssertFalse(service.sparkAloneCovers(amountSats: 20))

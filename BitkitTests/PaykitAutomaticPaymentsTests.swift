@@ -4499,6 +4499,25 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertTrue(PaykitAutomaticPayments.waitingCodes.contains(PaykitAutomaticPayments.nodeOffCode))
     }
 
+    func testANodeThatStopsWhilePayingCountsAsOff() async throws {
+        let waiting = PaykitPayResult.refused(code: PaykitAutomaticPayments.nodeOffCode)
+        for code in ["allowance_execution_held", "method_not_submitted"] {
+            var isNodeRunning = true
+            let refused = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { isNodeRunning }) {
+                isNodeRunning = false
+                return .refused(code: code)
+            }
+            isNodeRunning = true
+            let thrown = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { isNodeRunning }) {
+                isNodeRunning = false
+                throw WalletError.NotSent(failure: PaykitFakeFailure(code: code))
+            }
+
+            XCTAssertEqual(refused, waiting, code)
+            XCTAssertEqual(thrown, waiting, code)
+        }
+    }
+
     /// There is no node here, so this doesn't show that a running one holds nothing back.
     func testSparkGettingReadyPaysWhatWaitedOnce() async throws {
         let service = try await service(paying: [allowance()])
