@@ -573,7 +573,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertTrue(hasEnded)
     }
@@ -584,7 +584,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertFalse(hasEnded)
     }
@@ -596,7 +596,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let proposal = try subscription(1, status: .open)
         _ = try await model.accept(proposal)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertFalse(hasEnded)
     }
@@ -609,7 +609,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         _ = try await model.accept(proposal)
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
 
-        let hasEnded = await model.hasEnded(proposal.id)
+        let hasEnded = await model.hasEnded(proposal)
 
         XCTAssertFalse(hasEnded)
     }
@@ -619,7 +619,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let ended = try subscription(1, status: .ended)
         let model = subscriptions(FakeHost(subscriptions: [[ended]]))
 
-        let hasEnded = await model.hasEnded(ended.id)
+        let hasEnded = await model.hasEnded(ended)
 
         XCTAssertTrue(hasEnded)
         // The lists show it as before.
@@ -632,9 +632,21 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let host = FakeHost(subscriptions: [[canceled]])
         await host.failSentOnes()
 
-        let hasEnded = await subscriptions(host).hasEnded(canceled.id)
+        let hasEnded = await subscriptions(host).hasEnded(canceled)
 
         XCTAssertTrue(hasEnded)
+    }
+
+    func testASubscriptionPastItsOwnEndDateHasEndedAlsoWhileTheListCannotBeRead() async throws {
+        var request = recurring(1)
+        request.recurrence = Recurrence(every: 1, unit: .day, anchor: startMs, startsAt: startMs, endsAt: startMs + 3000)
+        let ran = try XCTUnwrap(PaykitSubscription(request, payee: payee))
+        let host = FakeHost(subscriptions: [[ran]])
+        await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
+
+        let isShown = await subscriptions(host).showsSubscribed(ran) { true }
+
+        XCTAssertFalse(isShown)
     }
 
     /// The user can swipe the sheet away while the list is read.
@@ -644,7 +656,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             let host = FakeHost(subscriptions: [[listed]], holdsFirst: true)
             let model = subscriptions(host)
             var isOpen = true
-            let shown = Task { await model.showsSubscribed(listed.id) { isOpen } }
+            let shown = Task { await model.showsSubscribed(listed) { isOpen } }
             while await host.reads == 0 {
                 await Task.yield()
             }

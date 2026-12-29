@@ -170,17 +170,23 @@ final class SubscriptionsModel {
         return .sent(PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil))
     }
 
-    /// Whether the list, as read now, shows the subscription `id` the user pays as ended: canceled, listed as ended or past its end
-    /// date. False where it isn't listed or can't be read, which says nothing about it.
-    func hasEnded(_ id: PaykitSubscription.ID) async -> Bool {
-        guard let listed = try? await host.shownIncomingSubscriptions().entries.first(where: { $0.id == id }) else { return false }
-        return listed.lifecycleState == .canceled || listed.isListedEnded || listed.recurrence.endDate.map { $0 <= now() } ?? false
+    /// Whether the subscription the user pays has ended: past its own end date, or shown by the list, as read now, as canceled,
+    /// listed as ended or past its end date. A list that lacks it or can't be read says nothing about it.
+    func hasEnded(_ subscription: PaykitSubscription) async -> Bool {
+        let isPast = { (end: Date?) in end.map { $0 <= self.now() } ?? false }
+        if isPast(subscription.recurrence.endDate) {
+            return true
+        }
+        let listed = try? await host.shownIncomingSubscriptions().entries.first(where: { $0.id == subscription.id })
+        let isListedAsEnded = listed.map { $0.lifecycleState == .canceled || $0.isListedEnded || isPast($0.recurrence.endDate) }
+        // The end date can have passed while the list was read.
+        return isListedAsEnded == true || isPast(subscription.recurrence.endDate)
     }
 
-    /// Whether the sheet goes on to call `id` subscribed. `isOpen` is asked after the list was read, as the user can have closed
-    /// the sheet meanwhile.
-    func showsSubscribed(_ id: PaykitSubscription.ID, isOpen: () -> Bool) async -> Bool {
-        let hasEnded = await hasEnded(id)
+    /// Whether the sheet goes on to call `subscription` subscribed. `isOpen` is asked after the list was read, as the user can have
+    /// closed the sheet meanwhile.
+    func showsSubscribed(_ subscription: PaykitSubscription, isOpen: () -> Bool) async -> Bool {
+        let hasEnded = await hasEnded(subscription)
         return !hasEnded && isOpen()
     }
 
@@ -1147,7 +1153,7 @@ struct SubscriptionSheet: View {
             return
         }
         // The system's question can have been open for minutes, and the payee can have canceled meanwhile.
-        guard await model.showsSubscribed(subscription.id, isOpen: { isOpen }) else {
+        guard await model.showsSubscribed(subscription, isOpen: { isOpen }) else {
             close(reason: "Subscription ended or its sheet closed")
             return
         }
@@ -1158,10 +1164,7 @@ struct SubscriptionSheet: View {
     /// call subscribed.
     private func closeEndedReview() async {
         if case let .success(subscription) = route {
-            let isListedEnded = await model.hasEnded(subscription.id)
-            // The end date can have passed while the list was read, or the list couldn't be.
-            let isPastEnd = subscription.recurrence.endDate.map { $0 <= Date() } == true
-            guard isListedEnded || isPastEnd, route == .success(subscription) else { return }
+            guard await model.hasEnded(subscription), route == .success(subscription) else { return }
             close(reason: "Subscription ended")
             return
         }
