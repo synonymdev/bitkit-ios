@@ -42,9 +42,9 @@ struct SparkStorage {
     func delete() throws {
         // The App Group's first, so a delete cut short can't leave it to be moved in again.
         try SparkManager.removeIfPresent(sharedDirectory)
+        Self.sharedDirectoriesInUse.remove(sharedDirectory.path)
         try SparkManager.removeIfPresent(stagingDirectory)
         try SparkManager.removeIfPresent(directory)
-        Self.sharedDirectoriesInUse.remove(sharedDirectory.path)
     }
 
     private func moveFromAppGroup() throws {

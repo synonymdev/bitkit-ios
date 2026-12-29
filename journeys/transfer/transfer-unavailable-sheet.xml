@@ -10,9 +10,10 @@
 
     Precondition: dev build, onboarded wallet with a positive on-chain Savings balance, an empty Spending
     balance, no channels and Spark failing to start. On regtest Spark needs no Breez key and starts from local
-    state even when its servers are blocked; to stop it, replace the app's `regtest/wallet0/spark` directory in
-    the app group container (`xcrun simctl get_app_container &lt;udid&gt; to.bitkit groups`, the `group.bitkit`
-    entry) with a plain file, then relaunch (the log shows "Failed to start Spark wallet"). A build without
+    state even when its servers are blocked; to stop it, replace the app's
+    `Library/Application Support/regtest/wallet0/spark` directory in its data container
+    (`xcrun simctl get_app_container &lt;udid&gt; to.bitkit data`) with a plain file, then relaunch (the log shows
+    "Failed to start Spark wallet"). A build without
     `SPARK_CHAIN_SERVICE_URL` reaches the sheet from the Transfer To Spending entries, but Lightning
     Connections and Receive need Spark down; with Spark connected, see spark-transfer-to-spending.xml. Start on
     the wallet home screen.
