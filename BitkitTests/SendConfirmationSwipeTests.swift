@@ -8,14 +8,33 @@ final class SendConfirmationSwipeTests: XCTestCase {
     @MainActor
     func testASwipeCompletesOnlyOverWhatItBeganOn() {
         let completes = { (way: CGFloat, isBusy: Bool, now: AnyHashable?) in
-            SwipeButton.completes(way: way, width: 100, isBusy: isBusy, began: AnyHashable(1), now: now)
+            SwipeButton.completes(way: way, width: 100, wasBusy: false, isBusy: isBusy, began: AnyHashable(1), now: now)
         }
 
         XCTAssertTrue(completes(71, false, AnyHashable(1)))
         XCTAssertFalse(completes(70, false, AnyHashable(1)))
         XCTAssertFalse(completes(71, true, AnyHashable(1)), "Off as the finger lifts")
         XCTAssertFalse(completes(71, false, AnyHashable(2)), "Another amount or fee by then")
-        XCTAssertTrue(SwipeButton.completes(way: 71, width: 100, isBusy: false, began: nil, now: nil))
+        XCTAssertTrue(SwipeButton.completes(way: 71, width: 100, wasBusy: false, isBusy: false, began: nil, now: nil))
+    }
+
+    @MainActor
+    func testASwipeBegunWhileItsButtonWasOffDoesNotComplete() {
+        XCTAssertFalse(SwipeButton.completes(way: 71, width: 100, wasBusy: true, isBusy: false, began: nil, now: nil))
+    }
+
+    /// A contact's details read again can keep the callback, and the comment can be edited with another finger.
+    @MainActor
+    func testAnLnurlSwipeApprovesTheShownAddressAndComment() {
+        let terms = { (uri: String, comment: String) in
+            LnurlPayConfirm.swipeConfirms(
+                sats: 1000, contactPaymentId: nil, callback: "https://example.com/callback", uri: uri, destination: nil, comment: comment
+            )
+        }
+
+        XCTAssertEqual(terms("lnurl1", "Coffee"), terms("lnurl1", "Coffee"))
+        XCTAssertNotEqual(terms("lnurl1", "Coffee"), terms("lnurl2", "Coffee"))
+        XCTAssertNotEqual(terms("lnurl1", "Coffee"), terms("lnurl1", "Cake"))
     }
 
     @MainActor

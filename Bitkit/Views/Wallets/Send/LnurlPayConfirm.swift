@@ -170,13 +170,22 @@ struct LnurlPayConfirm: View {
         .sheetBackground()
     }
 
-    /// What a swipe on this review approves, as shown.
+    /// What a swipe on this review approves, as shown. A contact's details can be read again under it, and the comment edited.
     private var swipeConfirms: AnyHashable {
-        let terms: [AnyHashable?] = [
-            wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat,
-            app.contactPaymentContext?.id,
-            app.lnurlPayData?.callback,
-        ]
+        Self.swipeConfirms(
+            sats: wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat,
+            contactPaymentId: app.contactPaymentContext?.id,
+            callback: app.lnurlPayData?.callback,
+            uri: app.lnurlPayData?.uri,
+            destination: app.paykitDestination,
+            comment: comment
+        )
+    }
+
+    static func swipeConfirms(
+        sats: UInt64?, contactPaymentId: UUID?, callback: String?, uri: String?, destination: PaykitDestination?, comment: String
+    ) -> AnyHashable {
+        let terms: [AnyHashable?] = [sats, contactPaymentId, callback, uri, destination, comment]
         return AnyHashable(terms)
     }
 

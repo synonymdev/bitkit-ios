@@ -19,18 +19,20 @@ struct SwipeButton: View {
 
     @State private var offset: CGFloat = 0
     @State private var isSubmitting = false
-    /// What `confirms` was as the drag under way began; nil while there is none.
+    /// What the drag under way began on; nil while there is none.
     @State private var drag: Drag?
     /// Ends with the gesture, also where the system takes the touch over and `onEnded` doesn't come.
     @GestureState private var isTouching = false
 
     private struct Drag {
+        let wasBusy: Bool
         let confirms: AnyHashable?
     }
 
-    /// Whether a lifted finger completes the swipe: far enough on a button that is on, over what it began on.
-    static func completes(way: CGFloat, width: CGFloat, isBusy: Bool, began: AnyHashable?, now: AnyHashable?) -> Bool {
-        !isBusy && way > width * 0.7 && began == now
+    /// Whether a lifted finger completes the swipe: far enough on a button that was on as it touched and still is, over what it
+    /// began on.
+    static func completes(way: CGFloat, width: CGFloat, wasBusy: Bool, isBusy: Bool, began: AnyHashable?, now: AnyHashable?) -> Bool {
+        !wasBusy && !isBusy && way > width * 0.7 && began == now
     }
 
     private var isBusy: Bool {
@@ -107,16 +109,15 @@ struct SwipeButton: View {
                     .padding(.horizontal, innerPadding / 2)
                     .opacity(contentOpacity)
                     .gesture(
-                        // From the touch on, so `confirms` is taken as the finger comes down.
+                        // From the touch on, so the button's state and `confirms` are taken as the finger comes down.
                         DragGesture(minimumDistance: 0)
                             .updating($isTouching) { _, isTouching, _ in
                                 isTouching = true
                             }
                             .onChanged { value in
-                                if drag == nil {
-                                    drag = Drag(confirms: confirms)
-                                }
-                                guard !isBusy else { return }
+                                let began = drag ?? Drag(wasBusy: isBusy, confirms: confirms)
+                                drag = began
+                                guard !began.wasBusy, !isBusy else { return }
                                 withAnimation(.interactiveSpring()) {
                                     offset = value.translation.width
                                     swipeProgress?.wrappedValue = max(0, min(1, offset / maxOffset))
@@ -127,8 +128,8 @@ struct SwipeButton: View {
                                 drag = nil
                                 // The way of this drag alone, whatever the knob still had of an earlier one.
                                 guard let began, Self.completes(
-                                    way: value.translation.width, width: geometry.size.width, isBusy: isBusy,
-                                    began: began.confirms, now: confirms
+                                    way: value.translation.width, width: geometry.size.width, wasBusy: began.wasBusy,
+                                    isBusy: isBusy, began: began.confirms, now: confirms
                                 ) else {
                                     goBack()
                                     return

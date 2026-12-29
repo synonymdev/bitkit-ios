@@ -1138,9 +1138,11 @@ struct SendConfirmationView: View {
             app.scannedLightningInvoice?.bolt11,
             app.selectedWalletToPayFrom,
             hwSend.walletId,
-            app.selectedWalletToPayFrom == .onchain ? transactionFee : nil,
+            // The fee on screen, as a hardware wallet's is only copied over.
+            app.selectedWalletToPayFrom == .onchain ? displayedTransactionFee : nil,
             app.paykitRoute?.totalFeeSat,
             app.paykitSwapRoute?.reviewedFeeSats,
+            tagManager.selectedTagsArray,
         ]
         return AnyHashable(terms)
     }
