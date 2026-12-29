@@ -3225,7 +3225,11 @@ extension LightningService {
                 // A node released meanwhile would put back the status its stop cleared
                 guard isConfigured(node) else { return }
                 cachedStatus = newStatus
-                (cachedBalances, sparkMovesBeforeBalances) = (newBalances, moves)
+                cachedBalances = newBalances
+                // A node whose start failed, or that stopped itself, answers with what it knew before the move
+                if newStatus.isRunning {
+                    sparkMovesBeforeBalances = moves
+                }
                 cachedPeers = newPeers
                 cachedChannels = newChannels
                 // This read can be older than the one that saved a new channel, so it never saves none. A count too high
@@ -3247,6 +3251,11 @@ extension LightningService {
         cachedBalances = nil
         cachedPeers = nil
         cachedChannels = nil
+    }
+
+    /// Sets up a test's own node, or none.
+    func setNodeForTesting(_ node: Node?) {
+        setupLock.withLock { configuredNode = node.map { ($0, "") } }
     }
 
     /// Replaces the cached status in tests, which have no node to read one from.

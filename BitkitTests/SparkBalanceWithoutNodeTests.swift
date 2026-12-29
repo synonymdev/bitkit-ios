@@ -33,7 +33,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored) = (received, confirmed, stored)
             (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported) = (started, urls, supported)
             (node.channelFreeRail, node.railAttemptsStore, node.storedChannelCount) = (rail, attempts, count)
-            node.setCachedBalancesForTesting(nil)
+            node.clearCache()
         }
         (isExiting, transfers) = (false, nil)
         // Another test can have left a deposit on its way.
@@ -55,6 +55,13 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             totalOnchainBalanceSats: savings, spendableOnchainBalanceSats: savings, totalAnchorChannelsReserveSats: 0,
             totalLightningBalanceSats: channels, lightningBalances: [], pendingBalancesFromChannelClosures: []
         ))
+    }
+
+    /// As the app reads a node that is set up, which also answers when its start failed or it stopped itself.
+    private func readNode(isRunning: Bool, savings: UInt64) async {
+        node.setNodeForTesting(SetUpNode(isRunning: isRunning, savings: savings))
+        await node.refreshCache()
+        node.setNodeForTesting(nil)
     }
 
     private func openWallet() throws -> WalletViewModel {
@@ -323,7 +330,12 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.totalBalanceSats, 40000)
         XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
 
-        nodeReports(savings: 38530)
+        await readNode(isRunning: false, savings: 0)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 40000, "a node that doesn't run answers with what it knew before")
+        XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+
+        await readNode(isRunning: true, savings: 38530)
         await wallet.updateBalanceState()
         XCTAssertEqual(wallet.totalBalanceSats, 38530)
         XCTAssertEqual(wallet.totalLightningSats, 0)
@@ -531,6 +543,46 @@ private final class HeldTransferService: Bitkit.TransferService, @unchecked Send
         holds = false
         held.forEach { $0.resume() }
         held = []
+    }
+}
+
+/// Answers what a refresh of the cached values reads.
+private final class SetUpNode: Node, @unchecked Sendable {
+    private let running: Bool
+    private let savings: UInt64
+
+    init(isRunning: Bool, savings: UInt64) {
+        (running, self.savings) = (isRunning, savings)
+        super.init(noPointer: NoPointer())
+    }
+
+    @available(*, unavailable)
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("init(unsafeFromRawPointer:) has not been implemented")
+    }
+
+    override func status() -> NodeStatus {
+        NodeStatus(
+            isRunning: running, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
+            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: nil, latestFeeRateCacheUpdateTimestamp: nil,
+            latestRgsSnapshotTimestamp: nil, latestPathfindingScoresSyncTimestamp: nil, latestNodeAnnouncementBroadcastTimestamp: nil,
+            latestChannelMonitorArchivalHeight: nil
+        )
+    }
+
+    override func listBalances() -> BalanceDetails {
+        BalanceDetails(
+            totalOnchainBalanceSats: savings, spendableOnchainBalanceSats: savings, totalAnchorChannelsReserveSats: 0,
+            totalLightningBalanceSats: 0, lightningBalances: [], pendingBalancesFromChannelClosures: []
+        )
+    }
+
+    override func listPeers() -> [PeerDetails] {
+        []
+    }
+
+    override func listChannels() -> [ChannelDetails] {
+        []
     }
 }
 
