@@ -1175,8 +1175,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         wallet.maxSendLightningSats = 100_000
         let app = AppViewModel()
         let setup = SendConfirmationTestSetup()
+        let router = HeldRouter()
         let payment = try firstPayment()
-        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: payment)
+        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: payment, router: router.route)
         defer { close(window) }
         app.contactPaymentContext = onchainRequest(isQuoted: false, lightning: .bolt11(2500), address: realAddress)
         app.scannedLightningInvoice = LightningInvoice(
@@ -1187,6 +1188,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         app.paykitPaymentTerms = app.paykitDestination
         app.paykitReviewedAmount = app.paykitPaymentTerms?.price
         setup.isPending = false
+        await waitUntil { router.asks == 1 }
+        router.answer(.success(.direct(endpoint: PaykitEndpoint(methodId: PaykitBitcoin.lightningBolt11, value: "test-invoice"))))
         await waitUntil { !setup.pinChecks.isEmpty || !payment.isAutomatic }
         XCTAssertEqual(setup.pinChecks, [false])
     }
@@ -1356,10 +1359,12 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         // The payment goes out from Savings by itself, and Paykit answers that the way from Spending it was made with is gone.
         app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
         setup.isPending = false
+        await waitUntil { router.asks == 1 }
+        router.answer(.success(.direct(endpoint: endpoint)))
         try await waitFor(wallet.started)
         wallet.resume()
-        await waitUntil { router.asks == 1 }
-        XCTAssertEqual(router.asks, 1, "The way it was reviewed with is gone")
+        await waitUntil { router.asks == 2 }
+        XCTAssertEqual(router.asks, 2, "The way it was reviewed with is gone")
         XCTAssertTrue(isSubmitting)
         let reviewed = app.paykitRoute
 
