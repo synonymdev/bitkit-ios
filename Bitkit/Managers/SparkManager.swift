@@ -63,6 +63,11 @@ final class SparkManager: ChannelFreeLightningRail {
         isReady && hasReadableList
     }
 
+    /// As `readySendableSats`, but observed.
+    var sendableNowSats: UInt64? {
+        canPayAlone ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
+    }
+
     @ObservationIgnored private nonisolated let readySendable = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
     nonisolated var readySendableSats: UInt64? {
         readySendable.withLock { $0 }
@@ -214,7 +219,7 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     private func noteReadySendable() {
-        let sendable = canPayAlone ? ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) : nil
+        let sendable = sendableNowSats
         readySendable.withLock { $0 = sendable }
     }
 
