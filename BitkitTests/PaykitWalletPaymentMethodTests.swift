@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import CryptoKit
 import Foundation
 import LDKNode
@@ -42,7 +43,34 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _invoiceRefusals: [String: PaykitPaymentRefusal] = [:]
         private var _invoiceMsats: [String: UInt64] = [:]
         private var _lightningSendError: Error?
-        private var _lightningPayment: PaykitRailPayment?
+        private var _storedLightningPayment: PaykitRailPayment?
+        private var _endAfterLook: (payment: PaykitRailPayment, news: String?)?
+        /// Read by each look at the payment, under `lock`: after the look that finds `_endAfterLook` set, the payment has
+        /// that end, and its news goes out.
+        private var _lightningPayment: PaykitRailPayment? {
+            get {
+                let found = _storedLightningPayment
+                if let end = _endAfterLook {
+                    _endAfterLook = nil
+                    _storedLightningPayment = end.payment
+                    end.news.map { ends.send($0) }
+                }
+                return found
+            }
+            set { _storedLightningPayment = newValue }
+        }
+
+        let ends = PassthroughSubject<String, Never>()
+
+        var paymentEnds: AnyPublisher<String, Never> {
+            ends.eraseToAnyPublisher()
+        }
+
+        /// The next look still finds the payment open; from then on it ended as `payment`, with `news` of that hash.
+        func end(_ payment: PaykitRailPayment, afterTheNextLookWithNewsOf news: String?) {
+            locked { _endAfterLook = (payment, news) }
+        }
+
         private var _lightningFailureReason: PaymentFailureReason?
         private var _sentOn = PaykitLightningRail.ldk
         private var _nodeRecordMs: UInt64? = 0
@@ -1732,6 +1760,108 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let fourth = try await pay("Fourth", attemptId: "attempt-4")
         XCTAssertEqual(fourth, .failed)
         XCTAssertEqual(journal.note(forPaymentHash: preimageHash), "Third", "The invoice was paid, so nothing was sent")
+    }
+
+    /// How long a payment took that the first look found open and the second found as `end`.
+    private func timedPayment(
+        ending end: PaykitRailPayment, newsOf hash: String?, duringSend: Bool = false
+    ) async throws -> (outcome: MethodOutcome, duration: Duration) {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        let rails: FakeRails = rails
+        // Open at first, so only a later look can see the end.
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 42)
+        if let hash, duringSend {
+            rails.lightningGate = { rails.ends.send(hash) }
+        }
+        rails.end(end, afterTheNextLookWithNewsOf: duringSend ? nil : hash)
+
+        let start = ContinuousClock.now
+        let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        return (outcome, ContinuousClock.now - start)
+    }
+
+    private var paidOutcome: MethodOutcome {
+        .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42)
+    }
+
+    func testNewsOfTheEndEndsTheWaitAtOnce() async throws {
+        let paid = try await timedPayment(ending: lightningPaid(), newsOf: preimageHash)
+
+        XCTAssertEqual(paid.outcome, paidOutcome)
+        XCTAssertLessThan(paid.duration, PaykitWalletPaymentMethod.lightningPoll)
+    }
+
+    func testNewsThatCameDuringTheSendIsNotLost() async throws {
+        let paid = try await timedPayment(ending: lightningPaid(), newsOf: preimageHash, duringSend: true)
+
+        XCTAssertEqual(paid.outcome, paidOutcome)
+        XCTAssertLessThan(paid.duration, PaykitWalletPaymentMethod.lightningPoll)
+    }
+
+    func testNewsOfAFailedPaymentEndsTheWaitToo() async throws {
+        let failed = try await timedPayment(
+            ending: PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 42), newsOf: preimageHash
+        )
+
+        XCTAssertEqual(failed.outcome, .failed)
+        XCTAssertLessThan(failed.duration, PaykitWalletPaymentMethod.lightningPoll)
+    }
+
+    func testWithoutNewsOfThePaymentTheNextLookComesAfterTheSecond() async throws {
+        for (number, hash) in [String?.none, String(repeating: "ab", count: 32)].enumerated() {
+            setUpJournal()
+
+            let paid = try await timedPayment(ending: lightningPaid(), newsOf: hash)
+
+            XCTAssertEqual(paid.outcome, paidOutcome, "\(number)")
+            XCTAssertGreaterThanOrEqual(paid.duration, PaykitWalletPaymentMethod.lightningPoll, "\(number)")
+        }
+    }
+
+    /// A wait already pausing for 30 seconds, how it ended and how long it took once `interrupt` ran.
+    private func interruptedPause(_ interrupt: (PassthroughSubject<String, Never>, Task<Void, Error>) -> Void) async throws
+        -> (result: Result<Void, Error>, duration: Duration)
+    {
+        let ends = PassthroughSubject<String, Never>()
+        let news = PaykitPaymentNewsWait(ends.eraseToAnyPublisher(), paymentHash: preimageHash)
+        let pause = Task { try await news.next(orAfter: .seconds(30)) }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let start = ContinuousClock.now
+        interrupt(ends, pause)
+        let result = await pause.result
+        return (result, ContinuousClock.now - start)
+    }
+
+    func testNewsDuringAPauseEndsIt() async throws {
+        let ended = try await interruptedPause { ends, _ in ends.send(preimageHash) }
+
+        XCTAssertNoThrow(try ended.result.get())
+        XCTAssertLessThan(ended.duration, .seconds(5))
+    }
+
+    func testCancellingDuringAPauseEndsIt() async throws {
+        let ended = try await interruptedPause { _, pause in pause.cancel() }
+
+        XCTAssertThrowsError(try ended.result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertLessThan(ended.duration, .seconds(5))
+    }
+
+    func testAPaymentTheRailReportsIsNews() {
+        let hash = String(repeating: "ab", count: 32)
+        let heard = OSAllocatedUnfairLock(initialState: [String]())
+        let listening = Bitkit.LightningService.shared.paymentEnds.sink { hash in heard.withLock { $0.append(hash) } }
+        defer {
+            listening.cancel()
+            Bitkit.LightningService.shared.clearEventCallback()
+            Bitkit.LightningService.shared.forgetRailAttempts()
+        }
+
+        Bitkit.LightningService.shared.emitChannelFreeRailEvent(
+            .paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0)
+        )
+
+        XCTAssertEqual(heard.withLock { $0 }, [hash])
     }
 
     func testALightningSendNothingLeftFailsTheAttempt() async throws {

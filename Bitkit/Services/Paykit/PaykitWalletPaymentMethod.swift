@@ -1,4 +1,5 @@
 import BitkitCore
+import Combine
 import Foundation
 import LDKNode
 import os
@@ -50,6 +51,8 @@ protocol PaykitPaymentRails: Sendable {
     func isLightningSendOver(_ attempt: PaykitMethodAttempt) async -> Bool
     /// Why the node's own payment of `paymentHash` failed; nil when it gave no reason, as Spark never does.
     func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason?
+    /// The payment hash of each Lightning payment the node or Spark reports as paid or failed. Only news: it says to look.
+    var paymentEnds: AnyPublisher<String, Never> { get }
     /// Whether this wallet's own history shows a payment to `address`, also from before it was restored. Where that history
     /// can lack one, any payment to `address` counts.
     func hasPaid(address: String) async throws -> Bool
@@ -748,6 +751,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             _ = try? await lookUp(earlier.attemptId)
         }
         try failIfCancelled(attempt)
+        // Listens before the send, so news of an end that comes during it isn't missed.
+        let news = PaykitPaymentNewsWait(rails.paymentEnds, paymentHash: paymentHash)
         // Unreadable, it leaves a failure on Spark unattributed, so it never fails the attempt.
         let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
         try failIfCancelled(attempt)
@@ -792,7 +797,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return outcome
             }
             do {
-                try await Task.sleep(for: Self.lightningPoll)
+                try await news.next(orAfter: min(Self.lightningPoll, deadline - ContinuousClock.now))
             } catch {
                 return .pending
             }

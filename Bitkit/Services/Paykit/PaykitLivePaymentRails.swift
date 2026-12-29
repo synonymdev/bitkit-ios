@@ -1,4 +1,5 @@
 import BitkitCore
+import Combine
 import Foundation
 import LDKNode
 import os
@@ -220,6 +221,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
     }
 
+    var paymentEnds: AnyPublisher<String, Never> {
+        lightning.paymentEnds.eraseToAnyPublisher()
+    }
+
     /// The node lists a payment as failed a moment before its event with the reason is handled, so a payment made since
     /// launch waits for it.
     func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason? {
@@ -249,7 +254,13 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     func isLightningSendOver(_ attempt: PaykitMethodAttempt) async -> Bool {
-        guard let paymentHash = attempt.paymentHash else { return false }
+        guard let paymentHash = attempt.paymentHash, await showsSendOver(attempt, paymentHash: paymentHash) else { return false }
+        // A payment can be told as paid while the list still shows only an earlier attempt's failure. Asked after the list
+        // is read, so news that came meanwhile counts.
+        return !lightning.wasReportedPaid(paymentHash: paymentHash)
+    }
+
+    private func showsSendOver(_ attempt: PaykitMethodAttempt, paymentHash: String) async -> Bool {
         switch attempt.lightningSentOn {
         case .ldk:
             // The node records a payment only after it went out, and never tells the end of one it has no record of.
