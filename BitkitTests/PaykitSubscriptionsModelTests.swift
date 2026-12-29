@@ -1,4 +1,5 @@
 @testable import Bitkit
+import Combine
 import Foundation
 import os
 import Paykit
@@ -753,25 +754,62 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(accepted, 1)
     }
 
+    /// The wait ends that long after the last step, not after the swipe.
     func testTheSheetClosesOnceAStepOfAnAcceptanceTakesTooLong() async throws {
         ToastWindowManager.shared.hideToast()
         defer { ToastWindowManager.shared.removePaymentToasts() }
         let proposal = try subscription(1, status: .open)
-        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept, holdsChanges: true)
-        let model = subscriptions(host)
-        let (sheets, close) = try await shownReview(proposal, host: host, model: model, answerLimit: .milliseconds(500))
+        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept)
+        let (model, underWay) = (subscriptions(host), underWay)
+        let (sheets, close) = try await shownReview(proposal, host: host, model: model, answerLimit: .seconds(3))
         defer { close() }
+        let stalled = AsyncStream.makeStream(of: Void.self)
+        await host.setSteps(accept: {
+            try? await Task.sleep(for: .milliseconds(1500))
+            await underWay.finishedStep(on: .subscription(proposal.id))
+            for await _ in stalled.stream {}
+        })
         let answering = Task { try await model.accept(proposal) }
-        while await host.accepted.isEmpty {
-            await Task.yield()
-        }
 
-        underWay.finishedStep(on: .subscription(proposal.id))
+        try await Task.sleep(for: .milliseconds(3600))
+        XCTAssertNotNil(sheets.activeSheetConfiguration)
 
         try await waitUntilClosed(sheets)
         XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, t("subscriptions__unanswered_description"))
-        await host.release()
+        stalled.continuation.finish()
         _ = try await answering.value
+    }
+
+    /// The first payment's list is read after the acceptance is over. The sheet doesn't load for good meanwhile, and nothing
+    /// is paid from the "Subscribed" it then shows.
+    func testASlowListForTheFirstPaymentShowsSubscribedAndOpensNoPayment() async throws {
+        ToastWindowManager.shared.hideToast()
+        let (proposal, running) = try (subscription(1, status: .open), subscription(1))
+        let host = FakeHost(incoming: payments(1), subscriptions: [[proposal], [running]])
+        let paymentRequests = requests(host)
+        let (swipe, list) = (PassthroughSubject<Void, Never>(), AsyncStream.makeStream(of: Void.self))
+        let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(
+            .review(proposal), answerLimit: .seconds(1), model: subscriptions(host), paymentRequests: paymentRequests,
+            swipes: swipe.eraseToAnyPublisher()
+        )
+        let close = try await PaykitActionsUnderWayTests.present(sheet)
+        defer { close() }
+        await untilRead(host)
+        // The acceptance reads the requests first, then the list for the payment.
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        await host.setSteps(requests: {
+            guard asked.withLock({ $0 += 1; return $0 }) > 1 else { return }
+            for await _ in list.stream {}
+        })
+
+        swipe.send()
+        _ = await recognizedTexts(once: "Subscribed", name: "Subscribed while the payment's list is read") { sheet.view }
+        list.continuation.finish()
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertGreaterThan(asked.withLock { $0 }, 1)
+        XCTAssertNotNil(sheets.activeSheetConfiguration, "No payment took its place")
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
     }
 
     func testTheSheetSaysSubscribedWhenOnlyTheListsAreSlowAfterTheAcceptance() async throws {

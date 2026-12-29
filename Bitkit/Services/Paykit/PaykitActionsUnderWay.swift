@@ -45,6 +45,9 @@ final class PaykitActionsUnderWay {
     /// Tells of the Allowance a contact had already, so that the sheet for a new one shows it instead.
     let foundEarlier = PassthroughSubject<(contact: String, allowance: PaykitAllowance), Never>()
 
+    /// The action whose call is running, so that a call left over from before a `reset` moves no later one.
+    @TaskLocal private static var calling: UUID?
+
     private var underWay: [Subject: UnderWay] = [:]
     /// Has the feed read without waiting for something new.
     private let readFeed: () -> Void
@@ -72,7 +75,7 @@ final class PaykitActionsUnderWay {
         underWay[subject] = started
         let answer: T
         do {
-            answer = try await call()
+            answer = try await Self.$calling.withValue(started.id) { try await call() }
         } catch {
             throw end(started, on: subject) ? error : CancellationError()
         }
@@ -100,8 +103,9 @@ final class PaykitActionsUnderWay {
         return true
     }
 
-    /// The call for what is under way for `subject` got one step further.
+    /// The call of the acceptance under way for `subject` got one step further. From any other call it counts nothing.
     func finishedStep(on subject: Subject) {
+        guard let acceptance = underWay[subject], acceptance.action == .accept, acceptance.id == Self.calling else { return }
         underWay[subject]?.finishedSteps += 1
     }
 
@@ -111,6 +115,7 @@ final class PaykitActionsUnderWay {
 
     /// Paykit confirmed what is under way for `subject`, whose call still reads what came of it.
     func wasConfirmed(_ subject: Subject) {
+        guard underWay[subject]?.id == Self.calling else { return }
         underWay[subject]?.tellsUnconfirmed = false
         underWay[subject]?.isConfirmed = true
         finishedStep(on: subject)

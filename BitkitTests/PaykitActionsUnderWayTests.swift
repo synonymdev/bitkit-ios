@@ -572,14 +572,15 @@ final class PaykitActionsUnderWayTests: XCTestCase {
     static func sheet(
         _ route: SubscriptionSheetItem.Route, allowances: PaykitAllowancesModel? = nil,
         answerLimit: Duration? = nil, askAboutNotifications: @escaping () -> Void = {},
-        app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }, model: SubscriptionsModel? = nil
+        app: AppViewModel? = nil, isInBackground: @escaping () -> Bool = { false }, model: SubscriptionsModel? = nil,
+        paymentRequests: PaymentRequestsModel? = nil, swipes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
     ) throws -> (SheetViewModel, UIViewController) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
         let config = try XCTUnwrap(sheets.subscriptionSheetItem)
         let sheet = SubscriptionSheet(
             config: config, allowances: allowances, model: model, answerLimit: answerLimit,
-            askAboutNotifications: askAboutNotifications, isInBackground: isInBackground
+            askAboutNotifications: askAboutNotifications, isInBackground: isInBackground, decidePermission: {}, swipes: swipes
         )
         .environmentObject(app ?? AppViewModel())
         .environmentObject(sheets)
@@ -587,7 +588,7 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         .environmentObject(ContactsManager())
         .environmentObject(SettingsViewModel.shared)
         .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
-        .environment(PaymentRequestsModel())
+        .environment(paymentRequests ?? PaymentRequestsModel())
         return (sheets, UIHostingController(rootView: sheet))
     }
 
