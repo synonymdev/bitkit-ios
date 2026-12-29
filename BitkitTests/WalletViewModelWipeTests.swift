@@ -111,14 +111,16 @@ private final class CountingFollowup: OnchainSendLocalFollowupHandling, @uncheck
     }
 }
 
-/// Holds each refresh of the balance until the test releases it.
+/// Once `holds` is set, holds each update of the balance until the test releases it.
 @MainActor
-private final class HeldRefreshWallet: WalletViewModel {
-    private(set) var refreshes = 0
+private final class HeldBalanceWallet: WalletViewModel {
+    var holds = false
+    private(set) var updates = 0
     private var held: CheckedContinuation<Void, Never>?
 
-    override func refreshAndSyncState() async {
-        refreshes += 1
+    override func updateBalanceState() async {
+        guard holds else { return }
+        updates += 1
         await withCheckedContinuation { held = $0 }
     }
 
@@ -171,11 +173,13 @@ final class WalletViewModelWipeTests: XCTestCase {
         try await assertLooksUpOpenAttempts("failed") { onEvent(.paymentFailed(paymentId: "aa", paymentHash: "aa", reason: nil)) }
     }
 
-    /// The payment's own refresh is held here, as one that runs when the next payments go out.
-    func testSentPaymentsRefreshTheBalanceAtOnceAndThoseOfABurstTogether() async throws {
+    /// The update for a payment is held here, as one that runs when the next payments go out.
+    func testSentPaymentsUpdateTheBalanceAtOnceAndThoseOfABurstTogether() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
         let node = FakeNodeLifecycle()
         skipRoutingDataCleanup()
-        let wallet = HeldRefreshWallet(
+        let wallet = HeldBalanceWallet(
             nodeLifecycle: node,
             transferService: Bitkit.TransferService(lightningService: .shared),
             sheetViewModel: SheetViewModel(),
@@ -184,26 +188,31 @@ final class WalletViewModelWipeTests: XCTestCase {
         )
         try await wallet.start()
         let onEvent = try XCTUnwrap(node.onEvent)
+        var payments = 0
         func pay(_ count: Int) {
             for _ in 0 ..< count {
-                onEvent(.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: nil))
+                payments += 1
+                onEvent(.paymentSuccessful(paymentId: "\(payments)", paymentHash: "\(payments)", paymentPreimage: nil, feePaidMsat: nil))
             }
         }
+        // The start has updates of its own.
+        try await Task.sleep(for: .milliseconds(300))
+        wallet.holds = true
 
         pay(3)
-        await waitUntil { wallet.refreshes == 1 }
+        await waitUntil { wallet.updates == 1 }
         pay(3)
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(wallet.refreshes, 1, "One refresh for the three")
+        XCTAssertEqual(wallet.updates, 1, "One update for the three")
         wallet.release()
-        await waitUntil { wallet.refreshes == 2 }
+        await waitUntil { wallet.updates == 2 }
         wallet.release()
-        onEvent(.paymentFailed(paymentId: "aa", paymentHash: "aa", reason: nil))
+        onEvent(.paymentFailed(paymentId: "failed", paymentHash: "failed", reason: nil))
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(wallet.refreshes, 2, "One more for those that went out meanwhile, none for a failed one")
+        XCTAssertEqual(wallet.updates, 2, "One more for those that went out meanwhile, none for a failed one")
 
         pay(1)
-        await waitUntil { wallet.refreshes == 3 }
+        await waitUntil { wallet.updates == 3 }
         wallet.release()
     }
 

@@ -142,8 +142,8 @@ class WalletViewModel: ObservableObject {
     @Published var channels: [ChannelDetails]?
     private var eventHandlers: [String: (Event) -> Void] = [:]
     private(set) var watchSendContinuations: [String: CheckedContinuation<SettledLightningPayment, Error>] = [:]
-    private var sentPaymentRefresh: Task<Void, Never>?
-    private var sentPaymentRefreshAgain = false
+    private var sentPaymentBalanceUpdate: Task<Void, Never>?
+    private var updatesSentPaymentBalanceAgain = false
     private var probeOutcomes: [PaymentId: ProbeOutcome] = [:]
 
     private static let channelUsabilityRefreshDelay: UInt64 = 5_000_000_000
@@ -525,7 +525,7 @@ class WalletViewModel: ObservableObject {
 
                 case .paymentSuccessful:
                     PaykitAttemptLookups.shared.attemptMayHaveChanged()
-                    self.refreshAfterPaymentSent()
+                    self.updateBalanceAfterPaymentSent()
 
                 case .paymentFailed:
                     PaykitAttemptLookups.shared.attemptMayHaveChanged()
@@ -2042,17 +2042,17 @@ class WalletViewModel: ObservableObject {
         try? await refreshBip21(forceRefreshBolt11: forceRefreshLightning, reportsError: false)
     }
 
-    /// Shows the balance without a sent payment at once, which the node itself only tells after its next on-chain sync. The
-    /// payments sent while a refresh runs share one more after it.
-    private func refreshAfterPaymentSent() {
-        sentPaymentRefreshAgain = true
-        guard sentPaymentRefresh == nil else { return }
-        sentPaymentRefresh = Task {
-            while sentPaymentRefreshAgain {
-                sentPaymentRefreshAgain = false
-                await refreshAndSyncState()
+    /// Shows the balance without a sent payment at once: the node reports a changed balance only after its next on-chain sync,
+    /// which also brings the channels up to date. The payments sent while an update runs share one more after it.
+    private func updateBalanceAfterPaymentSent() {
+        updatesSentPaymentBalanceAgain = true
+        guard sentPaymentBalanceUpdate == nil else { return }
+        sentPaymentBalanceUpdate = Task {
+            while updatesSentPaymentBalanceAgain {
+                updatesSentPaymentBalanceAgain = false
+                await updateBalanceState()
             }
-            sentPaymentRefresh = nil
+            sentPaymentBalanceUpdate = nil
         }
     }
 
