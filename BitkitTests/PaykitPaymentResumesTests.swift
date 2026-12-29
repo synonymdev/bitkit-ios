@@ -193,6 +193,74 @@ final class PaykitPaymentResumesTests: XCTestCase {
         XCTAssertTrue(condition(), message, line: line)
     }
 
+    /// A payment under an Allowance waits for that.
+    func testAnAnswerIsOwedFromTheReadThatCanBringItUntilPaykitWasAsked() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        XCTAssertFalse(resumes.isOwed, "No wallet is open")
+
+        try await whileOpen {
+            XCTAssertFalse(resumes.isOwed)
+            let read = resumes.feedAnswered()
+            XCTAssertTrue(resumes.isOwed, "Before what the read brought is handled")
+            resumes.callBegan()
+            resumes.feedWasRead(read)
+            try await expect(1)
+            XCTAssertTrue(resumes.isOwed, "A payment by hand puts it off")
+
+            payments.hold()
+            resumes.callEnded(.decided)
+            try await expect(2)
+            XCTAssertTrue(resumes.isOwed, "Paykit didn't answer yet")
+            payments.release()
+            try await waitUntil { !resumes.isOwed }
+
+            _ = resumes.feedAnswered()
+            XCTAssertFalse(resumes.isOwed, "A read that decides nothing is asked for once")
+        }
+        XCTAssertFalse(resumes.isOwed)
+    }
+
+    /// Spark alone can pay meanwhile.
+    func testNoAnswerIsOwedWhileTheNodeIsOff() async throws {
+        payments.hasNode = false
+        try await whileOpen(asks: 0) {
+            try await waitUntil { !resumes.isOwed }
+            resumes.returned()
+            try await waitUntil { !resumes.isOwed }
+
+            payments.hold()
+            payments.hasNode = true
+            resumes.nodeStarted()
+            XCTAssertTrue(resumes.isOwed)
+            try await expect(1)
+            XCTAssertTrue(resumes.isOwed)
+            payments.release()
+            try await waitUntil { !resumes.isOwed }
+        }
+    }
+
+    /// Then Paykit may have learned nothing, and is asked again.
+    func testAnAnswerIsOwedAgainAsTheNodeStartsThatStoppedWhilePaykitWasAsked() async throws {
+        payments.entries = [payment(.paying)]
+        payments.uncertain = ["a1"]
+        try await whileOpen {
+            payments.onResume = { [payments] in payments.hasNode = false }
+            resumes.feedWasRead()
+            try await expect(2)
+            try await waitUntil { !resumes.isOwed }
+
+            payments.hold()
+            payments.hasNode = true
+            resumes.nodeStarted()
+            XCTAssertTrue(resumes.isOwed)
+            try await expect(3)
+            XCTAssertTrue(resumes.isOwed, "Paykit didn't answer yet")
+            payments.release()
+            try await waitUntil { !resumes.isOwed }
+        }
+    }
+
     /// Without the node Paykit is asked once about each payment Spark made, and about nothing else.
     func testWithoutTheNodePaykitIsAskedOnceAboutAPaymentSparkMade() async throws {
         payments.hasNode = false

@@ -382,6 +382,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// How long the user waits for Paykit's server before a payment while nothing comes from it.
     private let answerWait: PaykitAnswerWait
     private let dispatchWait: PaykitDispatchWait
+    /// How long a payment under an Allowance waits in all for reads of the feed that are under way as its turn comes, and for what they have
+    /// Paykit asked.
+    private let readWait: Duration
     /// Before a warning that couldn't be written is tried again.
     private let warningPause: @Sendable () async -> Void
     private let now: @Sendable () -> Date
@@ -443,6 +446,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var readsUnderWay: [ObjectIdentifier: Int] = [:]
     /// How many reads of the feed ever began, also those that failed.
     private var readsBegun = 0
+    /// Who waits until none of a wallet's is under way.
+    private var readWaits: [UUID: (wallet: ObjectIdentifier, end: AsyncStream<Void>.Continuation)] = [:]
 
     private struct FeedRead {
         weak var wallet: AnyObject?
@@ -535,6 +540,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
         answerWait: PaykitAnswerWait = PaykitAnswerWait(),
         dispatchWait: PaykitDispatchWait = PaykitDispatchWait(),
+        readWait: Duration = .seconds(5),
         warningPause: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(5)) },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -555,6 +561,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.namePayers = namePayers
         self.answerWait = answerWait
         self.dispatchWait = dispatchWait
+        self.readWait = readWait
         self.warningPause = warningPause
         self.now = now
         self.destinationWallet = destinationWallet
@@ -1434,9 +1441,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func payNow(
         _ request: OneTimeRequest, allowance record: Data, sats: UInt64, isDue: () async -> Bool
     ) async throws -> PaykitPayment {
+        let deadline = ContinuousClock.now + readWait
         for _ in 0 ..< Self.maxAutomaticTries {
             do {
-                return try await payOnce(request, allowance: record, sats: sats, isDue: isDue)
+                return try await payOnce(request, allowance: record, sats: sats, waitingForReadsUntil: deadline, isDue: isDue)
             } catch NotStarted.outdated {
                 continue
             } catch NotStarted.behind {
@@ -1447,9 +1455,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Nobody looks at this payment first, so it goes to the first Lightning destination its preview names, or nowhere: a
-    /// mining fee is no part of an Allowance's limits.
+    /// mining fee is no part of an Allowance's limits. It isn't made during a read of the feed, nor before Paykit was asked how the
+    /// earlier payments ended where that is owed, so it waits for both, until `deadline` at most.
     private func payOnce(
-        _ request: OneTimeRequest, allowance record: Data, sats: UInt64, isDue: () async -> Bool
+        _ request: OneTimeRequest, allowance record: Data, sats: UInt64, waitingForReadsUntil deadline: ContinuousClock.Instant,
+        isDue: () async -> Bool
     ) async throws -> PaykitPayment {
         let id = PaykitIncomingRequest.ID(request: request.id)
         let wallet = try await openWallet()
@@ -1468,10 +1478,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             reviewedReference: request.paymentReference, allowance: record.hex
         )
         let prepared = try await prepared(plan, for: id, to: destination, wallet: wallet, needsRead: true)
+        // Before its turn, so that a payment by hand doesn't wait for that too.
+        await readsUnderWayEnd(of: wallet, by: deadline)
+        await resumes.owedAreAsked(by: deadline)
         return try await paying(prepared, for: id, wallet: wallet, isShown: false) {
             let readsBefore = lock.withLock { readsBegun }
             // Its cancellation may be further on in the feed, so it waits for the read that gets there.
-            guard !isBehind(wallet) else { throw NotStarted.behind }
+            guard !isBehind(wallet), !resumes.isOwed else { throw NotStarted.behind }
             guard hasNewRead(of: wallet) else { throw NotStarted.outdated }
             guard await isDue() else { throw NotStarted.notDue }
             // A sign-out can begin while that asks the wallet, which goes on answering until all that is under way has ended.
@@ -1480,6 +1493,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // is over by now.
             guard !isBehind(wallet) else { throw NotStarted.behind }
             guard hasNewRead(of: wallet), lock.withLock({ readsBegun == readsBefore }) else { throw NotStarted.outdated }
+            // The node can have started again.
+            guard !resumes.isOwed else { throw NotStarted.behind }
             return try await wallet.payUnderAllowance(
                 id: request.id, allowance: record, endpoint: destination.endpoint
             )
@@ -1678,8 +1693,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Whose private lists a read of the feed brought.
     static func listSenders(in events: [WalletEvent]) -> [Data] {
+        senders(of: "paykit.private_payment_list", in: events)
+    }
+
+    /// Who asked for a payment in what a read of the feed brought.
+    static func requestSenders(in events: [WalletEvent]) -> [Data] {
+        senders(of: "paykit.payment_request", in: events)
+    }
+
+    private static func senders(of kind: String, in events: [WalletEvent]) -> [Data] {
         events.compactMap {
-            guard case let .inbox(.messageReceived(_, _, "paykit.private_payment_list", _, sender)) = $0.data else { return nil }
+            guard case let .inbox(.messageReceived(_, _, received, _, sender)) = $0.data, received == kind else { return nil }
             return sender
         }
     }
@@ -2789,10 +2813,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return (keptEnds, keptCancels, self.returns)
         }
         defer {
-            lock.withLock {
+            let over: [AsyncStream<Void>.Continuation] = lock.withLock {
                 let others = (readsUnderWay[id] ?? 1) - 1
                 readsUnderWay[id] = others > 0 ? others : nil
+                guard others <= 0 else { return [] }
+                defer { readWaits = readWaits.filter { $0.value.wallet != id } }
+                return readWaits.values.filter { $0.wallet == id }.map(\.end)
             }
+            over.forEach { $0.finish() }
         }
         let report = try await read { noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returnsBefore) }
         if report.showsWhatWasDone {
@@ -2819,6 +2847,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await wholeReadEnded(start)
         }
         return report
+    }
+
+    /// Returns once no read of the wallet's feed is under way, or at `deadline`.
+    private func readsUnderWayEnd(of wallet: PaykitRequestsWallet, by deadline: ContinuousClock.Instant) async {
+        let (id, wallet) = (UUID(), ObjectIdentifier(wallet as AnyObject))
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        let isAnyUnderWay = lock.withLock {
+            guard readsUnderWay[wallet] != nil else { return false }
+            readWaits[id] = (wallet, end)
+            return true
+        }
+        guard isAnyUnderWay else { return }
+        _ = await withDeadline(deadline) { for await _ in ended {} }
+        lock.withLock { readWaits[id] = nil }
     }
 
     /// Whether a read of the feed is under way or the last one left more of it, which can cancel a request that is still open here.

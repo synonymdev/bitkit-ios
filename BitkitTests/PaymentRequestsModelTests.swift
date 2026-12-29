@@ -1709,6 +1709,44 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.history.first?.statusText, t("wallet__payment_request_status_paid"))
     }
 
+    func testAChangeWhileAnAllowanceIsAboutToPayIsReadAfterThatUnlessThereIsNoListYet() async throws {
+        let (made, end) = AsyncStream<Void>.makeStream()
+        let model = PaymentRequestsModel(
+            host: host, checks: checks, loadAfterPayments: PaykitReadAfterPayments { for await _ in made {} },
+            now: { [unowned self] in date }
+        )
+        func change(until condition: () -> Bool) async throws {
+            for _ in 0 ..< 300 where !condition() {
+                // Posted again each time, since the follower may not listen yet.
+                NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(condition())
+        }
+        host.incoming = [received(1)]
+        host.failure = URLError(.timedOut)
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        await eventually { host.reads > 0 }
+        host.failure = nil
+        try await change { model.pending.count == 1 }
+        // The loads for the changes before the list was there.
+        try await Task.sleep(for: .milliseconds(200))
+
+        let reads = host.reads
+        host.incoming = [received(1), received(2)]
+        host.beingPaid = [received(1).id]
+        try await change { model.pending.isEmpty }
+        XCTAssertEqual(host.reads, reads, "What is known without the wallet shows at once")
+
+        await model.load()
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(2).id)], "What the user asks for doesn't wait")
+
+        host.incoming = [received(2)]
+        end.finish()
+        await eventually { model.entry(.incoming(received(1).id)) == nil }
+    }
+
     func testTheRequestScreensShowThatTheyLoadUntilTheFirstLoadEnds() async throws {
         let gate = AsyncStream<Void>.makeStream()
         host.whileReading = { for await _ in gate.stream {} }
