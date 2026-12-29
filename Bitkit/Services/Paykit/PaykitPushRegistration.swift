@@ -80,8 +80,8 @@ final class PaykitPushRegistration {
                 body: t("notification__payment_request__body"), isLinkedFromRing: isLinkedFromRing
             )
             try await register(context, token: token, attempt: attempt) {
-                try await Self.callPushAfterPayments(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }) {
-                    try await Self.registerOrRotate(wallet, at: WalletPushRelay(origin: origin, platform: .apns(env: .sandbox)), token: token)
+                try await Self.registerOrRotate(wallet, at: WalletPushRelay(origin: origin, platform: .apns(env: .sandbox)), token: token) {
+                    try await Self.callPushAfterPayments(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }, $0)
                 }
             }
         } catch {
@@ -172,12 +172,15 @@ final class PaykitPushRegistration {
         }
     }
 
-    static func registerOrRotate(_ wallet: NativeWallet, at relay: WalletPushRelay, token: String) async throws {
+    /// `call` makes each push call, or throws when none may be made now.
+    static func registerOrRotate(
+        _ wallet: NativeWallet, at relay: WalletPushRelay, token: String, call: (() async throws -> Void) async throws -> Void
+    ) async throws {
         do {
-            _ = try await wallet.registerPush(relay: relay, relayUrl: relay.origin + "/v1/hook", deviceToken: token)
+            try await call { _ = try await wallet.registerPush(relay: relay, relayUrl: relay.origin + "/v1/hook", deviceToken: token) }
         } catch let WalletError.NeedsUser(failure) where failure.code() == "push_relay_quota_exceeded" {
             // The relay takes no more devices under the push key. A new key registers this phone with it.
-            _ = try await wallet.rotatePushKey(relay: relay)
+            try await call { _ = try await wallet.rotatePushKey(relay: relay) }
         }
     }
 

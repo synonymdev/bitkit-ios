@@ -58,15 +58,25 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let relay = WalletPushRelay(origin: "https://relay.test", platform: .apns(env: .sandbox))
         for (refusal, calls) in [(nil, []), ("push_relay_quota_exceeded", ["new key"])] as [(String?, [String])] {
             let wallet = FakeWallet(refusal: refusal)
-            try await PaykitPushRegistration.registerOrRotate(wallet, at: relay, token: "token")
+            try await PaykitPushRegistration.registerOrRotate(wallet, at: relay, token: "token") { try await $0() }
             XCTAssertEqual(wallet.calls, ["token at https://relay.test/v1/hook"] + calls)
         }
         let refused = FakeWallet(refusal: "push_relay_refused")
         do {
-            try await PaykitPushRegistration.registerOrRotate(refused, at: relay, token: "token")
+            try await PaykitPushRegistration.registerOrRotate(refused, at: relay, token: "token") { try await $0() }
             XCTFail("The relay refused the token")
         } catch WalletError.NeedsUser {}
         XCTAssertEqual(refused.calls.count, 1)
+
+        let full = FakeWallet(refusal: "push_relay_quota_exceeded")
+        do {
+            try await PaykitPushRegistration.registerOrRotate(full, at: relay, token: "token") { push in
+                guard full.calls.isEmpty else { throw CancellationError() }
+                try await push()
+            }
+            XCTFail("No second call may be made any more")
+        } catch is CancellationError {}
+        XCTAssertEqual(full.calls.count, 1)
     }
 
     /// What Paykit reads by itself before the call may bring an Allowance and a request from before it.
