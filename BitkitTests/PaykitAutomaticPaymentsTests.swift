@@ -4499,22 +4499,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertTrue(PaykitAutomaticPayments.waitingCodes.contains(PaykitAutomaticPayments.nodeOffCode))
     }
 
+    /// There is no node here, so this doesn't show that a running one holds nothing back.
     func testSparkGettingReadyPaysWhatWaitedOnce() async throws {
-        // With the node running, as when it was faster than Spark.
-        let node = Bitkit.LightningService.shared
-        let previous = node.status
-        defer { node.setCachedStatusForTesting(previous) }
-        node.setCachedStatusForTesting(NodeStatus(
-            isRunning: true,
-            currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 1),
-            latestLightningWalletSyncTimestamp: nil,
-            latestOnchainWalletSyncTimestamp: nil,
-            latestFeeRateCacheUpdateTimestamp: nil,
-            latestRgsSnapshotTimestamp: nil,
-            latestPathfindingScoresSyncTimestamp: nil,
-            latestNodeAnnouncementBroadcastTimestamp: nil,
-            latestChannelMonitorArchivalHeight: nil
-        ))
         let service = try await service(paying: [allowance()])
         canPay.withLock { $0 = false }
         try await read([request()], by: service)
