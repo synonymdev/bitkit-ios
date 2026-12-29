@@ -70,6 +70,9 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// Attempts Spark paid, and those of them Paykit was asked about while the node was off.
     private var sparkPaid: Set<String> = []
     private var askedSparkPaid: Set<String> = []
+    /// Rises with each return and each news of a payment, and what it was when Paykit was last asked while the node was off.
+    private var newsCount = 0
+    private var newsAsked = 0
 
     init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.sleep = sleep
@@ -87,7 +90,10 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     /// The app came back to the front or online. Nothing is asked again when nothing can have changed since.
     func returned() {
-        news { $0.reason = $0.reason ?? .returned }
+        news {
+            $0.reason = $0.reason ?? .returned
+            $0.newsCount += 1
+        }
     }
 
     /// The payment method can tell how a payment ended only while the node runs.
@@ -111,6 +117,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             }
             guard end != .notMade else { return }
             $0.callsMade += 1
+            $0.newsCount += 1
             $0.isSettled = false
             $0.isPaymentNew = true
             if end == .undecided {
@@ -123,18 +130,25 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     func ended(_ attempt: PaykitMethodAttempt) {
         news {
             $0.reports[attempt.attemptId] = attempt.state
+            $0.newsCount += 1
             if attempt.state == .paid, attempt.rail == .lightning, attempt.lightningSentOn == .spark {
                 $0.sparkPaid.insert(attempt.attemptId)
             }
         }
     }
 
-    /// Whether Spark paid an attempt Paykit wasn't asked about without the node yet.
+    /// The attempts Spark paid that Paykit is to be asked about without the node, nil for none: each once, and one it couldn't tell
+    /// of again with later news.
     private func takeSparkPaid() -> Set<String>? {
         lock.withLock {
+            if newsCount != newsAsked {
+                askedSparkPaid.subtract(lastUncertain)
+            }
             let new = sparkPaid.subtracting(askedSparkPaid)
+            guard !new.isEmpty else { return nil }
             askedSparkPaid.formUnion(new)
-            return new.isEmpty ? nil : new
+            newsAsked = newsCount
+            return new
         }
     }
 
@@ -200,10 +214,11 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             _ = try? await resume()
         }
         for await _ in wakes {
-            // Spark can tell of a payment without the node, so Paykit is asked once for each.
+            // Spark can tell of a payment without the node.
             if !isNodeRunning(), let taken = takeSparkPaid() {
                 do {
-                    _ = try await resume()
+                    let resumed = try await resume()
+                    lock.withLock { noteUncertain(resumed, after: .ended) }
                 } catch {
                     // Asked again at the next wake, as Paykit didn't hear of them.
                     lock.withLock { askedSparkPaid.subtract(taken) }
@@ -236,17 +251,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             let open = resumed.entries.map { Set($0.filter(\.isOpen).map(\.attemptId)) }
             let hadNode = isNodeRunning()
             lock.withLock {
-                // One that stays uncertain has it ask after one read only, as that holds the wallet. A pause that ends before the
-                // feed was read changes nothing about it.
-                let isAnyNew = !resumed.uncertain.isSubset(of: lastUncertain)
-                if resumed.uncertain.isEmpty {
-                    uncertainSince = nil
-                } else if isAnyNew || ![.read, .stillOpen].contains(reason) {
-                    uncertainSince = resumed.wholeReads
-                } else if uncertainSince != resumed.wholeReads {
-                    uncertainSince = nil
-                }
-                lastUncertain = resumed.uncertain
+                noteUncertain(resumed, after: reason)
                 if hadNode {
                     isSettled = open?.isEmpty == true && callsRunning == 0 && callsMade == callsBefore
                 } else {
@@ -261,6 +266,20 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             lock.withLock { uncertainSince = uncertainSince.map { max($0, readsBefore) } }
             return nil
         }
+    }
+
+    /// One that stays uncertain has it ask after one read only, as that holds the wallet. A pause that ends before the feed was read
+    /// changes nothing about it. Called with the lock held.
+    private func noteUncertain(_ resumed: PaykitResumedPayments, after reason: Reason) {
+        let isAnyNew = !resumed.uncertain.isSubset(of: lastUncertain)
+        if resumed.uncertain.isEmpty {
+            uncertainSince = nil
+        } else if isAnyNew || ![.read, .stillOpen].contains(reason) {
+            uncertainSince = resumed.wholeReads
+        } else if uncertainSince != resumed.wholeReads {
+            uncertainSince = nil
+        }
+        lastUncertain = resumed.uncertain
     }
 
     /// Why Paykit has to ask now, nil when nothing can have ended without it. While it makes a payment, which can take long, only what
