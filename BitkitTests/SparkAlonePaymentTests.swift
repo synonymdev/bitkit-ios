@@ -70,6 +70,57 @@ final class SparkAlonePaymentTests: XCTestCase {
         try await service.send(bolt11: Self.invoice, sparkOnly: true)
     }
 
+    func testSparkSurelyCannotPayOnlyAWalletKnownToHaveNoChannelAndAnInvoiceTheNodeNeverSent() throws {
+        let cannot = { self.service.sparkAloneCannotPay(amountSats: 20, bolt11: Self.invoice) }
+        XCTAssertFalse(cannot(), "Spark covers it")
+        spark.balanceSats = 19
+        XCTAssertTrue(cannot())
+        XCTAssertTrue(service.sparkAloneCannotPay(amountSats: 20, bolt11: nil))
+
+        channelCount = 1
+        XCTAssertFalse(cannot(), "A channel")
+        channelCount = nil
+        XCTAssertFalse(cannot(), "Channels not known")
+        channelCount = 0
+
+        spark.listsPayments = false
+        XCTAssertFalse(cannot(), "Balance not known")
+        spark.listsPayments = true
+
+        try service.recordLdkAttempt(paymentHash: invoiceHash)
+        XCTAssertFalse(cannot(), "The node may have paid it")
+    }
+
+    /// Only what the node couldn't change is refused before it runs.
+    @MainActor
+    func testARequestIsTooLowWithoutTheNodeOnlyWhereNothingElseCanPayIt() {
+        typealias Balances = SendSheet.BalancesWithoutNode
+        let amount: UInt64 = 10000
+        let judge = { (takesAddress: Bool, takesUsdt: Bool, balances: Balances) in
+            SendSheet.tooLowWithoutNode(amountSats: amount, takesAddress: takesAddress, takesUsdt: takesUsdt, balances: balances)
+        }
+        let low = Balances(sparkSats: 500, savingsSats: amount - 1, totalSavingsSats: amount - 1)
+
+        XCTAssertEqual(judge(false, false, Balances(sparkSats: amount)), .spending(amountSats: amount))
+        XCTAssertEqual(judge(true, false, low), .savings(amountSats: amount, balanceSats: amount - 1))
+        XCTAssertNil(judge(false, true, low), "USDT may pay it")
+        XCTAssertNil(judge(false, false, Balances(sparkSats: 500, sparkDepositSats: 1)))
+
+        let waits: [(String, (inout Balances) -> Void)] = [
+            ("Spark may carry it to the address", { $0.sparkSats = amount }),
+            ("Savings not known", { $0.savingsSats = nil }),
+            ("Savings may cover it", { $0.savingsSats = amount }),
+            ("a deposit not confirmed", { $0.totalSavingsSats = amount + 1 }),
+            ("an open transfer", { $0.hasOpenTransfer = true }),
+            ("a hardware wallet", { $0.hasHardwareWallet = true }),
+        ]
+        for (name, change) in waits {
+            var balances = low
+            change(&balances)
+            XCTAssertNil(judge(true, false, balances), name)
+        }
+    }
+
     func testSparkAlonePaysOnlyWhatAWalletKnownToHaveNoChannelCanPayOverIt() throws {
         XCTAssertTrue(sparkAlone())
 

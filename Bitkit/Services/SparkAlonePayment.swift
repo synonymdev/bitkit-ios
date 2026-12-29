@@ -13,6 +13,20 @@ extension LightningService {
             && hasCompleteLdkAttempts
     }
 
+    /// Whether Spark surely can't send `amountSats` of a wallet without channels, so the node's start wouldn't change that. Not
+    /// where a send of `bolt11` may have gone over the node, as that one may have paid it.
+    func sparkAloneCannotPay(amountSats: UInt64, bolt11: String?) -> Bool {
+        guard let sendable = channelFreeRail?.readySendableSats, sendable < amountSats,
+              !ScanPaymentState.mayHaveChannels(publishedChannels: nil, storedChannelCount: storedChannelCount()),
+              hasCompleteLdkAttempts
+        else { return false }
+        guard let bolt11 else { return true }
+        guard let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11),
+              PaykitLivePaymentRails.invoiceRefusal(bolt11: bolt11, amountMsats: nil, now: now()) == nil
+        else { return false }
+        return keptLdkAttempt(paymentHash: String(invoice.paymentHash()), asksNode: false) == .clear
+    }
+
     /// The same for one BOLT11 invoice: also none of its sends went over the node, as only the node tells how that ended.
     /// `amountSats` is the invoice's own where nil.
     func sparkAlonePays(bolt11: String, amountSats: UInt64?) -> Bool {

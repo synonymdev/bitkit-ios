@@ -481,7 +481,12 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             let plan = rails.stagedPlan()
             let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp) ?? plan?.amountSats
             let payable = candidates.filter {
-                isPayable($0, amount: amount, judgesAmount: true, hasRates: false)
+                if $0.identifier == PaykitUsdt.identifier {
+                    // USDT has no use for the node.
+                    guard plan?.rail == .usdt, case .payable = answer($0, amount: amount, plan: plan) else { return false }
+                    return true
+                }
+                return isPayable($0, amount: amount, judgesAmount: true, hasRates: false)
                     && sparkAlonePays($0.identifier, payload: $0.payload, sats: sats, plan: plan)
             }.map(\.id)
             return SelectedEndpoints(payable: payable, undecided: candidates.filter { !payable.contains($0.id) }.map {
@@ -540,6 +545,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             ? Self.covers(balances.onchain, sats, fee: plan.savingsFeeCapSats ?? 0)
             : Self.covers(balances.lightning, sats, fee: 0)
         return isCovered ? .payable : .notNow(Self.balanceTooLow)
+    }
+
+    /// Whether `payment` is in USDT, at the amount the user reviewed with its fee, while USDT is on. Without the review
+    /// `payUsdt` would fail the attempt for good.
+    private func isReviewedUsdt(_ payment: MethodPayment) -> Bool {
+        guard payment.endpoint == PaykitUsdt.identifier, usdt.isTurnedOn(), let units = PaykitUsdt.units(payment.amount),
+              let plan = rails.stagedPlan(for: payment)
+        else { return false }
+        return plan.usdtUnits == units && plan.usdtFeeCap != nil
     }
 
     /// Whether the plan pays a request or period with `payload` from spending over Lightning, and Spark alone pays it now.
@@ -677,12 +691,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Nil, sending nothing, for an attempt that was saved before: its record answers.
     private func payNew(_ payment: MethodPayment) async throws -> MethodOutcome? {
-        // While the node is off only what Spark alone pays is paid or journaled. An attempt journaled before may have gone out.
+        // While the node is off only USDT and what Spark alone pays is paid or journaled. An attempt journaled before may have
+        // gone out.
         let isNodeOn = rails.isNodeRunning()
         if !isNodeOn {
             guard try !isJournaled(payment.attemptId) else { throw MethodError.Unknown(reason: Self.nodeIsOff) }
             let sats = PaykitBitcoin.msats(payment.amount).map(PaykitBitcoin.satsRoundedUp(msats:))
-            guard sparkAlonePays(payment.endpoint, payload: payment.payload, sats: sats, plan: rails.stagedPlan(for: payment)) else {
+            guard isReviewedUsdt(payment)
+                || sparkAlonePays(payment.endpoint, payload: payment.payload, sats: sats, plan: rails.stagedPlan(for: payment))
+            else {
                 throw MethodError.NotSubmitted(reason: Self.nodeIsOff)
             }
         }
