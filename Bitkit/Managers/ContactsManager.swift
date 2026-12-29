@@ -713,7 +713,8 @@ class ContactsManager: ObservableObject {
         if let edit = edits[publicKey] {
             return PubkyContact(publicKey: publicKey, profile: edit.profile.toProfile(publicKey: publicKey))
         }
-        let name = lastSeen?.name ?? legacyNames[publicKey]
+        let seenName = lastSeen?.name.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let name = seenName ?? legacyNames[publicKey]
         return PubkyContact(
             publicKey: publicKey,
             profile: resolvedProfiles[publicKey]?.profile.withNameFallback(name)
