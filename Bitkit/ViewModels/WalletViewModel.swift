@@ -1810,15 +1810,14 @@ class WalletViewModel: ObservableObject {
                 outsideExitSats: outsideExitSats
             )
 
-            // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report. An
-            // exit counts part of Spark's balance in savings, also in a report from before it was cancelled, so what isn't
-            // Spark's is unknown until an update without one.
-            satsWithoutSpark = !isCurrent || beganExiting || state.countsSparkExit || isSparkExiting()
-                ? nil
-                : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
-
             // Update display values with adjusted balances
             if isCurrent {
+                // Stored before the totals, so an app that stops in between never adds Spark's balance to an older report.
+                // An exit counts part of Spark's balance in savings, also in a report from before it was cancelled, so what
+                // isn't Spark's is unknown until an update without one.
+                satsWithoutSpark = beganExiting || state.countsSparkExit || isSparkExiting()
+                    ? nil
+                    : (Int(state.totalLightningSats), Int(state.totalBalanceSats), Int(state.balanceInTransferToSpending))
                 balanceInTransferToSavings = Int(state.balanceInTransferToSavings)
                 balanceInTransferToSpending = Int(state.balanceInTransferToSpending + spark.pendingDepositSats)
                 totalOnchainSats = Int(state.totalOnchainSats)
