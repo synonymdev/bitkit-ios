@@ -672,8 +672,8 @@ actor PaykitContactLists {
         contactsRead(entries, of: wallet, asOf: changes)
         let listed = entries.map { Self.key($0.publicKey) }
         var ended: Set<String> = []
-        let asked = sources.wasReadToEnd(wallet) ? given.subtracting(listed).union(waiting).sorted() : []
-        for contact in asked {
+        for contact in given.subtracting(listed).union(waiting).sorted() {
+            guard sources.wasReadToEnd(wallet) else { break }
             let standing: KeptPeer
             do {
                 standing = try await wallet.keptPeer(peer: PaykitWalletContacts.peer(contact))
@@ -695,8 +695,8 @@ actor PaykitContactLists {
                 break
             }
         }
-        // The read kept above names them still, and the next pass would give them a new list by it.
-        if !ended.isDisjoint(with: listed) {
+        // The read kept above, or one that began before and ends late, can name them: the next pass would give them a new list by it.
+        if !ended.isEmpty {
             contactsChanged()
         }
         return contacts.filter { (listed.contains($0) || added[$0] != nil) && !ended.contains($0) }

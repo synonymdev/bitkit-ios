@@ -2494,10 +2494,14 @@ final class PaykitContactListsTests: XCTestCase {
         let lists = makeLists()
         await receive(lists, wallet)
         // The contacts as read before still name them.
+        let changes = await lists.contactChanges
+        let older = try await PaykitWalletContacts.contacts(in: wallet.allowList())
         await wallet.set(contacts: [])
         await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .used)])
 
         await receive(lists, wallet)
+        // A read that began before the removal ends only now.
+        await lists.contactsRead(older, of: wallet, asOf: changes)
         await receive(lists, wallet)
 
         let (tries, withdrawn, asked) = await (wallet.tries, wallet.withdrawn, wallet.askedStandings)
@@ -2513,6 +2517,8 @@ final class PaykitContactListsTests: XCTestCase {
             let wallet = try makeWallet([alice])
             let lists = makeLists()
             await receive(lists, wallet)
+            let given = try PaykitContactListFile(url: file).load().lists
+            XCTAssertEqual(given.count, 1)
             // The contacts as read before still name them.
             await wallet.set(contacts: [])
             await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .used)])
@@ -2528,6 +2534,7 @@ final class PaykitContactListsTests: XCTestCase {
             XCTAssertEqual(asked, [alice.bytes], "fails=\(fails)")
             XCTAssertEqual(tries.count, 1, "fails=\(fails)")
             XCTAssertEqual(withdrawn, [], "fails=\(fails)")
+            XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, given, "fails=\(fails)")
         }
     }
 
