@@ -1168,7 +1168,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(Set(manager.contacts), Set(prepared))
     }
 
-    func testImportListsTheContactsSavedBeforeAFailureAndRetriesTheRest() async throws {
+    func testImportSavesTheOthersAfterAFailureAndRetriesOnlyTheFailedOne() async throws {
         let host = FakeContactsHost(saved: [])
         await host.failSaves(of: [bobKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
@@ -1180,13 +1180,37 @@ final class ContactsManagerTests: XCTestCase {
             try await manager.importContacts(contacts: [existing] + prepared)
             XCTFail("Import should report the failed save")
         } catch {}
-        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey], "The contact saved before the failure is listed")
+        XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey, carolKey], "The other contacts are saved and listed")
 
         await host.failSaves(of: [])
         try await manager.importContacts(contacts: [existing] + prepared)
         let attempts = await host.saveAttempts
-        XCTAssertEqual(attempts, [aliceKey, bobKey, bobKey, carolKey])
+        XCTAssertEqual(attempts, [aliceKey, bobKey, carolKey, bobKey])
         XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), [dianaKey, aliceKey, bobKey, carolKey])
+    }
+
+    func testImportStopsAtAFailureThatEveryOtherSaveWouldMeet() async {
+        let failures: [Error] = [
+            PaykitContactsError.walletUnavailable,
+            PaykitRequestsError.walletPaused,
+            PubkyServiceError.identityChanged,
+            WalletError.Closed,
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
+        ]
+        for failure in failures {
+            let host = FakeContactsHost(saved: [])
+            await host.failSaves(of: [bobKey], with: failure)
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+            do {
+                try await manager.importContacts(contacts: [aliceKey, bobKey, carolKey].map(makeContact))
+                XCTFail("Import should report \(failure)")
+            } catch {}
+
+            let attempts = await host.saveAttempts
+            XCTAssertEqual(attempts, [aliceKey, bobKey], "\(failure)")
+            XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey], "What is saved stays")
+        }
     }
 
     func testImportThatAResetOvertakesPublishesNothingAndIsCancelled() async {
@@ -2853,6 +2877,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private(set) var saveAttempts: [String] = []
     private var readError: Error?
     private var failingSaves: Set<String> = []
+    private var saveError: Error = TransportError()
     private var failingRemovals: Set<String> = []
     private var removalError: Error = TransportError()
     private var failsBeforeRemoval = false
@@ -2902,8 +2927,9 @@ private actor FakeContactsHost: PaykitContactsHost {
         readError = error
     }
 
-    func failSaves(of keys: Set<String>) {
+    func failSaves(of keys: Set<String>, with error: Error = TransportError()) {
         failingSaves = keys
+        saveError = error
     }
 
     /// `beforeRemoval` is before the wallet would be asked to remove them.
@@ -2962,7 +2988,7 @@ private actor FakeContactsHost: PaykitContactsHost {
             await withCheckedContinuation { heldSaveContinuations.append($0) }
         }
         if failingSaves.contains(publicKey) {
-            throw TransportError()
+            throw saveError
         }
         blockedKeys.removeAll { $0 == publicKey }
         if !savedKeys.contains(publicKey) {

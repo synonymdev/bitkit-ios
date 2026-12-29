@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import os
+import enum Paykit.WalletError
 
 private let pubkyPrefix = "pubky"
 
@@ -1121,10 +1122,10 @@ class ContactsManager: ObservableObject {
 
     /// Saves the selected contacts one by one, skipping those already listed, and remembers the profiles it saves for this
     /// session, so the Contacts list shows them at once rather than only their placeholders. A placeholder for a follow whose
-    /// lookup failed is not remembered, so that profile is still looked up. When a save fails or the import is cancelled,
-    /// the contacts saved before it are still listed and the error is thrown. A reset, another identity's load or a sign-in
-    /// change before or while it runs, such as a sign-out, stops it with `CancellationError`: it adds nothing to the next
-    /// session's list.
+    /// lookup failed is not remembered, so that profile is still looked up. A contact whose save fails doesn't stop the
+    /// others; what `endsImport` names does, and so does a cancellation. The contacts saved are listed either way, and the
+    /// error that stopped it, or else the first one, is thrown. A reset, another identity's load or a sign-in change before or
+    /// while it runs, such as a sign-out, stops it with `CancellationError`: it adds nothing to the next session's list.
     func importContacts(contacts selected: [PubkyContact]) async throws {
         let isCurrent = signInCheck()
         guard isCurrent() else { throw CancellationError() }
@@ -1146,8 +1147,11 @@ class ContactsManager: ObservableObject {
                 try await savePicked(contact.publicKey, of: owner, while: isCurrent)
                 imported.append(contact)
             } catch {
-                failure = error
-                break
+                if Self.endsImport(error) {
+                    failure = error
+                    break
+                }
+                failure = failure ?? error
             }
         }
 
@@ -1174,6 +1178,19 @@ class ContactsManager: ObservableObject {
         Logger.info("Imported \(imported.count) new contacts", context: "ContactsManager")
         if let failure {
             throw failure
+        }
+    }
+
+    /// Whether the saves after the one that failed with `error` would fail too: the wallet is closed or another phone took
+    /// it over, the identity changed, or its server can't be reached or asks to wait.
+    private nonisolated static func endsImport(_ error: Error) -> Bool {
+        switch error {
+        case is CancellationError, PaykitContactsError.walletUnavailable, PubkyServiceError.identityChanged,
+             PubkyServiceError.sessionNotActive, WalletError.Closed:
+            true
+        default:
+            PaykitWalletPause.isRefusal(error) || PaykitWalletService.lacksConnection(error)
+                || PaykitWalletService.pauseAsked(by: error) > .zero
         }
     }
 
