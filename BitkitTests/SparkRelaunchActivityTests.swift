@@ -341,7 +341,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
             (.failed, .failed),
         ]
 
-        for (invoice, taken) in [("lnbcrt1", [true, false, false, false, false, false]), ("ethereum:0x1", [true, false, false, true, false, false])] {
+        for (invoice, taken) in [("lnbcrt1", [true, false, false, false, false, false]), ("ethereum:0x1", [true, true, true, true, false, false])] {
             for ((stored, reported), isTaken) in zip(states, taken) {
                 var row = settled
                 (row.status, row.invoice) = (stored, invoice)
