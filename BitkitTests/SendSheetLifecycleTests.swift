@@ -909,12 +909,16 @@ final class SendSheetLifecycleTests: XCTestCase {
 
     /// The node off, the node started before the app saw it run, and the node running.
     func testAReviewSparkAlonePaysNeverWaitsWhileTheNodeComesUp() {
-        for isNodeRunning in [false, false, true] {
-            XCTAssertFalse(SendSheet.waitsForNode(
+        func waits(isNodeRunning: Bool, isPaykitPayment: Bool) -> Bool {
+            SendSheet.waitsForNode(
                 isNodeRunning: isNodeRunning, isLightningPayment: true, hasAnyChannels: false, hasUsableChannels: false, sparkCanPay: true,
-                isPaykitPayment: false
-            ))
+                isPaykitPayment: isPaykitPayment
+            )
         }
+        for isNodeRunning in [false, true] {
+            XCTAssertFalse(waits(isNodeRunning: isNodeRunning, isPaykitPayment: false))
+        }
+        XCTAssertTrue(waits(isNodeRunning: false, isPaykitPayment: true), "A Paykit payment Spark alone can't make")
     }
 
     func testAContactPaymentReadWithoutTheNodeWaitsForIt() {
