@@ -682,15 +682,19 @@ final class PaykitPaymentResumesTests: XCTestCase {
         XCTAssertEqual(clock.pauses.count, 7, "None once nothing is open")
     }
 
+    /// A payment under an Allowance waits until Paykit was asked.
     func testAResumeThatFailedIsRepeatedAfterThePause() async throws {
         payments.error = URLError(.notConnectedToInternet)
         try await whileOpen {
             try await waitUntil { clock.pauses == [.seconds(60)] }
+            XCTAssertTrue(resumes.isOwed)
             clock.endLast()
             try await waitUntil { clock.pauses == [.seconds(60), .seconds(120)] }
+            XCTAssertTrue(resumes.isOwed)
             payments.error = nil
             clock.endLast()
             try await expect(3)
+            XCTAssertFalse(resumes.isOwed)
         }
         XCTAssertEqual(clock.pauses.count, 2)
     }
@@ -775,9 +779,11 @@ final class PaykitPaymentResumesTests: XCTestCase {
             payments.error = URLError(.notConnectedToInternet)
             resumes.feedWasRead()
             try await expect(2)
+            XCTAssertTrue(resumes.isOwed)
             payments.error = nil
             resumes.feedWasRead()
             try await expect(3)
+            XCTAssertFalse(resumes.isOwed)
             resumes.feedWasRead()
             try await expect(3)
         }

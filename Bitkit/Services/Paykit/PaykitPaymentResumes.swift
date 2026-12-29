@@ -88,6 +88,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     private var newsAsked = 0
     /// Whether Paykit is asked right now for what `isOwed` tells of.
     private var isAskingOwed = false
+    /// Whether Paykit couldn't be asked for that, and wasn't since.
+    private var isRetryOwed = false
     /// Whether the node was off when that was last looked at, so that Paykit isn't asked before it runs.
     private var isWithoutNode = false
     private var waits: [UUID: AsyncStream<Void>.Continuation] = [:]
@@ -129,7 +131,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// Called with the lock held.
     private var isOwedNow: Bool {
         guard waking != nil, !isWithoutNode else { return false }
-        return isAskingOwed || reason?.waitsForPayments == true || uncertainSince.values.contains { readsAnswered > $0 }
+        return isAskingOwed || isRetryOwed || reason?.waitsForPayments == true || uncertainSince.values.contains { readsAnswered > $0 }
     }
 
     /// Returns once nothing of that is owed, or at `deadline`.
@@ -230,6 +232,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             lastUncertain = []
             lastOpen = []
             uncertainSince = [:]
+            isRetryOwed = false
             isPaymentNew = false
             reports = [:]
             sparkPaid = []
@@ -325,6 +328,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             let hadNode = isNodeRunning()
             lock.withLock {
                 noteUncertain(resumed, after: reason)
+                isRetryOwed = false
                 if hadNode {
                     isSettled = open?.isEmpty == true && callsRunning == 0 && callsMade == callsBefore
                 } else {
@@ -336,7 +340,10 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         } catch {
             Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
             // What a read had it ask is made up for after the next one, whatever else did too.
-            lock.withLock { uncertainSince = uncertainSince.mapValues { max($0, readsBefore) } }
+            lock.withLock {
+                uncertainSince = uncertainSince.mapValues { max($0, readsBefore) }
+                isRetryOwed = isRetryOwed || isAskingOwed
+            }
             return nil
         }
     }
