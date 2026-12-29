@@ -6,25 +6,26 @@ import Paykit
 struct PaykitPushTap: Equatable, Sendable {
     let id: PaykitIncomingRequest.ID
     let identity: String
-    let appId: Data
+    /// The installation whose alert it was. Nil for an alert the installation no longer knows, as once its request ended, which then
+    /// opens nothing.
+    let appId: Data?
 
     init?(userInfo: [AnyHashable: Any], store: PaykitPushContext.Store = .live) {
         guard let key = userInfo[PaykitPushContext.requestKey] as? String,
-              let identity = userInfo[PaykitPushContext.identityKey] as? String,
-              let context = store.notified(key, identity: identity),
+              let identity = userInfo[PaykitPushContext.identityKey] as? String, store.load()?.identity == identity,
               let id = PaykitShownRequests.requestId(key), id.periodStart == nil,
               id.request.payee.count == 32, id.request.requestHash.count == 32, PaykitShownRequests.text(id) == key
         else { return nil }
         self.id = id
         self.identity = identity
-        appId = context.appId
+        appId = store.notified(key, identity: identity)?.appId
     }
 
     /// A foreground refresh can run before the wallet has loaded. Only a known result ends a claimed shortcut.
     static func keepDelivered(
         _ info: [AnyHashable: Any], settled: Set<PaykitIncomingRequest.ID>, store: PaykitPushContext.Store = .live
     ) -> Bool {
-        guard let tap = PaykitPushTap(userInfo: info, store: store) else { return false }
+        guard let tap = PaykitPushTap(userInfo: info, store: store), tap.appId != nil else { return false }
         return !settled.contains(tap.id)
     }
 

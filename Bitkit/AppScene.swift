@@ -1663,13 +1663,15 @@ struct AppScene: View {
         return true
     }
 
+    /// A tapped request alert opens that request alone, once a payment request may be shown, or says why it can't be paid. No other
+    /// request opens in its place.
     private func openNotifiedRequest() async {
         let pending = PaykitPushTap.Pending.shared
         guard let tap = pending.tap, canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession else { return }
         guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity), tap.matches(PaykitPushContext.load())
         else {
             pending.tap = nil
-            presentIfReady()
+            PaymentRequestObstacle.unavailable.toast(in: app)
             return
         }
         paymentRequestPresenter.reset()
@@ -1680,7 +1682,7 @@ struct AppScene: View {
                     && PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity)
                     && tap.matches(PaykitPushContext.load())
             },
-            onEnded: presentIfReady
+            onEnded: { $0.toast(in: app) }
         )
     }
 

@@ -221,30 +221,39 @@ final class PaymentRequestsModelTests: XCTestCase {
         let pending = try tapped(received(1).id)
         host.incoming = [received(2), received(1)]
         var unlocked = false
-        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { XCTFail("The tap has not ended") })
+        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { _ in XCTFail("The tap has not ended") })
         XCTAssertEqual(host.reads, 0)
         unlocked = true
         host.beforePeriods = { unlocked = false }
-        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { XCTFail("The tap has not ended") })
+        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { _ in XCTFail("The tap has not ended") })
         XCTAssertNil(model.opening)
         XCTAssertNotNil(pending.tap)
         host.beforePeriods = nil
         unlocked = true
-        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { XCTFail("The tap has not ended") })
+        await model.openNotified(of: pending, canOpen: { unlocked }, onEnded: { _ in XCTFail("The tap has not ended") })
         XCTAssertNil(pending.tap)
         XCTAssertTrue(model.isOpening(received(1).id))
     }
 
-    func testOldNotificationNeverOpensADifferentRequestOrOneNoLongerPayable() async throws {
-        for status: OneTimeRequestStatus in [.paid, .cancelled, .expired, .blocked, .held, .beingPaidHere, .mayBePaid] {
+    func testOldNotificationOpensNoOtherRequestAndTellsWhyItsOwnCantBePaid() async throws {
+        var waiting = received(1)
+        waiting.awaitsAutomaticPayment = true
+        let cases: [(request: PaykitIncomingRequest?, obstacle: PaymentRequestObstacle)] = [
+            (nil, .unavailable), (received(1, status: .cancelled), .unavailable), (received(1, status: .blocked), .unavailable),
+            (received(1, status: .paid), .alreadyPaid), (received(1, status: .beingPaidHere), .beingPaid), (waiting, .beingPaid),
+            (received(1).shownBeingPaidAutomatically(), .beingPaid), (received(1, status: .mayBePaid), .mayBePaid),
+            (received(1, status: .held), .mayBePaid), (received(1).shownBehind(), .mayBePaid),
+            (received(1, status: .expired), .expired), (received(1, expiresIn: -1), .expired),
+        ]
+        for (request, obstacle) in cases {
             let pending = try tapped(received(1).id)
-            host.incoming = [received(2), received(1, status: status)]
-            var resumes = 0
+            host.incoming = [received(2)] + (request.map { [$0] } ?? [])
+            var told = [PaymentRequestObstacle]()
             await model.openNotified(of: pending, canOpen: { true }, onEnded: {
                 XCTAssertNil(pending.tap)
-                resumes += 1
+                told.append($0)
             })
-            XCTAssertEqual(resumes, 1, "The ordinary presenter can check the other waiting request")
+            XCTAssertEqual(told, [obstacle], "\(String(describing: request?.status))")
             XCTAssertNil(pending.tap)
             XCTAssertNil(model.opening)
         }

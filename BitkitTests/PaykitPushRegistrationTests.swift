@@ -185,23 +185,29 @@ final class PaykitPushRegistrationTests: XCTestCase {
         let id = PaykitIncomingRequest.ID(request: request)
         let period = PaykitIncomingRequest.ID(request: request, periodStart: 4)
         let info = [PaykitPushContext.requestKey: PaykitShownRequests.text(id), PaykitPushContext.identityKey: context().identity]
+        // Nil without a tap, false for one that only says that its request is gone.
+        func opens() -> Bool? {
+            PaykitPushTap(userInfo: info, store: store).map { $0.id == id && $0.matches(store.load()) }
+        }
         try store.save(context())
-        XCTAssertNil(PaykitPushTap(userInfo: info, store: store))
+        XCTAssertEqual(opens(), false)
         XCTAssertEqual(store.claimFirst([period, id], for: context()), id)
         try store.save(context(name: "Bob"))
         XCTAssertNil(store.claimFirst([id], for: context(name: "Bob")))
-        XCTAssertEqual(PaykitPushTap(userInfo: info, store: store)?.id, id)
+        XCTAssertEqual(opens(), true)
         XCTAssertEqual(AppDelegate.foregroundPresentationOptions(for: info), [])
         var another = info
         another[PaykitPushContext.identityKey] = "another"
         XCTAssertNil(PaykitPushTap(userInfo: another, store: store))
         store.forgetNotified([id], for: context(name: "Bob"))
-        XCTAssertNil(PaykitPushTap(userInfo: info, store: store))
+        XCTAssertEqual(opens(), false)
         XCTAssertEqual(store.claimFirst([id], for: context(name: "Bob")), id)
         try store.save(context(app: 2))
         try store.suspend(context(name: "Bob").installation)
         XCTAssertEqual(store.load(), context(app: 2))
         XCTAssertNil(store.claimFirst([id], for: context(name: "Bob")))
-        XCTAssertNil(PaykitPushTap(userInfo: info, store: store))
+        XCTAssertEqual(opens(), false)
+        try store.suspend(context(app: 2).installation)
+        XCTAssertNil(opens())
     }
 }
