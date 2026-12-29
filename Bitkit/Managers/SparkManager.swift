@@ -487,8 +487,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let secret = try SparkSendKey.secret(seed: mnemonicToSeed(mnemonicPhrase: mnemonic, passphrase: passphrase))
         var config = Self.sdkConfig(network: network, apiKey: Env.breezApiKey, isExiting: isExiting)
         let chainAPI = try Self.configureLocalSpark(&config)
-        let storageDir = Env.sparkStorage(walletIndex: walletIndex)
-        try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+        let storageDir = try SparkStorage(walletIndex: walletIndex).prepare()
         // What `BreezSdkSpark.connect` builds, plus our own chain service where Env names one.
         let builder = SdkBuilder(config: config, seed: .mnemonic(mnemonic: mnemonic, passphrase: passphrase))
         await builder.withDefaultStorage(storageDir: storageDir.path)
@@ -648,7 +647,7 @@ final class SparkManager: ChannelFreeLightningRail {
         crossChainSends = SparkCrossChainSendGuard()
         try Self.removeIfPresent(Self.settledUnseenHoldUrl)
         onStateChanged?()
-        try Self.removeIfPresent(Env.sparkStorage(walletIndex: walletIndex))
+        try SparkStorage(walletIndex: walletIndex).delete()
         try Self.removeIfPresent(Env.sparkExitRestore(walletIndex: walletIndex))
         // The exit's own wipe only logs a failed delete: here it throws, so the wipe is retried, and covers the wiped
         // wallet's index even when the exit manager holds another one.

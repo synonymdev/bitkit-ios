@@ -89,7 +89,7 @@ final class SparkExitRegtestTests: XCTestCase {
         defer {
             try? Keychain.delete(key: .bip39Mnemonic(index: walletIndex))
             try? store.delete()
-            try? FileManager.default.removeItem(at: Env.sparkStorage(walletIndex: walletIndex))
+            try? SparkStorage(walletIndex: walletIndex).delete()
         }
         let funding = try SparkExitFundingKey.derive(index: 0, mnemonic: mnemonic, passphrase: nil, network: .regtest)
         var record = SparkExitRecord(

@@ -22,8 +22,12 @@ document covers how the app sets up the SDK and when it uses Spark; the emergenc
 ## SDK setup
 
 `SparkManager.connect` builds the SDK from the wallet's mnemonic and passphrase, with its default storage under
-`<network>/wallet<N>/spark` in the `group.bitkit` App Group. The Spark wallet derives its keys on its own path
+`<network>/wallet<N>/spark` in the app's own Application Support folder. The Spark wallet derives its keys on its own path
 (`m/8797555'`), so its funds never mix with the LDK node's.
+
+Keep that database out of the `group.bitkit` App Group: iOS kills a suspended app that holds a lock on a file there
+(`0xdead10cc`), and the SDK writes from its own sync tasks, which the app can't wrap in background time. Versions up to
+3.2.1 kept it there; `SparkStorage` moves it once, before the SDK connects.
 
 `SparkManager.sdkConfig` applies Bitkit's settings over the SDK defaults, on every network:
 
