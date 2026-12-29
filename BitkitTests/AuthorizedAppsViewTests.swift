@@ -144,6 +144,8 @@ final class AuthorizedAppsViewTests: XCTestCase {
 
     @MainActor
     func testWhoManagesThePubkyStaysShownAsTheUserComesBackAndNothingLoads() async throws {
+        try isolateKeychain(.pubkySecretKey)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(String(repeating: "11", count: 32).utf8))
         let isRefused = expectation(description: "Another app manages the pubky")
         let isFailed = expectation(description: "The apps can't be read again")
         isFailed.assertForOverFulfill = false
@@ -176,6 +178,7 @@ final class AuthorizedAppsViewTests: XCTestCase {
 
         let shown = try texts(of: window)
         XCTAssertTrue(shown.contains("another app or device"), shown)
+        XCTAssertTrue(shown.contains("manage this pubky in bitkit"), shown)
     }
 
     @MainActor

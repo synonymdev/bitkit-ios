@@ -6870,7 +6870,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         var listener: AnyCancellable?
         defer { listener?.cancel() }
         try await whileTheFeedRuns(wallet) {
-            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 }
+            // The first read's notices are asked for twice as well, and there are none.
+            try await waitUntil { wallet.feedWaits == 1 && wallet.count(of: "history") == 2 && wallet.count(of: "notices") >= 2 }
             listener = PaykitStoreBackups.shared.changedPublisher.sink { asked.withLock { $0 += 1 } }
 
             wallet.standingNotices.withLock { $0 = [.fake("elsewhere", .settlementCreditedElsewhere)] }
