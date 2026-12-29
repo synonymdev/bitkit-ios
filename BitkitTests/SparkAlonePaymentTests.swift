@@ -31,7 +31,10 @@ final class SparkAlonePaymentTests: XCTestCase {
         let paysWithoutNode = service.sparkPaysWithoutNode
         recorded = { nil }
         service.sparkPaysWithoutNode = { [unowned self] bolt11, sats in
-            await service.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats, activity: { _ in try recorded() })
+            await service.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats, activity: { id in
+                XCTAssertEqual(id, try? String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash()))
+                return try recorded()
+            })
         }
         spark = FakeSpark()
         nodeAsked = 0
@@ -176,7 +179,9 @@ final class SparkAlonePaymentTests: XCTestCase {
         let service = service
         let hash = try invoiceHash
         var isNodeSendAdmitted = false
-        spark.whilePreparing = {
+        // As Spark lists its payments, so before it holds the hash itself.
+        spark.whileListing = {
+            guard !isNodeSendAdmitted else { return }
             do {
                 try service.admitSend(paymentHash: hash, on: .ldk, since: service.attemptMark)
                 isNodeSendAdmitted = true
