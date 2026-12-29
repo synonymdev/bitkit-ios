@@ -225,6 +225,27 @@ final class PaykitPushRegistrationTests: XCTestCase {
         XCTAssertEqual(calls, ["withdrew", "registered"])
     }
 
+    /// Another pubky can sign in while the withdrawal of the one before still fails, or without one if its wallet never opened.
+    func testThePauseAfterAFailedCallIsNeitherForTheNextPubkyNorForARegistrationThatWent() async throws {
+        let now = ContinuousClock.now
+        let registration = PaykitPushRegistration(store: store, now: { now })
+        var calls = [String]()
+        func fail(app: UInt8, _ call: String) async throws {
+            try await registration.register(context(app: app), token: "token", attempt: PaykitOpenAttempt()) {
+                calls.append(call)
+                throw URLError(.timedOut)
+            }
+        }
+        try await fail(app: 1, "first")
+        try await fail(app: 2, "next")
+        await registration.withdraw(context(app: 2).installation) { throw URLError(.notConnectedToInternet) }
+        try await fail(app: 3, "after a failed withdrawal")
+        try await fail(app: 3, "too soon")
+        registration.forgetRegistration()
+        try await fail(app: 3, "went")
+        XCTAssertEqual(calls, ["first", "next", "after a failed withdrawal", "went"])
+    }
+
     func testFailedWithdrawalSurvivesRestartWithoutNamesOrRequestsUntilSameInstallationCanRetry() async throws {
         var now = ContinuousClock.now
         let registration = PaykitPushRegistration(store: store, now: { now })

@@ -20,8 +20,8 @@ final class PaykitPushRegistration {
     private var registered: (registration: Registration, at: Date)?
     private var active: PaykitPushContext.Installation?
     private var selection = UUID()
-    /// Set while push calls fail, until the user opts out or the identity leaves.
-    private var retry: (pause: Duration, at: ContinuousClock.Instant)?
+    /// Set while push calls of an installation fail, until the user opts out or the identity leaves.
+    private var retry: (installation: PaykitPushContext.Installation, pause: Duration, at: ContinuousClock.Instant)?
 
     private struct Registration: Equatable {
         let installation: PaykitPushContext.Installation
@@ -92,10 +92,10 @@ final class PaykitPushRegistration {
         active = installation
         let task = Task { [pending] in
             await pending?.value
-            guard attempt.isCurrent, !isRegistered(registration), active == installation, !waitsToRetry else { return }
+            guard attempt.isCurrent, !isRegistered(registration), active == installation, !waitsToRetry(installation) else { return }
             registered = nil
             do {
-                try await makeCall(send)
+                try await makeCall(for: installation, send)
                 if attempt.isCurrent, active == installation {
                     registered = (registration, date())
                 }
@@ -135,6 +135,7 @@ final class PaykitPushRegistration {
     /// The registration went, or is another phone's since this one last had the wallet. So the next refresh registers this phone again.
     func forgetRegistration() {
         registered = nil
+        retry = nil
     }
 
     /// Whether the registration ended by what these events of a read tell, as after the identity moved to another server, and no newer one
@@ -151,7 +152,7 @@ final class PaykitPushRegistration {
 
     func finishWithdrawal(_ installation: PaykitPushContext.Installation, send: @escaping () async throws -> Void) async -> Bool {
         guard store.owesWithdrawal(installation) else { return true }
-        guard !waitsToRetry else { return false }
+        guard !waitsToRetry(installation) else { return false }
         await withdraw(installation, send: send)
         return !store.owesWithdrawal(installation)
     }
@@ -182,13 +183,13 @@ final class PaykitPushRegistration {
         }
     }
 
-    private var waitsToRetry: Bool {
-        retry.map { now() < $0.at } ?? false
+    private func waitsToRetry(_ installation: PaykitPushContext.Installation) -> Bool {
+        retry.map { $0.installation == installation && now() < $0.at } ?? false
     }
 
     /// The wallet answers nothing else during a push call, which can take long where a server doesn't answer. So the reads of the feed,
     /// which come every minute, try one that failed again only after a pause that grows.
-    private func makeCall(_ send: () async throws -> Void) async throws {
+    private func makeCall(for installation: PaykitPushContext.Installation, _ send: () async throws -> Void) async throws {
         do {
             try await send()
             retry = nil
@@ -197,8 +198,9 @@ final class PaykitPushRegistration {
             // No call was made, or the wallet closed under it.
             case is CancellationError, WalletError.Closed: break
             default:
-                let pause = retry.map { min($0.pause * 2, Self.retryPauses.longest) } ?? Self.retryPauses.first
-                retry = (pause, now().advanced(by: max(pause, PaykitWalletService.pauseAsked(by: error))))
+                let earlier = retry?.installation == installation ? retry?.pause : nil
+                let pause = earlier.map { min($0 * 2, Self.retryPauses.longest) } ?? Self.retryPauses.first
+                retry = (installation, pause, now().advanced(by: max(pause, PaykitWalletService.pauseAsked(by: error))))
             }
             throw error
         }
@@ -237,7 +239,7 @@ final class PaykitPushRegistration {
             await pending?.value
             guard store.owesWithdrawal(installation) else { return }
             do {
-                try await makeCall(send)
+                try await makeCall(for: installation, send)
                 try store.withdrawn(installation)
             } catch {
                 Logger.warn("Could not withdraw request notifications", context: "PaykitPush")
