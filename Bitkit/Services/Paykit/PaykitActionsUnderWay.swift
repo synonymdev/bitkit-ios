@@ -30,6 +30,10 @@ final class PaykitActionsUnderWay {
         var record: Data?
         /// Whether the user is to be told when it isn't confirmed in time: once, and not after Paykit answered.
         var tellsUnconfirmed = true
+        /// How many steps of its call are done: the time it may take to answer counts from the last one.
+        var finishedSteps = 0
+        /// Whether Paykit confirmed it while its call was still reading what came of it.
+        var isConfirmed = false
         /// Whether something that Paykit had kept was refused since this began.
         var mayBeRefused = false
     }
@@ -96,9 +100,24 @@ final class PaykitActionsUnderWay {
         return true
     }
 
+    /// The call for what is under way for `subject` got one step further.
+    func finishedStep(on subject: Subject) {
+        underWay[subject]?.finishedSteps += 1
+    }
+
+    func finishedSteps(on subject: Subject) -> Int {
+        underWay[subject]?.finishedSteps ?? 0
+    }
+
     /// Paykit confirmed what is under way for `subject`, whose call still reads what came of it.
     func wasConfirmed(_ subject: Subject) {
         underWay[subject]?.tellsUnconfirmed = false
+        underWay[subject]?.isConfirmed = true
+        finishedStep(on: subject)
+    }
+
+    func isConfirmed(_ subject: Subject) -> Bool {
+        underWay[subject]?.isConfirmed ?? false
     }
 
     /// The feed was read to its end by a read that began at `start`, which sent what Paykit had kept until then.

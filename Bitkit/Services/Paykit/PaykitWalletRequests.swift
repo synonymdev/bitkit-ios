@@ -1075,11 +1075,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard await !PubkyProfileManager.isProfileDeletionInFlight, !automaticPayments().isBeingDeleted(id.payee) else {
             throw PaykitRequestsError.walletUnavailable
         }
+        let subject = PaykitActionsUnderWay.Subject.subscription(.incoming(id))
         let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = try await orderWork {
             let wallet = try await openWallet()
+            // The sheet waits anew after each step: here Paykit's turn has come.
+            await PaykitActionsUnderWay.shared.finishedStep(on: subject)
             let proposal = try? await wallet.recurringRequestNow(id)
             let held = isHoldShown ? proposal?.held : nil
             let due = await duePeriod(of: proposal, held: held)
+            await PaykitActionsUnderWay.shared.finishedStep(on: subject)
             do {
                 let sent = try await sending {
                     try await wallet.acceptSubscription(
@@ -1232,6 +1236,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try await readFeedForReview(wallet)
         } else {
             try await readFeedByHand(wallet)
+            // Only an acceptance asks without a review.
+            await PaykitActionsUnderWay.shared.finishedStep(on: .subscription(.incoming(id)))
         }
         let paysFor = PaykitIncomingRequest.ID(request: id, periodStart: period.startsAt).journalKey
         return try await destinations(PaykitPreview(hasRates: hasRates, paysFor: paysFor), held: held, isReviewed: isReviewed) {

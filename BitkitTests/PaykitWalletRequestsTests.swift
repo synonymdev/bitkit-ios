@@ -10821,6 +10821,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(accepted, 1)
     }
 
+    /// The sheet waits anew after each: Paykit's turn has come, the feed is read, and so are the ways to pay.
+    @MainActor
+    func testAnAcceptanceTellsTheSheetWhichStepsAreDone() async throws {
+        let payee = try key(3).bytes
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        let subject = PaykitActionsUnderWay.Subject.subscription(.incoming(id))
+        let underWay = PaykitActionsUnderWay.shared
+        defer { underWay.reset() }
+        let now = Date().paykitMs
+        for (start, steps) in [(now - dayMs / 2, 3), (now + dayMs, 2)] {
+            await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: start)])
+            let host = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
+
+            let done = try await underWay.run(.accept, on: subject) {
+                _ = try await host.acceptSubscription(id, isHoldShown: false)
+                return underWay.finishedSteps(on: subject)
+            }
+
+            XCTAssertEqual(done, steps)
+        }
+    }
+
     func testAnAcceptanceApprovesNoPaymentThatCantFollowIt() async throws {
         let payee = try key(3).bytes
         let id = RequestId(payee: payee, requestHash: requestId.requestHash)

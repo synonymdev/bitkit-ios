@@ -158,6 +158,7 @@ final class SubscriptionsModel {
         // The lists can wait for the wallet, which may be busy for long.
         underWay.wasConfirmed(.subscription(proposal.id))
         let accepted = try await host.incomingSubscriptions()
+        underWay.finishedStep(on: .subscription(proposal.id))
         guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
@@ -961,11 +962,16 @@ struct SubscriptionSheet: View {
                 allowances.shows(allowance.record, for: contact)
             }
         }
-        .task(id: awaited) {
+        .task(id: awaited.map { AwaitedAnswer(subject: $0, finishedSteps: model.underWay.finishedSteps(on: $0)) }) {
             guard let subject = awaited else { return }
             try? await Task.sleep(for: answerLimit ?? Self.answerLimit(for: subject))
             // The answer can have come just now.
             guard !Task.isCancelled, awaited != nil else { return }
+            // Paykit accepted and only the lists are still to come, so the sheet says so instead of closing.
+            if case let .review(subscription) = route, model.underWay.isConfirmed(subject) {
+                route = .success(subscription)
+                return
+            }
             tellUnconfirmed(subject)
             // As when the user closes it: Paykit's call goes on, and the list shows what it is about as it is.
             close(reason: "Paykit takes long to answer")
@@ -973,6 +979,12 @@ struct SubscriptionSheet: View {
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
+    }
+
+    /// Each finished step of the call starts the wait for its answer anew.
+    private struct AwaitedAnswer: Equatable {
+        let subject: PaykitActionsUnderWay.Subject
+        let finishedSteps: Int
     }
 
     /// What its button shows as under way, also from a sheet closed since then. Not a new Allowance, which no list would show.
@@ -1082,6 +1094,10 @@ struct SubscriptionSheet: View {
         }
         // The payment opens only while the app is in front.
         await PushNotificationManager.shared.decidePermission()
+        // It says "Subscribed" already, as the lists took too long: nothing is paid from it any more, so the payment stays due.
+        if case .success = route {
+            return
+        }
         if let due, await paymentRequests.openFirstPayment(due, in: sheets, isOpen: { isOpen }) {
             // The payment took its place, or the user let go of a sheet they were swiping down.
             close(reason: "Subscription accepted")
