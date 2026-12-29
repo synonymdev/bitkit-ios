@@ -457,6 +457,7 @@ struct AppScene: View {
                 }
             }
             .onChange(of: pubkyProfile.automaticPaykitSession, initial: true) {
+                paymentRequestPresenter.forgetFailed()
                 presentIfReady()
                 PaykitAutomaticPayments.profile = pubkyProfile
                 Task { await PaykitAutomaticPayments.shared.payWaiting() }
@@ -1488,6 +1489,9 @@ struct AppScene: View {
         PaykitBackgroundClose.shared.sceneChanged(to: newPhase)
 
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
+        if returnedFromBackground {
+            paymentRequestPresenter.forgetFailed()
+        }
 
         if newPhase == .active {
             WakeManager.shared.sceneBecameActive()
@@ -1689,7 +1693,7 @@ struct AppScene: View {
 
     /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
     /// opened, so with an `opening`, says why it can't be paid now; one that opened by itself, with its `destinations`, tries
-    /// again later. Returns whether Send shows it.
+    /// again once the app next comes back to the front. Returns whether Send shows it.
     @discardableResult
     private func openPaymentRequest(
         _ request: PaykitIncomingRequest, opening: PaymentRequestsModel.Opening? = nil, destinations: [PaykitDestination] = []
@@ -1721,11 +1725,14 @@ struct AppScene: View {
             }
             let wasCurrent = isCurrent(preparation)
             endPaymentRequestPreparation(preparation)
-            if wasCurrent, opening != nil {
-                obstacle?.toast(in: app)
-                if obstacle == .alreadyPaid || obstacle == .unavailable {
-                    PaykitWalletRequests.shared.foundEnded()
-                }
+            guard wasCurrent else { return }
+            guard opening != nil else {
+                paymentRequestPresenter.openingFailed(request.id)
+                return
+            }
+            obstacle?.toast(in: app)
+            if obstacle == .alreadyPaid || obstacle == .unavailable {
+                PaykitWalletRequests.shared.foundEnded()
             }
         }
         return true

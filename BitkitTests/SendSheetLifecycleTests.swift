@@ -1114,18 +1114,18 @@ final class SendSheetLifecycleTests: XCTestCase {
         defer { close(sheets, window) }
         // Sheets slide only in a window of the scene.
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        func open() throws -> UUID {
-            let preparation = PaymentRequestPreparation(request: oneTimeRequest(), identity: "payer")
+        func open(_ request: PaykitIncomingRequest) throws -> UUID {
+            let preparation = PaymentRequestPreparation(request: request, identity: "payer")
             sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
             return try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
         }
         try await Task.sleep(for: .milliseconds(300))
 
-        _ = try open()
+        _ = try open(oneTimeRequest())
         try await Task.sleep(for: .milliseconds(70))
         sheets.hideSheet(reason: "The first request ended")
         try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
-        let next = try open()
+        let next = try open(oneTimeRequest(hash: 4))
         try await Task.sleep(for: .seconds(2))
         XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, next, "The next request stays open")
 
@@ -1214,10 +1214,10 @@ final class SendSheetLifecycleTests: XCTestCase {
         return (host, requests, clock, sheets, window)
     }
 
-    private func oneTimeRequest(status: OneTimeRequestStatus = .open) -> PaykitIncomingRequest {
+    private func oneTimeRequest(hash: UInt8 = 2, status: OneTimeRequestStatus = .open) -> PaykitIncomingRequest {
         PaykitIncomingRequest(
             OneTimeRequest(
-                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: hash, count: 32)), record: Data([3]),
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil,
                 proposalExpiresAtMs: Date().addingTimeInterval(3600).paykitMs, status: status, held: nil, manualOnly: true,
                 divergent: false, receipt: nil
