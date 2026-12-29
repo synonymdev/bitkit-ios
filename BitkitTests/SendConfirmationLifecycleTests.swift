@@ -1179,13 +1179,12 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         let payment = try firstPayment()
         let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: payment)
         defer { close(window) }
-        app.paykitSwapRoute = PaykitSwapRoute(
-            endpoint: PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress),
-            quote: PubkySwapRouteQuote(
-                offer: PubkySwapOffer(provider: "provider", pairId: "pair", offerJson: "{}"), deliveredSat: 2500, debitSat: 2800,
-                feeBreakdown: [], validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
-            )
-        )
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        app.paykitSwapRoute = PaykitSwapRoute(endpoint: endpoint, quote: PubkySwapRouteQuote(
+            providerPubky: "provider", quoteId: "quote-1", endpoint: endpoint, deliveredSat: 2500, lockSat: 2500, debitSat: 2800,
+            serviceFeeSat: 300, providerOnchainFeeSat: 0, claimFeeSat: 0, totalFeeSat: 300, atomicity: "",
+            validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600, providersQuoted: 1
+        ))
         app.selectedWalletToPayFrom = .lightning
         setup.isPending = false
         await waitUntil { !setup.pinChecks.isEmpty || !payment.isAutomatic }
