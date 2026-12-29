@@ -269,7 +269,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
         for status in [LDKNode.PaymentStatus.pending, .succeeded] {
             for isContactRemoved in [false, true] {
-                let send = sentPayment(status: status)
+                let send = sentPayment(status: status, bolt11: "ethereum:0x1")
                 addTeardownBlock { _ = try? await activity.delete(id: send.id) }
                 try await activity.recordChannelFreeRailPayment(send, crossChain: delivery)
                 try await activity.setContact(contact, forActivity: send.id)
@@ -289,7 +289,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
 
                 let row = try await sentRow(send.id)
                 let name = "\(status), contact removed: \(isContactRemoved)"
-                XCTAssertEqual(row.invoice, "lnbcrt1", name)
+                XCTAssertEqual(row.invoice, "ethereum:0x1", name)
                 XCTAssertEqual(row.preimage, "preimage", name)
                 XCTAssertEqual(row.timestamp, 100, name)
                 XCTAssertEqual(row.fee, 5, name)
@@ -305,68 +305,55 @@ final class SparkRelaunchActivityTests: XCTestCase {
         }
     }
 
-    func testAFeeReportOvertakenByTheSettledPaymentBringsOnlyTheFee() async throws {
-        let activity = CoreService.shared.activity
-        var isFeeStored = false
-        // The report reads the row, the payment settles, and only then the report is stored. A slow machine can let the
-        // payment settle before that read, which leaves the row without the fee, so it is tried again then.
-        for _ in 1 ... 5 where !isFeeStored {
-            let send = sentPayment(status: .pending, preimage: nil)
-            let id = send.id
-            addTeardownBlock { _ = try? await activity.delete(id: id) }
-            try await activity.recordChannelFreeRailPayment(send)
-            await activity.markActivityAsSeen(id: id, seenAt: 150)
-
-            var listed = send
-            listed.feePaidMsat = 5000
-            let release = DispatchSemaphore(value: 0)
-            let holding = Task { try await ServiceQueue.background(.core) { release.wait() } }
-            try await Task.sleep(for: .milliseconds(100))
-            let reported = Task { [listed] in try await activity.recordChannelFreeRailPayment(listed) }
-            try await Task.sleep(for: .milliseconds(100))
-            let settled = Task {
-                try await ServiceQueue.background(.core) {
-                    Thread.sleep(forTimeInterval: 0.3)
-                    guard case var .lightning(row)? = try getActivityById(walletId: WalletScope.default, activityId: id) else { return }
-                    (row.status, row.preimage) = (.succeeded, "preimage")
-                    try updateActivity(activityId: id, activity: .lightning(row))
-                    try markActivityAsSeen(walletId: WalletScope.default, activityId: id, seenAt: 180)
-                }
-            }
-            try await Task.sleep(for: .milliseconds(100))
-            release.signal()
-            try await holding.value
-            try await settled.value
-            try await reported.value
-
-            let row = try await sentRow(id)
-            XCTAssertEqual(row.status, .succeeded)
-            XCTAssertEqual(row.preimage, "preimage")
-            XCTAssertEqual(row.seenAt, 180)
-            isFeeStored = row.fee == 5
-        }
-        XCTAssertTrue(isFeeStored)
-    }
-
-    func testAFeeGoesOnlyToASentPaymentThatDidNotFail() async throws {
+    /// Attempts to pay one invoice share their row, so an earlier one's report must not name the fee of the one that settled.
+    func testAnEarlierPendingReportBringsNoFeeToASettledPayment() async throws {
         let activity = CoreService.shared.activity
         let send = sentPayment()
         addTeardownBlock { _ = try? await activity.delete(id: send.id) }
         try await activity.recordChannelFreeRailPayment(send)
-        var row = try await sentRow(send.id)
+        await activity.markActivityAsSeen(id: send.id, seenAt: 150)
 
-        for status in [LDKNode.PaymentStatus.pending, .succeeded] {
-            var listed = sentPayment(id: send.id, status: status, preimage: "other", bolt11: "lnbcrt2", at: 90)
-            listed.feePaidMsat = 5000
-            var withFee = row
-            withFee.fee = 5
-            XCTAssertEqual(ActivityService.addingMissingFee(of: listed, to: row), withFee, "\(status)")
+        var earlier = sentPayment(id: send.id, status: .pending, preimage: nil, at: 90)
+        earlier.feePaidMsat = 5000
+        // As it is when the payment settled after this report was read
+        let settled = try await sentRow(send.id)
+        XCTAssertNil(ActivityService.addingMissingFee(of: earlier, to: settled))
+        try await activity.recordChannelFreeRailPayment(earlier)
+        let unchanged = try await sentRow(send.id)
+        XCTAssertEqual(unchanged, settled)
 
-            row.status = .failed
-            XCTAssertNil(ActivityService.addingMissingFee(of: listed, to: row), "\(status)")
-            (row.status, row.txType) = (.succeeded, .received)
-            XCTAssertNil(ActivityService.addingMissingFee(of: listed, to: row), "\(status)")
-            row.txType = .sent
+        var listed = send
+        listed.feePaidMsat = 2000
+        try await activity.recordChannelFreeRailPayment(listed)
+        let row = try await sentRow(send.id)
+        XCTAssertEqual(row.fee, 2)
+        XCTAssertEqual(row.status, .succeeded)
+    }
+
+    func testAFeeGoesOnlyToTheSameAttemptOfASentPayment() async throws {
+        let activity = CoreService.shared.activity
+        let send = sentPayment()
+        addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+        try await activity.recordChannelFreeRailPayment(send)
+        let settled = try await sentRow(send.id)
+        let states: [(BitkitCore.PaymentState, LDKNode.PaymentStatus)] = [
+            (.succeeded, .succeeded), (.succeeded, .pending), (.pending, .succeeded), (.pending, .pending), (.failed, .succeeded),
+            (.failed, .failed),
+        ]
+
+        for (invoice, taken) in [("lnbcrt1", [true, false, false, false, false, false]), ("ethereum:0x1", [true, false, false, true, false, false])] {
+            for ((stored, reported), isTaken) in zip(states, taken) {
+                var row = settled
+                (row.status, row.invoice) = (stored, invoice)
+                var listed = sentPayment(id: send.id, status: reported, preimage: "other", bolt11: "lnbcrt2", at: 90)
+                listed.feePaidMsat = 5000
+                var withFee = row
+                withFee.fee = 5
+                let name = "\(invoice), \(stored), \(reported)"
+                XCTAssertEqual(ActivityService.addingMissingFee(of: listed, to: row), isTaken ? withFee : nil, name)
+                row.txType = .received
+                XCTAssertNil(ActivityService.addingMissingFee(of: listed, to: row), name)
+            }
         }
     }
 

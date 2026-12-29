@@ -1193,9 +1193,15 @@ class ActivityService {
     /// `existing` with the fee `payment` brings, nil where it brings none that is missing: Spark can report a send before it
     /// knows its fee, and the stored payment then shows what it would for this one with no fee.
     static func addingMissingFee(of payment: PaymentDetails, to existing: LightningActivity) -> LightningActivity? {
+        // Attempts to pay one invoice share their activity, and only one of them settles. A USDT send has its own, which
+        // stays pending until the delivery, or for good where that can't be read.
+        let isSameAttempt = switch (existing.status, payment.status) {
+        case (.succeeded, .succeeded): true
+        case (.pending, .pending): existing.invoice.lowercased().hasPrefix("ethereum:")
+        default: false
+        }
         let feeSats = (payment.feePaidMsat ?? 0) / 1000
-        guard existing.txType == .sent, existing.status != .failed, payment.direction == .outbound, payment.status != .failed, feeSats > 0
-        else { return nil }
+        guard isSameAttempt, existing.txType == .sent, payment.direction == .outbound, feeSats > 0 else { return nil }
         var reported = existing
         (reported.value, reported.fee) = (payment.amountSats ?? 0, 0)
         // A swap's hold payment shows the delivered amount, and the swap's cost as its fee.
