@@ -3104,6 +3104,7 @@ extension LightningService {
         guard let node else { return }
 
         do {
+            let wipes = await MainActor.run { wipeCount }
             // Fetch all values in a single background queue call
             let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
@@ -3122,6 +3123,7 @@ extension LightningService {
                 cachedBalances = newBalances
                 cachedPeers = newPeers
                 cachedChannels = newChannels
+                keepChannelCount(newChannels.count, readAfterWipes: wipes)
             }
         } catch {
             Logger.error("Failed to refresh cache: \(error)", context: "LightningService")
