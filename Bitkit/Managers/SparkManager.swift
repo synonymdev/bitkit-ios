@@ -2333,6 +2333,11 @@ final class SparkManager: ChannelFreeLightningRail {
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
         balanceSats = info.balanceSats
+        // The list was read after the balance, so the money of a deposit no longer on it can be missing. Only those Spark
+        // listed count: one just sent stays off its list for a while.
+        if pending < deposits.filter({ !$0.isClaimed && $0.isListed }).reduce(0, { $0 + $1.amountSats }) {
+            syncAfterClaim()
+        }
         // `lastSyncedAt` is when the last wallet sync that succeeded began. A return or a claim during this read stands.
         if let countsFrom, countsFrom == balanceCountsFrom, Self.hasSynced(
             after: countsFrom - 1, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil,
@@ -2698,7 +2703,10 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Spark drops a claimed deposit from its list before the money is in the balance, so the balance is old until a sync
     /// begun after the claim. The sync that claimed it can have begun in this second.
     private func syncAfterClaim() {
-        countBalanceFromSync(begunFrom: UInt64(Date().timeIntervalSince1970) + 1)
+        let next = UInt64(Date().timeIntervalSince1970) + 1
+        // The sync asked for in this second for another sign of the claim is enough.
+        guard balanceCountsFrom != next else { return }
+        countBalanceFromSync(begunFrom: next)
     }
 
     /// Keeps the later second: going away or coming back in the second of a claim doesn't move the claim's back.

@@ -158,20 +158,17 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     func testTheSyncThatClaimedADepositDoesNotCountAndOneBegunLaterDoes() async {
-        sdk.balanceSats = 100
+        (sdk.balanceSats, sdk.deposits) = (100, [deposit(sats: 9000)])
         await spark.onSdkEvent(.synced)
         XCTAssertFalse(spark.isBalanceFromBeforeAway)
 
         // At the start of a second, so the claiming sync and the claim fall in the same one.
         await nextSecond()
-        sdk.lastSyncedAt = now()
+        (sdk.lastSyncedAt, sdk.deposits) = (now(), [])
         await spark.onSdkEvent(.claimedDeposits(claimedDeposits: []))
         await spark.onSdkEvent(.synced)
         XCTAssertTrue(spark.isBalanceFromBeforeAway)
-        for _ in 0 ..< 500 where sdk.syncsAsked == 0 {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(sdk.syncsAsked, 1)
+        await waitForSyncs(1)
         XCTAssertGreaterThan(sdk.syncAskedAt, sdk.lastSyncedAt, "A sync begun in the claim's second would not count")
 
         sdk.balanceSats = 9100
@@ -179,6 +176,30 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await spark.onSdkEvent(.synced)
         XCTAssertFalse(spark.isBalanceFromBeforeAway)
         XCTAssertEqual(spark.balanceSats, 9100)
+        XCTAssertEqual(sdk.syncsAsked, 1, "The claim and the deposit gone from the list each asked for a sync")
+    }
+
+    /// Spark tells of the claim only after it took the deposit off its list.
+    func testABalanceReadBesideADepositGoneFromTheListWaitsForOneSync() async {
+        (sdk.balanceSats, sdk.deposits) = (100, [deposit(sats: 9000)])
+        await spark.onSdkEvent(.synced)
+        // Spark doesn't list it yet, so it can't be gone from the list, however often that is read. Sending it asks for a sync.
+        spark.onDepositBroadcast(txid: "sent", amountSats: 5000)
+        await waitForSyncs(1)
+        await spark.refreshState()
+        await spark.refreshState()
+        XCTAssertFalse(spark.isBalanceFromBeforeAway)
+
+        sdk.deposits = []
+        await spark.refreshState()
+        XCTAssertTrue(spark.isBalanceFromBeforeAway, "A balance without the deposit's money counts")
+        await waitForSyncs(2)
+
+        (sdk.balanceSats, sdk.lastSyncedAt) = (9100, sdk.syncAskedAt)
+        await spark.onSdkEvent(.synced)
+        await spark.refreshState()
+        XCTAssertFalse(spark.isBalanceFromBeforeAway)
+        XCTAssertEqual(sdk.syncsAsked, 2)
     }
 
     func testGoingAwayAndComingBackInTheSecondOfAClaimKeepTheClaimsSecond() async {
@@ -263,6 +284,20 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             ),
             conversionDetails: nil
         )
+    }
+
+    private func deposit(sats: UInt64) -> DepositInfo {
+        DepositInfo(
+            txid: "deposit", vout: 0, amountSats: sats, isMature: true,
+            refundTx: nil, refundTxId: nil, refundState: nil, claimError: nil, instantClaimStatus: nil, maxClaimFee: nil
+        )
+    }
+
+    private func waitForSyncs(_ count: Int, line: UInt = #line) async {
+        for _ in 0 ..< 500 where sdk.syncsAsked < count {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(sdk.syncsAsked, count, line: line)
     }
 
     private func nextSecond() async {
