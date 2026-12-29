@@ -12337,6 +12337,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     /// The draft can have been filled in long before.
     func testAProposalsOfferCountsFromWhenItIsProposed() async throws {
+        await wallet.set(sendResult: .success(queued))
         let draft = proposal(expiresIn: 3600)
         let later = Date().addingTimeInterval(7200)
 
