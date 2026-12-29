@@ -10809,6 +10809,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         // The reminders follow the accepted subscription.
         try await waitUntil { self.scheduled.withLock { $0.count } == 2 }
 
+        // Another phone accepted it a day ago and paid the first period, while this one still shows the proposal.
+        await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: Date().paykitMs - dayMs - dayMs / 2)])
+        await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: "subscribed")))
+        let paying = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
+        let acceptance = try await paying.acceptSubscription(id, isHoldShown: false)
+        guard case .sent(nil) = acceptance else { return XCTFail("The period due now is the user's to approve") }
+
         await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: "expired")))
         do {
             try await host().acceptSubscription(id, isHoldShown: false)

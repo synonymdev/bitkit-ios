@@ -1105,8 +1105,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             } catch let error as WalletError {
                 switch Self.failure(of: error)?.code() {
                 case "subscribed":
-                    // An acceptance that landed earlier.
-                    break
+                    // An acceptance that landed earlier approves no payment: the period due now can be a later one.
+                    return .sent(nil)
                 case let code? where Self.endedCodes.contains(code):
                     // The screens can still show it open.
                     notifyChanged()

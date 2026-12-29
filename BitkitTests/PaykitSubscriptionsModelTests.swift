@@ -430,6 +430,47 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         }
     }
 
+    func testUsdtAndADollarPriceAreApprovedOnlyAsTheAmountOfASubscriptionThatTakesOnlyUsdt() async throws {
+        let usdtPrice = PaykitUsdt.amount(units: 5_000_000)
+        let dollars = Amount(asset: "usd", value: "5")
+        let usdt = destination(usdtPrice, endpoint: PaykitUsdt.identifier)
+        let sats = destination(PaykitBitcoin.amount(sats: 500))
+        let both = [PaykitUsdt.identifier, PaykitBitcoin.lightningBolt11]
+        let rates = RequestConversion.fixed(rates: [
+            ConversionRate(asset: "usdt", value: "1"), ConversionRate(asset: "btc", value: "0.00001"),
+        ])
+        typealias Case = (price: Amount, takes: [String], conversion: RequestConversion?, paid: PaykitDestination, isApproved: Bool)
+        let cases: [Case] = [
+            (usdtPrice, [PaykitUsdt.identifier], nil, usdt, true),
+            (dollars, [PaykitUsdt.identifier], rates, usdt, true),
+            (dollars, [PaykitUsdt.identifier], .perPeriod, usdt, false),
+            (dollars, both, rates, usdt, false),
+            (dollars, both, rates, sats, false),
+        ]
+        for (index, (price, takes, conversion, paid, isApproved)) in cases.enumerated() {
+            var request = recurring(1)
+            request.amount = price
+            request.acceptedEndpointIdentifiers = takes
+            request.conversion = conversion
+            let accepted = try XCTUnwrap(PaykitSubscription(request, payee: payee))
+            let due = try XCTUnwrap(PaykitIncomingRequest.requests(
+                request, payee: payee, payments: [], now: Date(paykitMs: startMs + 90_000_000)
+            ).first)
+            let host = try FakeHost(
+                incoming: [due], subscriptions: [[accepted]],
+                acceptance: .sent(PaykitApprovedPeriod(period: XCTUnwrap(due.period), destinations: [paid]))
+            )
+            request.status = .open
+            request.acceptanceCreatedAtMs = nil
+
+            guard case let .sent(payment) = try await subscriptions(host).accept(XCTUnwrap(PaykitSubscription(request, payee: payee)))
+            else { return XCTFail("Case \(index) went out") }
+
+            XCTAssertEqual(payment?.request.id, due.id, "Case \(index)")
+            XCTAssertEqual(payment?.destinations, isApproved ? [paid] : nil, "Case \(index)")
+        }
+    }
+
     func testADollarCostsOneUsdtAndNothingElse() throws {
         let price = try PaykitAmount(asset: .usd, value: "5")
         let usdt = { self.destination(Amount(asset: PaykitUsdt.asset, value: $0), endpoint: PaykitUsdt.identifier) }
