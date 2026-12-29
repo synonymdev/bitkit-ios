@@ -83,6 +83,34 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(list[1].expiresAt, Date(timeIntervalSince1970: 1001))
     }
 
+    /// Without a restart or a return to the app.
+    func testAListThatIsReadAgainAfterANewerDocumentSaysWhoSigns() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        var apps = authorizedApps(host)
+        await apps.approval.resume()
+        let loaded = try await apps.load()
+        XCTAssertEqual(loaded.count, 1)
+        let changes = countAppListChanges()
+
+        host.identityUpdates.note(in: [WalletEvent(id: Data([1]), owners: [], data: .account(event: .identityUpdated(version: 2)))])
+        host.periodicWorkErrors = [.NotSigner]
+        apps.approval.now = { Date() + 60 }
+        await apps.approval.resume(onlyPending: true)
+        XCTAssertEqual(changes(), 1)
+
+        // As Paykit answers from its own records by then.
+        host.appsErrors = [WalletError.NotSigner]
+        do {
+            _ = try await apps.load()
+            XCTFail("The list still shows")
+        } catch {
+            let shown = AuthorizedAppsView.Content.apps(loaded).afterFailedLoad(error, keepsList: true)
+            XCTAssertEqual(shown, .otherSigner)
+        }
+        XCTAssertEqual(changes(), 1, "What the list found itself is no news to it")
+    }
+
     func testFailedLoadIsNotAnEmptyList() async {
         let host = FakeAppHost()
         host.appsErrors = [WalletError.NotSigner]

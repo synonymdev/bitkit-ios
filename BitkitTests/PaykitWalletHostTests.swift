@@ -6126,6 +6126,21 @@ final class PaykitWalletServiceTests: XCTestCase {
         _ = try await read.value
     }
 
+    func testAReadTellsThatItBroughtANewerDocumentOfTheIdentity() async throws {
+        try isolatePaykitStorage()
+        let updates = PaykitIdentityUpdates()
+        let wallet = FeedWallet()
+        _ = try await wallet.readFeed(identityUpdates: updates)
+        XCTAssertFalse(updates.take())
+
+        wallet.feed = [WalletEvent(id: Data([1]), owners: [], data: .account(event: .identityUpdated(version: 2)))]
+        // Also one that a payment waits for.
+        _ = try await wallet.readFeed(waitsForPause: false, identityUpdates: updates)
+
+        XCTAssertTrue(updates.take())
+        XCTAssertFalse(updates.take())
+    }
+
     func testAReadFirstNotesAnAllowanceWhoseContactsMessageItMayJudge() async throws {
         try isolatePaykitStorage()
         let payee = Data(repeating: 7, count: 32)

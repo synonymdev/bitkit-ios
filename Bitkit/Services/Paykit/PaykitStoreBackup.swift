@@ -160,7 +160,7 @@ extension NativeWallet: PaykitBackupWallet {
     /// that is waited for, nor that another phone took over: the read that finds that out still answers, and Paykit refuses those
     /// after it. A payment about to be made doesn't wait for that, as Paykit refuses it too. `onAnswer` comes before all of that.
     func readFeed(
-        waitsForPause: Bool = true, onAnswer: (WalletReceiveReport) -> Void = { _ in }
+        waitsForPause: Bool = true, identityUpdates: PaykitIdentityUpdates = .shared, onAnswer: (WalletReceiveReport) -> Void = { _ in }
     ) async throws -> WalletReceiveReport {
         try await PaykitAutomaticPayments.shared.beginRead(of: self)
         defer { PaykitAutomaticPayments.shared.endRead() }

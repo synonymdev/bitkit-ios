@@ -230,6 +230,19 @@ struct PaykitAppSigner {
     let wallet: PaykitSigningWallet
 }
 
+/// Whether a read of the feed brought a newer version of the identity's document. Another app may sign for the identity since, which
+/// only the signer's own work finds out. Kept beside the wallet, so none is lost while that closes or opens.
+final class PaykitIdentityUpdates: Sendable {
+    static let shared = PaykitIdentityUpdates()
+
+    func note(in events: [WalletEvent]) {}
+
+    /// Whether there was one since the last call.
+    func take() -> Bool {
+        false
+    }
+}
+
 /// What is known of the approvals of one open wallet: how each app's newest one stands, and when they were last gone on with.
 /// Paykit keeps one for each link the user accepted. A resume names those of an app in that order, but none that has ended.
 final class PaykitAppApprovalProgress: Sendable {
@@ -436,6 +449,9 @@ struct PaykitAppApproval: Sendable {
     }
 
     var approveGrant: PaykitGrantApprover.Approval = PaykitGrantApprover.approveWithCore
+    var identityUpdates = PaykitIdentityUpdates.shared
+    /// A deletion of the profile takes the wallet away, so nothing goes on by itself meanwhile.
+    var isDeletingProfile: @Sendable () async -> Bool = { await PubkyProfileManager.isProfileDeletionInFlight }
     /// Told that the signer stopped, or goes on.
     var accountLoss = PaykitAccountLoss.shared
     /// Told of a shop whose approval completed after a stop, and of its other links, whose accounts wait for their own.
