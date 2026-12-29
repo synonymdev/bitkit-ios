@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import BreezSdkSpark
 import LDKNode
 import XCTest
@@ -14,6 +15,8 @@ final class SparkAlonePaymentTests: XCTestCase {
     private var spark: FakeSpark!
     private var nodeAsked = 0
     private var channelCount: Int?
+    /// What the app recorded of the invoice.
+    private var recorded: () throws -> Activity? = { nil }
     private var restore: (() -> Void)!
 
     private var invoiceHash: String {
@@ -25,6 +28,14 @@ final class SparkAlonePaymentTests: XCTestCase {
         let service = Bitkit.LightningService.shared
         let (rail, attempts, supported) = (service.channelFreeRail, service.railAttemptsStore, service.channelFreeRailSupported)
         let (now, nodePayments, storedCount) = (service.now, service.nodePayments, service.storedChannelCount)
+        let paysWithoutNode = service.sparkPaysWithoutNode
+        recorded = { nil }
+        service.sparkPaysWithoutNode = { [unowned self] bolt11, sats in
+            await service.sparkAlonePaysOrdinarySend(bolt11: bolt11, amountSats: sats, activity: { id in
+                XCTAssertEqual(id, try? String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash()))
+                return try recorded()
+            })
+        }
         spark = FakeSpark()
         nodeAsked = 0
         channelCount = 0
@@ -46,6 +57,7 @@ final class SparkAlonePaymentTests: XCTestCase {
             service.now = now
             service.nodePayments = nodePayments
             service.storedChannelCount = storedCount
+            service.sparkPaysWithoutNode = paysWithoutNode
         }
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let created = Date(timeIntervalSince1970: TimeInterval(invoice.secondsSinceEpoch()) + 1)
@@ -114,11 +126,79 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(nodeAsked, 0)
     }
 
-    func testAnOrdinarySendStillAsksTheNode() async throws {
-        _ = try await service.send(bolt11: Self.invoice)
+    /// As a swipe or QuickPay on an ordinary invoice while the node starts: its list would answer only once it has.
+    func testAnOrdinarySendThatSparkAlonePaysGoesOutWithoutAskingTheNode() async throws {
+        var checks = 0
+        let paid = try await service.send(bolt11: Self.invoice, beforeSubmission: { checks += 1 })
 
-        XCTAssertEqual(nodeAsked, 1)
+        try XCTAssertEqual(paid, invoiceHash)
         XCTAssertEqual(spark.sends, 1)
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(nodeAsked, 0)
+        // The invoice's own amount, under the usual fee limit.
+        XCTAssertNil(spark.sentSats)
+        XCTAssertEqual(spark.sentFeeLimitSats, Bitkit.LightningService.defaultMaxFeeSats(amountSats: 20))
+    }
+
+    /// The node's list, which here has the invoice paid, then decides: nothing goes over Spark.
+    func testAnOrdinarySendWaitsForTheNodeWhereSparkMayNotPayAlone() async throws {
+        let paidByNode = try nodeSend(invoiceHash, bolt11: Self.invoice, at: UInt64(service.now().timeIntervalSince1970))
+        let sent = try Activity.lightning(LightningActivity(
+            walletId: WalletScope.default, id: invoiceHash, txType: .sent, status: .succeeded, value: 20, fee: 0,
+            invoice: Self.invoice, message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+        ))
+        service.nodePayments = { [unowned self] in
+            nodeAsked += 1
+            return [paidByNode]
+        }
+        let cases: [(String, () throws -> Void)] = [
+            ("a channel", { self.channelCount = 1 }),
+            ("channels not known", { self.channelCount = nil }),
+            ("never listed", { self.markNeverListed() }),
+            ("a kept node send", { try self.service.recordLdkAttempt(paymentHash: self.invoiceHash) }),
+            ("a recorded send", { self.recorded = { sent } }),
+            ("the record not read", { self.recorded = { throw CancellationError() } }),
+        ]
+        for (index, (name, arrange)) in cases.enumerated() {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
+            channelCount = 0
+            recorded = { nil }
+            try arrange()
+
+            let paid = try await service.send(bolt11: Self.invoice)
+
+            try XCTAssertEqual(paid, invoiceHash, name)
+            XCTAssertEqual(nodeAsked, index + 1, name)
+            XCTAssertEqual(spark.sends, 0, name)
+        }
+    }
+
+    func testAnOrdinarySendWithoutTheNodeIsNotSentOverSparkOnceTheNodeSendsTheInvoice() async throws {
+        let service = service
+        let hash = try invoiceHash
+        var isNodeSendAdmitted = false
+        // As Spark lists its payments, so before it holds the hash itself.
+        spark.whileListing = {
+            guard !isNodeSendAdmitted else { return }
+            do {
+                try service.admitSend(paymentHash: hash, on: .ldk, since: service.attemptMark)
+                isNodeSendAdmitted = true
+            } catch {}
+        }
+        defer { service.endLdkSend(paymentHash: hash) }
+
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected nothing to be sent")
+        } catch {
+            XCTAssertEqual(error as? NodeError, .DuplicatePayment(message: "An earlier attempt to pay '\(hash)' is still pending"))
+        }
+
+        XCTAssertTrue(isNodeSendAdmitted)
+        XCTAssertEqual(spark.sends, 0)
+        XCTAssertEqual(nodeAsked, 0)
     }
 
     func testASparkOnlySendThatSparkCantMakeSendsNothing() async {
@@ -176,6 +256,8 @@ final class SparkAlonePaymentTests: XCTestCase {
     func testAnInvoiceTheNodeListsWhileSparkPreparesIsNotSentOverSpark() async throws {
         let service = service
         let paid = try nodeSend(invoiceHash, at: 1)
+        // With a channel an ordinary send asks the node.
+        channelCount = 1
         spark.whilePreparing = {
             // The starting node's list, which an ordinary send of the invoice reads and keeps.
             service.nodePayments = { [paid] }
@@ -231,6 +313,7 @@ final class SparkAlonePaymentTests: XCTestCase {
         let service = service
         // Stamped now, as the send's own listing comes first and the next one adds only what changed since about then.
         let paid = try nodeSend(invoiceHash, at: UInt64(service.now().timeIntervalSince1970))
+        channelCount = 1
         spark.whilePreparing = {
             // Another send of the invoice reads the node's list, which keeps it.
             service.nodePayments = { [paid] }
@@ -397,6 +480,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     }
 
     func testASendNewerThanTheLastListingIsKeptByTheNextOne() async throws {
+        channelCount = 1
         let listedAt = 1_000_000
         service.railAttemptsStore.set(listedAt, forKey: Self.listedAtKey)
         let newer = String(repeating: "ab", count: 32)
@@ -424,6 +508,7 @@ final class SparkAlonePaymentTests: XCTestCase {
     }
 
     func testAListingThatCrossesAWipeWritesNothing() async {
+        channelCount = 1
         let hash = String(repeating: "ab", count: 32)
         let paid = [nodeSend(hash, at: 0)]
         let service = service
