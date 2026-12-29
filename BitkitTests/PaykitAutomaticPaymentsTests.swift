@@ -4566,7 +4566,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         whileAskedToPay.withLock { $0 = { await wallet.set(requests: [cancelled[0], cancelled[1], open], isTold: false) } }
         canPay.withLock { $0 = true }
-        await service.sparkBecameReady()?.value
+        await service.sparkSendableChanged(from: nil, to: 1000)?.value
         XCTAssertEqual(payer.payments.map(\.request), [open.id])
 
         isNodeRunning.withLock { $0 = true }
