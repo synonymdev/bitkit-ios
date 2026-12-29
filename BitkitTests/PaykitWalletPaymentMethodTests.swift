@@ -1768,6 +1768,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     ) async throws -> (outcome: MethodOutcome, duration: Duration) {
         rails.setHash(preimageHash, for: "lnbcrt1")
         let rails: FakeRails = rails
+        // Open at first, so only a later look can see the end.
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 42)
         if let hash, duringSend {
             rails.lightningGate = { rails.ends.send(hash) }
         }
@@ -1778,17 +1780,21 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         return (outcome, ContinuousClock.now - start)
     }
 
+    private var paidOutcome: MethodOutcome {
+        .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42)
+    }
+
     func testNewsOfTheEndEndsTheWaitAtOnce() async throws {
         let paid = try await timedPayment(ending: lightningPaid(), newsOf: preimageHash)
 
-        XCTAssertNotEqual(paid.outcome, .pending)
+        XCTAssertEqual(paid.outcome, paidOutcome)
         XCTAssertLessThan(paid.duration, PaykitWalletPaymentMethod.lightningPoll)
     }
 
     func testNewsThatCameDuringTheSendIsNotLost() async throws {
         let paid = try await timedPayment(ending: lightningPaid(), newsOf: preimageHash, duringSend: true)
 
-        XCTAssertNotEqual(paid.outcome, .pending)
+        XCTAssertEqual(paid.outcome, paidOutcome)
         XCTAssertLessThan(paid.duration, PaykitWalletPaymentMethod.lightningPoll)
     }
 
@@ -1807,9 +1813,38 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
             let paid = try await timedPayment(ending: lightningPaid(), newsOf: hash)
 
-            XCTAssertNotEqual(paid.outcome, .pending, "\(number)")
+            XCTAssertEqual(paid.outcome, paidOutcome, "\(number)")
             XCTAssertGreaterThanOrEqual(paid.duration, PaykitWalletPaymentMethod.lightningPoll, "\(number)")
         }
+    }
+
+    /// A wait already pausing for 30 seconds, how it ended and how long it took once `interrupt` ran.
+    private func interruptedPause(_ interrupt: (PassthroughSubject<String, Never>, Task<Void, Error>) -> Void) async throws
+        -> (result: Result<Void, Error>, duration: Duration)
+    {
+        let ends = PassthroughSubject<String, Never>()
+        let news = PaykitPaymentNewsWait(ends.eraseToAnyPublisher(), paymentHash: preimageHash)
+        let pause = Task { try await news.next(orAfter: .seconds(30)) }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let start = ContinuousClock.now
+        interrupt(ends, pause)
+        let result = await pause.result
+        return (result, ContinuousClock.now - start)
+    }
+
+    func testNewsDuringAPauseEndsIt() async throws {
+        let ended = try await interruptedPause { ends, _ in ends.send(preimageHash) }
+
+        XCTAssertNoThrow(try ended.result.get())
+        XCTAssertLessThan(ended.duration, .seconds(5))
+    }
+
+    func testCancellingDuringAPauseEndsIt() async throws {
+        let ended = try await interruptedPause { _, pause in pause.cancel() }
+
+        XCTAssertThrowsError(try ended.result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertLessThan(ended.duration, .seconds(5))
     }
 
     func testAPaymentTheRailReportsIsNews() {
