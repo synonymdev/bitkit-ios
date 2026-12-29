@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import CryptoKit
 import Combine
 import LDKNode
 import os
@@ -372,6 +373,40 @@ final class PaykitLightningRailTests: XCTestCase {
         let outcome = try await method().payment(attemptId: "attempt-1")
 
         XCTAssertEqual(outcome, .pending)
+    }
+
+    func testAPaymentToldAsPaidIsNotFailedByAnEarlierAttemptsFailure() async throws {
+        let service = Bitkit.LightningService.shared
+        defer { service.clearEventCallback() }
+        // A hash whose preimage is known, so the listed payment can prove it.
+        let preimage = String(repeating: "11", count: 32)
+        let hash = PaykitTestHex.string(Data(SHA256.hash(data: Data(repeating: 0x11, count: 32))))
+        var attempt = admitted(on: .spark)
+        attempt.paymentHash = hash
+        store = PaykitMemoryJournalStore([attempt])
+        listNodePayment(nil)
+        func listed(_ status: PaymentStatus, _ preimage: String?) -> Bitkit.ChannelFreeRailPayment {
+            Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: status, preimage: preimage)
+        }
+        func toldPaid(_ hash: String) {
+            service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0))
+        }
+        spark.payments = [listed(.failed, nil)]
+
+        toldPaid(hash)
+        let stale = try await method().payment(attemptId: "attempt-1")
+        spark.payments.append(listed(.succeeded, preimage))
+        let current = try await method().payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(stale, .pending, "The list still showed only the earlier failure")
+        XCTAssertEqual(current, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: nil))
+
+        listNodePayment(.failed, changedAt: 20)
+        let overBefore = await rails.isLightningSendOver(admitted(on: .ldk))
+        toldPaid(invoiceHash)
+        let overOnceTold = await rails.isLightningSendOver(admitted(on: .ldk))
+        XCTAssertTrue(overBefore)
+        XCTAssertFalse(overOnceTold, "Over the node too")
     }
 
     func testAnInvoiceWithoutAnAmountIsPaidTheSatsTheAmountRoundsUpTo() async throws {

@@ -246,9 +246,22 @@ class LightningService: NodeLifecycleService {
     /// The payment hash of each Lightning payment the node or the channel-free rail reports as paid or failed.
     let paymentEnds = PassthroughSubject<String, Never>()
 
+    /// The hashes the node or the channel-free rail told of as paid since launch, under `eventCallbackLock`.
+    private var reportedPaidHashes: Set<String> = []
+
+    private func noteReportedPaid(_ paymentHash: String) {
+        eventCallbackLock.withLock { _ = reportedPaidHashes.insert(paymentHash.lowercased()) }
+    }
+
+    func wasReportedPaid(paymentHash: String) -> Bool {
+        eventCallbackLock.withLock { reportedPaidHashes.contains(paymentHash.lowercased()) }
+    }
+
     private func noteEnd(_ event: Event) {
         switch event {
         case let .paymentSuccessful(_, paymentHash, _, _):
+            // Before the news, whose reader asks for it.
+            noteReportedPaid(paymentHash)
             paymentEnds.send(paymentHash)
         case let .paymentFailed(paymentId, paymentHash, _):
             if let hash = paymentHash ?? paymentId {
@@ -2084,6 +2097,7 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.railAttemptsKey))
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
+            reportedPaidHashes = []
         }
         railInvoicesLock.withLock { railInvoices.removeAll() }
     }
@@ -2094,6 +2108,7 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsKey)
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.ldkAttemptsKey))
             attemptRecordedAt[Self.ldkAttemptsKey] = nil
+            reportedPaidHashes = []
             railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
         }
     }
@@ -3235,6 +3250,8 @@ extension LightningService {
             // The failure of the send itself, which may arrive while its send call is still returning.
             releaseRailAttempt(paymentHash: paymentHash, unlessInFlight: false)
         case let .paymentSuccessful(_, paymentHash, _, _):
+            // Before the hold ends, so no lookup in between takes an earlier attempt's failure for this one's.
+            noteReportedPaid(paymentHash)
             endRailSendUncertainty(paymentHash: paymentHash)
         default:
             break
