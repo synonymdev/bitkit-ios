@@ -1061,7 +1061,8 @@ final class PaykitWalletService: Sendable {
     static func startAccountAgain(
         _ lost: PaykitAccountLoss = .shared,
         start: (AccountLoss?) async throws -> Void = { try await PaykitAppApproval().startAccountAgain($0) },
-        isLeaving: () async -> Bool = { await !allowsOpen() }
+        isLeaving: () async -> Bool = { await !allowsOpen() },
+        pushEnded: @MainActor () -> Void = { PaykitPushRegistration.shared.forgetRegistration() }
     ) async throws -> Bool {
         guard let begun = lost.begin() else { return false }
         // Either way the next read tells how the account stands, also after a start whose answer was lost.
@@ -1074,6 +1075,8 @@ final class PaykitWalletService: Sendable {
             guard isCurrent, await !isLeaving() else { return false }
             throw error
         }
+        // The registration for request notifications went with the account.
+        await pushEnded()
         guard lost.ended(.none, at: begun.version) else { return false }
         return await !isLeaving()
     }
