@@ -282,12 +282,16 @@ final class SparkRelaunchActivityTests: XCTestCase {
                 try await activity.appendTags(toActivity: send.id, ["food"])
                 await activity.markActivityAsSeen(id: send.id, seenAt: 150)
 
-                var listed = send
+                // Spark's later report, read before the row's other details changed.
+                var listed = sentPayment(id: send.id, status: status, preimage: "other", bolt11: "lnbcrt2", at: 90)
                 listed.feePaidMsat = 5000
                 try await activity.recordChannelFreeRailPayment(listed)
 
                 let row = try await sentRow(send.id)
                 let name = "\(status), contact removed: \(isContactRemoved)"
+                XCTAssertEqual(row.invoice, "lnbcrt1", name)
+                XCTAssertEqual(row.preimage, "preimage", name)
+                XCTAssertEqual(row.timestamp, 100, name)
                 XCTAssertEqual(row.fee, 5, name)
                 XCTAssertEqual(row.value, 300, name)
                 XCTAssertEqual(row.status, status == .pending ? .pending : .succeeded, name)
@@ -299,6 +303,91 @@ final class SparkRelaunchActivityTests: XCTestCase {
                 XCTAssertEqual(tags, ["food"], name)
             }
         }
+    }
+
+    func testAFeeReportOvertakenByTheSettledPaymentBringsOnlyTheFee() async throws {
+        let activity = CoreService.shared.activity
+        var isFeeStored = false
+        // The report reads the row, the payment settles, and only then the report is stored. A slow machine can let the
+        // payment settle before that read, which leaves the row without the fee, so it is tried again then.
+        for _ in 1 ... 5 where !isFeeStored {
+            let send = sentPayment(status: .pending, preimage: nil)
+            let id = send.id
+            addTeardownBlock { _ = try? await activity.delete(id: id) }
+            try await activity.recordChannelFreeRailPayment(send)
+            await activity.markActivityAsSeen(id: id, seenAt: 150)
+
+            var listed = send
+            listed.feePaidMsat = 5000
+            let release = DispatchSemaphore(value: 0)
+            let holding = Task { try await ServiceQueue.background(.core) { release.wait() } }
+            try await Task.sleep(for: .milliseconds(100))
+            let reported = Task { [listed] in try await activity.recordChannelFreeRailPayment(listed) }
+            try await Task.sleep(for: .milliseconds(100))
+            let settled = Task {
+                try await ServiceQueue.background(.core) {
+                    Thread.sleep(forTimeInterval: 0.3)
+                    guard case var .lightning(row)? = try getActivityById(walletId: WalletScope.default, activityId: id) else { return }
+                    (row.status, row.preimage) = (.succeeded, "preimage")
+                    try updateActivity(activityId: id, activity: .lightning(row))
+                    try markActivityAsSeen(walletId: WalletScope.default, activityId: id, seenAt: 180)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            release.signal()
+            try await holding.value
+            try await settled.value
+            try await reported.value
+
+            let row = try await sentRow(id)
+            XCTAssertEqual(row.status, .succeeded)
+            XCTAssertEqual(row.preimage, "preimage")
+            XCTAssertEqual(row.seenAt, 180)
+            isFeeStored = row.fee == 5
+        }
+        XCTAssertTrue(isFeeStored)
+    }
+
+    func testAFeeGoesOnlyToASentPaymentThatDidNotFail() async throws {
+        let activity = CoreService.shared.activity
+        let send = sentPayment()
+        addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+        try await activity.recordChannelFreeRailPayment(send)
+        var row = try await sentRow(send.id)
+
+        for status in [LDKNode.PaymentStatus.pending, .succeeded] {
+            var listed = sentPayment(id: send.id, status: status, preimage: "other", bolt11: "lnbcrt2", at: 90)
+            listed.feePaidMsat = 5000
+            var withFee = row
+            withFee.fee = 5
+            XCTAssertEqual(ActivityService.addingMissingFee(of: listed, to: row), withFee, "\(status)")
+
+            row.status = .failed
+            XCTAssertNil(ActivityService.addingMissingFee(of: listed, to: row), "\(status)")
+            (row.status, row.txType) = (.succeeded, .received)
+            XCTAssertNil(ActivityService.addingMissingFee(of: listed, to: row), "\(status)")
+            row.txType = .sent
+        }
+    }
+
+    /// A payment to the wallet's own invoice, received over a channel and sent over Spark.
+    func testAReceivedPaymentTakesNoFeeOfASendWithItsHash() async throws {
+        let activity = CoreService.shared.activity
+        let send = sentPayment()
+        addTeardownBlock { _ = try? await activity.delete(id: send.id) }
+        var received = send
+        received.direction = .inbound
+        try await activity.recordChannelFreeRailPayment(received)
+        await activity.markActivityAsSeen(id: send.id, seenAt: 150)
+
+        var listed = send
+        listed.feePaidMsat = 5000
+        try await activity.recordChannelFreeRailPayment(listed)
+
+        let row = try await sentRow(send.id)
+        XCTAssertEqual(row.txType, .received)
+        XCTAssertEqual(row.fee, 0)
+        XCTAssertEqual(row.value, 300)
     }
 
     func testAFeeKnownOnlyLaterJoinsTheCostOfASwap() async throws {
@@ -347,12 +436,18 @@ final class SparkRelaunchActivityTests: XCTestCase {
     }
 
     /// A send of 300 sats that Spark reports without its fee, under a fresh hash, as the activity store outlives a test run.
-    private func sentPayment(status: LDKNode.PaymentStatus = .succeeded) -> PaymentDetails {
-        let hash = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+    private func sentPayment(
+        id: String? = nil,
+        status: LDKNode.PaymentStatus = .succeeded,
+        preimage: String? = "preimage",
+        bolt11: String = "lnbcrt1",
+        at timestamp: UInt64 = 100
+    ) -> PaymentDetails {
+        let hash = id ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
         return PaymentDetails(
             id: hash,
-            kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: "lnbcrt1"),
-            amountMsat: 300_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: 100
+            kind: .bolt11(hash: hash, preimage: preimage, secret: nil, description: nil, bolt11: bolt11),
+            amountMsat: 300_000, feePaidMsat: 0, direction: .outbound, status: status, latestUpdateTimestamp: timestamp
         )
     }
 

@@ -424,6 +424,7 @@ final class OnchainActivitySyncTests: XCTestCase {
         let payee = "pubky" + String(repeating: "y", count: 52), chosen = "pubky" + String(repeating: "x", count: 52)
         let cases: [(name: String, original: [String?], replacement: [String?], linked: [String?])] = [
             ("none", [], [], [payee, payee]),
+            ("the payee on the original only", [payee], [], [payee, payee]),
             ("another on the replacement", [], [chosen], [payee, chosen]),
             ("removed from the replacement", [], [payee, nil], [payee, nil]),
             ("another on the original", [chosen], [], [chosen, nil]),
@@ -452,6 +453,21 @@ final class OnchainActivitySyncTests: XCTestCase {
         }
     }
 
+    /// A payment stored earlier can name its payee without the prefix.
+    func testThePayeeStoredInItsOtherFormReachesTheReplacementOfABoostedPayment() async throws {
+        try isolateSentPaymentContacts()
+        let activity = Bitkit.CoreService.shared.activity
+        let key = String(repeating: "y", count: 52)
+        let replaced = String(repeating: "e0", count: 32), txid = String(repeating: "f0", count: 32)
+        try await activity.insert(sentOnchain(replaced, id: replaced, doesExist: false, contact: key))
+        try await activity.insert(sentOnchain(txid, id: txid, boostTxIds: [replaced]))
+
+        try await PaykitAppOutcomeEffects.live.linkContact("pubky" + key, .wallet(id: replaced))
+
+        let contacts = try await contacts(of: [replaced, txid])
+        XCTAssertEqual(contacts.map { PubkyPublicKeyFormat.matches($0, key) }, [true, true])
+    }
+
     private func contacts(of txids: [String]) async throws -> [String?] {
         var contacts: [String?] = []
         for txid in txids {
@@ -460,12 +476,14 @@ final class OnchainActivitySyncTests: XCTestCase {
         return contacts
     }
 
-    private func sentOnchain(_ txid: String, id: String, doesExist: Bool = true, boostTxIds: [String] = []) -> Activity {
+    private func sentOnchain(
+        _ txid: String, id: String, doesExist: Bool = true, boostTxIds: [String] = [], contact: String? = nil
+    ) -> Activity {
         .onchain(OnchainActivity(
             walletId: WalletScope.default, id: id, txType: .sent, txId: txid, value: 5000,
             fee: 209, feeRate: 2, address: "bcrt1qrecipient", confirmed: false, timestamp: 1000,
             isBoosted: !boostTxIds.isEmpty, boostTxIds: boostTxIds, isTransfer: false, doesExist: doesExist, confirmTimestamp: nil,
-            channelId: nil, transferTxId: nil, contact: nil, createdAt: 1000, updatedAt: 1000, seenAt: nil
+            channelId: nil, transferTxId: nil, contact: contact, createdAt: 1000, updatedAt: 1000, seenAt: nil
         ))
     }
 

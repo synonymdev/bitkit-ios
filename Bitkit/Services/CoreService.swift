@@ -1190,18 +1190,22 @@ class ActivityService {
         existing != .pending && update == .pending && invoice.lowercased().hasPrefix("ethereum:")
     }
 
-    /// Whether an update brings the fee of a sent payment stored without one, as Spark can report a send before it knows
-    /// its fee: the row shows what it would for this payment with no fee.
-    static func bringsMissingFee(_ payment: PaymentDetails, to existing: LightningActivity) -> Bool {
-        guard payment.direction == .outbound, payment.status != .failed, (payment.feePaidMsat ?? 0) >= 1000 else { return false }
-        var withoutFee = existing
-        withoutFee.value = payment.amountSats ?? 0
-        withoutFee.fee = 0
+    /// `existing` with the fee `payment` brings, nil where it brings none that is missing: Spark can report a send before it
+    /// knows its fee, and the stored payment then shows what it would for this one with no fee.
+    static func addingMissingFee(of payment: PaymentDetails, to existing: LightningActivity) -> LightningActivity? {
+        let feeSats = (payment.feePaidMsat ?? 0) / 1000
+        guard existing.txType == .sent, existing.status != .failed, payment.direction == .outbound, payment.status != .failed, feeSats > 0
+        else { return nil }
+        var reported = existing
+        (reported.value, reported.fee) = (payment.amountSats ?? 0, 0)
         // A swap's hold payment shows the delivered amount, and the swap's cost as its fee.
-        if withoutFee.value != existing.value, let shown = swapHoldActivity(withoutFee) {
-            withoutFee = shown
-        }
-        return existing.value == withoutFee.value && (existing.fee ?? 0) == withoutFee.fee
+        guard [reported, swapHoldActivity(reported)].contains(where: { $0?.value == existing.value && $0?.fee == existing.fee ?? 0 })
+        else { return nil }
+        reported.fee = feeSats
+        let shown = swapHoldActivity(reported) ?? reported
+        var updated = existing
+        (updated.value, updated.fee) = (shown.value, shown.fee)
+        return updated
     }
 
     /// The cross-chain record to keep on an activity written with `update`: the stored one when there is no update or
@@ -1231,6 +1235,18 @@ class ActivityService {
     ) async throws {
         try await withReceiptContacts(for: payment) { canAttribute in
             try await self.storeLightningPayment(payment, rail: rail, crossChain: crossChain, canAttribute: canAttribute)
+        }
+    }
+
+    /// Stores only the fee an older report of a sent payment brings. The row is read and written in one step, so whatever
+    /// changed on it since the report was read stays.
+    private func storeMissingFee(of payment: PaymentDetails) async throws {
+        try await ServiceQueue.background(.core) {
+            guard case let .lightning(existing)? = try getActivityById(walletId: WalletScope.default, activityId: payment.id),
+                  let updated = Self.addingMissingFee(of: payment, to: existing)
+            else { return }
+            try updateActivity(activityId: payment.id, activity: .lightning(updated))
+            self.activitiesChangedSubject.send()
         }
     }
 
@@ -1269,8 +1285,7 @@ class ActivityService {
             return
         }
 
-        // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing, or
-        // the update brings a missing fee
+        // Skip if existing activity has newer timestamp, unless payment status or a USDT send's delivery is changing
         if let existing = existingLightning, let existingUpdatedAt = existing.updatedAt {
             let statusChanging = existing.status != state
             // Seeing a row moves its `updatedAt` past Spark's payment time, so an order turning to refund-needed would
@@ -1284,8 +1299,9 @@ class ActivityService {
             }
             let isLaterRailFailure = isRailFailureOverFailure && paymentTimestamp > existing.timestamp
             if existingUpdatedAt > paymentTimestamp && !statusChanging && !crossChainChanging && !needsPrivateContactAttribution &&
-                !isLaterRailFailure && !Self.bringsMissingFee(payment, to: existing)
+                !isLaterRailFailure
             {
+                try await storeMissingFee(of: payment)
                 return
             }
         }
