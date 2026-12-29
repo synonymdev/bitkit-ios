@@ -576,7 +576,7 @@ final class PaykitRouteTests: XCTestCase {
     @MainActor
     func testAContactsInvoiceReadWhileTheNodeIsOffWaitsUnlessSparkAlonePaysIt() async throws {
         snapshotAppDefaultsDomain()
-        for sparkAlonePays in [false, true] {
+        for (isRequest, sparkAlonePays) in [(true, false), (true, true), (false, true)] {
             let app = AppViewModel(
                 sheetViewModel: SheetViewModel(),
                 navigationViewModel: NavigationViewModel(),
@@ -597,8 +597,17 @@ final class PaykitRouteTests: XCTestCase {
                     sparkAlonePays: { _, _ in sparkAlonePays }
                 )
             )
+            let request = PaykitIncomingRequest(
+                OneTimeRequest(
+                    id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                    amount: PaykitBitcoin.amount(sats: 1000), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil,
+                    status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+                ),
+                payee: "contact"
+            )
             let context = ContactPaymentContext(
-                publicKey: "contact", destinations: [Self.destination(PaykitBitcoin.lightningBolt11, "lnbcrt1fake")]
+                publicKey: "contact", incomingPaymentRequest: isRequest ? request : nil,
+                destinations: [Self.destination(PaykitBitcoin.lightningBolt11, "lnbcrt1fake", sats: isRequest ? 1000 : 0)]
             )
             XCTAssertTrue(app.claimContactPaymentContext(context))
 
@@ -606,7 +615,7 @@ final class PaykitRouteTests: XCTestCase {
 
             XCTAssertEqual(app.scannedLightningInvoice?.bolt11, "lnbcrt1fake")
             XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
-            XCTAssertEqual(app.contactPaymentAwaitsNode, !sparkAlonePays)
+            XCTAssertEqual(app.contactPaymentAwaitsNode, !(isRequest && sparkAlonePays))
         }
     }
 
@@ -1599,9 +1608,9 @@ final class PaykitRouteTests: XCTestCase {
     }
 
     /// A contact names no amount, so each endpoint is priced by what the user enters.
-    private static func destination(_ endpoint: String, _ payload: String) -> PaykitDestination {
+    private static func destination(_ endpoint: String, _ payload: String, sats: UInt64 = 0) -> PaykitDestination {
         PaykitDestination(
-            appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 0)
+            appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: sats)
         )
     }
 }

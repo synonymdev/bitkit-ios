@@ -163,6 +163,8 @@ final class SendPresentationState {
     var isSetupPending = true
     /// A contact's payment that was read while the node was off is being read again, until what pays it is picked.
     var isReadingHeldPayment = false
+    /// The request read again without the node because Spark alone pays it, which happens once.
+    var sparkAloneReadContextId: UUID?
     var isFallbackFundingPending = false
     var ownedSendStateGeneration: UUID?
     /// The context claimed by the last contact picked in this send, until the picker is shown again.
@@ -894,12 +896,14 @@ struct SendSheet: View {
         return picksSourceOnAmount ? !isNodeRunning : nil
     }
 
-    /// Whether a contact's payment read while the node was off can be read again: the node runs, and a channel is usable
-    /// when only a channel could pay its Lightning endpoint. After the wait for one timed out it is read without.
+    /// Whether a contact's payment read while the node was off can be read again: Spark alone pays it, or the node runs, and
+    /// a channel is usable when only a channel could pay its Lightning endpoint. After the wait for one timed out it is read
+    /// without.
     static func canReadContactPaymentAgain(
-        isNodeRunning: Bool, takesLightning: Bool, hasAnyChannels: Bool, hasUsableChannels: Bool, sparkCanPay: Bool, ignoreChannelWait: Bool
+        isNodeRunning: Bool, takesLightning: Bool, hasAnyChannels: Bool, hasUsableChannels: Bool, sparkCanPay: Bool, ignoreChannelWait: Bool,
+        sparkAlonePays: Bool = false
     ) -> Bool {
-        isNodeRunning && (ignoreChannelWait || !takesLightning || !hasAnyChannels || hasUsableChannels || sparkCanPay)
+        sparkAlonePays || isNodeRunning && (ignoreChannelWait || !takesLightning || !hasAnyChannels || hasUsableChannels || sparkCanPay)
     }
 
     /// Nothing judges, funds or pays a contact's payment read while the node was off until it was read again.
@@ -907,11 +911,21 @@ struct SendSheet: View {
         app.contactPaymentAwaitsNode || flow.isReadingHeldPayment
     }
 
-    /// A contact's invoice that Spark alone pays doesn't wait for the node, as any other invoice Spark can pay.
+    /// A request's invoice that Spark alone pays doesn't wait for the node, as any other invoice Spark can pay.
     private var sparkAlonePaysScannedInvoice: Bool {
         // Asked first: it reads what the view observes of Spark and of the selected source.
-        guard sparkCanPayScannedInvoice, app.lnurlPayData == nil, let invoice = app.scannedLightningInvoice else { return false }
-        return LightningService.shared.sparkAlonePays(bolt11: invoice.bolt11, amountSats: requestedSats)
+        guard sparkCanPayScannedInvoice, app.contactPaymentContext?.incomingPaymentRequest != nil, app.lnurlPayData == nil,
+              let invoice = app.scannedLightningInvoice
+        else { return false }
+        return app.sparkAlonePays(bolt11: invoice.bolt11, amountSats: requestedSats)
+    }
+
+    /// Whether Spark alone pays the request that waits for the node, so it is read again without it.
+    private func sparkAlonePaysHeldRequest(_ context: ContactPaymentContext) -> Bool {
+        guard flow.sparkAloneReadContextId != context.id, context.incomingPaymentRequest != nil,
+              let bolt11 = context.destination(.bolt11)?.value
+        else { return false }
+        return app.sparkAlonePays(bolt11: bolt11, amountSats: context.requestedSats(.bolt11))
     }
 
     /// Spark pays without channels, so a channel that is still reconnecting is no reason to wait.
@@ -1437,14 +1451,15 @@ struct SendSheet: View {
               Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), let context = app.contactPaymentContext
         else { return false }
         // Asked for here so it is observed: until Spark connects, `LightningService` has no rail to observe.
-        _ = SparkManager.shared.isReady
+        _ = (SparkManager.shared.isReady, SparkManager.shared.balanceSats)
         return Self.canReadContactPaymentAgain(
             isNodeRunning: wallet.nodeLifecycleState == .running,
             takesLightning: context.destinations.contains { $0.kind?.isLightning == true },
             hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
             hasUsableChannels: wallet.hasUsableChannels,
             sparkCanPay: LightningService.shared.canSend(amountSats: app.contactLightningSats(context)),
-            ignoreChannelWait: flow.channelWaitExpired
+            ignoreChannelWait: flow.channelWaitExpired,
+            sparkAlonePays: sparkAlonePaysHeldRequest(context)
         )
     }
 
@@ -1458,6 +1473,9 @@ struct SendSheet: View {
                 app.ownsContactPaymentContext(context)
         }
         let ignoresChannelWait = flow.channelWaitExpired
+        if wallet.nodeLifecycleState != .running {
+            flow.sparkAloneReadContextId = context.id
+        }
         let setupTask = flow.setupTask
         flow.isReadingHeldPayment = true
         flow.setupTask = Task {
