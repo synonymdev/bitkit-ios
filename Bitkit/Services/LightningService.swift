@@ -1734,7 +1734,8 @@ class LightningService: NodeLifecycleService {
     /// doubt goes out again under its own key unless `retriesSendInDoubt` is false, which refuses this one as a duplicate.
     /// `onAdmitted` runs only for a send that goes out itself, with its rail right before it is submitted; one that throws
     /// there sends nothing. `sparkOnly` sends over Spark or not at all, and without waiting for a node that isn't running:
-    /// the node's payments are then judged by the hashes kept of them.
+    /// the node's payments are then judged by the hashes kept of them. While the node isn't running, a send that Spark
+    /// alone pays is such a one also where the caller doesn't say so.
     func send(
         bolt11: String,
         sats: UInt64? = nil,
@@ -1751,11 +1752,16 @@ class LightningService: NodeLifecycleService {
         // Read before the checks, so a send on the other rail admitted after them refuses this one at submission.
         let mark = attemptMark
         // Read once, and before the kept hashes. One that starts meanwhile is refused at submission if it sent the invoice.
-        let asksNode = !sparkOnly || isRunning
+        let isNodeRunning = isRunning
+        var sparkOnly = sparkOnly
         var spark: ChannelFreeLightningRail?
         if let rail = channelFreeRail {
             if sparkOnly {
                 spark = await covers(rail, bolt11: bolt11, sats: sats) ? rail : nil
+            } else if !isNodeRunning, sparkAlonePays(bolt11: bolt11, amountSats: sats), await covers(rail, bolt11: bolt11, sats: sats) {
+                // Only once Spark covers it, so this never refuses a send that could wait for the node.
+                sparkOnly = true
+                spark = rail
             } else if await shouldPayWithRail(rail, bolt11: bolt11, sats: sats) {
                 spark = rail
             }
@@ -1763,6 +1769,7 @@ class LightningService: NodeLifecycleService {
         if sparkOnly, spark == nil {
             throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
         }
+        let asksNode = !sparkOnly || isNodeRunning
         if let rail = spark {
             // LDK refuses its own repeats; Spark doesn't, so a Spark send checks both rails.
             if let paid = try await settledEarlierAttempt(
