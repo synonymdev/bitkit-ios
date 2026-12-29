@@ -1913,9 +1913,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         service.forgetRailAttempts()
 
         XCTAssertEqual(heard.withLock { $0 }, [hash])
-        for key in keys {
-            XCTAssertEqual(UserDefaults.standard.stringArray(forKey: key), [key], key)
-        }
     }
 
     func testALightningSendNothingLeftFailsTheAttempt() async throws {

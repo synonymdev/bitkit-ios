@@ -460,11 +460,12 @@ final class WalletViewModelWipeTests: XCTestCase {
 
     func testAWipeWaitsOutASettleInFlightOnlyForItsBoundedTime() async throws {
         let (released, release) = AsyncStream<Void>.makeStream()
-        let (entered, enter) = AsyncStream<Void>.makeStream()
+        let entered = expectation(description: "the settle is in its save")
+        entered.assertForOverFulfill = false
         let (wallet, _, _, followup) = try makeWalletWithAnAcceptedRequestSend(nodeLifecycleWipeTimeout: .milliseconds(200))
         // Held the way a save on a busy queue is: cancelling the settle does not end the wait.
         followup.gate = {
-            enter.yield()
+            entered.fulfill()
             await Task.detached {
                 for await _ in released {
                     break
@@ -472,9 +473,7 @@ final class WalletViewModelWipeTests: XCTestCase {
             }.value
         }
         try await wallet.start(walletIndex: 0)
-        for await _ in entered {
-            break
-        }
+        await fulfillment(of: [entered], timeout: 10)
 
         await assertThrowsAsync { try await wallet.stopForWipe() } _: { error in
             XCTAssertTrue(error is WipeWaitTimeoutError, "A settle stuck in a save fails the wipe step for Retry: \(error)")
@@ -488,7 +487,7 @@ final class WalletViewModelWipeTests: XCTestCase {
             do {
                 try await wallet.stopForWipe()
                 hasRetried = true
-            } catch is WipeWaitTimeoutError {}
+            } catch let error as WipeWaitTimeoutError where error.wait == "accepted send settle" {}
         }
         XCTAssertTrue(hasRetried)
         XCTAssertNil(wallet.acceptedSendSettle, "The retry waits the settle out")
