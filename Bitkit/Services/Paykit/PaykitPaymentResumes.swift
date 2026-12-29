@@ -271,8 +271,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             noteAsked { ($0.waking, $0.isAskingOwed) = (nil, false) }
         }
         var pause = Self.firstPause
-        // The attempts still open when Paykit asked last, nil while that isn't known.
-        var open: Set<String>? = []
+        // The attempts still open when Paykit asked last, nil while that isn't known, as after an ask that failed before the wallet closed.
+        var open: Set<String>? = lock.withLock { isRetryOwed } ? nil : []
         // Without the node nothing is learned, but until it asked Paykit refuses to pay an open payment's request again.
         if !isNodeRunning(), let entries = try? await payments(), entries.contains(where: \.isOpen) {
             await askWithoutNode(about: takeSparkPaid() ?? [], resume)
@@ -320,7 +320,11 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     }
 
     private func ask(_ reason: Reason, _ isNodeRunning: () -> Bool, _ resume: () async throws -> PaykitResumedPayments) async -> Set<String>? {
-        let (callsBefore, readsBefore) = lock.withLock { (callsMade, readHandled) }
+        let (callsBefore, readsBefore) = lock.withLock {
+            // A read can have ended while the payments were looked at.
+            isAskingOwed = isAskingOwed || uncertainSince.values.contains { readHandled > $0 }
+            return (callsMade, readHandled)
+        }
         Logger.info("Paykit asks how the payments ended: \(reason.rawValue)", context: "PaykitPaymentResumes")
         do {
             let resumed = try await resume()
