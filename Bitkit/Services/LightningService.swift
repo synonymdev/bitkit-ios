@@ -2058,8 +2058,9 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.set(hashes, forKey: key)
             attemptRecords += 1
             attemptRecordedAt[key, default: [:]][paymentHash] = attemptRecords
+            guard let expiresAt else { return }
             var expiries = attemptExpiries(key: key)
-            expiries[paymentHash] = expiresAt.map { max($0, expiries[paymentHash] ?? $0) }
+            expiries[paymentHash] = max(expiresAt, expiries[paymentHash] ?? expiresAt)
             railAttemptsStore.set(expiries, forKey: Self.expiriesKey(key))
         }
     }

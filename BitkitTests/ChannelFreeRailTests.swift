@@ -548,6 +548,10 @@ extension ChannelFreeRailTests {
             service.recordLdkAttempt(paymentHash: Self.otherHash(1), expiresAt: recorded)
             service.recordRailAttempt(paymentHash: Self.otherHash(2), expiresAt: recorded)
         }
+        // One without an expiry leaves the one known.
+        service.recordRailAttempt(paymentHash: Self.otherHash(2))
+        let kept = service.railAttemptsStore.dictionary(forKey: Self.railAttemptsKey + "Expiries") as? [String: Int]
+        XCTAssertEqual(kept?[Self.otherHash(2)], expiresAt)
         service.recordLdkAttempt(paymentHash: hash, expiresAt: expiresAt - 2)
         // The node shows both as paid, one with an invoice that expires later than the one recorded.
         let paid = [
