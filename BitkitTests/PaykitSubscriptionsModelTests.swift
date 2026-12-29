@@ -644,7 +644,9 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let host = FakeHost(subscriptions: [[ran]])
         await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
 
-        let isShown = await subscriptions(host).showsSubscribed(ran) { true }
+        let model = SubscriptionsModel(host: host, underWay: underWay, now: { [startMs] in Date(paykitMs: startMs + 4000) })
+
+        let isShown = await model.showsSubscribed(ran) { true }
 
         XCTAssertFalse(isShown)
     }
