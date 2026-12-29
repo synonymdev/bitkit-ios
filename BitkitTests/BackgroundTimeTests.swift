@@ -127,6 +127,10 @@ final class BackgroundTimeTests: XCTestCase {
             _ = try await ServiceQueue.background(.core) { 1 }
             _ = try await ServiceQueue.background(.ldk) { 1 }
         }
+        // The queue can hand the result back before it ends the time.
+        for _ in 0 ..< 500 where tasks.lock.withLock({ tasks.ended.isEmpty }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         XCTAssertEqual(tasks.began.count, 1)
         XCTAssertEqual(tasks.ended, [UIBackgroundTaskIdentifier(rawValue: 7)])
