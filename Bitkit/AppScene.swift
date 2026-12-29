@@ -1725,11 +1725,14 @@ struct AppScene: View {
             }
             let wasCurrent = isCurrent(preparation)
             endPaymentRequestPreparation(preparation)
-            guard wasCurrent else { return }
             guard opening != nil else {
-                paymentRequestPresenter.openingFailed(request.id)
+                // A way to pay that turns out to be something else lets go of the request, which isn't current any more then.
+                if wasCurrent || obstacle != nil {
+                    paymentRequestPresenter.openingFailed(request.id)
+                }
                 return
             }
+            guard wasCurrent else { return }
             obstacle?.toast(in: app)
             if obstacle == .alreadyPaid || obstacle == .unavailable {
                 PaykitWalletRequests.shared.foundEnded()
@@ -1738,7 +1741,8 @@ struct AppScene: View {
         return true
     }
 
-    /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can or the user was told already.
+    /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can, the user was told already or
+    /// Send was left meanwhile.
     private func prepare(
         _ request: PaykitIncomingRequest, for preparation: PaymentRequestPreparation, destinations: () async throws -> [PaykitDestination]
     ) async -> PaymentRequestObstacle? {
@@ -1754,7 +1758,8 @@ struct AppScene: View {
                 claimedContactPaymentContext: context,
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
             )
-            guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return nil }
+            // Leaving Send cancels the reading, so what was read isn't a payment and took Send's place.
+            guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return .unavailable }
             let approvedRoute = preparation.firstPayment == nil ? nil : PaymentNavigationHelper.approvedUsdtRoute(context)
             guard PaymentNavigationHelper.appropriateSendRoute(app: app, currency: currency, settings: settings) != nil,
                   let route = approvedRoute ?? PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
@@ -1771,6 +1776,7 @@ struct AppScene: View {
             app.toast(error)
             return nil
         } catch {
+            guard preparation.ownsSheet(sheets) else { return nil }
             return PaymentRequestObstacle(opening: error)
         }
     }
