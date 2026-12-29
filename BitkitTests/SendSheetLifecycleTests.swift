@@ -896,10 +896,11 @@ final class SendSheetLifecycleTests: XCTestCase {
         knowNoChannel()
         ToastWindowManager.shared.hideToast()
 
-        try await openWithoutNode(
-            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice)]), app: app, sheets: sheets,
-            wallet: wallet
+        try await showWithoutNode(
+            requestContext(sats: 1500, on: [(PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice)]), route: .confirm, app: app,
+            sheets: sheets, wallet: wallet
         )
+        try await waitUntil { sheets.activeSheetConfiguration == nil }
 
         XCTAssertNil(sheets.activeSheetConfiguration)
         XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("other__pay_insufficient_spending"))
@@ -918,12 +919,15 @@ final class SendSheetLifecycleTests: XCTestCase {
         knowNoChannel()
         ToastWindowManager.shared.hideToast()
 
-        try await openWithoutNode(
+        let flow = try await openHeldPayment(
             requestContext(sats: 1500, on: [
                 (PaykitBitcoin.lightningBolt11, ChannelFreeRailTests.invoice), ("btc-regtest-p2wpkh", "bcrt1qrequest"),
             ]),
             app: app, sheets: sheets, wallet: wallet
         )
+        // Send is set up, which is when it looks whether to refuse.
+        XCTAssertTrue(flow.didStartSetup)
+        try await Task.sleep(for: .seconds(1))
 
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
         XCTAssertNil(ToastWindowManager.shared.currentToast)
@@ -933,6 +937,10 @@ final class SendSheetLifecycleTests: XCTestCase {
 
     /// The node ran, listed no channel and all its sends, and the invoice is still valid.
     private func knowNoChannel() {
+        // The refusal also reads the app's own Spark, which these tests leave as it is.
+        XCTAssertFalse(SparkManager.shared.isBalanceFromBeforeAway, "The app went to the background")
+        XCTAssertEqual(SparkManager.shared.pendingDepositSats, 0)
+        XCTAssertFalse(SparkManager.shared.isExiting)
         let service = Bitkit.LightningService.shared
         let (attempts, storedCount, now) = (service.railAttemptsStore, service.storedChannelCount, service.now)
         let store = UserDefaults(suiteName: "SendSheetLifecycleTests")!
