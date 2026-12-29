@@ -843,8 +843,11 @@ actor OnchainSendAttemptService {
         }
         let result: OnchainSendResult
         // Once broadcast starts, any thrown error is ambiguous. Never release its receipt.
-        do { result = try await normalized(prepared.broadcast(beforeSubmission), candidate: prepared.txid) }
-        catch let failure as PreparedOnchainSendNotSubmitted {
+        do {
+            result = try await normalized(
+                broadcast(prepared, isSparkFunding: isSparkFunding, beforeSubmission: beforeSubmission), candidate: prepared.txid
+            )
+        } catch let failure as PreparedOnchainSendNotSubmitted {
             // Remove the exact durable proof before releasing its matching wallet guard.
             do {
                 if requestId != nil {
@@ -968,8 +971,11 @@ actor OnchainSendAttemptService {
             throw error
         }
         let result: OnchainSendResult
-        do { result = try await normalized(prepared.broadcast(beforeSubmission), candidate: prepared.txid) }
-        catch let failure as PreparedOnchainSendNotSubmitted {
+        do {
+            result = try await normalized(
+                broadcast(prepared, isSparkFunding: original.isSparkFunding, beforeSubmission: beforeSubmission), candidate: prepared.txid
+            )
+        } catch let failure as PreparedOnchainSendNotSubmitted {
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)
             } catch {
@@ -985,6 +991,22 @@ actor OnchainSendAttemptService {
         do { try record(result, attemptId: original.id) }
         catch { Logger.warn("Could not persist the known recovery outcome; original inputs remain guarded", context: "OnchainSendAttempt") }
         return (try? winningResult(attemptId: original.id)) ?? result
+    }
+
+    /// Every payment goes out here. A funding of Spark moves money from Savings to it, so the balance forgets what it holds
+    /// besides Spark's, before the funding goes out and once the call has ended.
+    private func broadcast(
+        _ prepared: PreparedOnchainSendDispatch, isSparkFunding: Bool, beforeSubmission: @escaping () throws -> Void
+    ) async throws -> OnchainSendResult {
+        if isSparkFunding {
+            WalletViewModel.forgetSatsWithoutSpark()
+        }
+        defer {
+            if isSparkFunding {
+                WalletViewModel.forgetSatsWithoutSpark()
+            }
+        }
+        return try await prepared.broadcast(beforeSubmission)
     }
 
     private func discardUnsubmittedRetryCandidate(_ txid: String, attemptId: UUID, wasAdded: Bool) throws {

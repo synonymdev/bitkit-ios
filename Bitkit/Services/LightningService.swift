@@ -1972,11 +1972,13 @@ class LightningService: NodeLifecycleService {
     static let sparkHistoryUnseededSinceKey = "sparkHistoryUnseededSince"
 
     /// Called as a wallet is restored, before the node or Spark starts. A backup of the device brings the preferences without
-    /// the wallet, so what they say of the node's sends and channels may be out of date: both are unknown until it lists and
-    /// publishes them again. The kept hashes stay, as they only hold more.
+    /// the wallet, so what they say of the node's sends, channels and balance may be out of date: all are unknown until it lists
+    /// and publishes them again. The kept hashes stay, as they only hold more.
     func markSparkHistoryUnseeded() {
         let since = Int(now().timeIntervalSince1970)
         UserDefaults.standard.removeObject(forKey: "channelCount")
+        // The key, not `WalletViewModel`, which the other targets that compile this file don't have.
+        UserDefaults.standard.removeObject(forKey: "satsWithoutSpark")
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsSeededKey)
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)

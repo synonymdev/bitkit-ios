@@ -162,6 +162,11 @@ final class WalletViewModelWipeTests: XCTestCase {
         UserDefaults.standard.set(true, forKey: cleanupDoneKey)
     }
 
+    override func setUp() async throws {
+        try await super.setUp()
+        keepExitReminders()
+    }
+
     private func makeWallet(
         _ node: FakeNodeLifecycle,
         // In memory, so a start's settle never reads or writes the simulator wallet's saved sends.
@@ -270,6 +275,7 @@ final class WalletViewModelWipeTests: XCTestCase {
 
     func testABalanceReadBeforeAWipeIsNotShownAfterIt() async throws {
         snapshotAppDefaultsDomain()
+        let reminderRemovals = keepExitReminders()
         let service = Bitkit.LightningService.shared
         addTeardownBlock { @MainActor in service.setCachedBalancesForTesting(nil) }
         service.setCachedBalancesForTesting(BalanceDetails(
@@ -291,6 +297,8 @@ final class WalletViewModelWipeTests: XCTestCase {
         try await wallet.wipe()
         transfers.released.signal()
         await update.value
+
+        XCTAssertEqual(reminderRemovals(), 1, "The wipe reached the notification center")
 
         XCTAssertEqual(wallet.totalBalanceSats, 0)
         XCTAssertEqual(wallet.totalOnchainSats, 0)
