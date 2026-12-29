@@ -797,7 +797,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return outcome
             }
             do {
-                try await news.next(orAfter: Self.lightningPoll)
+                try await news.next(orAfter: min(Self.lightningPoll, deadline - ContinuousClock.now))
             } catch {
                 return .pending
             }

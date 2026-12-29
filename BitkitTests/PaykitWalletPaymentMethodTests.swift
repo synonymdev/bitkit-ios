@@ -1854,6 +1854,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         defer {
             listening.cancel()
             Bitkit.LightningService.shared.clearEventCallback()
+            Bitkit.LightningService.shared.forgetRailAttempts()
         }
 
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(
