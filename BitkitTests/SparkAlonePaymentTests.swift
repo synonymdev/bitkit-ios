@@ -173,6 +173,18 @@ final class SparkAlonePaymentTests: XCTestCase {
         await assertRefused()
     }
 
+    func testAnInvoiceTheNodeListsWhileSparkPreparesIsNotSentOverSpark() async throws {
+        let service = service
+        let paid = try nodeSend(invoiceHash, at: 1)
+        spark.whilePreparing = {
+            // The starting node's list, which an ordinary send of the invoice reads and keeps.
+            service.nodePayments = { [paid] }
+            _ = try? await service.send(bolt11: Self.invoice)
+        }
+
+        await assertRefused()
+    }
+
     func testAnInvoiceFromBeforeARestoreIsStillRefused() async {
         // The restore is a second after the invoice was made.
         service.markSparkHistoryUnseeded()
