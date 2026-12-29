@@ -7924,6 +7924,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         for isFeed in [true, false] {
             let wallet = FeedWallet()
             wallet.holdsReceives = true
+            let wholeReads = PaykitPaymentResumes.shared.wholeReads
             let read = Task {
                 if isFeed {
                     await PaykitWalletService.runFeed(wallet, attempt: PaykitOpenAttempt())
@@ -7942,6 +7943,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             wallet.receiveError = URLError(.timedOut)
             _ = try? await wallet.catchUp()
             XCTAssertFalse(PaykitWalletRequests.shared.isBehind(wallet), "A read that failed is over too: \(isFeed)")
+            XCTAssertEqual(PaykitPaymentResumes.shared.wholeReads - wholeReads, 1, "Paykit can tell more after each whole one: \(isFeed)")
         }
     }
 

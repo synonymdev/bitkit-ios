@@ -100,7 +100,13 @@ enum PaykitFeedReadEnd {
 extension NativeWallet: PaykitRequestsWallet {
     func catchUp() async throws -> PaykitFeedReadEnd {
         try await PaykitFeedReadEnd(PaykitWalletRequests.shared.reading(self) { onAnswer in
-            try await readFeed(waitsForPause: false, onAnswer: onAnswer)
+            try await readFeed(waitsForPause: false) { report in
+                onAnswer(report)
+                // Paykit is asked after the feed's next read or before a payment under an Allowance, as it would hold up one by hand.
+                if report.leavesNothing {
+                    _ = PaykitPaymentResumes.shared.feedAnswered()
+                }
+            }
         })
     }
 }
@@ -132,6 +138,11 @@ extension WalletReceiveReport {
                 false
             }
         }
+    }
+
+    /// Whether it got to the end of the feed with every record listed and no message left waiting, so Paykit can tell of more payments.
+    var leavesNothing: Bool {
+        !more && !stopped && recordsUnlisted == nil && !hasDeferred
     }
 
     /// Whether the server refused for good something that Paykit had kept. What it only dropped may have gone through.
@@ -1825,6 +1836,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             for _ in 0 ..< Self.maxFeedReads where end == .more {
                 end = try await wallet.catchUp()
                 await stopEndedPayments(wallet)
+            }
+            if sinceReturn {
+                // Has Paykit asked at once, as nobody waits for this payment.
+                resumes.feedWasRead(resumes.wholeReads)
             }
             return end
         } catch {
