@@ -13788,24 +13788,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         order.frequency = .monthly
         order.requestHash = hash
         try orders.save([order])
-        let records = [true, false].map { isCredited in
+        let host = host()
+        // By when each period starts, and whether it is credited.
+        for (name, periods, paid, submitted): (String, KeyValuePairs<UInt64, Bool>, [UInt64], [UInt64]) in [
+            ("credited", [1: true, 2: false], [1], [2]),
+            ("before it was credited", [1: false, 2: false], [1], [2]),
+            ("before it had a record", [2: false], [1], [2]),
+            ("the next one", [1: true, 2: true, 3: false], [1, 2], [3]),
+            ("before the next one", [1: true], [1, 2], []),
+            ("one from before", [0: true, 1: true, 2: true], [0, 1, 2], []),
+        ] {
             var request = payee(2, hash: hash, status: .accepted, recurring: true)
-            request.periods = [isCredited, false].enumerated().map { index, isCredited in
+            request.periods = periods.map { start, isCredited in
                 PeriodView(
-                    record: Data([UInt8(20 + index)]), billingPeriod: BillingPeriod(startsAt: UInt64(index), endsAt: UInt64(index + 1)),
+                    record: Data([UInt8(20 + start)]), billingPeriod: BillingPeriod(startsAt: start, endsAt: start + 1),
                     details: [], paid: true, credited: isCredited, receipt: nil
                 )
             }
-            return request
-        }
-        let host = host()
+            await wallet.set(activity: [[request]])
 
-        for record in records {
-            await wallet.set(activity: [[record]])
             try await host.followOrders(wallet)
 
-            XCTAssertEqual(orders.saved.first?.paidPeriods, [.init(startsAt: 0, endsAt: 1)])
-            XCTAssertEqual(orders.saved.first?.submittedPeriods, [.init(startsAt: 1, endsAt: 2)])
+            XCTAssertEqual(orders.saved.first?.paidPeriods?.map(\.startsAt), paid, name)
+            XCTAssertEqual(orders.saved.first?.submittedPeriods?.map(\.startsAt), submitted, name)
         }
     }
 
