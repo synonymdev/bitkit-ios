@@ -4531,6 +4531,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1)
     }
 
+    func testACoveredRequestCancelledWhileItWaitsForSparkIsNeverPaid() async throws {
+        let isNodeRunning = OSAllocatedUnfairLock(initialState: false)
+        try await wallet.set(allowances: [allowance()])
+        let service = service(isNodeRunning: { isNodeRunning.withLock { $0 } })
+        await read([], by: service)
+        await read([], by: service)
+        let (first, second, open) = try (request(1), request(2), request(3))
+        let cancelled = try [request(1, status: .cancelled), request(2, status: .cancelled)]
+        canPay.withLock { $0 = false }
+        await read([first, second, open], by: service)
+        // That the first one is cancelled comes with a read of the feed during the wait.
+        await read([cancelled[0], second, open], by: service)
+        XCTAssertEqual(payer.payments, [])
+
+        // That the second one is cancelled comes only with the read made before a payment.
+        let wallet = try XCTUnwrap(wallet)
+        whileAskedToPay.withLock { $0 = { await wallet.set(requests: [cancelled[0], cancelled[1], open], isTold: false) } }
+        canPay.withLock { $0 = true }
+        await service.sparkBecameReady()?.value
+        XCTAssertEqual(payer.payments.map(\.request), [open.id])
+
+        isNodeRunning.withLock { $0 = true }
+        await read(cancelled + [open], by: service)
+        await service.payWaiting()?.value
+        XCTAssertEqual(payer.payments.map(\.request), [open.id])
+    }
+
     func testWithoutTheNodeAPauseACancelledTaskAndAClosedWalletComeThrough() async throws {
         let paused = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }) { .refused(code: "paused") }
         let lost = try await PaykitAutomaticPayments.waitingWithoutNode(isNodeRunning: { false }, isStoreLost: { true }) {
