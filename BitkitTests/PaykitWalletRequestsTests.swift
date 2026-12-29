@@ -14681,34 +14681,65 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Where that read fails, the feed is read again first, as a cancellation can be in what wasn't read.
     @MainActor
     func testAPaymentUnderAnAllowanceWaitsForAReadUnderWayAndGoesOutAfterOneLook() async throws {
         let wallet = try XCTUnwrap(wallet)
-        let request = try oneTime(payee: key(5).bytes)
-        await wallet.set(requests: [request])
-        let host = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
-        host.noteRead(wallet, end: .complete)
-        let (held, goOn) = AsyncStream<Void>.makeStream()
-        let read = read(wallet, by: host, until: held)
-        await eventually("the read is under way") { host.isBehind(wallet) }
-        let looks = OSAllocatedUnfairLock(initialState: 0)
+        let request = oneTime(payee: requestId.payee)
+        var byHand = request
+        byHand.id = requestId
+        await wallet.set(requests: [byHand, request])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let report = report()
+        let reads: [(name: String, isAnswered: Bool, error: Error?, calls: [String])] = [
+            ("a whole one", true, nil, ["pay"]), ("what follows it fails", true, URLError(.timedOut), ["pay"]),
+            ("it fails", false, URLError(.timedOut), ["receive", "pay"]),
+        ]
+        for (name, isAnswered, error, expected) in reads {
+            let host = host(destinations: destinations)
+            host.noteRead(wallet, end: .complete)
+            let before = await wallet.calls.count
+            let (held, goOn) = AsyncStream<Void>.makeStream()
+            let read = Task {
+                _ = try await host.reading(wallet) { onAnswer in
+                    for await _ in held {}
+                    if isAnswered {
+                        onAnswer(report)
+                    }
+                    if let error {
+                        throw error
+                    }
+                    return report
+                }
+            }
+            await eventually("the read is under way") { host.isBehind(wallet) }
+            let looks = OSAllocatedUnfairLock(initialState: 0)
 
-        let payment = Task {
-            try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: {
-                looks.withLock { $0 += 1 }
-                return true
-            })
+            let payment = Task {
+                try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: {
+                    looks.withLock { $0 += 1 }
+                    return true
+                })
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(looks.withLock { $0 }, 0, "Its cancellation may be in what is read")
+            goOn.finish()
+
+            let result = try await payment.value
+            XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")), name)
+            XCTAssertEqual(looks.withLock { $0 }, 1, name)
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), expected, name)
+            _ = await read.result
         }
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(looks.withLock { $0 }, 0, "Its cancellation may be in what is read")
-        goOn.finish()
 
-        let result = try await payment.value
-        XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")))
-        XCTAssertEqual(looks.withLock { $0 }, 1)
-        let calls = await wallet.calls
-        XCTAssertEqual(calls, ["pay"])
-        await read.value
+        let host = host(destinations: destinations)
+        host.noteRead(wallet, end: .complete)
+        _ = try? await host.reading(wallet) { _ in throw URLError(.timedOut) }
+        let before = await wallet.calls.count
+        _ = try await host.pay(requestId, plan: lightningPlan)
+        let calls = await wallet.calls.dropFirst(before)
+        XCTAssertEqual(Array(calls), ["pay"], "The user who pays saw the request")
     }
 
     @MainActor

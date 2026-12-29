@@ -459,8 +459,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         weak var wallet: AnyObject?
         let end: PaykitFeedReadEnd
         let at: Date
-        /// How often the app had come back as it began.
-        let returns: Int
+        /// How often the app had come back as it began. Nil once a read after it failed, which may have missed something new.
+        var returns: Int?
     }
 
     /// How often the app came back to the front or online.
@@ -1813,7 +1813,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Reads the feed to its end right before a payment, unless it was just read, so a request cancelled meanwhile isn't
-    /// paid. With `sinceReturn` one from before the app came back doesn't count. Throws why it couldn't be read.
+    /// paid. With `sinceReturn` one from before the app came back or another read failed doesn't count. Throws why it couldn't be read.
     private func readFeedUnlessFresh(_ wallet: PaykitRequestsWallet, sinceReturn: Bool = false) async throws -> PaykitFeedReadEnd {
         let isFresh = lock.withLock {
             guard let lastRead, isNew(lastRead, of: wallet) else { return false }
@@ -1839,7 +1839,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether a payment under an Allowance may go by the last read of the feed: whom the user keeps as a contact and what the Allowance
-    /// allows can have changed elsewhere since an older one, and while the app was away.
+    /// allows can have changed elsewhere since an older one, while the app was away and since a read that failed.
     private func hasNewRead(of wallet: PaykitRequestsWallet) -> Bool {
         lock.withLock { lastRead.map { isNew($0, of: wallet) && $0.returns == returns } == true }
     }
@@ -2825,8 +2825,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             readsBegun += 1
             return (keptEnds, keptCancels, self.returns)
         }
+        var isAnswered = false
         defer {
             let over: [AsyncStream<Void>.Continuation] = lock.withLock {
+                if !isAnswered {
+                    lastRead?.returns = nil
+                }
                 let others = (readsUnderWay[id] ?? 1) - 1
                 readsUnderWay[id] = others > 0 ? others : nil
                 guard others <= 0 else { return [] }
@@ -2835,7 +2839,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             over.forEach { $0.finish() }
         }
-        let report = try await read { noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returnsBefore) }
+        let report = try await read {
+            isAnswered = true
+            noteRead(wallet, end: PaykitFeedReadEnd($0), returns: returnsBefore)
+        }
         if report.showsWhatWasDone {
             lock.withLock {
                 // Not what a read meanwhile found sent already, as its record may have been read since.
