@@ -1333,8 +1333,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     /// The first payment only stands in for the swipe, which a test can't make.
     func testAPaymentWhoseNewRouteNeverComesPaysNothingAndLeavesSendUsable() async throws {
         requirePinForPayments(false)
-        let wallet = ControlledSendWallet(operation: .fee)
-        wallet.spendableOnchainBalanceSats = 0
+        let wallet = ControlledSendWallet(operation: .selection)
+        wallet.spendableOnchainBalanceSats = 1_000_000
         wallet.totalLightningSats = 100_000
         let (app, setup, paykit, router) = (AppViewModel(), SendConfirmationTestSetup(), AnsweringHost(), HeldRouter())
         var attempt = PaykitMethodAttempt(
@@ -1346,24 +1346,20 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         paykit.answer = .success(PaykitPayment(result: .outcome(.failed(attemptId: "a1", reason: "route")), attempt: attempt))
         var path: [SendRoute] = []
         var isSubmitting = false
-        let payment = try firstPayment()
-        payment.standsForSwipe = true
-        let window = hostSavingsRequest(
+        let window = try hostSavingsRequest(
             app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup,
-            isSubmittingPayment: Binding(get: { isSubmitting }, set: { isSubmitting = $0 }), firstPayment: payment, paykit: paykit,
+            isSubmittingPayment: Binding(get: { isSubmitting }, set: { isSubmitting = $0 }), firstPayment: firstPayment(), paykit: paykit,
             router: router.route
         )
         defer { close(window) }
         let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        // The payment goes out from Savings by itself, and Paykit answers that the way from Spending it was made with is gone.
         app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
         setup.isPending = false
+        try await waitFor(wallet.started)
+        wallet.resume()
         await waitUntil { router.asks == 1 }
-        router.answer(.success(.service(leg: ServiceRouteLeg(
-            service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(2500), debit: .sats(2800), atomicity: "trusted",
-            validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
-        ))))
-        await waitUntil { router.asks == 2 }
-        XCTAssertEqual(router.asks, 2, "The way it was reviewed with is gone")
+        XCTAssertEqual(router.asks, 1, "The way it was reviewed with is gone")
         XCTAssertTrue(isSubmitting)
         let reviewed = app.paykitRoute
 
@@ -1373,8 +1369,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertFalse(isSubmitting)
         XCTAssertEqual(paykit.paid.count, 1, "Nothing is paid again")
         XCTAssertEqual(app.paykitRoute, reviewed)
-        XCTAssertEqual(app.paykitRoute?.totalFeeSat, 300)
-        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
         guard case .failure = path.last else { return XCTFail("The user sees that it failed: \(path)") }
     }
 

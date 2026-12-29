@@ -8,8 +8,6 @@ final class SubscriptionFirstPayment {
     private let request: PaykitIncomingRequest.ID
     /// False once the user has to look at its review, which then asks for a swipe as any other.
     private(set) var isAutomatic = true
-    /// For a test, which can't swipe, to pay a route that otherwise gets a review of its own.
-    @ObservationIgnored var standsForSwipe = false
     private var hasStarted = false
 
     init(_ subscription: PaykitSubscription, request: PaykitIncomingRequest.ID) {
