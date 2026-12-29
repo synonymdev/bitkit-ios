@@ -147,19 +147,23 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
         guard attempt?.isToldPaid != true else { return }
         // By its ID, as the journal can fail to give the attempt.
-        await save(toldPayments.once(attemptId) { await tell(notice, removals: removals) }, of: attempt)
+        guard await toldPayments.once(attemptId, { await tell(notice, removals: removals) }).value else { return }
+        saveTold(attempt)
     }
 
     func tellPaid(_ attempt: PaykitMethodAttempt, to payee: Data, removals: Int) {
         guard let notice = Self.automaticNotice(payee: payee, attempt: attempt), ToastWindowManager.paymentToastRemovals == removals
         else { return }
-        let telling = toldPayments.once(attempt.attemptId) { await tell(notice, removals: removals) }
-        Task { await save(telling, of: attempt) }
+        toldPayments.once(attempt.attemptId) {
+            guard await tell(notice, removals: removals) else { return false }
+            saveTold(attempt)
+            return true
+        }
     }
 
     /// Saved only once it is told: an app that closes in between tells it again with Paykit's outcome, rather than never.
-    private func save(_ telling: Task<Bool, Never>, of attempt: PaykitMethodAttempt?) async {
-        guard await telling.value, let attempt, attempt.allowance != nil else { return }
+    private func saveTold(_ attempt: PaykitMethodAttempt?) {
+        guard let attempt, attempt.allowance != nil else { return }
         do {
             try noteToldPaid(attempt.attemptId)
         } catch {
@@ -277,17 +281,36 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 
 /// The payments told as paid since the app started, so that each is told once also while the journal can't be written or read.
 final class PaykitToldPayments: Sendable {
-    private let tellings = OSAllocatedUnfairLock(initialState: [String: Task<Bool, Never>]())
+    private let tellings = OSAllocatedUnfairLock(initialState: [String: (id: UUID, task: Task<Bool, Never>)]())
 
-    /// Runs `tell` for the first who asks. All get what it answers.
+    /// Runs `tell` for the first who asks. All get whether it told; one that didn't leaves it to who asks next.
+    @discardableResult
     func once(_ attemptId: String, _ tell: @escaping @Sendable () async -> Bool) -> Task<Bool, Never> {
         tellings.withLock { tellings in
             if let telling = tellings[attemptId] {
-                return telling
+                return telling.task
             }
-            let telling = Task { await tell() }
-            tellings[attemptId] = telling
-            return telling
+            let id = UUID()
+            let task = Task {
+                let isTold = await tell()
+                if !isTold {
+                    self.tellings.withLock { tellings in
+                        if tellings[attemptId]?.id == id {
+                            tellings[attemptId] = nil
+                        }
+                    }
+                }
+                return isTold
+            }
+            tellings[attemptId] = (id, task)
+            return task
+        }
+    }
+
+    /// Returns once those under way are told and saved.
+    func settled() async {
+        for telling in tellings.withLock({ Array($0.values) }) {
+            _ = await telling.task.value
         }
     }
 

@@ -421,6 +421,51 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         }
     }
 
+    /// It could write the payments of a store that a wipe removed meanwhile.
+    func testAWalletThatClosesWaitsUntilItIsSavedThatAPaymentWasTold() async throws {
+        let (payment, attempt, _) = try automaticPayment()
+        var effects = effects(on: PaykitMemoryJournalStore([attempt])) { _ in }
+        let (saving, release) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
+        effects.noteToldPaid = { _ in
+            saving.fulfill()
+            release.wait()
+        }
+        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+        await fulfillment(of: [saving], timeout: 5)
+
+        let isSaved = OSAllocatedUnfairLock(initialState: false)
+        let closing = Task { [toldPayments = effects.toldPayments] in
+            await PaykitWalletService.drain(toldPayments: toldPayments)
+            return isSaved.withLock { $0 }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        isSaved.withLock { $0 = true }
+        release.signal()
+
+        let waited = await closing.value
+        XCTAssertTrue(waited)
+    }
+
+    /// A sign-out keeps the payment, whose outcome can come once the same identity is back.
+    @MainActor
+    func testAnAutomaticPaymentIsToldByItsOutcomeWhenASignOutHeldItsNoticeBack() async throws {
+        let (payment, attempt, notice) = try automaticPayment()
+        let store = PaykitMemoryJournalStore([attempt])
+        let notices = NoticeRecorder()
+        let effects = effects(on: store) { notices.record($0) }
+
+        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+        // The notice needs the main thread, which this test holds.
+        ToastWindowManager.shared.removePaymentToasts()
+        await effects.toldPayments.settled()
+        XCTAssertEqual(notices.notices, [])
+        XCTAssertNil(store.saved.first?.isToldPaid)
+        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+
+        XCTAssertEqual(notices.notices, [notice])
+        XCTAssertEqual(store.saved.first?.isToldPaid, true)
+    }
+
     private func effects(
         on store: PaykitMemoryJournalStore, notify: @escaping @MainActor @Sendable (PaykitAppOutcomeEffects.Notice) -> Void
     ) -> PaykitAppOutcomeEffects {

@@ -2906,6 +2906,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
 
             XCTAssertEqual(told.withLock { $0 }, inAll, name)
+            let acknowledged = await wallet.acknowledged
+            XCTAssertEqual(acknowledged.last, state == .failed ? answer : paid, name)
         }
     }
 
