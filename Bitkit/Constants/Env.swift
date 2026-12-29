@@ -323,7 +323,16 @@ enum Env {
             .appendingPathComponent("wallet\(walletIndex)/ldk")
     }
 
+    /// In the app's own container, not the App Group (see `SparkStorage`).
     static func sparkStorage(walletIndex: Int) -> URL {
+        let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return (isUnitTest ? applicationSupport.appendingPathComponent("unit-tests") : applicationSupport)
+            .appendingPathComponent(networkName)
+            .appendingPathComponent("wallet\(walletIndex)/spark")
+    }
+
+    /// Where versions up to 3.2.1 kept `sparkStorage`.
+    static func sparkAppGroupStorage(walletIndex: Int) -> URL {
         appStorageUrl
             .appendingPathComponent(networkName)
             .appendingPathComponent("wallet\(walletIndex)/spark")
