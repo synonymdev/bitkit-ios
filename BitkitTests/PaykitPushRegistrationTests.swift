@@ -23,9 +23,12 @@ final class PaykitPushRegistrationTests: XCTestCase {
 
     private final class FakeWallet: NativeWallet, @unchecked Sendable {
         private let pause: WalletPause?
+        private let refusal: String?
+        private(set) var calls = [String]()
 
-        init(pause: WalletPause? = nil) {
+        init(pause: WalletPause? = nil, refusal: String? = nil) {
             self.pause = pause
+            self.refusal = refusal
             super.init(noPointer: NoPointer())
         }
 
@@ -36,6 +39,34 @@ final class PaykitPushRegistrationTests: XCTestCase {
         override func paused() async throws -> WalletPause? {
             pause
         }
+
+        override func registerPush(relay _: WalletPushRelay, relayUrl: String, deviceToken: String) async throws -> WalletPushRegistration {
+            calls.append("\(deviceToken) at \(relayUrl)")
+            if let refusal {
+                throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: refusal))
+            }
+            return WalletPushRegistration(relayUrl: relayUrl, handles: 1)
+        }
+
+        override func rotatePushKey(relay _: WalletPushRelay) async throws -> WalletPushRegistration {
+            calls.append("new key")
+            return WalletPushRegistration(relayUrl: "", handles: 1)
+        }
+    }
+
+    func testOnlyARelayWithoutRoomUnderThePushKeyGetsANewOne() async throws {
+        let relay = WalletPushRelay(origin: "https://relay.test", platform: .apns(env: .sandbox))
+        for (refusal, calls) in [(nil, []), ("push_relay_quota_exceeded", ["new key"])] as [(String?, [String])] {
+            let wallet = FakeWallet(refusal: refusal)
+            try await PaykitPushRegistration.registerOrRotate(wallet, at: relay, token: "token")
+            XCTAssertEqual(wallet.calls, ["token at https://relay.test/v1/hook"] + calls)
+        }
+        let refused = FakeWallet(refusal: "push_relay_refused")
+        do {
+            try await PaykitPushRegistration.registerOrRotate(refused, at: relay, token: "token")
+            XCTFail("The relay refused the token")
+        } catch WalletError.NeedsUser {}
+        XCTAssertEqual(refused.calls.count, 1)
     }
 
     /// What Paykit reads by itself before the call may bring an Allowance and a request from before it.

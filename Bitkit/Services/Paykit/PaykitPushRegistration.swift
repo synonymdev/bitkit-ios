@@ -75,8 +75,7 @@ final class PaykitPushRegistration {
                 try await Self.callPush(of: wallet, isCurrent: {
                     attempt.isCurrent && self.selection == current && !PaykitStoreBackups.shared.isPayScreenOpen
                 }) {
-                    let relay = WalletPushRelay(origin: origin, platform: .apns(env: .sandbox))
-                    _ = try await wallet.registerPush(relay: relay, relayUrl: origin + "/v1/hook", deviceToken: token)
+                    try await Self.registerOrRotate(wallet, at: WalletPushRelay(origin: origin, platform: .apns(env: .sandbox)), token: token)
                 }
             }
         } catch {
@@ -147,6 +146,15 @@ final class PaykitPushRegistration {
         selection = UUID()
         await withdraw(installation) {
             try await Self.callPush(of: wallet) { try await wallet.unregisterPush() }
+        }
+    }
+
+    static func registerOrRotate(_ wallet: NativeWallet, at relay: WalletPushRelay, token: String) async throws {
+        do {
+            _ = try await wallet.registerPush(relay: relay, relayUrl: relay.origin + "/v1/hook", deviceToken: token)
+        } catch let WalletError.NeedsUser(failure) where failure.code() == "push_relay_quota_exceeded" {
+            // The relay takes no more devices under the push key. A new key registers this phone with it.
+            _ = try await wallet.rotatePushKey(relay: relay)
         }
     }
 
