@@ -24,6 +24,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         case usdt(transferId: String)
     }
 
+    /// Nobody was told of an automatic payment.
+    private struct Untold: Error {}
+
     private static let context = "PaykitAppOutcomeEffects"
 
     let checks: PaykitPaymentChecks
@@ -148,7 +151,13 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
         guard attempt?.isToldPaid != true else { return }
         // By its ID, as the journal can fail to give the attempt.
-        guard await toldPayments.once(attemptId, { await tell(notice, removals: removals) }).value else { return }
+        guard await toldPayments.once(attemptId, { await tell(notice, removals: removals) }).value else {
+            // Paykit names it again with the next read of the feed, also once its identity is back, as this one isn't handled.
+            if case .paidAutomatically = notice {
+                throw Untold()
+            }
+            return
+        }
         saveTold(attempt)
     }
 
@@ -236,7 +245,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// dropped until then.
     @MainActor
     private static func deliver(_ notice: Notice) async -> Bool {
-        guard case .paidAutomatically = notice else {
+        guard case .paidAutomatically = notice, !ToastWindowManager.areToastsDisabled() else {
             show(notice)
             return true
         }

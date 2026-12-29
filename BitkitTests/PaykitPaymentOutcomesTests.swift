@@ -488,6 +488,15 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             XCTAssertEqual(store.saved.first?.isToldPaid, isDropped ? nil : true, name)
             XCTAssertEqual(way.shown, isDropped ? 0 : 1, name)
 
+            if !hasScreen {
+                var error: Error?
+                do {
+                    try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+                } catch let untold {
+                    error = untold
+                }
+                XCTAssertNotNil(error, "Paykit's outcome isn't handled while nobody can be told")
+            }
             way.hasScreen = true
             try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
             XCTAssertEqual(way.shown, 1, name)

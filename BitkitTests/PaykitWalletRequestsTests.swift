@@ -2870,7 +2870,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("the app closes before Paykit's answer", .paid, false, nil, .pending(attemptId: "a1"), [notice], [notice]),
             ("still open as Paykit answers", .submitting, false, nil, .pending(attemptId: "a1"), [], [notice]),
             ("failed", .failed, false, nil, .failed(attemptId: "a1", reason: "no route"), [], []),
-            ("signed out", .paid, true, nil, paid, [], []),
+            ("signed out", .paid, true, nil, paid, [], [notice]),
         ]
         for (name, state, leaves, breaks, answer, early, inAll) in cases {
             ledger = PaykitMemoryLedger()
@@ -2910,8 +2910,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
             breaks?(store)
 
             await wallet.endPay()
-            _ = try await payment.value
+            let result = try await payment.value
+            XCTAssertEqual(result, .outcome(answer), name)
             await host.outcomesHandled()
+            if leaves {
+                let untold = await wallet.acknowledged
+                XCTAssertEqual(untold, [], "Paykit names it again once its identity is back")
+                try await host.handleOutcomes(fromFeed: [paid], wallet: wallet)
+            }
             if case .pending = answer {
                 // As after a restart, when Paykit has written the end of it.
                 try journal.update("a1") { $0.state = .paid }
