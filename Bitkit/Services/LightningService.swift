@@ -243,6 +243,21 @@ class LightningService: NodeLifecycleService {
     }
 
     private let syncStatusChangedSubject = PassthroughSubject<UInt64, Never>()
+    /// The payment hash of each Lightning payment the node or the channel-free rail reports as paid or failed.
+    let paymentEnds = PassthroughSubject<String, Never>()
+
+    private func noteEnd(_ event: Event) {
+        switch event {
+        case let .paymentSuccessful(_, paymentHash, _, _):
+            paymentEnds.send(paymentHash)
+        case let .paymentFailed(paymentId, paymentHash, _):
+            if let hash = paymentHash ?? paymentId {
+                paymentEnds.send(hash)
+            }
+        default:
+            break
+        }
+    }
 
     private var channelCache: [String: ChannelDetails] = [:]
 
@@ -3228,6 +3243,7 @@ extension LightningService {
             Logger.info("Ignored a Spark failure for a payment retried over a channel: \(event)", context: "LightningService")
             return
         }
+        noteEnd(event)
         let callback = eventCallbackLock.withLock {
             if storedEventCallback == nil {
                 pendingChannelFreeRailEvents.append(event)
@@ -3241,6 +3257,7 @@ extension LightningService {
 
     /// Passes `event` to the app without settling any hold, as for a send whose hold already ended.
     private func deliverChannelFreeRailEvent(_ event: Event) {
+        noteEnd(event)
         let callback = eventCallbackLock.withLock {
             if storedEventCallback == nil {
                 pendingChannelFreeRailEvents.append(event)
@@ -3414,6 +3431,8 @@ extension LightningService {
                 if case let .syncCompleted(syncType, syncedBlockHeight) = event, OnchainSyncTracker.isOnchain(syncType) {
                     self.recordOnchainSync(syncType, height: syncedBlockHeight, hasAdditionalWallets: node.listOnchainWalletAccounts().count > 1)
                 }
+
+                self.noteEnd(event)
 
                 // Read per event, so a callback set or cleared after the loop started applies to the next event.
                 await self.eventCallbackLock.withLock { self.storedEventCallback }?(event)
