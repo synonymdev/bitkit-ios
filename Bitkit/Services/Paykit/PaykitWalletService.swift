@@ -580,7 +580,7 @@ final class PaykitWalletService: Sendable {
             return
         }
         guard await withDeadline(endpointWithdrawalLimit, endpoints) == true else { return }
-        await takeBackLists(from: wallet, lists: lists, push: push)
+        await takeBackLists(from: wallet, lists: lists, sendsRest: false, push: push)
     }
 
     /// As in a wipe, at a sign-out, where the public endpoints are taken back meanwhile. What the sending delivers is noted at once, as the
@@ -591,19 +591,21 @@ final class PaykitWalletService: Sendable {
     ) async {
         // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
         openSigningWallet.withLock { $0 }?.close()
-        await takeBackLists(from: wallet, lists: .shared, partSent: { await PaykitWalletRequests.shared.followDeliveries(wallet) }, push: push)
+        await takeBackLists(
+            from: wallet, lists: .shared, sendsRest: true, partSent: { await PaykitWalletRequests.shared.followDeliveries(wallet) }, push: push
+        )
     }
 
     /// Takes back the contacts' payment lists, sends what waits, and ends the request notifications last, all within one limit. `partSent`
-    /// runs while that is sent and once more after it.
+    /// runs while that is sent and once more after it. With `sendsRest`, a withdrawal that found no connection doesn't keep back what waits.
     private static func takeBackLists(
-        from wallet: NativeWallet, lists: PaykitContactLists, partSent: @escaping @Sendable () async -> Void = {},
+        from wallet: NativeWallet, lists: PaykitContactLists, sendsRest: Bool, partSent: @escaping @Sendable () async -> Void = {},
         push: @escaping @Sendable (NativeWallet) async -> Void
     ) async {
         let end = ContinuousClock.now.advanced(by: listWithdrawalLimit)
         // With many contacts, the last second is for sending what was taken back until then.
         _ = await withDeadline(end) {
-            let answers = await lists.withdrawAll(wallet, startsUntil: end - .seconds(1), partSent: partSent)
+            let answers = await lists.withdrawAll(wallet, startsUntil: end - .seconds(1), sendsRest: sendsRest, partSent: partSent)
             await partSent()
             guard answers, !Task.isCancelled else { return }
             await push(wallet)

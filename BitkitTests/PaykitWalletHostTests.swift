@@ -6514,6 +6514,9 @@ final class PaykitWalletServiceTests: XCTestCase {
             (ResetWallet(), ["withdraw", "withdraw", "flush", "push"]),
             (ResetWallet(flushError: lost), ["withdraw", "withdraw", "flush"]),
             (ResetWallet(holdsWithdrawals: true), ["withdraw"]),
+            // What waits still goes out, such as what the withdrawals before left.
+            (ResetWallet(withdrawalError: lost), ["withdraw", "flush", "push"]),
+            (ResetWallet(withdrawalError: lost, failsFromWithdrawal: 2, flushError: lost), ["withdraw", "withdraw", "flush"]),
         ] {
             try keepListsToWithdraw(2)
             await PaykitWalletService.takeBackAtSignOut(from: wallet) { try? await $0.unregisterPush() }
@@ -8910,6 +8913,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
     private let holdsWithdrawals: Bool
     private let holdsEndpoints: Bool
     private let withdrawalError: Error?
+    /// The withdrawal, from 1, that is the first to end with it.
+    private let failsFromWithdrawal: Int
     private let flushError: WalletError?
     private let endpointsError: WalletError?
     private let readError: WalletError?
@@ -8922,8 +8927,8 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
 
     init(
         pause: WalletPause? = nil, isSilent: Bool = false, waitError: Error? = nil, holdsWithdrawals: Bool = false,
-        holdsEndpoints: Bool = false, withdrawalError: Error? = nil, flushError: WalletError? = nil, endpointsError: WalletError? = nil,
-        readError: WalletError? = nil, callTime: Duration = .zero
+        holdsEndpoints: Bool = false, withdrawalError: Error? = nil, failsFromWithdrawal: Int = 1, flushError: WalletError? = nil,
+        endpointsError: WalletError? = nil, readError: WalletError? = nil, callTime: Duration = .zero
     ) {
         self.pause = pause
         self.isSilent = isSilent
@@ -8931,6 +8936,7 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         self.holdsWithdrawals = holdsWithdrawals
         self.holdsEndpoints = holdsEndpoints
         self.withdrawalError = withdrawalError
+        self.failsFromWithdrawal = failsFromWithdrawal
         self.flushError = flushError
         self.endpointsError = endpointsError
         self.readError = readError
@@ -9009,7 +9015,7 @@ private final class ResetWallet: NativeWallet, @unchecked Sendable {
         if holdsWithdrawals {
             try await waitForRelease()
         }
-        if let withdrawalError {
+        if let withdrawalError, calls.count(where: { $0 == "withdraw" }) >= failsFromWithdrawal {
             throw withdrawalError
         }
     }
