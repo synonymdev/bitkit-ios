@@ -558,7 +558,13 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
                 checks: checks, linkContact: { _, _ in await leave() }, notify: { notices.record($0) }, isToldByApp: { _, _ in false }
             )
 
-            try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            var isHandled = true
+            do {
+                try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            } catch {
+                isHandled = false
+            }
+            XCTAssertEqual(isHandled, !leaves, "Its identity is told once it is back")
             effects.isToldByApp = { _, _ in
                 await leave()
                 return false
