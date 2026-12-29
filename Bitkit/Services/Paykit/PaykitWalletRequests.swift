@@ -2295,8 +2295,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard draft.amount.atomic > 0, !draft.trimmedName.isEmpty,
               let endpoints = draft.acceptedPaymentEndpointIdentifiers, !endpoints.isEmpty
         else { throw PaykitRequestsError.requestUnavailable }
-        let expiresAt = now().addingTimeInterval(draft.expiresIn)
-        guard draft.expiresIn > 0 else { throw PaykitRequestsError.requestExpired }
+        let expiresAt = draft.expiration.date(from: now())
         // USDT counts as one dollar, so a dollar price needs no market rate.
         let rates = try PaykitRequestPricing.rates(requested: draft.amount.asset, endpoints: endpoints, market: nil, at: now())
         let wallet = try await openWallet()
