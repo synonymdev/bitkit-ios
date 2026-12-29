@@ -788,9 +788,10 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let host = FakeHost(incoming: payments(1), subscriptions: [[proposal], [running]])
         let paymentRequests = requests(host)
         let (swipe, list) = (PassthroughSubject<Void, Never>(), AsyncStream.makeStream(of: Void.self))
+        let ended = expectation(description: "The acceptance is over, its payment opened or not")
         let (sheets, sheet) = try PaykitActionsUnderWayTests.sheet(
             .review(proposal), answerLimit: .seconds(1), model: subscriptions(host), paymentRequests: paymentRequests,
-            swipes: swipe.eraseToAnyPublisher()
+            swipes: swipe.eraseToAnyPublisher(), acceptanceEnded: { ended.fulfill() }
         )
         let close = try await PaykitActionsUnderWayTests.present(sheet)
         defer { close() }
@@ -805,7 +806,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         swipe.send()
         _ = await recognizedTexts(once: "Subscribed", name: "Subscribed while the payment's list is read") { sheet.view }
         list.continuation.finish()
-        try await Task.sleep(for: .milliseconds(500))
+        await fulfillment(of: [ended], timeout: 30)
 
         XCTAssertGreaterThan(asked.withLock { $0 }, 1)
         XCTAssertNotNil(sheets.activeSheetConfiguration, "No payment took its place")

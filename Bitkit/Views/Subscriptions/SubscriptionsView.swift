@@ -822,6 +822,7 @@ struct SubscriptionSheet: View {
     private let isInBackground: () -> Bool
     private let decidePermission: () async -> Void
     private let swipes: AnyPublisher<Void, Never>
+    private let acceptanceEnded: () -> Void
 
     @State private var route: SubscriptionSheetItem.Route
     @State private var previousRoute: SubscriptionSheetItem.Route?
@@ -849,7 +850,8 @@ struct SubscriptionSheet: View {
         askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() },
         isInBackground: @escaping () -> Bool = { UIApplication.shared.applicationState == .background },
         decidePermission: @escaping () async -> Void = { await PushNotificationManager.shared.decidePermission() },
-        swipes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
+        swipes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher(),
+        acceptanceEnded: @escaping () -> Void = {}
     ) {
         self.config = config
         self.answerLimit = answerLimit
@@ -857,6 +859,7 @@ struct SubscriptionSheet: View {
         self.isInBackground = isInBackground
         self.decidePermission = decidePermission
         self.swipes = swipes
+        self.acceptanceEnded = acceptanceEnded
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
         let allowances = allowances ?? PaykitAllowancesModel()
@@ -986,7 +989,8 @@ struct SubscriptionSheet: View {
             guard !Task.isCancelled, awaited == waited else { return }
             // Paykit accepted and only the lists are still to come, so the sheet says so instead of closing.
             if case let .review(subscription) = route, isAccepted || model.underWay.isConfirmed(subject) {
-                guard isOpen else { return }
+                // Also during a drag that may be cancelled, or the sheet would load for good.
+                guard isPresented else { return }
                 route = .success(subscription)
                 Task { await closeEndedReview() }
                 return
@@ -1116,6 +1120,7 @@ struct SubscriptionSheet: View {
         defer {
             isAccepting = false
             isAccepted = false
+            acceptanceEnded()
         }
         let acceptance = try await model.accept(subscription) { tellUnconfirmed(.subscription(subscription.id)) }
         guard case let .sent(due) = acceptance, isOpen else {
@@ -1153,7 +1158,10 @@ struct SubscriptionSheet: View {
     /// call subscribed.
     private func closeEndedReview() async {
         if case let .success(subscription) = route {
-            guard await model.hasEnded(subscription.id), route == .success(subscription) else { return }
+            let isListedEnded = await model.hasEnded(subscription.id)
+            // The end date can have passed while the list was read, or the list couldn't be.
+            let isPastEnd = subscription.recurrence.endDate.map { $0 <= Date() } == true
+            guard isListedEnded || isPastEnd, route == .success(subscription) else { return }
             close(reason: "Subscription ended")
             return
         }
