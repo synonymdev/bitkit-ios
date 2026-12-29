@@ -221,12 +221,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
     }
 
-    /// The node lists a payment as failed a moment before its event with the reason is handled, so a payment made since
-    /// launch waits for it.
     var paymentEnds: AnyPublisher<String, Never> {
         lightning.paymentEnds.eraseToAnyPublisher()
     }
 
+    /// The node lists a payment as failed a moment before its event with the reason is handled, so a payment made since
+    /// launch waits for it.
     func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason? {
         for _ in 0 ..< 10
             where lightning.nodeFailureReason(paymentHash: paymentHash) == nil && lightning.attemptRail(paymentHash: paymentHash) == .ldk
