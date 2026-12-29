@@ -43,7 +43,34 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _invoiceRefusals: [String: PaykitPaymentRefusal] = [:]
         private var _invoiceMsats: [String: UInt64] = [:]
         private var _lightningSendError: Error?
-        private var _lightningPayment: PaykitRailPayment?
+        private var _storedLightningPayment: PaykitRailPayment?
+        private var _endAfterLook: (payment: PaykitRailPayment, news: String?)?
+        /// Read by each look at the payment, under `lock`: after the look that finds `_endAfterLook` set, the payment has
+        /// that end, and its news goes out.
+        private var _lightningPayment: PaykitRailPayment? {
+            get {
+                let found = _storedLightningPayment
+                if let end = _endAfterLook {
+                    _endAfterLook = nil
+                    _storedLightningPayment = end.payment
+                    end.news.map { ends.send($0) }
+                }
+                return found
+            }
+            set { _storedLightningPayment = newValue }
+        }
+
+        let ends = PassthroughSubject<String, Never>()
+
+        var paymentEnds: AnyPublisher<String, Never> {
+            ends.eraseToAnyPublisher()
+        }
+
+        /// The next look still finds the payment open; from then on it ended as `payment`, with `news` of that hash.
+        func end(_ payment: PaykitRailPayment, afterTheNextLookWithNewsOf news: String?) {
+            locked { _endAfterLook = (payment, news) }
+        }
+
         private var _lightningFailureReason: PaymentFailureReason?
         private var _sentOn = PaykitLightningRail.ldk
         private var _nodeRecordMs: UInt64? = 0
@@ -348,30 +375,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func lightningPayment(paymentHash _: String) async throws -> PaykitRailPayment? {
-            let (payment, look) = locked {
-                _looks += 1
-                return (_lightningPayment, _looks)
-            }
-            onLook?(look)
-            return payment
-        }
-
-        let ends = PassthroughSubject<String, Never>()
-        private var _looks = 0
-        private var _onLook: (@Sendable (Int) -> Void)?
-
-        var looks: Int {
-            locked { _looks }
-        }
-
-        /// Runs after each look at the payment, with how many there were.
-        var onLook: (@Sendable (Int) -> Void)? {
-            get { locked { _onLook } }
-            set { locked { _onLook = newValue } }
-        }
-
-        var paymentEnds: AnyPublisher<String, Never> {
-            ends.eraseToAnyPublisher()
+            locked { _lightningPayment }
         }
 
         func sendOnchain(
@@ -1767,13 +1771,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         if let hash, duringSend {
             rails.lightningGate = { rails.ends.send(hash) }
         }
-        rails.onLook = { look in
-            guard look == 1 else { return }
-            rails.lightningPaymentStatus = end
-            if let hash, !duringSend {
-                rails.ends.send(hash)
-            }
-        }
+        rails.end(end, afterTheNextLookWithNewsOf: duringSend ? nil : hash)
 
         let start = ContinuousClock.now
         let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
