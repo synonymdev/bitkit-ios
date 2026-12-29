@@ -2243,8 +2243,26 @@ class LightningService: NodeLifecycleService {
         eventCallbackLock.withLock { railAttemptsStore.object(forKey: Self.ldkAttemptsListedAtKey) != nil }
     }
 
-    var hasSeededLdkAttempts: Bool {
-        eventCallbackLock.withLock { railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey) }
+    /// What the kept hashes say of a node send of an invoice while the node's list isn't asked.
+    enum KeptLdkAttempt {
+        case held
+        /// Not held, but the kept hashes aren't all of the node's sends yet.
+        case unlisted
+        case clear
+    }
+
+    /// Both are read at once, as a listing between two reads could add the hash and complete the list. A send that doesn't
+    /// ask the node goes by the kept hashes alone, so those must be all of them.
+    func keptLdkAttempt(paymentHash: String, asksNode: Bool) -> KeptLdkAttempt {
+        eventCallbackLock.withLock {
+            if railAttemptsStore.stringArray(forKey: Self.ldkAttemptsKey)?.contains(paymentHash.lowercased()) == true {
+                return .held
+            }
+            let isComplete = asksNode
+                ? railAttemptsStore.bool(forKey: Self.ldkAttemptsSeededKey)
+                : railAttemptsStore.object(forKey: Self.ldkAttemptsListedAtKey) != nil
+            return isComplete ? .clear : .unlisted
+        }
     }
 
     /// An invoice must never go out on both rails: an earlier attempt still pending on `rails` refuses the payment as a
@@ -2283,13 +2301,17 @@ class LightningService: NodeLifecycleService {
                         releaseLdkAttempt(paymentHash: paymentHash, since: mark)
                     }
                 }
-            } else if hasAttempt(paymentHash: paymentHash, key: Self.ldkAttemptsKey) {
-                Logger.warn("Refused paying '\(paymentHash)', the node can't list the earlier attempt now", context: "LightningService")
-                throw Self.pendingDuplicate(paymentHash: paymentHash)
-            } else if asksNode ? !hasSeededLdkAttempts : !hasCompleteLdkAttempts {
-                // A send that doesn't ask the node goes by the kept hashes alone, so those must be all of them.
-                Logger.warn("Refused paying '\(paymentHash)' until the node lists its earlier payments", context: "LightningService")
-                throw AppError(serviceError: .nodeNotStarted)
+            } else {
+                switch keptLdkAttempt(paymentHash: paymentHash, asksNode: asksNode) {
+                case .held:
+                    Logger.warn("Refused paying '\(paymentHash)', the node can't list the earlier attempt now", context: "LightningService")
+                    throw Self.pendingDuplicate(paymentHash: paymentHash)
+                case .unlisted:
+                    Logger.warn("Refused paying '\(paymentHash)' until the node lists its earlier payments", context: "LightningService")
+                    throw AppError(serviceError: .nodeNotStarted)
+                case .clear:
+                    break
+                }
             }
         }
         // The node's paid row is final, so no uncertainty about Spark's pre-restore sends refuses it.

@@ -142,6 +142,22 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertEqual(nodeAsked, 0)
     }
 
+    func testTheKeptHashesAnswerHeldUnlistedOrClearInOneRead() {
+        let hash = String(repeating: "ab", count: 32)
+        func kept() -> Bitkit.LightningService.KeptLdkAttempt {
+            service.keptLdkAttempt(paymentHash: hash, asksNode: false)
+        }
+        markNeverListed()
+        XCTAssertEqual(kept(), .unlisted)
+
+        service.recordLdkAttempt(paymentHash: hash)
+        XCTAssertEqual(kept(), .held)
+
+        service.forgetLdkAttempts()
+        service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
+        XCTAssertEqual(kept(), .clear)
+    }
+
     func testASparkOnlySendIsRefusedAfterAWipeUntilTheNodeListsItsPayments() async {
         service.forgetLdkAttempts()
 
