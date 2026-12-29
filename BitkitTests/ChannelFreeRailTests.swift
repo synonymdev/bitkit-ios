@@ -15,7 +15,7 @@ final class ChannelFreeRailTests: XCTestCase {
     private var previousAttemptsStore: UserDefaults!
     private var previousRailSupported: (@Sendable () async -> Bool)!
     private var previousNow: (() -> Date)!
-    private var previousNodePayments: (() async -> [PaymentDetails]?)!
+    private var previousNodePayments: (() async -> [LDKNode.PaymentDetails]?)!
     /// The host app's saved attempts, put back after each test.
     private var savedAttempts: Data?
 
