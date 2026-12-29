@@ -275,9 +275,13 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertTrue(try service.hasLdkAttempt(paymentHash: invoiceHash))
     }
 
-    func testSparkPaysAloneOnlyOnceItCanListItsPayments() async {
+    func testSparkPaysAloneOnlyOnceItCanListItsPayments() async throws {
+        // The wipe at the end forgets this run's readiness, and with it what the app keeps about Spark.
+        try keepSparkRecords()
         let manager = SparkManager.shared
         let previous = manager.sdk
+        let history = service.channelFreePaymentHistory
+        defer { service.channelFreePaymentHistory = history }
         manager.sdk = InfoSdk()
         await manager.refreshState()
 

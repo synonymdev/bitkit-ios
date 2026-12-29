@@ -80,6 +80,34 @@ extension XCTestCase {
         }
     }
 
+    /// Puts back, when the test ends, what this app keeps about its own Spark payments, which `SparkManager.wipe`
+    /// deletes: its records in the preferences and the files of its sends and of an emergency exit.
+    func keepSparkRecords() throws {
+        snapshotAppDefaults(
+            "sparkOptimizationActivityAt", "sparkSentDeposits", "sparkSendAttempts", "sparkPendingContactWithdrawal",
+            "sparkContactWithdrawalTxIds", "sparkKeptWithdrawals", "sparkExitReminders"
+        )
+        let network = Env.appStorageUrl.appendingPathComponent(Env.networkName)
+        let directories = [network, network.appendingPathComponent("wallet0")]
+        let records: @Sendable () -> [URL] = {
+            directories.flatMap {
+                (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+            }.filter {
+                $0.lastPathComponent.hasPrefix("spark-") && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            }
+        }
+        let saved = try records().map { try (url: $0, data: Data(contentsOf: $0)) }
+        addTeardownBlock {
+            for url in records() {
+                try FileManager.default.removeItem(at: url)
+            }
+            for file in saved {
+                try FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.data.write(to: file.url, options: .atomic)
+            }
+        }
+    }
+
     /// Restores `keys` in `UserDefaults.standard` when the test ends, removing any that are absent
     /// now. Use when the code under test has no seam for injected defaults.
     func snapshotAppDefaults(_ keys: String...) {
