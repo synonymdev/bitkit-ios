@@ -187,6 +187,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let sendQueued: @Sendable () -> Void
     /// Has the feed read without waiting for something new.
     private let readFeed: @Sendable () -> Void
+    /// Has the lists wait for the payments.
+    private let awaited: PaykitAwaitedPayments
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async -> Void
     private let lock = NSLock()
@@ -239,6 +241,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Whose deletion is under way here, and how many of them are. The wallet has them until it ends.
     private var leaving: [Data: Int] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
+    /// The contacts with an Allowance this wallet pays under, as last listed, also while it is closed for the background.
+    private var paidContacts: Set<Data> = []
     private var looks = Looks()
     /// How often Allowances may have been turned on since the app started.
     private var switches = 0
@@ -269,6 +273,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
         sendQueued: @escaping @Sendable () -> Void = { PaykitWalletService.sendPasses.ask() },
         readFeed: @escaping @Sendable () -> Void = { PaykitWalletService.readFeedNow() },
+        awaited: PaykitAwaitedPayments = PaykitAwaitedPayments(),
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
@@ -287,11 +292,31 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.tell = tell
         self.sendQueued = sendQueued
         self.readFeed = readFeed
+        self.awaited = awaited
         self.now = now
         self.sleep = sleep
     }
 
     // MARK: Feed
+
+    /// A read of the feed brought requests from these contacts. If an Allowance with one of them pays, the lists wait for the pass that
+    /// follows. It asks the wallet for nothing.
+    func requestsCame(from contacts: [Data]) {
+        guard lock.withLock({ !paidContacts.isDisjoint(with: contacts) }) else { return }
+        awaited.expect()
+    }
+
+    /// Whether a payment under an Allowance is about to be made, so that the lists may wait.
+    var isAnyAwaited: Bool {
+        awaited.isAnyAwaited
+    }
+
+    /// Returns once no payment under an Allowance is about to be made, or after a while: for the lists the user didn't ask for just now.
+    /// While a request is open to pay they don't wait, as they tell when it is over.
+    func areMade() async {
+        guard await openRequest() == nil else { return }
+        await awaited.areMade()
+    }
 
     /// As a read of the feed is answered. `afterReceive` can come much later, and Paykit knows by the answer all that the read brought,
     /// so a payment it holds back after that needs another read.
@@ -308,7 +333,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         _ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, at version: Int? = nil, end: PaykitFeedReadEnd = .complete,
         keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: [String: Int] = [:]
     ) -> Task<Void, Never> {
-        guard !PaykitWalletPause.shared.stands else { return Task {} }
+        guard !PaykitWalletPause.shared.stands else {
+            awaited.end()
+            return Task {}
+        }
         return lock.withLock {
             let isCurrent = version == nil || version == reconciliationsAwaited
             reconciled = isReconciled && isCurrent ? wallet as AnyObject : nil
@@ -376,7 +404,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @MainActor
     func requestSheetChanged(in sheets: PaykitRequestSheets) {
         lock.withLock { self.sheets = sheets }
-        guard sheets.openRequest == nil else { return }
+        guard sheets.openRequest == nil else { return awaited.end() }
         Task { await payWaiting() }
     }
 
@@ -387,6 +415,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// The wallet closes: no further payment starts. One under way goes on, and the close waits for it with `ended`.
     func stop() {
+        defer { awaited.end() }
         lock.withLock {
             pass?.cancel()
             isAnotherPassDue = false
@@ -399,6 +428,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
+    /// As `stop`, for a wallet whose identity leaves: the lists empty at once, whatever its feed or a pass that still ends tells of.
+    func identityLeaves() {
+        stop()
+        awaited.identityLeaves()
+    }
+
+    func walletOpened() {
+        awaited.walletOpened()
+    }
+
     /// Returns once a stopped pass has ended, so nothing of it reaches the next wallet or a store that was removed.
     func ended() async {
         await lock.withLock { pass }?.value
@@ -409,6 +448,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     func reset() {
         stop()
         lock.withLock {
+            paidContacts.removeAll()
             handedBack.removeAll()
             leftForGood.removeAll()
             toldLeft.removeAll()
@@ -449,10 +489,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func runPasses(_ wallet: PaykitAutomaticPaymentsWallet) async {
         var isDue = true
         while isDue {
-            do {
-                try await payRequests(wallet)
-            } catch {
-                Logger.warn("Automatic payments not made: \(PaykitWalletService.describe(error))", context: Self.context)
+            await awaited.during {
+                do {
+                    try await payRequests(wallet)
+                } catch {
+                    Logger.warn("Automatic payments not made: \(PaykitWalletService.describe(error))", context: Self.context)
+                }
             }
             isDue = lock.withLock {
                 guard !Task.isCancelled else { return false }
@@ -576,6 +618,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func startPaying(_ payable: [Candidate]) {
+        awaited.pays(!payable.isEmpty)
         let hidesOthers = lock.withLock {
             let hidden = Set(deferred.keys)
             due = Set(payable.map(\.request.id.key))
@@ -1308,6 +1351,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 paying.leftOut.append(allowance)
             }
         }
+        lock.withLock { paidContacts = Set(paying.allowances.map(\.counterparty)) }
         return (paying, failure)
     }
 

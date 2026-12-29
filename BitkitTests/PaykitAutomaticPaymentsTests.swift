@@ -528,6 +528,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             tell: { event in told.withLock { $0.append(event) } },
             sendQueued: { [asks] in asks.withLock { $0 += 1 } },
             readFeed: { [feedReads] in feedReads.withLock { $0 += 1 } },
+            awaited: PaykitAwaitedPayments(limit: .seconds(60)),
             now: { date.withLock { $0 } },
             sleep: sleep
         )
@@ -5697,6 +5698,92 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         await read([request], by: service)
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
+    // MARK: The lists
+
+    @MainActor
+    private final class Sheets: PaykitRequestSheets {
+        var openRequest: RequestId?
+    }
+
+    /// Whether a list that waits from now on for the payments of `service` was let through.
+    private func list(after service: PaykitAutomaticPayments) -> OSAllocatedUnfairLock<Bool> {
+        let isThrough = OSAllocatedUnfairLock(initialState: false)
+        Task {
+            await service.areMade()
+            isThrough.withLock { $0 = true }
+        }
+        return isThrough
+    }
+
+    @MainActor
+    func testTheListsWaitFromARequestUntilThePassHasPaidAllThatAllowancesPay() async throws {
+        let service = try await service(paying: [allowance()])
+        try service.requestsCame(from: [peer(4).bytes])
+        let other = list(after: service)
+        await eventually("the user pays that contact by hand") { other.withLock { $0 } }
+
+        try service.requestsCame(from: [peer(4).bytes, peer().bytes])
+        let list = list(after: service)
+        payer.holdNext()
+        try await wallet.set(requests: [request(1), request(2)])
+        let pass = service.afterReceive(wallet, isReconciled: true)
+        await payer.waitUntilHeld()
+        payer.holdNext()
+        await payer.release()
+        await payer.waitUntilHeld()
+        XCTAssertEqual(payer.payments.count, 2)
+        XCTAssertFalse(list.withLock { $0 }, "Not between two payments either")
+
+        await payer.release()
+        await pass.value
+        await eventually { list.withLock { $0 } }
+    }
+
+    @MainActor
+    func testTheListsWaitForNoPassThatHasNothingToPay() async throws {
+        let service = try await service(paying: [allowance()])
+        canPay.withLock { $0 = false }
+        try service.requestsCame(from: [peer().bytes])
+        let list = list(after: service)
+
+        try await read([request()], by: service)
+
+        await eventually { list.withLock { $0 } }
+        XCTAssertEqual(payer.payments, [])
+    }
+
+    @MainActor
+    func testTheListsWaitNeitherWhileARequestIsOpenToPayNorOnceTheWalletClosesButAgainAfterTheReturn() async throws {
+        let service = try await service(paying: [allowance()])
+        let contact = try peer().bytes
+        let sheets = Sheets()
+        service.requestsCame(from: [contact])
+        let waiting = list(after: service)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(waiting.withLock { $0 })
+        sheets.openRequest = try request().id
+        service.requestSheetChanged(in: sheets)
+        await eventually("the request opened") { waiting.withLock { $0 } }
+
+        service.requestsCame(from: [contact])
+        let whileOpen = list(after: service)
+        await eventually("it is still open") { whileOpen.withLock { $0 } }
+
+        sheets.openRequest = nil
+        let beforeTheEnd = list(after: service)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(beforeTheEnd.withLock { $0 })
+        service.stop()
+        await eventually("the wallet closes") { beforeTheEnd.withLock { $0 } }
+        XCTAssertFalse(service.isAnyAwaited)
+        service.requestsCame(from: [contact])
+        XCTAssertTrue(service.isAnyAwaited, "The wallet closed for the background only")
+        service.reset()
+        service.requestsCame(from: [contact])
+        XCTAssertFalse(service.isAnyAwaited, "The next identity has listed no Allowance yet")
+        withExtendedLifetime(sheets) {}
     }
 
     // MARK: The payment journal

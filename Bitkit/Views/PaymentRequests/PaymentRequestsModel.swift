@@ -140,6 +140,8 @@ final class PaymentRequestsModel {
     private let screenReads: PaykitScreenReads
     /// How long, in seconds, to wait before the list is read again for a payment that fell due while it couldn't be.
     private let retryDelay: TimeInterval
+    /// Has what changes load only once the payments under Allowances are made.
+    private let loadAfterPayments: PaykitReadAfterPayments
     /// Asks for the fee rates that Send reads as it opens.
     private let prepareFeeRates: () -> Void
     private let now: () -> Date
@@ -159,6 +161,7 @@ final class PaymentRequestsModel {
         screenReads: PaykitScreenReads = .shared,
         legacyImport: @escaping () -> LegacyPaykitImport.Progress = { .over },
         retryDelay: TimeInterval = 30,
+        loadAfterPayments: PaykitReadAfterPayments? = nil,
         prepareFeeRates: @escaping () -> Void = {},
         now: @escaping () -> Date = { Date() }
     ) {
@@ -169,6 +172,7 @@ final class PaymentRequestsModel {
         self.screenReads = screenReads
         importProgress = legacyImport
         self.retryDelay = retryDelay
+        self.loadAfterPayments = loadAfterPayments ?? PaykitReadAfterPayments()
         self.prepareFeeRates = prepareFeeRates
         self.now = now
     }
@@ -358,7 +362,7 @@ final class PaymentRequestsModel {
     }
 
     /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load
-    /// itself waits for the payment to end.
+    /// itself waits for the payment to end. While an Allowance is about to pay, the changes wait too, unless there is no list yet.
     func follow() async {
         let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
         screenReads.start()
@@ -368,7 +372,11 @@ final class PaymentRequestsModel {
             update()
             // One that can be paid again may expire before the load ends.
             scheduleNextExpiration()
-            Task { await load() }
+            if lists.readAt.value == .distantPast {
+                Task { await load() }
+            } else {
+                loadAfterPayments.run { [weak self] in _ = await self?.load() }
+            }
         }
     }
 
@@ -419,7 +427,7 @@ final class PaymentRequestsModel {
         // A payment that falls due during the load isn't in it yet, so the next one is counted from here.
         let started = now()
         let change = screenReads.change
-        defer { screenReads.readEnded(change) }
+        defer { screenReads.readEnded(change, hasLists: lists.readAt.value != .distantPast) }
         var isRead = false
         var isRepeated = false
         // Before the payments it can bring.

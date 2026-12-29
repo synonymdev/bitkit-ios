@@ -1143,8 +1143,11 @@ final class PaykitWalletService: Sendable {
             }
         },
         leaving: {
-            // Neither its requests nor its contacts' names show from here on, however long the rest takes.
+            // Neither its requests nor its contacts' names show from here on, however long the rest takes. The lists wait for no payment any
+            // more, and none starts.
             PaykitPushContext.suspend(identity: openWalletIdentity)
+            PaykitAutomaticPayments.shared.identityLeaves()
+            PaykitScreenReads.shared.identityLeaves()
             feedReads.closed()
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
             NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
@@ -1175,6 +1178,7 @@ final class PaykitWalletService: Sendable {
             try PaykitWalletService.remove(PaykitRingWallet.pendingStorage)
         },
         opened: {
+            PaykitAutomaticPayments.shared.walletOpened()
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
@@ -1978,7 +1982,8 @@ final class PaykitWalletService: Sendable {
 
     static func runFeed(
         _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses = sendPasses, resumes: PaykitPaymentResumes = .shared,
-        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning }
+        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning },
+        isPaymentAwaited: @escaping @Sendable () -> Bool = { PaykitAutomaticPayments.shared.isAnyAwaited }
     ) async {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
@@ -1999,7 +2004,7 @@ final class PaykitWalletService: Sendable {
                 beside.addTask {
                     for await _ in firstRead.stream {}
                     guard !Task.isCancelled else { return }
-                    await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
+                    await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning, isPaymentAwaited: isPaymentAwaited)
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
                 beside.addTask {
@@ -2178,13 +2183,17 @@ final class PaykitWalletService: Sendable {
         return true
     }
 
-    /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first.
+    /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first, unless they wait for a payment under
+    /// an Allowance: how the earlier ones ended counts for that.
     private static func followPayments(
-        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, _ passes: PaykitSendPasses, isNodeRunning: @Sendable () -> Bool
+        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, _ passes: PaykitSendPasses, isNodeRunning: @Sendable () -> Bool,
+        isPaymentAwaited: @Sendable () -> Bool
     ) async {
         let requests = PaykitWalletRequests.shared
         await resumes.run(isNodeRunning: isNodeRunning, payments: { try await requests.payments(of: wallet) }, resume: {
-            await PaykitScreenReads.shared.areDone()
+            if !isPaymentAwaited() {
+                await passes.screenReads.areDone()
+            }
             // It only queues what it has for contacts, also when it fails or has no outcome.
             defer { passes.ask() }
             return try await requests.resumePayments(wallet, for: resumes)
@@ -2366,8 +2375,9 @@ final class PaykitWalletService: Sendable {
         await PaykitPublicEndpoints.shared.resume(attempt)
         guard !Task.isCancelled else { return }
         await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
-        // The lists show what the wallet has before a read of the feed holds it, for longer without a good connection.
-        await passes.screenReads.areDone()
+        // The lists show what the wallet has before a read of the feed holds it, for longer without a good connection. Back in the app they
+        // still show what they had.
+        await passes.screenReads.areShown()
         // The account's generation it is over for. An account that started again reconciles anew.
         var reconciledGeneration: UInt64?
         var reconciliationPauses = ReadPauses()
@@ -2377,8 +2387,8 @@ final class PaykitWalletService: Sendable {
             let gone = PaykitAutomaticPayments.shared.goneAtMs
             let awaitingRead = PaykitAutomaticPayments.shared.awaitingRead
             let contactChanges = await PaykitContactLists.shared.contactChanges
+            var wholeRead: Int?
             do {
-                var wholeRead: Int?
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { onAnswer in
                     try await wallet.readFeed { report in
                         onAnswer(report)
@@ -2404,6 +2414,8 @@ final class PaykitWalletService: Sendable {
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
+                // Before anything tells the lists of it, or their reads come between a request and its payment.
+                PaykitAutomaticPayments.shared.requestsCame(from: PaykitWalletRequests.requestSenders(in: report.events))
                 // Paykit calls don't stop for cancellation, so a feed that teardown cancelled meanwhile handles nothing more.
                 let pending = try await wallet.unacknowledgedEvents()
                 guard !Task.isCancelled else { return }
@@ -2483,6 +2495,10 @@ final class PaykitWalletService: Sendable {
                     try await Task.sleep(for: retryDelay)
                 }
             } catch {
+                // The next read brings it again, but maybe with a message that waits for long, and Paykit can tell of the payments by now.
+                if let wholeRead {
+                    resumes.feedWasRead(wholeRead)
+                }
                 // Also where the feed ended meanwhile, as the wallet can come back before that time.
                 feedReads.askedToWait(for: pauseAsked(by: error))
                 guard !Task.isCancelled, !PaykitWalletPause.shared.isTold(by: error) else { return }
