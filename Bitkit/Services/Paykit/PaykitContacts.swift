@@ -30,6 +30,12 @@ protocol PaykitContactsHost: Sendable {
     func removeContact(
         publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool, willRemove: @escaping @Sendable () async throws -> Void
     ) async throws
+    /// Called with true before many contacts are saved one after the other, and with false once the last save ended.
+    func savingMany(_ isSaving: Bool) async
+}
+
+extension PaykitContactsHost {
+    func savingMany(_: Bool) async {}
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {

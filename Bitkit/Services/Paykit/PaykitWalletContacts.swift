@@ -116,6 +116,10 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         }
     }
 
+    func savingMany(_ isSaving: Bool) async {
+        await lists.savingMany(isSaving)
+    }
+
     func saveContactUnlessBlocked(
         publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
     ) async throws -> Bool {

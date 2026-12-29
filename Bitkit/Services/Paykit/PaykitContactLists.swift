@@ -286,6 +286,8 @@ actor PaykitContactLists {
     /// Ends the running pass: checked after each of its waits, before it gives out or keeps anything.
     private var attempt = PaykitOpenAttempt()
     private var isPassOwed = false
+    /// How many runs that save many contacts are under way.
+    private var holds = 0
     /// Paykit queued a list or a withdrawal since the last time they were sent.
     private var hasQueued = false
     /// Who can get a list, as last read; nil when a contact changed here since.
@@ -461,6 +463,16 @@ actor PaykitContactLists {
         contactsChanged()
     }
 
+    /// While many contacts are saved no list is made or sent, so no pass takes the wallet or uploads a backup between two
+    /// saves. The pass after the last one gives all of them their lists. Ones the app is closed before get theirs after its
+    /// next read of the feed.
+    func savingMany(_ isSaving: Bool) {
+        holds += isSaving ? 1 : -1
+        if holds == 0 {
+            startPass()
+        }
+    }
+
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires. The feed
     /// that has them sent ended, so that is done here, with what a payment, a request or a removed contact left to send. `partSent`
     /// runs meanwhile, as some of it can be out long before the rest. With `end`, as in a wipe, it starts no withdrawal after that, and
@@ -558,7 +570,7 @@ actor PaykitContactLists {
     // MARK: - Pass
 
     private func startPass() {
-        guard let wallet else { return }
+        guard holds == 0, let wallet else { return }
         guard pass == nil else {
             isPassOwed = true
             return
@@ -583,11 +595,13 @@ actor PaykitContactLists {
     }
 
     private func run(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
-        guard await sources.isReady() else { return }
+        guard await sources.isReady(), holds == 0 else { return }
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
         let appId = try await wallet.appId()
         try attempt.check()
         try file.update { $0.begin(for: identity, appId: appId) }
+        // Saves of many can have begun meanwhile.
+        guard holds == 0 else { return }
         try await sendFirstLists(wallet, attempt)
         sendQueued()
         removed.subtract(endedRemovals)

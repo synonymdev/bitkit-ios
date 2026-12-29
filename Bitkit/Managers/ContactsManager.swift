@@ -1140,6 +1140,7 @@ class ContactsManager: ObservableObject {
 
         var imported: [PubkyContact] = []
         var failure: Error?
+        await contactsHost.savingMany(true)
         for contact in candidates {
             guard isCurrent() else { break }
             do {
@@ -1154,6 +1155,7 @@ class ContactsManager: ObservableObject {
                 failure = failure ?? error
             }
         }
+        await contactsHost.savingMany(false)
 
         guard isCurrent() else {
             Logger.info("Discarded a contact import that a reset overtook", context: "ContactsManager")

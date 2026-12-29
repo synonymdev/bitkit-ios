@@ -1213,6 +1213,19 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
+    func testAnImportHoldsThePaymentListsFromItsFirstSaveToItsLast() async {
+        for failure: Error in [TransportError(), WalletError.Closed] {
+            let host = FakeContactsHost(saved: [])
+            await host.failSaves(of: [bobKey], with: failure)
+            let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+
+            _ = try? await manager.importContacts(contacts: [aliceKey, bobKey].map(makeContact))
+
+            let calls = await host.savingManyCalls
+            XCTAssertEqual(calls, ["true after 0", "false after 2"], "\(failure)")
+        }
+    }
+
     func testImportThatAResetOvertakesPublishesNothingAndIsCancelled() async {
         for saveFails in [false, true] {
             let host = FakeContactsHost(saved: [])
@@ -2875,6 +2888,8 @@ private actor FakeContactsHost: PaykitContactsHost {
     private(set) var blockedKeys: [String]
     private(set) var reads = 0
     private(set) var saveAttempts: [String] = []
+    /// Each call of `savingMany`, with the saves tried before it.
+    private(set) var savingManyCalls: [String] = []
     private var readError: Error?
     private var failingSaves: Set<String> = []
     private var saveError: Error = TransportError()
@@ -2980,6 +2995,10 @@ private actor FakeContactsHost: PaykitContactsHost {
         }
         defer { staleRead = nil }
         return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+    }
+
+    func savingMany(_ isSaving: Bool) {
+        savingManyCalls.append("\(isSaving) after \(saveAttempts.count)")
     }
 
     func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
