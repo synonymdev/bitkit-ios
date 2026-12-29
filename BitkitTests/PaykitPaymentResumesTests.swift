@@ -15,6 +15,7 @@ final class PaykitPaymentResumesTests: XCTestCase {
             var readError: Error?
             var uncertain: Set<String> = []
             var areUnread = false
+            var onList: (() -> Void)?
             var onResume: (() -> Void)?
             var onLook: (() -> Void)?
             var onAnswer: (@Sendable () -> Void)?
@@ -55,6 +56,12 @@ final class PaykitPaymentResumesTests: XCTestCase {
         var areUnread: Bool {
             get { state.withLockUnchecked { $0.areUnread } }
             set { state.withLockUnchecked { $0.areUnread = newValue } }
+        }
+
+        /// Runs as the payments are read next.
+        var onList: (() -> Void)? {
+            get { state.withLockUnchecked { $0.onList } }
+            set { state.withLockUnchecked { $0.onList = newValue } }
         }
 
         /// Runs during the next resume.
@@ -102,7 +109,12 @@ final class PaykitPaymentResumesTests: XCTestCase {
         }
 
         func list() throws -> [PaymentEntry] {
-            state.withLockUnchecked { $0.reads += 1 }
+            let onList = state.withLockUnchecked { state in
+                state.reads += 1
+                defer { state.onList = nil }
+                return state.onList
+            }
+            onList?()
             if let readError {
                 throw readError
             }
@@ -565,6 +577,17 @@ final class PaykitPaymentResumesTests: XCTestCase {
         payments.error = nil
 
         try await whileOpen { try await expect(2) }
+
+        // One that failed, whose pause ended while the node was off.
+        resumes.forget()
+        payments.error = URLError(.notConnectedToInternet)
+        try await whileOpen {
+            payments.hasNode = false
+            clock.endLast()
+            try await waitUntil { !resumes.isOwed }
+        }
+        (payments.error, payments.hasNode) = (nil, true)
+        try await whileOpen { try await waitUntil { !resumes.isOwed } }
     }
 
     func testACallThatNeverReachedPaykitDoesNotCount() async throws {
@@ -828,20 +851,31 @@ final class PaykitPaymentResumesTests: XCTestCase {
     func testAnAskThatFailsAfterAReadIsMadeUpForAfterTheNextReadWhateverHadItAsk() async throws {
         payments.entries = [payment(.paying)]
         payments.uncertain = ["a1"]
-        try await whileOpen {
-            payments.error = URLError(.notConnectedToInternet)
-            // Both came while a payment was made.
-            resumes.callBegan()
-            resumes.returned()
-            resumes.feedWasRead()
-            resumes.callEnded(.notMade)
-            try await expect(2)
-            payments.error = nil
+        for endsAfterAPause in [false, true] {
+            resumes.forget()
+            let asked = payments.resumes
+            try await whileOpen {
+                payments.error = URLError(.notConnectedToInternet)
+                if endsAfterAPause {
+                    // The read ends while the payments are looked at.
+                    payments.onList = { [resumes] in resumes.feedWasRead() }
+                    clock.endLast()
+                } else {
+                    // Both came while a payment was made.
+                    resumes.callBegan()
+                    resumes.returned()
+                    resumes.feedWasRead()
+                    resumes.callEnded(.notMade)
+                }
+                try await expect(asked + 2)
+                XCTAssertTrue(resumes.isOwed, "after a pause: \(endsAfterAPause)")
+                payments.error = nil
 
-            resumes.feedWasRead()
-            try await expect(3, "Not only after the pause")
-            resumes.feedWasRead()
-            try await expect(3)
+                resumes.feedWasRead()
+                try await expect(asked + 3, "Not only after the pause")
+                resumes.feedWasRead()
+                try await expect(asked + 3)
+            }
         }
     }
 
