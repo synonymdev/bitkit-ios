@@ -1774,7 +1774,7 @@ struct AppScene: View {
     }
 
     private func isCurrent(_ preparation: PaymentRequestPreparation) -> Bool {
-        scenePhase == .active && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
+        isSceneActive && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
             !app.showDrawer && preparation.ownsSheet(sheets) &&
             preparation.visibleRequest(identity: PaykitWalletService.openWalletIdentity, paymentContext: app.contactPaymentContext) != nil
     }

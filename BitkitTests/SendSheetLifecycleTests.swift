@@ -1107,6 +1107,38 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(ToastWindowManager.shared.currentToast)
     }
 
+    /// The sender takes the first request back as it opens, so its Send closes while it still slides in. The next request's
+    /// Send comes up before that closing is over.
+    func testARequestThatEndsAsItOpensLeavesTheNextOneUpUntilTheUserClosesIt() async throws {
+        let (_, sheets, _, window, _) = makeHost()
+        defer { close(sheets, window) }
+        // Sheets slide only in a window of the scene.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        func open() throws -> UUID {
+            let preparation = PaymentRequestPreparation(request: oneTimeRequest(), identity: "payer")
+            sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
+            return try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+
+        _ = try open()
+        try await Task.sleep(for: .milliseconds(70))
+        sheets.hideSheet(reason: "The first request ended")
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+        let next = try open()
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, next, "The next request stays open")
+
+        let sheet = try XCTUnwrap(window.rootViewController?.presentedViewController, "Send is on screen")
+        let presentation = try XCTUnwrap(sheet.presentationController)
+        sheet.dismiss(animated: true)
+        presentation.delegate?.presentationControllerDidDismiss?(presentation)
+        await eventually("the user's swipe closes it") { sheets.activeSheetConfiguration == nil }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
     /// The way to pay it can take long to find, and the user can close Send before that.
     func testARequestOpenedByHandCountsAsShownOnceSendShowsItAlsoBeforeItCanBePaid() async throws {
         let shown = PaykitShownRequests.keychain
@@ -1276,10 +1308,11 @@ private struct SendPresentationHarness: View {
                     .sheet(isPresented: $prompt.isPresented) { Text("Manual entry fixture") }
             }
             .sheet(item: $sheets.sendSheetItem, onDismiss: {
-                sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
+                sheets.hideDismissedSheet(.send, reason: "Send sheet dismissed")
             }) { config in
                 if prompt.isSendMounted {
                     SendSheet(config: config)
+                        .onAppear { sheets.markSheetShown(.send, presentationID: config.id) }
                         .environmentObject(sheets)
                         .onChange(of: wallet.nodeLifecycleState) { _, state in prompt.onNodeChange?(state) }
                 }

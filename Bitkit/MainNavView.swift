@@ -279,11 +279,13 @@ struct MainNavView: View {
             }
             .sheet(
                 item: $sheets.sendSheetItem,
+                // By presentation: one that closed while it still slid in is dismissed only after the next Send came up.
                 onDismiss: {
-                    sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
+                    sheets.hideDismissedSheet(.send, reason: "Send sheet dismissed")
                 }
-            ) {
-                config in SendSheet(config: config)
+            ) { config in
+                SendSheet(config: config)
+                    .onAppear { sheets.markSheetShown(.send, presentationID: config.id) }
             }
             .sheet(
                 item: $sheets.forceTransferSheetItem,
