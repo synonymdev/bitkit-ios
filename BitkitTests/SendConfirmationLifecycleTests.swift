@@ -1133,40 +1133,62 @@ final class SendConfirmationLifecycleTests: XCTestCase {
 
     func testAPaymentFromSpendingWaitsForItsRouteAndFee() async throws {
         requirePinForPayments()
-        for isThroughSpark in [false, true] {
-            let wallet = ControlledSendWallet(operation: .fee)
-            wallet.spendableOnchainBalanceSats = 0
-            wallet.totalLightningSats = 100_000
-            let app = AppViewModel()
-            let setup = SendConfirmationTestSetup()
-            let router = HeldRouter()
-            let payment = try firstPayment()
-            let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: payment, router: router.route)
-            defer { close(window) }
-            let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
-            app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
-            setup.isPending = false
-            await waitUntil { router.asks == 1 }
-            XCTAssertEqual(router.asks, 1)
-            XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.totalLightningSats = 100_000
+        let app = AppViewModel()
+        let setup = SendConfirmationTestSetup()
+        let router = HeldRouter()
+        let payment = try firstPayment()
+        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: payment, router: router.route)
+        defer { close(window) }
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
+        setup.isPending = false
+        await waitUntil { router.asks == 1 }
+        XCTAssertEqual(router.asks, 1)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
 
-            // The review is prepared again while the first answer is still to come.
-            setup.isPending = true
-            try await Task.sleep(for: .milliseconds(100))
-            setup.isPending = false
-            try await Task.sleep(for: .milliseconds(300))
-            XCTAssertTrue(setup.pinChecks.isEmpty, "There is no way to pay and no fee to approve yet")
+        // The review is prepared again while the first answer is still to come.
+        setup.isPending = true
+        try await Task.sleep(for: .milliseconds(100))
+        setup.isPending = false
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(payment.isAutomatic, "There is no way to pay and no fee to approve yet")
 
-            router.answer(.success(isThroughSpark ? .service(leg: ServiceRouteLeg(
-                service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(2500), debit: .sats(2800), atomicity: "trusted",
-                validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
-            )) : .direct(endpoint: endpoint)))
-            await waitUntil { !setup.pinChecks.isEmpty || !payment.isAutomatic }
-            try await Task.sleep(for: .milliseconds(200))
-            XCTAssertEqual(setup.pinChecks, isThroughSpark ? [] : [false], "Through Spark: \(isThroughSpark)")
-            XCTAssertFalse(payment.isAutomatic, "The review is the user's: \(isThroughSpark)")
-            XCTAssertEqual(app.paykitRoute?.totalFeeSat, isThroughSpark ? 300 : nil)
-        }
+        router.answer(.success(.service(leg: ServiceRouteLeg(
+            service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(2500), debit: .sats(2800), atomicity: "trusted",
+            validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
+        ))))
+        await waitUntil { !setup.pinChecks.isEmpty || !payment.isAutomatic }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(setup.pinChecks.isEmpty, "Its fee was not in what the user swiped on")
+        XCTAssertFalse(payment.isAutomatic, "The review is the user's")
+        XCTAssertEqual(app.paykitRoute?.totalFeeSat, 300)
+    }
+
+    func testAFirstPaymentOverLightningGoesOutByItself() async throws {
+        requirePinForPayments()
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.totalLightningSats = 100_000
+        wallet.maxSendLightningSats = 100_000
+        let app = AppViewModel()
+        let setup = SendConfirmationTestSetup()
+        let payment = try firstPayment()
+        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: payment)
+        defer { close(window) }
+        app.contactPaymentContext = onchainRequest(isQuoted: false, lightning: .bolt11(2500), address: realAddress)
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "test-invoice", paymentHash: Data(), amountSatoshis: 2500, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.selectedWalletToPayFrom = .lightning
+        app.paykitPaymentTerms = app.paykitDestination
+        app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+        setup.isPending = false
+        await waitUntil { !setup.pinChecks.isEmpty || !payment.isAutomatic }
+        XCTAssertEqual(setup.pinChecks, [false])
     }
 
     func testAFirstPaymentThroughASwapWaitsForItsOwnSwipe() async throws {
@@ -1324,9 +1346,11 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         paykit.answer = .success(PaykitPayment(result: .outcome(.failed(attemptId: "a1", reason: "route")), attempt: attempt))
         var path: [SendRoute] = []
         var isSubmitting = false
-        let window = try hostSavingsRequest(
+        let payment = try firstPayment()
+        payment.standsForSwipe = true
+        let window = hostSavingsRequest(
             app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup,
-            isSubmittingPayment: Binding(get: { isSubmitting }, set: { isSubmitting = $0 }), firstPayment: firstPayment(), paykit: paykit,
+            isSubmittingPayment: Binding(get: { isSubmitting }, set: { isSubmitting = $0 }), firstPayment: payment, paykit: paykit,
             router: router.route
         )
         defer { close(window) }
