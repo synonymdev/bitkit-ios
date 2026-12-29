@@ -46,8 +46,7 @@ final class PaykitPushRegistration {
             // Only a normal opening of this installation may finish a withdrawal. It needs no new APNs token.
             let installation = PaykitPushContext.Installation(identity: identity, appId: appId)
             let ready = await finishWithdrawal(installation) {
-                guard try await wallet.paused() == nil, attempt.isCurrent else { throw CancellationError() }
-                try await wallet.unregisterPush()
+                try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent }) { try await wallet.unregisterPush() }
             }
             guard ready, selection == current, attempt.isCurrent, !Task.isCancelled,
                   WakeRegistrationPolicy.allowsRegistration(
@@ -64,9 +63,10 @@ final class PaykitPushRegistration {
                 body: t("notification__payment_request__body")
             )
             try await register(context, token: token, attempt: attempt) {
-                guard try await wallet.paused() == nil, attempt.isCurrent, self.selection == current else { throw CancellationError() }
-                let relay = WalletPushRelay(origin: origin, platform: .apns(env: .sandbox))
-                _ = try await wallet.registerPush(relay: relay, relayUrl: origin + "/v1/hook", deviceToken: token)
+                try await Self.callPush(of: wallet, isCurrent: { attempt.isCurrent && self.selection == current }) {
+                    let relay = WalletPushRelay(origin: origin, platform: .apns(env: .sandbox))
+                    _ = try await wallet.registerPush(relay: relay, relayUrl: origin + "/v1/hook", deviceToken: token)
+                }
             }
         } catch {
             Logger.warn("Could not prepare request notifications", context: "PaykitPush")
@@ -128,8 +128,19 @@ final class PaykitPushRegistration {
         guard store.mayBeRegistered(installation) else { return }
         selection = UUID()
         await withdraw(installation) {
-            guard try await wallet.paused() == nil else { throw CancellationError() }
-            try await wallet.unregisterPush()
+            try await Self.callPush(of: wallet) { try await wallet.unregisterPush() }
+        }
+    }
+
+    /// Makes a push call of `wallet`, before which Paykit can read the feed by itself, as before an edit of its own record. None once
+    /// another phone took over the wallet, as the registration is that one's.
+    static func callPush(
+        of wallet: NativeWallet, payments: PaykitAutomaticPayments = .shared, isCurrent: () -> Bool = { true }, _ call: () async throws -> Void
+    ) async throws {
+        guard try await wallet.paused() == nil else { throw CancellationError() }
+        try await payments.editingRecord(of: wallet) {
+            guard isCurrent() else { throw CancellationError() }
+            try await call()
         }
     }
 

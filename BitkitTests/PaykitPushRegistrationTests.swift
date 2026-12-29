@@ -21,6 +21,47 @@ final class PaykitPushRegistrationTests: XCTestCase {
         )
     }
 
+    private final class FakeWallet: NativeWallet, @unchecked Sendable {
+        private let pause: WalletPause?
+
+        init(pause: WalletPause? = nil) {
+            self.pause = pause
+            super.init(noPointer: NoPointer())
+        }
+
+        required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+            fatalError("fakes have no pointer")
+        }
+
+        override func paused() async throws -> WalletPause? {
+            pause
+        }
+    }
+
+    /// What Paykit reads by itself before the call may bring an Allowance and a request from before it.
+    func testAPushCallCountsAsAReadThatNobodyLookedAt() async throws {
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
+        let payments = PaykitAutomaticPayments(file: file, isEnabled: { false })
+        var calls = 0
+        try await PaykitPushRegistration.callPush(of: FakeWallet(), payments: payments) {
+            XCTAssertEqual(try file.load().hasMissedLook, true)
+            calls += 1
+        }
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testNoPushCallIsMadeOnceAnotherPhoneTookOverOrTheWalletClosed() async throws {
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: store.directory.appendingPathComponent("payments.json"))
+        let payments = PaykitAutomaticPayments(file: file, isEnabled: { false })
+        let cases = [(FakeWallet(pause: WalletPause(n: 2, seenAtMs: 1)), true), (FakeWallet(), false)]
+        for (wallet, isCurrent) in cases {
+            do {
+                try await PaykitPushRegistration.callPush(of: wallet, payments: payments, isCurrent: { isCurrent }) { XCTFail("No call") }
+                XCTFail("The call was made")
+            } catch is CancellationError {}
+        }
+    }
+
     func testUnreadableContextIsNeitherUsedNorOverwritten() throws {
         let url = store.directory.appendingPathComponent("push.json")
         let unreadable = Data("{".utf8)
