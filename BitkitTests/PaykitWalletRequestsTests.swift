@@ -14863,38 +14863,42 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var byHand = request
         byHand.id = requestId
         await wallet.set(requests: [byHand, request])
-        // Nothing else has Paykit asked again.
-        let resumes = PaykitPaymentResumes(sleep: { _ in throw CancellationError() })
-        let earlier = paymentEntry("a0", stage: .paying)
-        let asks = OSAllocatedUnfairLock(initialState: 0)
-        let asking = Task {
-            await resumes.run(isNodeRunning: { true }, payments: { [earlier] }, resume: {
-                asks.withLock { $0 += 1 }
-                return PaykitResumedPayments(entries: [earlier], uncertain: ["a0"], wholeReads: resumes.wholeReads)
-            })
-        }
-        defer { asking.cancel() }
-        await eventually("Paykit can't tell before the read") { resumes.uncertain == ["a0"] && !resumes.isOwed }
-        await wallet.set(duringCatchUp: { _ = resumes.feedAnswered() })
-        let now = OSAllocatedUnfairLock(initialState: Date())
-        let host = host(
-            resumes: resumes, destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans),
-            now: { now.withLock { $0 } }
-        )
-
         let paid = PaymentResult(decision: .outcome(outcome: .paid(attemptId: "a1", proofMessageId: nil)), publicFailures: [])
         await wallet.set(payResult: paid)
-        _ = try await host.pay(requestId, plan: lightningPlan)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(asks.withLock { $0 }, 1)
-        XCTAssertTrue(resumes.isOwed)
+        for isFirstByHand in [true, false] {
+            let before = await wallet.calls.count
+            // Nothing else has Paykit asked again.
+            let resumes = PaykitPaymentResumes(sleep: { _ in throw CancellationError() })
+            let earlier = paymentEntry("a0", stage: .paying)
+            let asks = OSAllocatedUnfairLock(initialState: 0)
+            let asking = Task {
+                await resumes.run(isNodeRunning: { true }, payments: { [earlier] }, resume: {
+                    asks.withLock { $0 += 1 }
+                    return PaykitResumedPayments(entries: [earlier], uncertain: ["a0"], wholeReads: resumes.wholeReads)
+                })
+            }
+            defer { asking.cancel() }
+            await eventually("Paykit can't tell before the read") { resumes.uncertain == ["a0"] && !resumes.isOwed }
+            await wallet.set(duringCatchUp: { _ = resumes.feedAnswered() })
+            let now = OSAllocatedUnfairLock(initialState: Date())
+            let host = host(
+                resumes: resumes, destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans),
+                now: { now.withLock { $0 } }
+            )
 
-        now.withLock { $0 += 5 }
-        let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
-        XCTAssertEqual(result, .outcome(.paid(attemptId: "a1", proofMessageId: nil)))
-        XCTAssertEqual(asks.withLock { $0 }, 2)
-        let calls = await wallet.calls
-        XCTAssertEqual(calls, ["receive", "pay", "receive", "pay"])
+            if isFirstByHand {
+                _ = try await host.pay(requestId, plan: lightningPlan)
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(asks.withLock { $0 }, 1)
+                XCTAssertTrue(resumes.isOwed)
+                now.withLock { $0 += 5 }
+            }
+            let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
+            XCTAssertEqual(result, .outcome(.paid(attemptId: "a1", proofMessageId: nil)))
+            XCTAssertEqual(asks.withLock { $0 }, 2, "by hand first: \(isFirstByHand)")
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), isFirstByHand ? ["receive", "pay", "receive", "pay"] : ["receive", "pay"])
+        }
     }
 
     /// Only with the node Paykit can be asked, and it can start while the Allowances are looked at.
