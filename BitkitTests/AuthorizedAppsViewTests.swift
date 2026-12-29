@@ -1,4 +1,5 @@
 @testable import Bitkit
+import os
 import Paykit
 import SwiftUI
 import Vision
@@ -83,11 +84,20 @@ final class AuthorizedAppsViewTests: XCTestCase {
     func testAShownListStaysAfterAFailedLoadUntilNothingOfItCanBeDisconnectedHere() {
         let shown = AuthorizedAppsView.Content.apps([app(scopes: serviceScopes)])
 
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsList: true), shown)
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsList: false), .failed)
-        XCTAssertEqual(AuthorizedAppsView.Content.loading.afterFailedLoad(WalletError.Closed, keepsList: true), .failed)
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.NotSigner, keepsList: true), .otherSigner)
-        XCTAssertEqual(shown.afterFailedLoad(WalletError.UpdateRequired, keepsList: true), .updateRequired)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: true), shown)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: false), .failed)
+        XCTAssertEqual(AuthorizedAppsView.Content.loading.afterFailedLoad(WalletError.Closed, keepsShown: true), .failed)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.NotSigner, keepsShown: true), .otherSigner)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.UpdateRequired, keepsShown: true), .updateRequired)
+    }
+
+    func testWhoManagesThePubkyStaysAfterAFailedLoad() {
+        let shown = AuthorizedAppsView.Content.otherSigner
+
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: true), .otherSigner)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsShown: false), .failed)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.UpdateRequired, keepsShown: true), .updateRequired)
+        XCTAssertEqual(AuthorizedAppsView.Content.updateRequired.afterFailedLoad(WalletError.Closed, keepsShown: true), .failed)
     }
 
     func testProfileLinksToTheAppsOnlyWhilePaykitCanListThem() {
@@ -130,6 +140,42 @@ final class AuthorizedAppsViewTests: XCTestCase {
         let shown = try texts(of: window)
         XCTAssertTrue(shown.contains("another app or device"), shown)
         XCTAssertFalse(shown.contains("in bitkit"), shown)
+    }
+
+    @MainActor
+    func testWhoManagesThePubkyStaysShownAsTheUserComesBackAndNothingLoads() async throws {
+        let isRefused = expectation(description: "Another app manages the pubky")
+        let isFailed = expectation(description: "The apps can't be read again")
+        isFailed.assertForOverFulfill = false
+        let isFirst = OSAllocatedUnfairLock(initialState: true)
+        let apps = PaykitAuthorizedApps(
+            approval: FakeAppHost().approval(secretKeyHex: String(repeating: "11", count: 32)),
+            ownAppId: {
+                let wasFirst = isFirst.withLock { isFirst in
+                    defer { isFirst = false }
+                    return isFirst
+                }
+                (wasFirst ? isRefused : isFailed).fulfill()
+                throw wasFirst ? WalletError.NotSigner : WalletError.Closed
+            }
+        )
+        let window = try show(AuthorizedAppsView(authorizedApps: apps))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await fulfillment(of: [isRefused], timeout: 5)
+        for _ in 0 ..< 20 where try !texts(of: window).contains("another app or device") {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        await fulfillment(of: [isFailed], timeout: 5)
+        // Long enough for the screen to change.
+        try await Task.sleep(for: .milliseconds(200))
+
+        let shown = try texts(of: window)
+        XCTAssertTrue(shown.contains("another app or device"), shown)
     }
 
     @MainActor

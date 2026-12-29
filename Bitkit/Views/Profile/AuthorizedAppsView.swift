@@ -75,14 +75,15 @@ struct AuthorizedAppsView: View {
             }
         }
 
-        /// What shows after the apps couldn't be read. A list the user already sees stays with `keepsList`, unless nothing of it
-        /// can be disconnected from here any more.
-        func afterFailedLoad(_ error: Error, keepsList: Bool) -> Content {
+        /// What shows after the apps couldn't be read. With `keepsShown`, what the user already sees stays: the list, unless nothing
+        /// of it can be disconnected from here any more, or that another app manages the pubky.
+        func afterFailedLoad(_ error: Error, keepsShown: Bool) -> Content {
             let failed = Content(error)
-            if keepsList, case .apps = self, failed.refusal == nil {
-                return self
+            guard keepsShown, failed.refusal == nil else { return failed }
+            return switch self {
+            case .apps, .otherSigner: self
+            case .loading, .updateRequired, .failed: failed
             }
-            return failed
         }
 
         /// Whether the way to Pubky Ring is offered below the sentence: the Ring on this phone lists the apps.
@@ -154,7 +155,7 @@ struct AuthorizedAppsView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             // Back from Ring, which may have changed who signs.
             guard content == .otherSigner, !isManaging else { return }
-            Task { await load() }
+            Task { await load(keepsShown: true) }
         }
         .task {
             let changes = NotificationCenter.default.notifications(named: PaykitAuthorizedApps.changedNotification)
@@ -164,7 +165,7 @@ struct AuthorizedAppsView: View {
                 await load()
             }
             for await _ in changes {
-                await load(keepsList: true)
+                await load(keepsShown: true)
             }
         }
         .onAppear { isShown = true }
@@ -311,8 +312,9 @@ struct AuthorizedAppsView: View {
         .padding(.horizontal, 16)
     }
 
-    /// - Parameter keepsList: For a list the user already sees, which stays when it can't be read again.
-    private func load(keepsList: Bool = false) async {
+    /// - Parameter keepsShown: What the user already sees stays when the apps can't be read again. Not after a takeover, which can
+    /// have changed who manages the pubky.
+    private func load(keepsShown: Bool = false) async {
         guard PaykitManageHere.current == nil else { return }
         do {
             try await show(.apps(authorizedApps.load()))
@@ -320,7 +322,7 @@ struct AuthorizedAppsView: View {
             return
         } catch {
             Logger.error("Failed to load the apps: \(PaykitWalletService.describe(error))", context: Self.context)
-            show(content.afterFailedLoad(error, keepsList: keepsList))
+            show(content.afterFailedLoad(error, keepsShown: keepsShown))
         }
     }
 
