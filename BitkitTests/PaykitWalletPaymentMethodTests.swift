@@ -1898,9 +1898,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let hash = String(repeating: "ab", count: 32)
         let heard = OSAllocatedUnfairLock(initialState: [String]())
         let listening = service.paymentEnds.sink { hash in heard.withLock { $0.append(hash) } }
+        // Without the app's own callback while the report is made, so it doesn't reach the app.
+        let earlier = service.storedEventCallback
+        service.clearEventCallback()
         defer {
             listening.cancel()
+            // Cleared again, so setting the callback back doesn't hand it the report that waits.
             service.clearEventCallback()
+            if let earlier { service.setEventCallback(earlier) }
         }
 
         service.emitChannelFreeRailEvent(

@@ -313,7 +313,7 @@ class LightningService: NodeLifecycleService {
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
-    private var storedEventCallback: (@MainActor (Event) -> Void)?
+    private(set) var storedEventCallback: (@MainActor (Event) -> Void)?
     /// Rail events that arrived before the node's event callback was set, delivered once it is.
     private var pendingChannelFreeRailEvents: [Event] = []
     /// The rail each payment hash's latest attempt went out on, so a stale failure from the other rail can't settle a
