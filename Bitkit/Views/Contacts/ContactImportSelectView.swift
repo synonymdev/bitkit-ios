@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContactImportSelectView: View {
     let contacts: [PubkyContact]
+    /// Redraws the rows as names and pictures come, which `contacts`' equality doesn't see.
+    private let looks: [PubkyContact.Look]
 
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
@@ -9,7 +11,19 @@ struct ContactImportSelectView: View {
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
     @State private var selectedKeys: Set<String> = []
-    @State private var isImporting = false
+    /// The order the screen opened with. Names that come later move no row, so nobody taps the wrong one.
+    @State private var rowOrder: [String]
+
+    init(contacts: [PubkyContact]) {
+        self.contacts = contacts
+        looks = contacts.map(\.look)
+        _rowOrder = State(initialValue: contacts.map(\.publicKey))
+    }
+
+    private var rows: [PubkyContact] {
+        let byKey = Dictionary(contacts.map { ($0.publicKey, $0) }) { first, _ in first }
+        return rowOrder.compactMap { byKey[$0] }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,7 +48,7 @@ struct ContactImportSelectView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     CustomDivider()
 
-                    ForEach(contacts) { contact in
+                    ForEach(rows) { contact in
                         contactSelectRow(contact)
                         CustomDivider()
                     }
@@ -82,7 +96,7 @@ struct ContactImportSelectView: View {
             }
             .padding(.vertical, 24)
         }
-        .disabled(isImporting)
+        .disabled(contactsManager.isImportingContacts)
         .accessibilityLabel(contact.displayName)
         .accessibilityIdentifier("ContactImportSelect_\(contact.publicKey)")
     }
@@ -112,13 +126,13 @@ struct ContactImportSelectView: View {
                     pillButton(title: t("contacts__import_select_all"), isActive: selectedKeys.count == contacts.count) {
                         selectedKeys = Set(contacts.map(\.publicKey))
                     }
-                    .disabled(isImporting)
+                    .disabled(contactsManager.isImportingContacts)
                     .accessibilityIdentifier("ContactImportSelectAll")
 
                     pillButton(title: t("contacts__import_select_none"), isActive: selectedKeys.isEmpty) {
                         selectedKeys = []
                     }
-                    .disabled(isImporting)
+                    .disabled(contactsManager.isImportingContacts)
                     .accessibilityIdentifier("ContactImportSelectNone")
                 }
                 .padding(.horizontal, 16)
@@ -126,7 +140,7 @@ struct ContactImportSelectView: View {
 
                 CustomButton(
                     title: t("common__continue"),
-                    isLoading: isImporting
+                    isLoading: contactsManager.isImportingContacts
                 ) {
                     await importSelectedContacts()
                 }
@@ -159,7 +173,7 @@ struct ContactImportSelectView: View {
     // MARK: - Actions
 
     private func importSelectedContacts() async {
-        guard !isImporting else { return }
+        guard !contactsManager.isImportingContacts else { return }
         let selected = contacts.filter { selectedKeys.contains($0.publicKey) }
 
         guard !selected.isEmpty else {
@@ -169,8 +183,6 @@ struct ContactImportSelectView: View {
         }
         guard app.sessionForContactChange(pubkyProfile) != nil else { return }
 
-        isImporting = true
-        defer { isImporting = false }
         let token = contactsManager.importGeneration
 
         do {

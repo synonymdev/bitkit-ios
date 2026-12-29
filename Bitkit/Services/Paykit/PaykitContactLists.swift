@@ -286,6 +286,8 @@ actor PaykitContactLists {
     /// Ends the running pass: checked after each of its waits, before it gives out or keeps anything.
     private var attempt = PaykitOpenAttempt()
     private var isPassOwed = false
+    /// The runs under way that save many contacts.
+    private var holds: Set<UUID> = []
     /// Paykit queued a list or a withdrawal since the last time they were sent.
     private var hasQueued = false
     /// Who can get a list, as last read; nil when a contact changed here since.
@@ -457,8 +459,34 @@ actor PaykitContactLists {
         endedRemovals = []
         unsettledRemovals = [:]
         retries = [:]
+        holds = []
         isUnreachable = false
         contactsChanged()
+    }
+
+    /// While many contacts are saved no list is made or sent, so no pass takes the wallet or uploads a backup between two
+    /// saves. The pass after `endSavingMany` gives all of them their lists. Ones the app or the wallet is closed before get
+    /// theirs after its next read of the feed.
+    func beginSavingMany() -> UUID {
+        let hold = UUID()
+        holds.insert(hold)
+        return hold
+    }
+
+    /// `notContacts` don't get a list for having been saved. One of them who is a contact all the same gets it once the
+    /// contacts are read. A hold ends once, and not at all after its wallet closed.
+    func endSavingMany(_ hold: UUID, leaving notContacts: [String] = []) {
+        // What a closed wallet's run leaves out is not about what was added since.
+        guard holds.remove(hold) != nil else { return }
+        if !notContacts.isEmpty {
+            for publicKey in notContacts {
+                added[Self.key(publicKey)] = nil
+            }
+            contactsChanged()
+        }
+        if holds.isEmpty {
+            startPass()
+        }
     }
 
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires. The feed
@@ -561,7 +589,7 @@ actor PaykitContactLists {
     // MARK: - Pass
 
     private func startPass() {
-        guard let wallet else { return }
+        guard holds.isEmpty, let wallet else { return }
         guard pass == nil else {
             isPassOwed = true
             return
@@ -586,11 +614,13 @@ actor PaykitContactLists {
     }
 
     private func run(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
-        guard await sources.isReady() else { return }
+        guard await sources.isReady(), holds.isEmpty else { return }
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
         let appId = try await wallet.appId()
         try attempt.check()
         try file.update { $0.begin(for: identity, appId: appId) }
+        // Saves of many can have begun meanwhile.
+        guard holds.isEmpty else { return }
         try await sendFirstLists(wallet, attempt)
         sendQueued()
         removed.subtract(endedRemovals)

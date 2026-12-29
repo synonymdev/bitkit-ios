@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Paykit
 
 /// What a payment outcome does in the app: a paid one puts the payee on the payment's activity, one that may already
@@ -37,6 +38,10 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     var isToldByApp: @Sendable (_ attemptId: String, _ isPaid: Bool) async -> Bool = { attemptId, isPaid in
         await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
     }
+
+    /// Saves that the user was told that an automatic payment was paid.
+    var noteToldPaid: @Sendable (_ attemptId: String) throws -> Void = { try PaykitMethodJournal.live.noteToldPaid($0) }
+    let toldPayments = PaykitToldPayments()
 
     /// Whether the app itself knows an attempt it follows as paid. Only looks.
     var isPaidInApp: @Sendable (_ attemptId: String) async -> Bool = { attemptId in
@@ -136,11 +141,43 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             await isToldByApp(attemptId, PaykitOutcomeRank(outcome) == .paid)
         }
         guard !isKnown else { return }
-        await MainActor.run {
-            // The identity that paid can have left meanwhile.
-            guard ToastWindowManager.paymentToastRemovals == removals else { return }
-            notify(notice)
+        guard PaykitOutcomeRank(outcome) == .paid else {
+            await tell(notice, removals: removals)
+            return
         }
+        guard attempt?.isToldPaid != true else { return }
+        // By its ID, as the journal can fail to give the attempt.
+        guard await toldPayments.once(attemptId, { await tell(notice, removals: removals) }).value else { return }
+        saveTold(attempt)
+    }
+
+    func tellPaid(_ attempt: PaykitMethodAttempt, to payee: Data, removals: Int) {
+        guard let notice = Self.automaticNotice(payee: payee, attempt: attempt), ToastWindowManager.paymentToastRemovals == removals
+        else { return }
+        toldPayments.once(attempt.attemptId) {
+            guard await tell(notice, removals: removals) else { return false }
+            saveTold(attempt)
+            return true
+        }
+    }
+
+    /// Saved only once it is told: an app that closes in between tells it again with Paykit's outcome, rather than never.
+    private func saveTold(_ attempt: PaykitMethodAttempt?) {
+        guard let attempt, attempt.allowance != nil else { return }
+        do {
+            try noteToldPaid(attempt.attemptId)
+        } catch {
+            Logger.warn("Not saved that an automatic payment was told: \(error)", context: Self.context)
+        }
+    }
+
+    /// Whether it was told: the identity that paid can have left meanwhile.
+    @MainActor
+    @discardableResult
+    private func tell(_ notice: Notice, removals: Int) -> Bool {
+        guard ToastWindowManager.paymentToastRemovals == removals else { return false }
+        notify(notice)
+        return true
     }
 
     func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) throws {
@@ -150,9 +187,13 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     private static func paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) -> Notice {
-        guard let payment, let attempt, attempt.allowance != nil, let sats = attempt.sats,
-              let counterparty = try? PaykitWalletContacts.publicKey(payment.payee)
-        else { return .paid }
+        guard let payment, let attempt else { return .paid }
+        return automaticNotice(payee: payment.payee, attempt: attempt) ?? .paid
+    }
+
+    private static func automaticNotice(payee: Data, attempt: PaykitMethodAttempt) -> Notice? {
+        guard attempt.allowance != nil, let sats = attempt.sats, let counterparty = try? PaykitWalletContacts.publicKey(payee)
+        else { return nil }
         return .paidAutomatically(counterparty: counterparty, sats: sats)
     }
 
@@ -235,6 +276,46 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             accessibilityIdentifier: "PaymentRequestFailedToast",
             interruptible: false
         ))
+    }
+}
+
+/// The payments told as paid since the app started, so that each is told once also while the journal can't be written or read.
+final class PaykitToldPayments: Sendable {
+    private let tellings = OSAllocatedUnfairLock(initialState: [String: (id: UUID, task: Task<Bool, Never>)]())
+
+    /// Runs `tell` for the first who asks. All get whether it told; one that didn't leaves it to who asks next.
+    @discardableResult
+    func once(_ attemptId: String, _ tell: @escaping @Sendable () async -> Bool) -> Task<Bool, Never> {
+        tellings.withLock { tellings in
+            if let telling = tellings[attemptId] {
+                return telling.task
+            }
+            let id = UUID()
+            let task = Task {
+                let isTold = await tell()
+                if !isTold {
+                    self.tellings.withLock { tellings in
+                        if tellings[attemptId]?.id == id {
+                            tellings[attemptId] = nil
+                        }
+                    }
+                }
+                return isTold
+            }
+            tellings[attemptId] = (id, task)
+            return task
+        }
+    }
+
+    /// Returns once those under way are told and saved.
+    func settled() async {
+        for telling in tellings.withLock({ Array($0.values) }) {
+            _ = await telling.task.value
+        }
+    }
+
+    func forget() {
+        tellings.withLock { $0 = [:] }
     }
 }
 

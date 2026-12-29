@@ -397,6 +397,103 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.backups }, 1, "One backup for all the lists of a pass")
     }
 
+    func testContactsSavedInOneRunGetTheirListsInOnePassAfterTheLast() async throws {
+        let people = try [key(1), key(2), key(3)]
+        let wallet = try makeWallet([])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        let hold = await lists.beginSavingMany()
+        await wallet.set(contacts: people.map(\.bytes))
+        for person in people {
+            await lists.contactSaving(person.publicKey, in: wallet)
+            await lists.contactSaved(person.publicKey, in: wallet)
+        }
+        await receive(lists, wallet)
+
+        var published = await wallet.published
+        XCTAssertTrue(published.isEmpty, "Nothing is sent while contacts are saved")
+        XCTAssertEqual(source.update { $0.backups }, 0)
+        XCTAssertEqual(source.update { $0.addresses }, [])
+
+        await lists.endSavingMany(hold)
+        await lists.passEnded()
+
+        published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.recipient)), Set(people.map(\.bytes)))
+        XCTAssertEqual(source.update { $0.backups }, 1)
+    }
+
+    func testContactsSavedInARunTheAppWasClosedInGetTheirListsAfterTheNextStart() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let lists = makeLists()
+        _ = await lists.beginSavingMany()
+        let before = try makeWallet([alice])
+        await receive(lists, before)
+        await lists.contactSaved(alice.publicKey, in: before)
+
+        // The next start: nothing of the run is left but what the wallet holds.
+        let wallet = try makeWallet([alice, bob])
+        await receive(makeLists(), wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.recipient)), [alice.bytes, bob.bytes])
+    }
+
+    func testASavedKeyThatIsNoContactAfterTheRunGetsNoList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        let hold = await lists.beginSavingMany()
+        for person in [alice, bob] {
+            await lists.contactSaving(person.publicKey, in: wallet)
+            await lists.contactSaved(person.publicKey, in: wallet)
+        }
+        await wallet.set(contacts: [alice.bytes])
+        await lists.endSavingMany(hold, leaving: [bob.publicKey])
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes])
+    }
+
+    func testAClosedWalletDropsTheHoldOfARun() async throws {
+        let alice = try key(1)
+        let lists = makeLists()
+        let hold = await lists.beginSavingMany()
+        await lists.walletClosed()
+
+        let wallet = try makeWallet([alice])
+        await receive(lists, wallet)
+
+        // Before the run ends, which would drop its hold anyway.
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes])
+        await lists.endSavingMany(hold)
+        await lists.passEnded()
+    }
+
+    func testTheHoldOfAClosedWalletDropsNoContactAddedSince() async throws {
+        let alice = try key(1)
+        let lists = makeLists()
+        let old = await lists.beginSavingMany()
+        await lists.walletClosed()
+
+        let wallet = try makeWallet([])
+        await receive(lists, wallet)
+        let hold = await lists.beginSavingMany()
+        await lists.contactSaving(alice.publicKey, in: wallet)
+        await lists.contactSaved(alice.publicKey, in: wallet)
+        await lists.endSavingMany(old, leaving: [alice.publicKey])
+        await lists.endSavingMany(hold)
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes])
+    }
+
     func testAListIsKeptAndBackedUpBeforeItIsSent() async throws {
         let alice = try key(1)
         let wallet = try makeWallet([alice])

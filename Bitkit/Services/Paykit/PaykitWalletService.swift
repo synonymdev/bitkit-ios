@@ -1211,13 +1211,16 @@ final class PaykitWalletService: Sendable {
     )
 
     /// Returns once nothing the closed wallet started writes any more.
-    static func drain(contacts: PaykitWalletContacts = .shared) async {
+    static func drain(
+        contacts: PaykitWalletContacts = .shared, toldPayments: PaykitToldPayments = PaykitAppOutcomeEffects.live.toldPayments
+    ) async {
         // They note who is gone in the store, which a wipe removes next. The closed wallet refuses what they still ask of it.
         await contacts.changesEnded()
         await PaykitContactLists.shared.passEnded()
         await PaykitWalletRequests.shared.walletClosed()
         await PaykitWalletAllowances.shared.changesSettled()
         await PaykitAutomaticPayments.shared.ended()
+        await toldPayments.settled()
         PaykitPaymentWaits.setClosing(false)
     }
 
@@ -1332,6 +1335,7 @@ final class PaykitWalletService: Sendable {
     /// What the app keeps in memory of a removed store's requests and Allowances goes with it.
     static func storeRemoved() {
         PaykitWalletRequests.shared.storeRemoved()
+        PaykitAppOutcomeEffects.live.toldPayments.forget()
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
         Task { @MainActor in PaykitActionsUnderWay.shared.reset() }

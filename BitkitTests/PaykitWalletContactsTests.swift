@@ -244,6 +244,31 @@ final class PaykitWalletContactsTests: XCTestCase {
         ])
     }
 
+    func testARunThatSavesManyReadsTheListOnceForThoseItDidNotList() async throws {
+        let (contact, blocked, first, second) = try (key(1), key(2), key(3), key(4))
+        let wallet = FakeWallet(peers: [AllowedPeer(pubky: contact.bytes, kept: true, reply: nil)], deny: [blocked.bytes])
+        let told = OSAllocatedUnfairLock(initialState: [String]())
+        let contacts = PaykitWalletContacts(
+            wallet: { wallet }, subscriptionEnds: { _ in [] },
+            contactGone: { peer, _ in told.withLock { $0.append("gone \(peer.hex)") } },
+            contactKept: { _ in }
+        )
+
+        let listed = try await contacts.keptOrBlocked()
+        XCTAssertEqual(listed, [contact.publicKey, blocked.publicKey])
+        for new in [first, second] {
+            try await contacts.saveNewContact(publicKey: new.publicKey) { true }
+        }
+        try await contacts.saveContact(publicKey: blocked.publicKey)
+
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, [
+            .allowList, .keep(first.bytes), .keep(second.bytes),
+            .allowList, .keep(blocked.bytes), .unblock(blocked.bytes),
+        ])
+        XCTAssertEqual(told.withLock { $0 }, [first, second, blocked].map { "gone \($0.bytes.hex)" })
+    }
+
     func testABlockedPeerPaykitCantUnblockNowIsUnblockedByTheNextSave() async throws {
         let denied = try key(1)
         let wallet = FakeWallet(peers: [AllowedPeer(pubky: denied.bytes, kept: true, reply: nil)], deny: [denied.bytes])
