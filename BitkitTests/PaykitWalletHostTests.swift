@@ -5884,17 +5884,34 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
-    /// As once the account started again, which the read under way can have missed.
+    /// As once the account started again, which the read under way can have missed, or once the app can tell of a payment that it
+    /// couldn't tell of before.
+    @MainActor
     func testAReadAskedForDuringOneThatFailsFollowsItAtOnce() async throws {
-        let wallet = FeedWallet()
-        let read = AsyncStream<Void>.makeStream()
-        wallet.receiveEnds = read.stream
-        wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
-        try await whileTheFeedRuns(wallet) {
-            try await waitUntil { wallet.receives == 1 }
-            PaykitWalletService.readFeedNow(alsoAfterFailure: true)
-            read.continuation.finish()
-            try await waitUntil { wallet.receives == 2 }
+        let asks: [(name: String, ask: @MainActor () async -> Void)] = [
+            ("the account's start", { PaykitWalletService.readFeedNow(alsoAfterFailure: true) }),
+            ("an untold payment", {
+                var message = PaykitAllowanceMessage()
+                let isTold = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
+                    message.tell(if: false, delivery: PaykitNoticeDelivery(waiting)) {}
+                }
+                XCTAssertFalse(isTold)
+                await self.hideToasts()
+                message.show(if: true)
+            }),
+        ]
+        for (name, ask) in asks {
+            forgetWaits()
+            let wallet = FeedWallet()
+            let read = AsyncStream<Void>.makeStream()
+            wallet.receiveEnds = read.stream
+            wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil(name) { wallet.receives == 1 }
+                await ask()
+                read.continuation.finish()
+                try await waitUntil(name) { wallet.receives == 2 }
+            }
         }
     }
 
