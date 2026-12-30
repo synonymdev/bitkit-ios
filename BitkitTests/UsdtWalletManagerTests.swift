@@ -540,10 +540,16 @@ final class UsdtWalletManagerTests: XCTestCase {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let wallet = SyncingUsdtWallet(noPointer: .init())
         wallet.transfers = [transfer("sent", incoming: false)]
-        wallet.balances = [5]
-        wallet.failedBalances = [0]
+        wallet.balances = [2, 5]
+        wallet.failedBalances = [1]
         let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
                                         loadCredentials: { throw UsdtError.InvalidCredentials })
+        await manager.refresh()
+        XCTAssertFalse(manager.balanceIsStale)
+
+        await manager.waitForTransfer("sent")
+        await eventually("a read that failed leaves the balance marked") { manager.balanceIsStale }
+        XCTAssertEqual(manager.balance, 2)
 
         await eventually("the balance is read without a refresh, also after a read that failed") {
             await manager.waitForTransfer("sent")
@@ -552,7 +558,8 @@ final class UsdtWalletManagerTests: XCTestCase {
 
         await manager.waitForTransfer("sent")
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(wallet.balanceReads, 2, "Once for each payment, besides the one that failed")
+        XCTAssertFalse(manager.balanceIsStale)
+        XCTAssertEqual(wallet.balanceReads, 3, "Once for each payment, besides the refresh and the one that failed")
     }
 
     /// A refresh reads the balance while the read after a payment is still under way.

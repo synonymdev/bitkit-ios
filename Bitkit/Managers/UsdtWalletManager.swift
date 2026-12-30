@@ -584,6 +584,10 @@ final class UsdtWalletManager {
                 try await withRateLimit { try await updateBalance(from: wallet, read: read) }
             } catch {
                 balanceReadFor.subtract(ids)
+                // What shows is from before the payments, unless a later read did.
+                if read > balanceRead {
+                    balanceIsStale = true
+                }
                 nextRefresh = max(nextRefresh, rateLimitedUntil)
                 let message = Self.message(for: error)
                 Logger.warn("Failed to read the USDT balance after '\(ids.sorted())': \(message)", context: "UsdtWalletManager")
