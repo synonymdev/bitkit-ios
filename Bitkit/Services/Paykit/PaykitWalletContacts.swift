@@ -186,7 +186,8 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                     continue
                 }
                 do {
-                    if list?.deny.contains(peer) == true {
+                    // One in `new` wasn't blocked when the run began, so a block of them is newer than the run.
+                    if !new.contains(publicKey), list?.deny.contains(peer) == true {
                         // Also after an answer that doesn't say whether it was changed.
                         defer { denyListChanged() }
                         try await wallet.unblock(peer: peer)

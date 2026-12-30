@@ -337,6 +337,14 @@ final class PaykitWalletContactsTests: XCTestCase {
         XCTAssertTrue(failures.isEmpty)
         let later = await wallet.calls.dropFirst(calls.count)
         XCTAssertEqual(Array(later), [.keepMany(people.map(\.bytes))])
+
+        // A new one the list says is blocked was blocked since the run began, and stays blocked.
+        let before = await wallet.calls.count
+        let mixed = try [key(20), blocked]
+        let kept = await contacts.saveContacts(publicKeys: mixed.map(\.publicKey), new: Set(mixed.map(\.publicKey).suffix(1))) { true }
+        XCTAssertTrue(kept.isEmpty)
+        let last = await wallet.calls.dropFirst(before)
+        XCTAssertEqual(Array(last), [.allowList, .keepMany(mixed.map(\.bytes))])
     }
 
     func testABlockedPeerPaykitCantUnblockNowIsUnblockedByTheNextSave() async throws {
