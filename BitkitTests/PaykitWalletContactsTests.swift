@@ -259,7 +259,12 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         XCTAssertTrue(failures.isEmpty)
         let calls = await wallet.calls
-        let changes = calls.filter { if case .withdrawList = $0 { false } else { true } }
+        let changes = calls.filter { call in
+            if case .withdrawList = call {
+                return false
+            }
+            return true
+        }
         XCTAssertEqual(changes, [.allowList, .removeMany([contact.bytes, answered.bytes])], "One call, and none for who is gone")
     }
 
