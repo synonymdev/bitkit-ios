@@ -182,7 +182,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                     failures[publicKey] = error
                 }
             }
-            let answers = try await wallet.keepPeers(peers: peers.map(\.peer))
+            let answers = peers.isEmpty ? [] : try await wallet.keepPeers(peers: peers.map(\.peer))
             guard answers.count == peers.count else { throw PaykitAnswersMiscounted() }
             for ((publicKey, peer), answer) in zip(peers, answers) {
                 if let error = answer.error {

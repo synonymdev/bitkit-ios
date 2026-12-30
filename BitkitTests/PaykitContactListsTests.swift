@@ -405,6 +405,8 @@ final class PaykitContactListsTests: XCTestCase {
             var taken: Set<String> = []
             var sendingsStarted = 0
             var takenAfterSendingStarts: Set<String>?
+            /// An address a transaction pays once that many sendings have started.
+            var paidAfterSendings: (count: Int, address: String)?
             /// How many sendings had started as each invoice was asked for.
             var sendingsAtInvoices: [Int] = []
             /// How often the feed was asked to send.
@@ -487,6 +489,11 @@ final class PaykitContactListsTests: XCTestCase {
                 startSending: { sendings in
                     self.update { state in
                         state.sendingsStarted += sendings.count
+                        if let payment = state.paidAfterSendings, state.sendingsStarted >= payment.count {
+                            state.paid.insert(payment.address)
+                            state.storedTransactions += 1
+                            state.paidAfterSendings = nil
+                        }
                         let answers = sendings.map { $0.isBackedUp || !state.taken.contains($0.address) }
                         // Another claim that comes right after this one.
                         if let taken = state.takenAfterSendingStarts {
@@ -871,6 +878,148 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.compactMap(\.address).sorted(), ["bcrt1qlist2", "bcrt1qlist3"], "A new one takes the paid one's place")
     }
 
+    func testAnAddressPaidDuringTheCallBeforeDoesNotGoOut() async throws {
+        let people = try (1 ... 17).map { try key(UInt8($0)) }
+        let wallet = try makeWallet([])
+        // Paid while the first call of the second group is under way, before the call for the seventeenth contact.
+        source.update { $0.paidAfterSendings = (16, "bcrt1qlist17") }
+
+        await saveMany(people, in: wallet, into: makeLists())
+        await eventually("each contact got a list") { await wallet.published.count == 17 }
+
+        let addresses = await wallet.published.compactMap(\.address)
+        XCTAssertFalse(addresses.contains("bcrt1qlist17"), "A new one takes the paid one's place")
+        XCTAssertTrue(addresses.contains("bcrt1qlist18"))
+    }
+
+    /// Paykit refuses the fresh invoice, and the list it holds would go out again as it was.
+    func testAnAddressPaidBeforeAListGoesOutAgainDoesNotGoOut() async throws {
+        let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        let first = await wallet.tries.first
+        await wallet.hold(first?.endpoints)
+        source.update { $0.now += 24 * 60 * 60 + 1 }
+        let isPublishing = expectation(description: "The list with the fresh invoice is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        source.update {
+            $0.paid = ["bcrt1qlist1"]
+            $0.storedTransactions = 1
+        }
+        await wallet.releasePublish()
+        await eventually("a new list went out") { await wallet.published.count == 1 }
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist2"])
+        let tries = await wallet.tries.compactMap(\.address)
+        XCTAssertEqual(tries.filter { $0 == "bcrt1qlist1" }.count, 2, "Not a third time, as it was")
+    }
+
+    func testAHistoryThatCantBeReadBeforeAListGoesOutAgainKeepsWhatElseWentOut() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        let tries = await wallet.tries
+        let held = try XCTUnwrap(tries.first)
+        await wallet.hold(held.endpoints)
+        source.update { $0.now += 24 * 60 * 60 + 1 }
+        let isPublishing = expectation(description: "The lists with fresh invoices are on their way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        source.update {
+            $0.storedTransactions = 1
+            $0.failsUsedAddresses = true
+        }
+        await wallet.releasePublish()
+        await lists.passEnded()
+        source.update {
+            $0.failsUsedAddresses = false
+            $0.now += 60 * 60
+        }
+        await receive(lists, wallet)
+
+        let recipients = await wallet.published.map(\.recipient)
+        XCTAssertEqual(recipients.filter { $0 != held.recipient }.count, 1, "Not again, as it went out")
+        XCTAssertEqual(recipients.filter { $0 == held.recipient }.count, 1, "The held one's contact gets a list later")
+    }
+
+    /// Without a wallet nothing takes the lists back, so they go on.
+    func testTheListsGoOnWhereTheCheckBeforeADeletionFindsNoWallet() async throws {
+        let people = try (1 ... 9).map { try key(UInt8($0)) }
+        for isAnswered in [true, false] {
+            // Each round starts without the lists of the one before.
+            try? FileManager.default.removeItem(at: file)
+            let wallet = try makeWallet(people)
+            let lists = makeLists()
+            let isPublishing = expectation(description: "A list is on its way out")
+            await wallet.holdNextPublish { isPublishing.fulfill() }
+            await lists.afterReceive(wallet)
+            await fulfillment(of: [isPublishing], timeout: 5)
+
+            let check = Task {
+                try await PaykitWalletService.requireDeletableProfile(
+                    endsSubscriptions: false,
+                    found: {
+                        guard isAnswered else { throw PaykitRequestsError.walletUnavailable }
+                        return nil
+                    },
+                    lists: lists
+                )
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            await wallet.releasePublish()
+            do {
+                try await check.value
+                XCTAssertTrue(isAnswered)
+            } catch {
+                XCTAssertFalse(isAnswered, "\(error)")
+            }
+
+            await eventually("the ninth contact got a list") {
+                await Set(wallet.published.map(\.recipient)) == Set(people.map(\.bytes))
+            }
+        }
+    }
+
+    /// As at a check before a profile deletion that is cancelled.
+    func testAContactRemovedDuringACallWhoseAttemptEndedKeepsTheListGivenWhenAddedAgain() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        await lists.contactRemoved(alice.publicKey, wallet: wallet)
+        try await wallet.removeKeptPeer(peer: alice.bytes)
+        await lists.removalEnded(alice.publicKey)
+        let room = Task { await lists.makeRoom(within: .seconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        await wallet.releasePublish()
+        await room.value
+        await lists.endMakingRoom()
+        await lists.passEnded()
+        let takenBack = await wallet.withdrawn.count
+        XCTAssertEqual(takenBack, 2, "The list that went out after the removal is taken back too")
+
+        await wallet.set(contacts: [alice.bytes])
+        await lists.contactSaved(alice.publicKey, in: wallet)
+        await eventually("added again, they got a list") { await wallet.published.count == 2 }
+        await lists.passEnded()
+
+        let withdrawn = await wallet.withdrawn
+        XCTAssertEqual(withdrawn.count, 2, "Their new list stays")
+    }
+
     func testADeletionGoesBeforeTheNextEightLists() async throws {
         let people = try (1 ... 9).map { try key(UInt8($0)) }
         let wallet = try makeWallet(people)
@@ -1228,7 +1377,7 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.backups }, 3, "A backup for each group of 8, 24 and 8")
         let listCalls = await wallet.listCalls
         XCTAssertEqual(listCalls, [8, 8, 8, 8, 8], "Eight in each call, so a sign-out waits for one at most")
-        XCTAssertEqual(source.update { Array($0.usedAddressChecks.prefix(3)) }, [8, 24, 8], "A group is readied whole before its first call")
+        XCTAssertEqual(source.update { Array($0.usedAddressChecks.prefix(4)) }, [8, 8, 8, 8], "The history is read before each call")
     }
 
     func testAContactRemovedElsewhereBeforeTheirGroupGetsNoFirstList() async throws {

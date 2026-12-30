@@ -1380,15 +1380,6 @@ actor PaykitContactLists {
             let list = try await withFreshInvoice(kept, of: contact, attempt)
             readied.append((contact, kept, list))
         }
-        // A transaction stored since the addresses were checked may pay one of them.
-        if !readied.isEmpty, sources.storedTransactions() != storedWhenChecked {
-            let used = try await sources.usedAddresses(Set(readied.map(\.list.address)))
-            try attempt.check()
-            for (contact, _, list) in readied where used.contains(list.address) {
-                try drop(list, of: contact, because: "its address was paid")
-            }
-            readied.removeAll { used.contains($0.list.address) }
-        }
         for start in stride(from: 0, to: readied.count, by: Self.listsPerCall) {
             // Looked at between the calls, so a sign-out or a run that saves many waits for one call at most. Those left are
             // sent by a later pass.
@@ -1397,14 +1388,30 @@ actor PaykitContactLists {
                 guard holds.isEmpty else { return }
             }
             let part = Array(readied[start ..< min(start + Self.listsPerCall, readied.count)])
-            try await sendListsInOneCall(part, wallet, attempt)
+            // Before each call, as a transaction can be stored while the one before is under way.
+            try await sendListsInOneCall(droppingPaid(part, attempt), wallet, attempt)
         }
+    }
+
+    /// Drops the lists whose address a transaction stored since the addresses were checked has paid, and answers with the rest.
+    private func droppingPaid(
+        _ readied: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)],
+        _ attempt: PaykitOpenAttempt
+    ) async throws -> [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] {
+        guard !readied.isEmpty, sources.storedTransactions() != storedWhenChecked else { return readied }
+        let used = try await sources.usedAddresses(Set(readied.map(\.list.address)))
+        try attempt.check()
+        for (contact, _, list) in readied where used.contains(list.address) {
+            try drop(list, of: contact, because: "its address was paid")
+        }
+        return readied.filter { !used.contains($0.list.address) }
     }
 
     private func sendListsInOneCall(
         _ readied: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)],
         _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws {
+        guard !readied.isEmpty else { return }
         // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since. For
         // all of the call at once and with nothing slow after it, so no address can go to another contact before the call.
         let isTheirs = await sources.startSending(readied.map { (address: $0.list.address, contact: $0.contact, isBackedUp: $0.list.isBackedUp) })
@@ -1426,7 +1433,15 @@ actor PaykitContactLists {
         // Before they go out, so those whose answer is lost are taken back too.
         try file.update { $0.given = ($0.given ?? []).union(inCall) }
         listsInCall.formUnion(inCall)
-        defer { listsInCall.subtract(inCall) }
+        defer {
+            listsInCall.subtract(inCall)
+            // Left where the attempt ended during the call: taken back with the other withdrawals, and never by a later call.
+            let gone = removedInCall.intersection(inCall)
+            removedInCall.subtract(gone)
+            if !gone.isEmpty {
+                try? file.update { records in gone.forEach { records.endList(of: $0) } }
+            }
+        }
 
         var lists = Dictionary(due.map { ($0.contact, $0.list) }) { first, _ in first }
         var failures = await queueLists(of: inCall, wallet) { [lists] peer, contact in
@@ -1434,8 +1449,18 @@ actor PaykitContactLists {
         }
         try attempt.check()
         // Paykit holds such a list since an earlier try, and takes it only unchanged.
-        let held = due.filter { $0.list != $0.kept && failures[$0.contact].map(Self.isEndpointReused) == true }
-        if !held.isEmpty {
+        let reused = due.filter { $0.list != $0.kept && failures[$0.contact].map(Self.isEndpointReused) == true }
+        if !reused.isEmpty {
+            var held: [(contact: String, kept: PaykitContactListRecords.List, list: PaykitContactListRecords.List)] = []
+            do {
+                held = try await droppingPaid(reused, attempt)
+                let paid = Set(reused.map(\.contact)).subtracting(held.map(\.contact))
+                due.removeAll { paid.contains($0.contact) }
+            } catch {
+                try attempt.check()
+                // They stay as failed, and a later pass sends to them again. What else went out in the call is recorded below.
+                Logger.warn("Held payment lists not sent again: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
             for (contact, kept, _) in held where !removed.contains(contact) {
                 var list = kept
                 list.isHeld = true
