@@ -526,42 +526,51 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
-    /// Its failure arrives before the send is refused, and the payments still show it as pending.
-    func testAFailureToldBeforeADuplicateIsRefusedEndsIt() async throws {
+    /// Its failure arrives before the send is refused, and the payments still show it as pending when they are first read.
+    func testAStalePendingRowIsReadAgainAfterAFailureToldBeforeARefusedDuplicate() async throws {
         let invoiceHash = try Self.invoiceHash
-        let holder = CoordinatorHolder()
-        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission, _ in
-            _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
-            try beforeSubmission()
-            throw NodeError.DuplicatePayment(message: "dup")
-        }, listRows: { [Self.row(invoiceHash, .pending)] })
-        holder.coordinator = coordinator
-
-        let route = await firstRoute(from: coordinator)
+        var reads = 0
+        let route = await routeOfARefusedDuplicateAfterAFailure(listRows: {
+            reads += 1
+            return [Self.row(invoiceHash, reads == 1 ? .pending : .failed)]
+        })
 
         guard case .failure = route else {
             return XCTFail("Expected failure, got \(String(describing: route))")
         }
+        XCTAssertEqual(reads, 2)
         XCTAssertNil(store.record(matching: invoiceHash))
         XCTAssertEqual(store.spentCentsToday(), 0)
     }
 
-    func testAPaymentPendingUnderAnotherIdKeepsARefusedDuplicatePending() async throws {
+    func testAPaymentListedAsPendingStaysPendingAfterAFailureToldBeforeARefusedDuplicate() async throws {
         let invoiceHash = try Self.invoiceHash
-        let holder = CoordinatorHolder()
-        let other = QuickPayReconcileRow(paymentId: "other", invoicePaymentHash: invoiceHash, isOutboundBolt11: true, status: .pending)
-        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission, _ in
-            _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
-            try beforeSubmission()
-            throw NodeError.DuplicatePayment(message: "dup")
-        }, listRows: { [other] })
-        holder.coordinator = coordinator
-
-        let route = await firstRoute(from: coordinator)
+        var reads = 0
+        let route = await routeOfARefusedDuplicateAfterAFailure(listRows: {
+            reads += 1
+            return [Self.row(invoiceHash, .pending)]
+        })
 
         guard case .pending = route else {
             return XCTFail("Expected pending, got \(String(describing: route))")
         }
+        XCTAssertEqual(reads, 4)
+        XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertGreaterThan(store.spentCentsToday(), 0)
+    }
+
+    func testAListThatCantBeReadStaysPendingAfterAFailureToldBeforeARefusedDuplicate() async throws {
+        let invoiceHash = try Self.invoiceHash
+        var reads = 0
+        let route = await routeOfARefusedDuplicateAfterAFailure(listRows: {
+            reads += 1
+            return nil
+        })
+
+        guard case .pending = route else {
+            return XCTFail("Expected pending, got \(String(describing: route))")
+        }
+        XCTAssertEqual(reads, 4)
         XCTAssertNotNil(store.record(matching: invoiceHash))
         XCTAssertGreaterThan(store.spentCentsToday(), 0)
     }
@@ -1636,6 +1645,21 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
 
     private static func row(_ invoiceHash: String, _ status: QuickPayReconcileRow.Status) -> QuickPayReconcileRow {
         QuickPayReconcileRow(paymentId: "pid", invoicePaymentHash: invoiceHash, isOutboundBolt11: true, status: status)
+    }
+
+    /// An earlier payment's failure is told while the send is checked, and the send is then refused as its duplicate.
+    private func routeOfARefusedDuplicateAfterAFailure(
+        listRows: @escaping () async throws -> [QuickPayReconcileRow]?
+    ) async -> SendRoute? {
+        let holder = CoordinatorHolder()
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission, _ in
+            let invoiceHash = try Self.invoiceHash
+            _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
+            try beforeSubmission()
+            throw NodeError.DuplicatePayment(message: "dup")
+        }, listRows: listRows)
+        holder.coordinator = coordinator
+        return await firstRoute(from: coordinator)
     }
 
     private func reserveSubmittedRecord(_ invoiceHash: String) throws {
