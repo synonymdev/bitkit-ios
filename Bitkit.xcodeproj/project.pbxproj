@@ -220,6 +220,7 @@
 				Services/Paykit/PaykitHomeserver.swift,
 				Services/Paykit/PaykitIncomingRequest.swift,
 				Services/Paykit/PaykitPushContext.swift,
+				Services/Paykit/PaykitPushSubject.swift,
 				Services/Paykit/PaykitPushWake.swift,
 				Services/Paykit/PaykitRecurrence.swift,
 				Services/Paykit/PaykitShownRequests.swift,

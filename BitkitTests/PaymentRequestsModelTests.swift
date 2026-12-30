@@ -208,10 +208,11 @@ final class PaymentRequestsModelTests: XCTestCase {
         let store = PaykitPushContext.Store(directory: directory)
         let context = PaykitPushContext(identity: "identity", appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
         try store.save(context)
-        XCTAssertEqual(store.claimFirst([id], for: context), id)
+        let subject = PaykitPushSubject.request(id.request)
+        XCTAssertEqual(store.claimFirst([subject], for: context), subject)
         let pending = PaykitPushTap.Pending()
         pending.tap = try XCTUnwrap(PaykitPushTap(userInfo: [
-            PaykitPushContext.requestKey: PaykitShownRequests.text(id),
+            PaykitPushContext.requestKey: subject.text,
             PaykitPushContext.identityKey: context.identity,
         ], store: store))
         return pending

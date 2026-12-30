@@ -39,7 +39,7 @@ struct PaykitPushWake: Sendable {
         return context.isLinkedFromRing || PubkyPublicKeyFormat.matches(localIdentity(), context.identity)
     }
 
-    func read() async -> [PaykitIncomingRequest]? {
+    func read() async -> PaykitWakeList? {
         guard isCurrent() else { return nil }
         if let host = Env.pubkyLocalTestnetHost {
             var config = BitkitCore.defaultPubkyClientConfig()
@@ -63,9 +63,9 @@ struct PaykitPushWake: Sendable {
             guard appId == context.appId else { throw CancellationError() }
             return try await Self.waitForStore(isCurrent: isCurrent) { try await load(directory, appId) }
         }
-        guard let requests = await wake.openForWake(isCurrent: { isCurrent() }), isCurrent() else { return nil }
-        await Self.clearSettled(PaykitPushContext.settledIDs(requests), of: context, isCurrent: isCurrent)
-        return requests
+        guard let list = await wake.openForWake(isCurrent: { isCurrent() }), isCurrent() else { return nil }
+        await Self.clearSettled(list.settled(at: Date()), of: context, isCurrent: isCurrent)
+        return list
     }
 
     /// The foreground app can still be closing the store. No other error is retried.
@@ -91,8 +91,8 @@ struct PaykitPushWake: Sendable {
         guard let text = info[PaykitPushContext.requestKey] as? String,
               let owner = info[PaykitPushContext.identityKey] as? String else { return false }
         guard let identity else { return true }
-        guard PubkyPublicKeyFormat.matches(owner, identity), let id = PaykitShownRequests.requestId(text) else { return false }
-        return blocked.contains(id.request.payee)
+        guard PubkyPublicKeyFormat.matches(owner, identity), let subject = PaykitPushSubject(text: text) else { return false }
+        return blocked.contains(subject.contact)
     }
 
     static func clearDelivered(for identity: String? = nil, blocked: Set<Data> = []) async {
@@ -108,15 +108,18 @@ struct PaykitPushWake: Sendable {
         }
     }
 
-    /// Takes the alerts of requests that were paid or ended away, in the extension and while the app shows its list.
+    /// Takes the alerts of requests that were paid or ended away, and of offers that were answered or ended, in the extension and while the
+    /// app shows its lists.
     static func clearSettled(
-        _ settled: Set<PaykitIncomingRequest.ID>, of context: PaykitPushContext, isCurrent: () -> Bool = { true }
+        _ settled: Set<PaykitPushSubject>, of context: PaykitPushContext, isCurrent: () -> Bool = { true }
     ) async {
         guard !settled.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
         let delivered = await center.deliveredNotifications()
         guard isCurrent() else { return }
-        let identifiers = delivered.map(\.request).filter { isAlert($0.content.userInfo, of: settled, for: context.identity) }.map(\.identifier)
+        let identifiers = delivered.map(\.request).filter {
+            subject(of: $0.content.userInfo, for: context.identity).map(settled.contains) == true
+        }.map(\.identifier)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         context.forgetNotified(settled)
     }
@@ -128,39 +131,43 @@ struct PaykitPushWake: Sendable {
         return planned.filter { reminder in ended.contains { reminder.hasPrefix($0) } }
     }
 
-    static func isAlert(_ info: [AnyHashable: Any], of settled: Set<PaykitIncomingRequest.ID>, for identity: String) -> Bool {
-        guard info[PaykitPushContext.identityKey] as? String == identity, let text = info[PaykitPushContext.requestKey] as? String,
-              let id = PaykitShownRequests.requestId(text) else { return false }
-        return settled.contains(id)
+    /// What the alert with this `info` names, nil for another identity's and for any other alert.
+    static func subject(of info: [AnyHashable: Any], for identity: String) -> PaykitPushSubject? {
+        guard info[PaykitPushContext.identityKey] as? String == identity else { return nil }
+        return (info[PaykitPushContext.requestKey] as? String).flatMap(PaykitPushSubject.init)
     }
 
     /// Called only if expiry hasn't already handed the fallback to iOS.
-    func present(_ requests: [PaykitIncomingRequest], in content: UNMutableNotificationContent) {
-        guard isCurrent(), let shown = try? PaykitShownRequests.shown(for: context.identity) else { return }
-        present(requests, in: content, shown: shown, now: Date(), claim: context.claimFirst)
+    func present(_ list: PaykitWakeList, in content: UNMutableNotificationContent) {
+        guard isCurrent(), let shown = try? PaykitPushShown.load(for: context.identity) else { return }
+        present(list, in: content, shown: shown, now: Date(), claim: context.claimFirst)
     }
 
+    /// Names the first request or offer that no alert named yet, the newest first and the offers last.
     func present(
-        _ requests: [PaykitIncomingRequest], in content: UNMutableNotificationContent,
-        shown: Set<PaykitIncomingRequest.ID>, now: Date,
-        claim: ([PaykitIncomingRequest.ID]) -> PaykitIncomingRequest.ID?
+        _ list: PaykitWakeList, in content: UNMutableNotificationContent, shown: PaykitPushShown, now: Date,
+        claim: ([PaykitPushSubject]) -> PaykitPushSubject?
     ) {
-        let eligible = requests.filter {
+        let requests = list.requests.filter {
             $0.period == nil && $0.status == .payable && $0.isAskedFor && !$0.mayBeBehind && !$0.isExpired(at: now)
-                && !$0.awaitsAutomaticPayment && !$0.isBeingPaidAutomatically && !shown.contains($0.id)
+                && !$0.awaitsAutomaticPayment && !$0.isBeingPaidAutomatically
                 && ($0.sats != nil || (context.includesUsdt && $0.usdtUnits != nil))
-        }.sorted { $0.createdAt > $1.createdAt }
-        guard !eligible.isEmpty, let id = claim(eligible.map(\.id)), let request = eligible.first(where: { $0.id == id }) else { return }
-        let contact = PubkyPublicKeyFormat.normalized(request.payee).flatMap { context.names[$0] }?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.sorted { $0.createdAt > $1.createdAt }.map { (subject: PaykitPushSubject.request($0.requestId), sender: $0.payee) }
+        let offers = list.offers.filter { $0.isOpen(at: now) }
+            .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.map { (subject: $0.subject, sender: $0.contact) }
+        let eligible = (requests + offers).filter { !shown.contains($0.subject) && context.text(for: $0.subject) != nil }
+        guard !eligible.isEmpty, let subject = claim(eligible.map(\.subject)), let text = context.text(for: subject),
+              let sender = eligible.first(where: { $0.subject == subject })?.sender else { return }
+        let contact = PubkyPublicKeyFormat.normalized(sender).flatMap { context.names[$0] }?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name: String = if let contact, !contact.isEmpty, contact.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil {
             String(contact.prefix(64))
         } else {
-            PubkyPublicKeyFormat.displayTruncated(request.payee)
+            PubkyPublicKeyFormat.displayTruncated(sender)
         }
-        content.title = context.title
-        content.body = context.body.replacingOccurrences(of: "{name}", with: name)
+        content.title = text.title
+        content.body = text.body.replacingOccurrences(of: "{name}", with: name)
         content.userInfo[PaykitPushContext.identityKey] = context.identity
-        content.userInfo[PaykitPushContext.requestKey] = PaykitShownRequests.text(id)
+        content.userInfo[PaykitPushContext.requestKey] = subject.text
         content.interruptionLevel = .active
         content.sound = .default
     }
@@ -183,7 +190,7 @@ final class NotificationDelivery {
 
     func start(
         _ wake: PaykitPushWake?,
-        read: @escaping @Sendable (PaykitPushWake) async -> [PaykitIncomingRequest]? = { await $0.read() }
+        read: @escaping @Sendable (PaykitPushWake) async -> PaykitWakeList? = { await $0.read() }
     ) {
         let started = lock.withLock {
             guard let content = content as? UNMutableNotificationContent else { return false }
@@ -194,10 +201,10 @@ final class NotificationDelivery {
             guard let wake else { return false }
             store = wake.store
             wakeTask = Task {
-                let requests = await read(wake)
+                let list = await read(wake)
                 self.deliver { content in
-                    if let requests {
-                        wake.present(requests, in: content)
+                    if let list {
+                        wake.present(list, in: content)
                     }
                 }
             }

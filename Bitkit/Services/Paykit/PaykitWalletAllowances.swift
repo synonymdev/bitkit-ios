@@ -139,19 +139,8 @@ struct PaykitAllowance: Identifiable, Hashable {
         return formatter.date(from: value)
     }
 
-    /// Nil for other terms than Bitkit's own: bitcoin, a whole-sat maximum for each payment and one limit for each calendar
-    /// month, nothing else capped.
     static func bitkitLimits(_ terms: AllowanceTerms) -> (perPayment: UInt64, monthly: UInt64)? {
-        guard terms.asset == PaykitBitcoin.asset, terms.lifetimeAmountLimit == nil, terms.periodLimits.count == 1,
-              terms.activeFrom == nil, terms.expiresAt == nil, terms.allowedPaymentEndpointIdentifiers == nil,
-              terms.perPaymentAmount.flatMap({ PaykitBitcoin.sats($0.minimum) }) == 0,
-              let limit = terms.periodLimits.first, limit.paymentCountLimit == nil,
-              case let .anchored(every, unit, anchor) = limit.period, every == 1, unit == "month",
-              anchor == PaykitWalletAllowances.monthAnchor,
-              let monthly = limit.amountLimit.flatMap(PaykitBitcoin.sats),
-              let perPayment = terms.perPaymentAmount.flatMap({ PaykitBitcoin.sats($0.maximum) })
-        else { return nil }
-        return (perPayment, monthly)
+        terms.bitkitLimits
     }
 
     static func status(_ status: AllowanceStatus, proposedHere: Bool) -> Status {
@@ -233,9 +222,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     static let changedNotification = Notification.Name("PaykitAllowancesChanged")
     static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
         .map { _ in }.receive(on: DispatchQueue.main).eraseToAnyPublisher()
-
-    /// Bitkit's terms: a per-payment range up to a maximum and a limit per anchored UTC calendar month.
-    static let monthAnchor = "2025-01-01T00:00:00Z"
 
     private static let context = "PaykitWalletAllowances"
 
@@ -993,6 +979,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
     }
 
+    /// Bitkit's terms: a per-payment range up to a maximum and a limit per anchored UTC calendar month.
     static func terms(perPaymentSats: UInt64, monthlySats: UInt64) -> AllowanceTerms {
         AllowanceTerms(
             asset: PaykitBitcoin.asset,
@@ -1001,7 +988,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 PeriodLimit(
                     amountLimit: PaykitBitcoin.amount(sats: monthlySats),
                     paymentCountLimit: nil,
-                    period: .anchored(every: 1, unit: "month", anchor: monthAnchor)
+                    period: .anchored(every: 1, unit: "month", anchor: AllowanceTerms.bitkitMonthAnchor)
                 ),
             ],
             lifetimeAmountLimit: nil,

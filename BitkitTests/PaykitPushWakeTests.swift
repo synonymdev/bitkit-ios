@@ -8,10 +8,13 @@ final class PaykitPushWakeTests: XCTestCase {
     private let payee = "pubky" + String(repeating: "b", count: 52)
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func wake(name: String = "Alice", isLinkedFromRing: Bool = false) -> PaykitPushWake {
+    private func wake(name: String = "Alice", isLinkedFromRing: Bool = false, hasAllowances: Bool = true) -> PaykitPushWake {
         PaykitPushWake(context: PaykitPushContext(
-            identity: identity, appId: Data([4]), includesUsdt: false,
-            names: [payee: name], title: "New Payment Request", body: "{name} requests a payment.", isLinkedFromRing: isLinkedFromRing
+            identity: identity, appId: Data([4]), includesUsdt: false, names: [payee: name],
+            request: PaykitPushContext.Text(title: "New Payment Request", body: "{name} requests a payment."),
+            subscription: PaykitPushContext.Text(title: "New Subscription Proposal", body: "{name} proposes a subscription."),
+            allowance: hasAllowances ? PaykitPushContext.Text(title: "New Allowance Request", body: "{name} asks for an allowance.") : nil,
+            isLinkedFromRing: isLinkedFromRing
         ))
     }
 
@@ -83,29 +86,32 @@ final class PaykitPushWakeTests: XCTestCase {
     }
 
     func testLeavingClearsOnlyRequestAlertsAndBlockingChecksBothOwnerAndPeer() {
-        let id = request().id
-        let info = [PaykitPushContext.identityKey: identity, PaykitPushContext.requestKey: PaykitShownRequests.text(id)]
-        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: nil, blocked: []))
+        let id = request().requestId
+        for subject in [.request(id), .subscription(id), .allowance(record: id.requestHash, contact: id.payee)] as [PaykitPushSubject] {
+            let info = [PaykitPushContext.identityKey: identity, PaykitPushContext.requestKey: subject.text]
+            XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: nil, blocked: []))
+            XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: payee, blocked: [id.payee]))
+            XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: identity, blocked: [Data(repeating: 4, count: 32)]))
+            XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: identity, blocked: [id.payee]))
+            XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: String(identity.dropFirst(5)), blocked: [id.payee]))
+        }
         XCTAssertFalse(PaykitPushWake.shouldClear(["wake": "encrypted"], identity: nil, blocked: []))
-        XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: payee, blocked: [id.request.payee]))
-        XCTAssertFalse(PaykitPushWake.shouldClear(info, identity: identity, blocked: [Data(repeating: 4, count: 32)]))
-        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: identity, blocked: [id.request.payee]))
-        XCTAssertTrue(PaykitPushWake.shouldClear(info, identity: String(identity.dropFirst(5)), blocked: [id.request.payee]))
     }
 
     func testOnlyTheAlertsOfTheIdentitysOwnSettledRequestsGo() {
         let (paid, open) = (request(.paid, hash: 1), request(hash: 2))
         let others = [request(.cancelled, hash: 3), request(.expired, hash: 4), request(.blocked, hash: 5)]
-        let settled = PaykitPushContext.settledIDs([paid, open] + others)
-        XCTAssertEqual(settled, Set(([paid] + others).map(\.id)))
+        let settled = PaykitPushContext.settled([paid, open] + others)
+        XCTAssertEqual(settled, Set(([paid] + others).map { .request($0.requestId) }))
         func goes(_ request: PaykitIncomingRequest, for identity: String) -> Bool {
-            let info = [PaykitPushContext.identityKey: self.identity, PaykitPushContext.requestKey: PaykitShownRequests.text(request.id)]
-            return PaykitPushWake.isAlert(info, of: settled, for: identity)
+            let subject = PaykitPushSubject.request(request.requestId)
+            let info = [PaykitPushContext.identityKey: self.identity, PaykitPushContext.requestKey: subject.text]
+            return PaykitPushWake.subject(of: info, for: identity).map(settled.contains) == true
         }
         XCTAssertTrue(goes(paid, for: identity))
         XCTAssertFalse(goes(open, for: identity))
         XCTAssertFalse(goes(paid, for: payee))
-        XCTAssertFalse(PaykitPushWake.isAlert(["wake": "encrypted"], of: settled, for: identity))
+        XCTAssertNil(PaykitPushWake.subject(of: ["wake": "encrypted"], for: identity))
     }
 
     func testOnlyTheRemindersOfASubscriptionThatEndedGo() {
@@ -201,11 +207,12 @@ final class PaykitPushWakeTests: XCTestCase {
         let requests = unavailable.map { request($0) } + [shown, request().shownBehind()]
         let content = UNMutableNotificationContent()
         content.body = "Generic alert"
-        wake().present(requests, in: content, shown: [shown.id], now: now) { _ in
+        wake().present(PaykitWakeList(requests: requests), in: content, shown: PaykitPushShown(requests: [shown.id]), now: now) { _ in
             XCTFail("No eligible request")
             return nil
         }
-        wake().present([request()], in: content, shown: [], now: Date(timeIntervalSince1970: 1_800_000_000)) { _ in
+        let later = Date(timeIntervalSince1970: 1_800_000_000)
+        wake().present(PaykitWakeList(requests: [request()]), in: content, shown: PaykitPushShown(), now: later) { _ in
             XCTFail("Already expired at presentation")
             return nil
         }
@@ -216,25 +223,158 @@ final class PaykitPushWakeTests: XCTestCase {
     func testOneClaimedRequestNamesOnlyTheLocalContactAndRoutesToItsId() {
         let first = request()
         let other = request(hash: 2)
+        let list = PaykitWakeList(requests: [first, other])
         let content = UNMutableNotificationContent()
-        wake().present([first, other], in: content, shown: [], now: now) { ids in
-            XCTAssertEqual(Set(ids), [first.id, other.id])
-            return other.id
+        wake().present(list, in: content, shown: PaykitPushShown(), now: now) { subjects in
+            XCTAssertEqual(Set(subjects), [.request(first.requestId), .request(other.requestId)])
+            return .request(other.requestId)
         }
         XCTAssertEqual(content.title, "New Payment Request")
         XCTAssertEqual(content.body, "Alice requests a payment.")
-        XCTAssertEqual(content.userInfo[PaykitPushContext.requestKey] as? String, PaykitShownRequests.text(other.id))
+        XCTAssertEqual(content.userInfo[PaykitPushContext.requestKey] as? String, other.requestId.key)
         XCTAssertEqual(content.userInfo[PaykitPushContext.identityKey] as? String, identity)
         XCTAssertEqual(content.userInfo.count, 2)
         let duplicate = UNMutableNotificationContent()
-        wake().present([first, other], in: duplicate, shown: [], now: now) { _ in nil }
+        wake().present(list, in: duplicate, shown: PaykitPushShown(), now: now) { _ in nil }
         XCTAssertTrue(duplicate.userInfo.isEmpty)
         XCTAssertTrue(duplicate.body.isEmpty)
     }
 
+    private func subscription(
+        _ status: RecurringRequestStatus = .open, hash: UInt8 = 1, expiresAt: Date? = nil, endsAt: Date? = nil,
+        asset: String = PaykitBitcoin.asset
+    ) -> PaykitPushOffer? {
+        PaykitPushOffer(RecurringRequest(
+            id: RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: hash, count: 32)),
+            amount: Amount(asset: asset, value: "0.000015"), paymentReference: "Private note", proposalExpiresAtMs: expiresAt?.paykitMs,
+            acceptanceCreatedAtMs: nil, status: status,
+            recurrence: Recurrence(every: 1, unit: .month, anchor: 1, startsAt: 1, endsAt: endsAt?.paykitMs)
+        ), contact: payee)
+    }
+
+    private func allowance(
+        _ status: AllowanceStatus = .proposed, record: UInt8 = 1, role: AllowanceRole = .allower, proposedHere: Bool = false,
+        hasBitkitTerms: Bool = true
+    ) -> PaykitPushOffer? {
+        var terms = PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000)
+        terms.lifetimeAmountLimit = hasBitkitTerms ? nil : PaykitBitcoin.amount(sats: 1)
+        return PaykitPushOffer(AllowanceView(
+            record: Data(repeating: record, count: 32), counterparty: Data(repeating: 3, count: 32), role: role, proposedHere: proposedHere,
+            terms: terms, status: status, consented: false
+        ), contact: payee)
+    }
+
+    func testANewOfferIsNamedOnceByItsContactWithoutItsAmountOrNote() throws {
+        let cases = try [
+            (offer: XCTUnwrap(subscription()), title: "New Subscription Proposal", body: "Alice proposes a subscription."),
+            (offer: XCTUnwrap(allowance()), title: "New Allowance Request", body: "Alice asks for an allowance."),
+        ]
+        let list = PaykitWakeList(requests: [], offers: cases.map(\.offer))
+        var claimed = Set<PaykitPushSubject>()
+        func named() -> UNMutableNotificationContent {
+            let content = UNMutableNotificationContent()
+            wake().present(list, in: content, shown: PaykitPushShown(), now: now) { $0.first { claimed.insert($0).inserted } }
+            return content
+        }
+        for (offer, title, body) in cases {
+            let content = named()
+            XCTAssertEqual(content.title, title)
+            XCTAssertEqual(content.body, body)
+            XCTAssertEqual(content.interruptionLevel, .active)
+            XCTAssertNotNil(content.sound)
+            XCTAssertEqual(PaykitPushWake.subject(of: content.userInfo, for: identity), offer.subject)
+            XCTAssertEqual(content.userInfo.count, 2)
+            XCTAssertEqual(AppDelegate.foregroundPresentationOptions(for: content.userInfo), [])
+        }
+        XCTAssertTrue(named().userInfo.isEmpty, "Each only once")
+    }
+
+    func testARequestIsNamedBeforeAnOfferAndNoAllowanceWhileTheyAreOff() throws {
+        let (asked, request) = try (XCTUnwrap(allowance()).subject, PaykitPushSubject.request(request().requestId))
+        let list = try PaykitWakeList(requests: [self.request()], offers: [XCTUnwrap(allowance()), XCTUnwrap(subscription())])
+        for hasAllowances in [true, false] {
+            let content = UNMutableNotificationContent()
+            wake(hasAllowances: hasAllowances).present(list, in: content, shown: PaykitPushShown(), now: now) { subjects in
+                XCTAssertEqual(subjects, [request, list.offers[1].subject] + (hasAllowances ? [asked] : []))
+                return subjects.first
+            }
+            XCTAssertEqual(content.title, "New Payment Request")
+        }
+    }
+
+    func testNoAlertNamesAnOfferThatOpenedBeforeOrWaitsForNoAnswer() throws {
+        let answered: [RecurringRequestStatus] = [
+            .subscribed, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid, .ended, .rejected, .cancelled, .expired, .blocked,
+        ]
+        let ended: [AllowanceStatus] = [.accepted, .rejected, .ended, .conflicted]
+        let over = try answered.map { try XCTUnwrap(subscription($0)) } + ended.map { try XCTUnwrap(allowance($0)) }
+            + [XCTUnwrap(subscription(expiresAt: now)), XCTUnwrap(subscription(endsAt: now))]
+        for offer in over {
+            XCTAssertEqual(PaykitWakeList(requests: [], offers: [offer]).settled(at: now), [offer.subject], "Its alert goes")
+        }
+        let opened = try [XCTUnwrap(subscription(hash: 2, expiresAt: now + 1, endsAt: now + 2)), XCTUnwrap(allowance(record: 2))]
+        XCTAssertTrue(PaykitWakeList(requests: [], offers: opened).settled(at: now).isEmpty)
+        let shown = PaykitPushShown(
+            subscriptions: [RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: 2, count: 32)).key],
+            allowances: [Data(repeating: 2, count: 32).hex]
+        )
+        let content = UNMutableNotificationContent()
+        wake().present(PaykitWakeList(requests: [], offers: over + opened), in: content, shown: shown, now: now) { _ in
+            XCTFail("No offer is new")
+            return nil
+        }
+        XCTAssertTrue(content.userInfo.isEmpty)
+    }
+
+    func testAnOfferTheUserIsNotAskedAboutHasNoAlertToNameOrTakeAway() {
+        for status in [.held, .unrecorded, .divergent, .other] as [RecurringRequestStatus] {
+            XCTAssertNil(subscription(status), "\(status)")
+        }
+        XCTAssertNil(subscription(asset: "points"))
+        XCTAssertNil(allowance(role: .allowee), "The app accepts it by itself")
+        XCTAssertNil(allowance(proposedHere: true))
+        XCTAssertNil(allowance(.awaitingConflictCheck))
+        XCTAssertNil(allowance(hasBitkitTerms: false), "The app doesn't show it")
+    }
+
+    func testAnAlertsNameIsReadBackOnlyAsItWasWritten() {
+        let id = RequestId(payee: Data(repeating: 0xAB, count: 32), requestHash: Data(repeating: 0xCD, count: 32))
+        let subjects: [PaykitPushSubject] = [.request(id), .subscription(id), .allowance(record: id.requestHash, contact: id.payee)]
+        for subject in subjects {
+            XCTAssertEqual(PaykitPushSubject(text: subject.text), subject)
+            XCTAssertNil(PaykitPushSubject(text: subject.text.uppercased()))
+            XCTAssertNil(PaykitPushSubject(text: String(subject.text.dropLast(2))))
+        }
+        XCTAssertEqual(Set(subjects.map(\.text)).count, 3)
+        XCTAssertNil(PaykitPushSubject(text: "another:\(id.key)"))
+        XCTAssertNil(PaykitPushSubject(text: ""))
+    }
+
+    /// As `PaykitWalletBackup` writes it.
+    func testAWakeKnowsTheOffersWhoseReviewOpenedInTheApp() throws {
+        let (own, id, record) = (PaykitTestIdentity.payer, request().requestId, Data(repeating: 5, count: 32))
+        var backup = PaykitWalletBackup()
+        backup.setSubscriptionPresented(request: id.key, of: own)
+        backup.dismissPeriod(startingAt: 4, request: "dismissed", of: own)
+        backup.setAllowancePresented(record: record.hex, of: own)
+        backup.setAllowanceLimits(PaykitAllowanceLimits(perPaymentUsd: 5, monthlyUsd: 50), record: "limits", of: own)
+        backup.setAllowancePresented(record: "another identity's", of: PaykitTestIdentity.payee)
+        let data = try JSONEncoder().encode(backup)
+
+        let shown = try PaykitPushShown.load(for: PaykitTestIdentity.payerId) { data }
+        XCTAssertEqual(shown.subscriptions, [id.key])
+        XCTAssertEqual(shown.allowances, [record.hex])
+        XCTAssertTrue(shown.contains(.subscription(id)))
+        XCTAssertFalse(shown.contains(.request(id)))
+        XCTAssertTrue(shown.contains(.allowance(record: record, contact: id.payee)))
+        XCTAssertTrue(try PaykitPushShown.load(for: PaykitTestIdentity.payerId) { nil }.allowances.isEmpty)
+        XCTAssertThrowsError(try PaykitPushShown.load(for: PaykitTestIdentity.payerId) { throw CancellationError() })
+    }
+
     func testUnsafeContactNameFallsBackToShortPublicKey() {
         let content = UNMutableNotificationContent()
-        wake(name: "Alice\nFake text").present([request()], in: content, shown: [], now: now) { $0.first }
+        wake(name: "Alice\nFake text")
+            .present(PaykitWakeList(requests: [request()]), in: content, shown: PaykitPushShown(), now: now) { $0.first }
         XCTAssertEqual(content.body, "bbbb...bbbb requests a payment.")
     }
 

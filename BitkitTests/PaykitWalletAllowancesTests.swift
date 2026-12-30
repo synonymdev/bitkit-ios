@@ -3453,7 +3453,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             amountLimit: PaykitBitcoin.amount(sats: 50000), paymentCountLimit: nil, period: .anchored(
                 every: 1,
                 unit: "day",
-                anchor: PaykitWalletAllowances.monthAnchor
+                anchor: AllowanceTerms.bitkitMonthAnchor
             )
         )]
         var otherMonths = own

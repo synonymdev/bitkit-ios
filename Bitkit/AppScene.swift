@@ -417,8 +417,11 @@ struct AppScene: View {
                 presentIfReady()
                 if Env.paykitPushRelayOrigin != nil {
                     Task { await updateRequestNotifications() }
+                    clearSettledOffers()
                 }
             }
+            .onReceive(PaykitWalletRequests.changedPublisher) { clearSettledOffers() }
+            .onReceive(PaykitWalletAllowances.changedPublisher) { clearSettledOffers() }
             .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
             .onReceive(PaykitWalletAllowances.eventPublisher) { event in
                 handlePaykitAllowanceEvent(event)
@@ -1599,8 +1602,14 @@ struct AppScene: View {
     }
 
     /// The requests in the list whose alerts go, none in a build without request notifications.
-    private var settledRequestsWithAlerts: Set<PaykitIncomingRequest.ID> {
-        Env.paykitPushRelayOrigin == nil ? [] : PaykitPushContext.settledIDs(paymentRequests.incoming)
+    private var settledRequestsWithAlerts: Set<PaykitPushSubject> {
+        Env.paykitPushRelayOrigin == nil ? [] : PaykitPushContext.settled(paymentRequests.incoming)
+    }
+
+    /// Takes the alerts of offers away once the user answered them or they ended.
+    private func clearSettledOffers() {
+        guard let context = PaykitPushContext.load() else { return }
+        Task { await PaykitOpenOffers.clearSettled(of: context) }
     }
 
     private var wakeRegistrationInputs: WakeRegistrationInputs {
@@ -1654,7 +1663,7 @@ struct AppScene: View {
         guard canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession,
               PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, session.publicKey),
               let proposal = try? await PaykitWalletRequests.shared.proposalForPresentation(),
-              canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
+              PaykitPushTap.Pending.shared.tap == nil, canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
         else { return false }
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .review(proposal)))
         return true
@@ -1666,33 +1675,61 @@ struct AppScene: View {
         guard canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession,
               PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, session.publicKey),
               let proposal = try? await PaykitWalletAllowances.shared.proposalForPresentation(),
-              canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
+              PaykitPushTap.Pending.shared.tap == nil, canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
         else { return false }
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceReview(proposal)))
         return true
     }
 
-    /// A tapped request alert opens that request alone, once a payment request may be shown, or says why it can't be paid. No other
-    /// request opens in its place.
+    /// A tapped alert opens the request or offer it named alone, once a payment request may be shown, or says why it can't. No other opens
+    /// in its place.
     private func openNotifiedRequest() async {
         let pending = PaykitPushTap.Pending.shared
+        // The app can have opened the review by itself as it came to the front.
+        if let tap = pending.tap, let route = sheets.subscriptionSheetItem?.route, tap.isOf(route) {
+            pending.tap = nil
+            return
+        }
         guard let tap = pending.tap, canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession else { return }
         guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity), tap.matches(PaykitPushContext.load())
         else {
             pending.tap = nil
-            PaymentRequestObstacle.unavailable.toast(in: app)
+            if tap.subject.isOffer {
+                tellOfferUnavailable(tap.subject)
+            } else {
+                PaymentRequestObstacle.unavailable.toast(in: app)
+            }
             return
         }
         paymentRequestPresenter.reset()
-        await paymentRequests.openNotified(
-            of: pending,
-            canOpen: {
-                canPresentPaymentRequest && pubkyProfile.automaticPaykitSession == session
-                    && PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity)
-                    && tap.matches(PaykitPushContext.load())
-            },
-            onEnded: { $0.toast(in: app) }
+        let canOpen = {
+            canPresentPaymentRequest && pubkyProfile.automaticPaykitSession == session
+                && PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity)
+                && tap.matches(PaykitPushContext.load())
+        }
+        guard tap.subject.isOffer else {
+            return await paymentRequests.openNotified(of: pending, canOpen: canOpen, onEnded: { $0.toast(in: app) })
+        }
+        await pending.openOffer(
+            canOpen: canOpen,
+            read: PaykitOpenOffers.read,
+            open: { sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: $0)) },
+            onEnded: tellOfferUnavailable
         )
+    }
+
+    private func tellOfferUnavailable(_ offer: PaykitPushSubject) {
+        if case .allowance = offer {
+            app.toast(
+                type: .error, title: t("subscriptions__allowance_title"), description: t("subscriptions__allowance_error_unavailable"),
+                accessibilityIdentifier: "AllowanceUnavailableToast"
+            )
+        } else {
+            app.toast(
+                type: .error, title: t("subscriptions__subscription"), description: t("subscriptions__unavailable"),
+                accessibilityIdentifier: "SubscriptionUnavailableToast"
+            )
+        }
     }
 
     /// A tapped subscription reminder opens the payment it was for before any other request opens on its own, once a payment
@@ -1933,7 +1970,7 @@ struct AppScene: View {
         let deliveredNotifications = await center.deliveredNotifications()
         guard !deliveredNotifications.isEmpty else { return }
         let keepRequests = Env.paykitPushRelayOrigin != nil && settings.enableNotifications
-        let settled = keepRequests ? PaykitPushContext.settledIDs(paymentRequests.incoming) : []
+        let settled = keepRequests ? PaykitPushContext.settled(paymentRequests.incoming) : []
         let clear = deliveredNotifications.compactMap { notification -> String? in
             let request = notification.request
             if keepRequests, PaykitPushTap.keepDelivered(request.content.userInfo, settled: settled) {

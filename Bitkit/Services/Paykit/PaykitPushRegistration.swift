@@ -69,8 +69,16 @@ final class PaykitPushRegistration {
                   ), let token = inputs.pushToken, !token.isEmpty else { return }
             let context = PaykitPushContext(
                 identity: identity, appId: appId, includesUsdt: Env.isUsdtEnabled,
-                names: contacts.pushNames(of: identity), title: t("notification__payment_request__title"),
-                body: t("notification__payment_request__body"),
+                names: contacts.pushNames(of: identity),
+                request: PaykitPushContext.Text(
+                    title: t("notification__payment_request__title"), body: t("notification__payment_request__body")
+                ),
+                subscription: PaykitPushContext.Text(
+                    title: t("notification__subscription_offer__title"), body: t("notification__subscription_offer__body")
+                ),
+                allowance: PaykitFeatureFlags.areAllowancesEnabled ? PaykitPushContext.Text(
+                    title: t("notification__allowance_offer__title"), body: t("notification__allowance_offer__body")
+                ) : nil,
                 isLinkedFromRing: PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, identity)
             )
             try await register(context, token: token, attempt: attempt) {

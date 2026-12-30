@@ -1715,6 +1715,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
                 []
             }
 
+            func offers() async throws -> (subscriptions: [RecurringRequest], allowances: [AllowanceView]) {
+                ([], [])
+            }
+
             func lookUpContacts() async {}
 
             func shutdown() async {}
