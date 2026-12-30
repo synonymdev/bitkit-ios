@@ -67,12 +67,28 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     /// As the app reads a node that is set up, which also answers when its start failed or it stopped itself.
-    private func readNode(isRunning: Bool, savings: UInt64, claims: [LightningBalance] = []) async {
+    private func readNode(isRunning: Bool, savings: UInt64, claims: [LightningBalance] = [], syncedAt: UInt64? = nil) async {
         let read = SetUpNode(isRunning: isRunning, savings: savings)
-        read.claims = claims
+        (read.claims, read.syncedAt) = (claims, syncedAt)
         node.setNodeForTesting(read)
         await node.refreshCache()
         node.setNodeForTesting(nil)
+    }
+
+    /// The first sync to end after a transfer can have begun before it, so the total stays until the next one has ended.
+    private func assertCountsFromTheSecondSync(
+        _ wallet: WalletViewModel, savings: UInt64, last: Int, first: UInt64, _ message: String = "", line: UInt = #line
+    ) async {
+        // Read as the transfer ends and once more before the node has synced again; an address type just chosen has no time yet.
+        for syncedAt in [first, first, nil, first + 10, first + 10] {
+            await readNode(isRunning: true, savings: 0, syncedAt: syncedAt)
+            await wallet.updateBalanceState()
+            XCTAssertEqual(wallet.totalBalanceSats, last, "\(String(describing: syncedAt)) \(message)", line: line)
+        }
+        XCTAssertEqual(node.balances?.spendableOnchainBalanceSats, 0, "What can be sent waits for nothing \(message)", line: line)
+        // Another clock on the phone changes nothing.
+        await readNode(isRunning: true, savings: savings, syncedAt: first - 5)
+        await wallet.updateBalanceState()
     }
 
     private func openWallet() throws -> WalletViewModel {
@@ -684,8 +700,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.totalBalanceSats, 40000, "a node that doesn't run answers with what it knew before")
         XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
 
-        await readNode(isRunning: true, savings: 38530)
-        await wallet.updateBalanceState()
+        await assertCountsFromTheSecondSync(wallet, savings: 38530, last: 40000, first: 100)
         XCTAssertEqual(wallet.totalBalanceSats, 38530)
         XCTAssertEqual(wallet.totalLightningSats, 0)
         XCTAssertEqual(defaults.array(forKey: WalletViewModel.satsWithoutSparkKey) as? [Int], [0, 38530, 0])
@@ -698,8 +713,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await readNode(isRunning: false, savings: 0)
         await reopened.updateBalanceState()
         XCTAssertEqual(reopened.totalBalanceSats, 40000)
-        await readNode(isRunning: true, savings: 38530)
-        await reopened.updateBalanceState()
+        await assertCountsFromTheSecondSync(reopened, savings: 38530, last: 40000, first: 200, "reopened")
         XCTAssertEqual(reopened.totalBalanceSats, 38530)
     }
 
@@ -805,8 +819,7 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
             WalletViewModel.sparkMoveBegins()
             WalletViewModel.sparkMoveEnds()
-            await readNode(isRunning: true, savings: 30000)
-            await wallet.updateBalanceState()
+            await assertCountsFromTheSecondSync(wallet, savings: 30000, last: 38530, first: 100)
             XCTAssertEqual(wallet.totalBalanceSats, 30000, "What the node reports after the next transfer counts")
         }
 
@@ -895,8 +908,10 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
             await readNode(isRunning: false, savings: 50000)
             await assertStays(wallet, spending: shown)
 
-            await readNode(isRunning: true, savings: 50000)
-            await assertStays(wallet, spending: Int(sats))
+            for syncedAt: UInt64 in 1 ... 3 {
+                await readNode(isRunning: true, savings: 50000, syncedAt: syncedAt)
+                await assertStays(wallet, spending: syncedAt == 3 ? Int(sats) : shown)
+            }
             XCTAssertEqual(defaults.string(forKey: "sparkMoveBeforeBalances"), move, "The next launch would wait for the node again")
         }
     }
@@ -1077,6 +1092,7 @@ private final class SetUpNode: Node, @unchecked Sendable {
     private let running: Bool
     var savings: UInt64
     var claims: [LightningBalance] = []
+    var syncedAt: UInt64?
     /// Whether the next refresh waits for `release` with what it read.
     var holds = false
     let isHeld = XCTestExpectation(description: "read")
@@ -1100,7 +1116,7 @@ private final class SetUpNode: Node, @unchecked Sendable {
     override func status() -> NodeStatus {
         NodeStatus(
             isRunning: running, currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
-            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: nil, latestFeeRateCacheUpdateTimestamp: nil,
+            latestLightningWalletSyncTimestamp: nil, latestOnchainWalletSyncTimestamp: syncedAt, latestFeeRateCacheUpdateTimestamp: nil,
             latestRgsSnapshotTimestamp: nil, latestPathfindingScoresSyncTimestamp: nil, latestNodeAnnouncementBroadcastTimestamp: nil,
             latestChannelMonitorArchivalHeight: nil
         )

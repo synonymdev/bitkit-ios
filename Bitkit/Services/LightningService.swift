@@ -341,7 +341,7 @@ class LightningService: NodeLifecycleService {
         UserDefaults.standard.string(forKey: Self.lastSparkMoveKey)
     }
 
-    /// What `lastSparkMove` was before a running node's balances were last read.
+    /// What `lastSparkMove` was before a running node's balances were last read, once those hold what it moved.
     @MainActor private(set) var sparkMoveBeforeBalances: String? {
         get { UserDefaults.standard.string(forKey: Self.sparkMoveBeforeBalancesKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.sparkMoveBeforeBalancesKey) }
@@ -350,6 +350,29 @@ class LightningService: NodeLifecycleService {
     /// The balances read until now are then from before the move.
     func noteSparkMove() {
         UserDefaults.standard.set(UUID().uuidString, forKey: Self.lastSparkMoveKey)
+    }
+
+    /// When the node's on-chain wallet last ended a sync, as seen since `move`, and whether one has ended since. In memory only,
+    /// so the next launch counts its own.
+    @MainActor private var syncSinceSparkMove: (move: String, lastEnd: UInt64, hasOneEnded: Bool)?
+
+    /// Whether the balances of a running node that last synced at `syncedAt` hold what `move` moved. The first sync to end after
+    /// it can have begun before, so the second one counts. The node syncs by itself, and only the total shown waits for that.
+    @MainActor
+    private func hasSynced(since move: String?, syncedAt: UInt64?) -> Bool {
+        guard let move, move != sparkMoveBeforeBalances else { return true }
+        guard let syncedAt else { return false }
+        guard let seen = syncSinceSparkMove, seen.move == move else {
+            syncSinceSparkMove = (move, syncedAt, false)
+            return false
+        }
+        guard syncedAt != seen.lastEnd else { return false }
+        guard seen.hasOneEnded else {
+            syncSinceSparkMove = (move, syncedAt, true)
+            return false
+        }
+        syncSinceSparkMove = nil
+        return true
     }
 
     /// How many moves between Savings and Spark are under way. In memory only, as the app takes none up again.
@@ -3280,11 +3303,12 @@ extension LightningService {
                 cachedStatus = newStatus
                 let isCurrent = !isMoving && move == lastSparkMove
                 // One from before or during a move can get here after a later one, which then stays
-                if readAt >= balancesReadAt {
+                let isLatest = readAt >= balancesReadAt
+                if isLatest {
                     (cachedBalances, balancesReadAt) = (newBalances, readAt)
                 }
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move
-                if isCurrent, newStatus.isRunning {
+                if isCurrent, isLatest, newStatus.isRunning, hasSynced(since: move, syncedAt: newStatus.latestOnchainWalletSyncTimestamp) {
                     sparkMoveBeforeBalances = move
                 }
                 cachedPeers = newPeers
