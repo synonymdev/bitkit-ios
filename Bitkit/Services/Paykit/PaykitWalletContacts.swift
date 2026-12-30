@@ -2,9 +2,13 @@ import BitkitCore
 import Foundation
 import Paykit
 
-/// The `NativeWallet` calls the contacts host makes, so the mapping can run against a fake.
-protocol PaykitContactsWallet: Sendable {
+/// The wallet call that reads the contacts and whom the user blocked. Made through `PaykitWalletContacts.allowList`.
+protocol PaykitAllowListReading: Sendable {
     func allowList() async throws -> AllowList
+}
+
+/// The `NativeWallet` calls the contacts host makes, so the mapping can run against a fake.
+protocol PaykitContactsWallet: PaykitAllowListReading {
     func keepPeer(peer: Data) async throws
     /// `keepPeer` of many in one call, answering for each in the order given.
     func keepPeers(peers: [Data]) async throws -> [PeerAnswer]
@@ -438,7 +442,8 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         return failures
     }
 
-    private static func allowList(of wallet: PaykitContactsWallet) async throws -> AllowList {
+    /// Another app of the user can have blocked someone, and then what is listed is read anew.
+    static func allowList(of wallet: PaykitAllowListReading) async throws -> AllowList {
         let list = try await wallet.allowList()
         PaykitWalletReads.shared.denyListRead(list.deny)
         return list

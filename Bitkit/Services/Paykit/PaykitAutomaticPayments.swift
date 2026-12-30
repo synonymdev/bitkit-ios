@@ -4,12 +4,11 @@ import Paykit
 import UIKit
 
 /// The wallet calls paying under an Allowance reads.
-protocol PaykitAutomaticPaymentsWallet: PaykitRequestReading {
+protocol PaykitAutomaticPaymentsWallet: PaykitRequestReading, PaykitAllowListReading {
     func allowances() async throws -> AllowanceList
     func keptPeer(peer: Data) async throws -> KeptPeer
     /// Whether a message of the contact with this identity waits to be judged, as while its sender is looked up.
     func hasUnjudgedMessageFrom(counterparty: Data) async throws -> Bool
-    func allowList() async throws -> AllowList
     func appId() async throws -> Data
 }
 
@@ -890,7 +889,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func isContactNow(_ peer: Data, _ wallet: PaykitAutomaticPaymentsWallet) async throws -> Bool? {
         let isKept = try await isContact(peer, wallet)
         guard isKept == true, isListedDeleted(peer) else { return isKept }
-        guard try await wallet.allowList().peers.contains(where: { $0.pubky == peer && $0.kept }) else {
+        guard try await PaykitWalletContacts.allowList(of: wallet).peers.contains(where: { $0.pubky == peer && $0.kept }) else {
             try noteGone(peer)
             return false
         }
