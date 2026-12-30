@@ -152,15 +152,19 @@ struct PaykitOpenOffers {
         await PaykitPushWake.clearSettled(settled.all, over: settled.over, of: context)
     }
 
-    /// Those of the `offers` that wait no more, and which of them are over, so that no alert can name them again.
+    /// Those of the `offers` that wait no more, and which of them are over, so that no alert can name them again. A blocked contact's can
+    /// wait again.
     static func settled(
-        _ offers: Set<PaykitPushSubject>, read: (PaykitPushSubject) async throws -> Self = { try await PaykitOpenOffers.read(for: $0) }
+        _ offers: Set<PaykitPushSubject>, read: (PaykitPushSubject) async throws -> Self = { try await PaykitOpenOffers.read(for: $0) },
+        isBlocked: (Data) async throws -> Bool = {
+            try await PaykitWalletService.shared.nativeWallet?.blockedCounterparties().contains($0) != false
+        }
     ) async -> (all: Set<PaykitPushSubject>, over: Set<PaykitPushSubject>) {
         var (all, over) = (Set<PaykitPushSubject>(), Set<PaykitPushSubject>())
         for offer in offers {
             guard let open = try? await read(offer), open.isWhole, open.review(of: offer) == nil else { continue }
             all.insert(offer)
-            if !open.leavesOutAllowances {
+            if !open.leavesOutAllowances, await (try? isBlocked(offer.contact)) == false {
                 over.insert(offer)
             }
         }

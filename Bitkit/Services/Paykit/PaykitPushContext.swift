@@ -59,8 +59,9 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
         Store.live.claimFirst(subjects, for: self)
     }
 
+    /// Not a blocked contact's, which can wait again.
     static func settled(_ requests: [PaykitIncomingRequest]) -> Set<PaykitPushSubject> {
-        let settled = requests.filter { $0.period == nil && [.paid, .cancelled, .declined, .expired, .blocked].contains($0.status) }
+        let settled = requests.filter { $0.period == nil && [.paid, .cancelled, .declined, .expired].contains($0.status) }
         return Set(settled.map { .request($0.requestId) })
     }
 

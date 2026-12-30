@@ -67,13 +67,14 @@ struct PaykitPushOffer {
     private let isUnanswered: Bool
     private let expiresAt: Date?
 
-    /// Nil for one whose record may still say anything, as while it is held or contradicts itself, and for an amount Bitkit doesn't show.
+    /// Nil for one whose record may still say anything, as while it is held or contradicts itself, for a blocked contact's, which can wait
+    /// again, and for an amount Bitkit doesn't show.
     init?(_ request: RecurringRequest, contact: String) {
         switch request.status {
         case .open: isUnanswered = true
-        case .subscribed, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid, .ended, .rejected, .cancelled, .expired, .blocked:
+        case .subscribed, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid, .ended, .rejected, .cancelled, .expired:
             isUnanswered = false
-        case .held, .unrecorded, .divergent, .other: return nil
+        case .held, .unrecorded, .divergent, .blocked, .other: return nil
         }
         guard !isUnanswered || PaykitAmount(request.amount) != nil else { return nil }
         subject = .subscription(request.id)
