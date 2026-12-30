@@ -1032,7 +1032,7 @@ struct AppScene: View {
         CoreService.shared.activity.namePayments()
         // Not in the view model's init: SwiftUI builds view models it then drops, and one of those would take over.
         BackupService.shared.usdtWallet = wallet.usdtWallet
-        PaykitLivePaymentRails.shared.lookAtSavings = { [weak wallet] in _ = try? await wallet?.sync() }
+        PaykitLivePaymentRails.shared.lookAtSavings = { [weak wallet = wallet] in _ = try? await wallet?.sync() }
         AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
