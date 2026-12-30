@@ -2493,6 +2493,15 @@ final class PaykitWalletService: Sendable {
         return isKept(error)
     }
 
+    /// `mayTakeEffect` of a contact of `keepPeers` or `removePeers`, where more errors leave open whether it was done: the
+    /// answer is missing, or the wallet stopped before it could tell.
+    static func mayTakeEffectAmongMany(_ error: Error) -> Bool {
+        switch error {
+        case WalletError.Storage, WalletError.Recovery, WalletError.Closed: true
+        default: mayTakeEffect(error)
+        }
+    }
+
     /// Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed.
     static func isKept(_ error: Error) -> Bool {
         failure(of: error)?.keptBatch() != nil

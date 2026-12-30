@@ -444,10 +444,10 @@ actor PaykitContactLists {
     /// They may still be a contact, which only a new read of the contacts tells, and get a new list then. A pass under way goes
     /// by an earlier one, so they stay removed until the next. When the removal may still arrive they get none before that is
     /// settled: Paykit sends what it kept right before a list, which would let them write to this identity again.
-    func removalFailed(_ publicKey: String, with error: Error) {
+    func removalFailed(_ publicKey: String, with error: Error, amongMany: Bool = false) {
         retries[Self.key(publicKey)] = nil
         removalEnded(publicKey)
-        if PaykitWalletService.mayTakeEffect(error) {
+        if amongMany ? PaykitWalletService.mayTakeEffectAmongMany(error) : PaykitWalletService.mayTakeEffect(error) {
             unsettledRemovals[Self.key(publicKey)] = contactChanges
         }
         startPass()

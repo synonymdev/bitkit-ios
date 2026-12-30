@@ -44,9 +44,15 @@ final class PaykitWalletContactsTests: XCTestCase {
             return list
         }
 
+        private var removeManyError: WalletError?
+
+        func set(removeManyError: WalletError) {
+            self.removeManyError = removeManyError
+        }
+
         func removePeers(peers: [Data]) async throws -> [PeerAnswer] {
             calls.append(.removeMany(peers))
-            return peers.map { PeerAnswer(peer: $0, error: nil) }
+            return peers.map { PeerAnswer(peer: $0, error: removeManyError) }
         }
 
         private var saveDelay: Duration?
@@ -255,6 +261,35 @@ final class PaykitWalletContactsTests: XCTestCase {
         let calls = await wallet.calls
         let changes = calls.filter { if case .withdrawList = $0 { false } else { true } }
         XCTAssertEqual(changes, [.allowList, .removeMany([contact.bytes, answered.bytes])], "One call, and none for who is gone")
+    }
+
+    /// Of many, more errors leave open whether the contact was removed than of one.
+    func testARemovalOfManyIsNotedAlsoWhereTheWalletCouldNotTell() async throws {
+        let contact = try key(1)
+        let wallet = FakeWallet(peers: [AllowedPeer(pubky: contact.bytes, kept: true, reply: nil)])
+        let gone = OSAllocatedUnfairLock(initialState: [Data]())
+        let contacts = PaykitWalletContacts(
+            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactGone: { peer, isUnsent in
+                XCTAssertTrue(isUnsent)
+                gone.withLock { $0.append(peer) }
+            }
+        )
+        let failure = PaykitFakeFailure(code: "transport_no_answer")
+        let cases: [(WalletError, Bool)] = [
+            (.OutcomeUnknown(failure: failure), true), (.Storage(failure: .Unknown), true), (.Recovery(failure: failure), true),
+            (.Closed, true), (.RetryLater(failure: failure), false),
+        ]
+        for (error, mayBeRemoved) in cases {
+            gone.withLock { $0 = [] }
+            await wallet.set(removeManyError: error)
+
+            let failures = await contacts.removeContacts(
+                publicKeys: [contact.publicKey], isStillCurrent: { true }, willRemove: { _ in }
+            )
+
+            XCTAssertEqual(failures.count, 1)
+            XCTAssertEqual(gone.withLock { $0 }, mayBeRemoved ? [contact.bytes] : [], "\(error)")
+        }
     }
 
     func testSaveKeepsThePeerThenUnblocksOnlyADeniedOne() async throws {

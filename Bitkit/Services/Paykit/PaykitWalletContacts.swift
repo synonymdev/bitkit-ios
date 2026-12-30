@@ -424,11 +424,11 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         }
         for ((publicKey, peer), error) in zip(kept, errors) {
             if let error {
-                if PaykitWalletService.mayTakeEffect(error) {
+                if PaykitWalletService.mayTakeEffectAmongMany(error) {
                     noteRemoval(of: peer, isUnsent: true)
                 }
                 failures[publicKey] = error
-                await lists.removalFailed(publicKey, with: error)
+                await lists.removalFailed(publicKey, with: error, amongMany: true)
             } else {
                 noteRemoval(of: peer)
                 await lists.removalEnded(publicKey)
