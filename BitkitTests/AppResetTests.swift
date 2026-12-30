@@ -38,15 +38,17 @@ final class AppResetTests: XCTestCase {
     }
 
     func testAllRemoteStepsOfAWipeShareOneLimit() async {
-        let cleanup = RemoteCleanup(limit: .milliseconds(400))
-        let started = ContinuousClock.now
-        for _ in 0 ..< 5 {
-            await cleanup.run { _ in
-                await Task.detached { try? await Task.sleep(for: .milliseconds(300)) }.value
+        let cleanup = RemoteCleanup(limit: .seconds(60))
+        for steps in 0 ..< 3 {
+            var left = Duration.seconds(61)
+            await cleanup.run { deadline in
+                left = deadline - ContinuousClock.now
+                try? await Task.sleep(for: .milliseconds(200))
             }
-        }
 
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1), "One limit in total, not one for each step")
+            let limit = Duration.seconds(60) - Duration.milliseconds(200 * steps)
+            XCTAssertLessThanOrEqual(left, limit, "One limit in total, not one for each step: \(steps) before")
+        }
     }
 
     func testARemoteStepWithoutAnAnswerLeavesTheNextOneItsTime() async {

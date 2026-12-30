@@ -605,15 +605,17 @@ final class SparkExitReviewTests: XCTestCase {
 
     // MARK: Bot review threads
 
-    /// The background connect's timeout returns on time, without waiting for the connect it gives up on.
+    /// The background connect's timeout returns without waiting for the connect it gives up on, which goes on here until then.
     func testTheConnectTimeoutReturnsWithoutWaitingForTheConnect() async {
-        let started = Date()
-        let result: Bool? = await SparkManager.firstOf(timeout: 0.02) {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            return true
+        let connecting = AsyncStream<Void>.makeStream()
+        let result: Bool?? = await withDeadline(.seconds(60)) {
+            await SparkManager.firstOf(timeout: 0.02) {
+                for await _ in connecting.stream {}
+                return true
+            }
         }
-        XCTAssertNil(result)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.3)
+        connecting.continuation.finish()
+        XCTAssertEqual(result, .some(nil))
         let quick: Bool? = await SparkManager.firstOf(timeout: 5) { true }
         XCTAssertEqual(quick, true)
     }

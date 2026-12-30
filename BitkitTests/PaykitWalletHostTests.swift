@@ -4279,16 +4279,29 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
+    private enum Tap {
+        @TaskLocal static var opens = false
+    }
+
+    /// The next tries by itself don't open it here, so only the tap's own does.
     func testATapOpensTheWalletWithoutThePauseBeforeTheNextTry() async {
-        let starts = await startsThatFail([PubkyError.Transport(reason: "offline")])
-        let began = ContinuousClock.now
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in
+                guard Tap.opens else { throw PubkyError.Transport(reason: "offline") }
+                return "wallet"
+            },
+            close: { _ in },
+            feed: { _, _ in },
+            removeStore: {}
+        ))
+        let failure = await lifecycle.start()
+        XCTAssertNotNil(failure)
 
-        await starts[0].lifecycle.startOnTap()
+        _ = await withDeadline(.seconds(60)) { await Tap.$opens.withValue(true) { await lifecycle.startOnTap() } }
 
-        XCTAssertLessThan(began.duration(to: .now), .milliseconds(800))
-        let wallet = await starts[0].lifecycle.wallet
-        XCTAssertEqual(wallet, "wallet2")
-        await starts[0].lifecycle.shutdown()
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet")
+        await lifecycle.shutdown()
     }
 
     /// Neither by itself, also where that was due already, nor on a tap or whatever else starts it.

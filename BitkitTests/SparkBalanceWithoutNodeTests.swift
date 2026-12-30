@@ -46,8 +46,8 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         // Another test can have left a deposit on its way.
         try? await spark.wipe(walletIndex: 97)
         spark.sdk = sdk
-        // An update still running as the test before ended can have stored what that one's node reported.
-        defaults.removeObject(forKey: WalletViewModel.satsWithoutSparkKey)
+        // An update still running as the test before ended can have stored what that one's node reported, or still store it.
+        WalletViewModel.forgetSatsWithoutSpark()
         node.setCachedBalancesForTesting(nil)
         node.railAttemptsStore = try makeIsolatedDefaults()
     }
@@ -744,28 +744,19 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
-    /// Until it is sent, each look-up of the open wallet finds another one: the test's turn on the main actor comes between any two.
     func testAWithdrawalIsSentByTheWalletThatQuotedIt() async throws {
         sdk.balanceSats = 40000
         await spark.onSdkEvent(.synced)
-        var quotesOfSender: [Int] = []
-        var isOver = false
-        let withdrawal = Task {
-            defer { isOver = true }
-            try await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470)
-        }
-        while !isOver {
-            let next = BalanceSdk()
-            next.onSend = { [unowned next] in
-                quotesOfSender.append(next.quotes)
-                isOver = true
-            }
-            spark.sdk = next
-            await Task.yield()
-        }
-        try await withdrawal.value
+        var senders: [String] = []
+        sdk.onSend = { senders.append("quoted") }
+        let next = BalanceSdk()
+        next.onSend = { senders.append("opened during the quote") }
+        sdk.onQuote = { [unowned self] in spark.sdk = next }
 
-        XCTAssertEqual(quotesOfSender, [1])
+        try await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470)
+
+        XCTAssertTrue(spark.sdk === next)
+        XCTAssertEqual(senders, ["quoted"])
     }
 
     func testAWithdrawalsQuoteIsKeptOnlyForTheWalletThatGaveIt() async throws {
@@ -1156,6 +1147,8 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     var holdsQuote = false
     var quoteExpiresAt: UInt64 = 0
     private(set) var quotes = 0
+    /// Runs while a withdrawal is quoted.
+    var onQuote: @MainActor () -> Void = {}
     /// Runs as a withdrawal is sent, which fails with what it throws.
     var onSend: @MainActor () async throws -> Void = {}
     private var _lastSyncedAt: UInt64 = 1
@@ -1258,6 +1251,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
 
     override func prepareSendPayment(request _: PrepareSendPaymentRequest) async throws -> PrepareSendPaymentResponse {
         quotes += 1
+        await onQuote()
         if holdsQuote {
             await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
         }

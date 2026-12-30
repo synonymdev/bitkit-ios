@@ -193,8 +193,14 @@ final class UsdtWalletUITests: XCTestCase {
     private func openUsdtWallet(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         app.buttons["UsdtWallet"].tap()
         let homeReceive = app.buttons.matching(NSPredicate(format: "identifier == %@", "Receive")).firstMatch
-        XCTAssertTrue(wait(for: homeReceive, toMatch: "exists == false OR hittable == false"), file: file, line: line)
-        XCTAssertTrue(wait(for: app.buttons["UsdtReceive"], toMatch: "hittable == true"), file: file, line: line)
+        XCTAssertTrue(
+            wait(for: homeReceive, toMatch: "exists == false OR hittable == false"), "Home's Receive stays over the wallet's",
+            file: file, line: line
+        )
+        XCTAssertTrue(
+            wait(for: app.buttons["UsdtReceive"], toMatch: "hittable == true"), "The wallet's Receive can't be tapped",
+            file: file, line: line
+        )
     }
 
     /// On CI one accessibility snapshot can take over 4 s right after a push, so a 5 s wait ends before its first answer.
@@ -238,12 +244,27 @@ final class UsdtWalletUITests: XCTestCase {
 
     @MainActor
     private func tapBack(in app: XCUIApplication) throws {
-        let buttons = app.buttons.matching(identifier: "NavigationBack")
-        let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            buttons.allElementsBoundByIndex.contains(where: \.isHittable)
-        }, object: app)
-        XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 10), .completed, app.debugDescription)
-        try XCTUnwrap(buttons.allElementsBoundByIndex.first(where: \.isHittable)).tap()
+        let end = Date(timeIntervalSinceNow: 30)
+        var back = restingBack(in: app)
+        while back == nil, Date() < end {
+            back = restingBack(in: app)
+        }
+        try XCTUnwrap(back, app.debugDescription).tap()
+    }
+
+    /// The Back button a tap reaches, nil while one still slides. XCUITest fails a test that asks whether a button outside the screen
+    /// is hittable, as one is while its page slides in or out.
+    @MainActor
+    private func restingBack(in app: XCUIApplication) -> XCUIElement? {
+        let buttons = app.buttons.matching(identifier: "NavigationBack").allElementsBoundByIndex
+        let frames = buttons.map { (try? $0.snapshot())?.frame }
+        Thread.sleep(forTimeInterval: 0.2)
+        guard frames == buttons.map({ (try? $0.snapshot())?.frame }) else { return nil }
+        let screen = app.frame
+        return zip(buttons, frames).first { button, frame in
+            guard let frame, screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+            return button.isHittable
+        }?.0
     }
 
     @MainActor
