@@ -2485,6 +2485,9 @@ final class PaykitWalletService: Sendable {
         if case WalletError.OutcomeUnknown = error {
             return true
         }
+        if error is PaykitAnswersMiscounted {
+            return true
+        }
         return isKept(error)
     }
 

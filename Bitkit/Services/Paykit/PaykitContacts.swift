@@ -143,3 +143,6 @@ enum PaykitContactsError: LocalizedError, Equatable {
         }
     }
 }
+
+/// A call for many got another number of answers than it had asks, so none of them counts, like a lost answer.
+struct PaykitAnswersMiscounted: Error {}

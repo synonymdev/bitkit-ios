@@ -183,6 +183,12 @@ final class PaykitContactListsTests: XCTestCase {
 
         /// How many lists each call for many had.
         private(set) var listCalls: [Int] = []
+        private var leavesAnAnswerOut = false
+
+        /// The next call for many answers one fewer than it was asked.
+        func leaveAnAnswerOut() {
+            leavesAnAnswerOut = true
+        }
 
         func queueLists(calls: [ListCall]) async throws -> [ListAnswer] {
             listCalls.append(calls.count)
@@ -204,6 +210,10 @@ final class PaykitContactListsTests: XCTestCase {
                 }
                 let error = failure.map { $0 as? WalletError ?? .RetryLater(failure: PaykitFakeFailure(code: "transport")) }
                 answers.append(ListAnswer(recipient: recipient, msgId: nil, error: error))
+            }
+            if leavesAnAnswerOut {
+                leavesAnAnswerOut = false
+                return Array(answers.dropLast())
             }
             return answers
         }
@@ -2031,6 +2041,19 @@ final class PaykitContactListsTests: XCTestCase {
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
         XCTAssertEqual(source.update { $0.addresses.count }, 1)
+    }
+
+    func testACallAnsweredShortCountsNoListAsSent() async throws {
+        let wallet = try makeWallet([key(1), key(2)])
+        await wallet.leaveAnAnswerOut()
+        let lists = makeLists()
+        await receive(lists, wallet)
+        XCTAssertEqual(try PaykitContactListFile(url: file).load().lists.values.map(\.isSent), [false, false])
+
+        source.update { $0.now += 60 }
+        await receive(lists, wallet)
+
+        XCTAssertEqual(try PaykitContactListFile(url: file).load().lists.values.map(\.isSent), [true, true])
     }
 
     /// Paykit counts the 30 days of a list from when it takes it.

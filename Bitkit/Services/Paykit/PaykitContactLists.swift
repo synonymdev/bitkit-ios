@@ -854,7 +854,9 @@ actor PaykitContactLists {
         var failures: [String: Error] = [:]
         do {
             let calls = try contacts.map { try call(PaykitWalletContacts.peer($0), $0) }
-            for (contact, answer) in try await zip(contacts, wallet.queueLists(calls: calls)) {
+            let answers = try await wallet.queueLists(calls: calls)
+            guard answers.count == calls.count else { throw PaykitAnswersMiscounted() }
+            for (contact, answer) in zip(contacts, answers) {
                 failures[contact] = answer.error
             }
         } catch {

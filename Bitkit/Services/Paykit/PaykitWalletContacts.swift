@@ -179,6 +179,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 }
             }
             let answers = try await wallet.keepPeers(peers: peers.map(\.peer))
+            guard answers.count == peers.count else { throw PaykitAnswersMiscounted() }
             for ((publicKey, peer), answer) in zip(peers, answers) {
                 if let error = answer.error {
                     failures[publicKey] = error
@@ -274,6 +275,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         var errors: [Error?]
         do {
             errors = try await wallet.keepPeers(peers: peers.map(\.peer)).map(\.error)
+            guard errors.count == peers.count else { throw PaykitAnswersMiscounted() }
         } catch {
             errors = peers.map { _ in error }
         }
@@ -416,6 +418,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         var errors: [Error?]
         do {
             errors = try await wallet.removePeers(peers: kept.map(\.peer)).map(\.error)
+            guard errors.count == kept.count else { throw PaykitAnswersMiscounted() }
         } catch {
             errors = kept.map { _ in error }
         }
