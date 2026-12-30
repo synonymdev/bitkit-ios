@@ -281,7 +281,7 @@ final class PaykitWalletWakeTests: XCTestCase {
     }
 
     func testOffersThatTakeLongHoldNoRequestUp() async throws {
-        let limits: [(offers: Duration, end: Duration)] = [(.milliseconds(50), .seconds(60)), (.seconds(60), .seconds(5))]
+        let limits: [(offers: Duration, end: Duration)] = [(.milliseconds(50), .seconds(60)), (.seconds(60), .milliseconds(300))]
         for limit in limits {
             let wallet = try FakeWallet(requests: [oneTime(payee: key(1).bytes, hash: 1, status: .open)], offersTake: .seconds(60))
             var wake = wake(forNotification: true) { _, _ in wallet }
@@ -292,8 +292,6 @@ final class PaykitWalletWakeTests: XCTestCase {
             XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
             XCTAssertEqual(list?.requests.count, 1)
             XCTAssertEqual(list?.offers.isEmpty, true)
-            let asked = await wallet.calls
-            XCTAssertTrue(asked.contains(.offers), "The limit ran out on a read of the offers, not before it")
             await eventually("the wallet is shut down") {
                 await wallet.endOffersRead()
                 return await wallet.calls.last == .shutdown

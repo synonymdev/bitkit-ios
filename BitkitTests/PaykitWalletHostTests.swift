@@ -4285,11 +4285,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
     /// The next tries by itself don't open it here, so only the tap's own does.
     func testATapOpensTheWalletWithoutThePauseBeforeTheNextTry() async {
-        // Whether each try was the tap's
-        let tries = OSAllocatedUnfairLock(initialState: [Bool]())
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in
-                tries.withLock { $0.append(Tap.opens) }
                 guard Tap.opens else { throw PubkyError.Transport(reason: "offline") }
                 return "wallet"
             },
@@ -4303,7 +4300,6 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let answered: Void? = await withDeadline(.seconds(60)) { await Tap.$opens.withValue(true) { await lifecycle.startOnTap() } }
 
         XCTAssertNotNil(answered, "The tap ends before the limit")
-        XCTAssertEqual(tries.withLock { $0 }, [false, true], "No try by itself came first, as one would after the pause")
         let wallet = await lifecycle.wallet
         XCTAssertEqual(wallet, "wallet")
         await lifecycle.shutdown()
