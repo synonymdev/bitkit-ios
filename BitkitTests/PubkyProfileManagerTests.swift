@@ -3883,6 +3883,46 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// A page opened with nobody signed in is for the wallet's own pubky: its creation may sign that one in, and no other.
+    @MainActor
+    func testCreateIdentityFromASignedOutPageStaysWithThePagesPubky() async throws {
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        PubkyProfileManager.publishPublicEndpoints = {}
+        let cases: [(name: String, signedIn: String?, storedKeyOf: String, isCreated: Bool)] = [
+            ("another one signed in meanwhile", ringKeyB, ringKeyB, false),
+            ("the stored key is another one's", nil, ringKeyB, false),
+            ("nobody is signed in", nil, ringKeyA, true),
+            ("taken up again after its sign-in", ringKeyA, ringKeyA, true),
+        ]
+
+        for testCase in cases {
+            try await withEmptyIdentityStorage {
+                let publications = ProfilePublications()
+                let manager = KeyDerivationProbeProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+                manager.publicKey = testCase.signedIn
+                func create() async throws {
+                    try await manager.createIdentity(
+                        name: "Alice", bio: "", links: [], onlyFor: ringKeyA, maySignIn: true,
+                        loadStoredSecretKey: { "key" }, signIn: { _, _ in testCase.storedKeyOf }
+                    )
+                }
+
+                if testCase.isCreated {
+                    try await create()
+                } else {
+                    do {
+                        try await create()
+                        XCTFail("Expected the creation to be refused: \(testCase.name)")
+                    } catch PubkyServiceError.identityChanged {}
+                }
+
+                let published = await publications.published
+                XCTAssertEqual(published.count, testCase.isCreated ? 1 : 0, testCase.name)
+            }
+        }
+    }
+
     /// Nobody else came, so the session goes with the profile that wasn't stored.
     @MainActor
     func testCreateIdentityEndsTheSessionOfASignUpWithoutAProfile() async throws {

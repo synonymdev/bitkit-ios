@@ -2,12 +2,26 @@ import PhotosUI
 import SwiftUI
 
 struct CreateProfileView: View {
+    /// The pubky the form started over for, as it signed in without a profile under a form for another one.
+    @State private var replacedFor: String?
+
+    var body: some View {
+        CreateProfileForm(replace: { replacedFor = $0 })
+            .id(replacedFor)
+    }
+}
+
+private struct CreateProfileForm: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
-    /// The pubky that was signed in when the page opened, if any. The page creates a profile for no other one.
+    /// Called once another pubky without a profile is signed in, which this form is not for.
+    let replace: (String) -> Void
+
+    /// The pubky that was signed in when the page opened, if any.
     @State private var openedFor: String?
+    /// The pubky the page is for: the signed-in one as it opened, else the wallet's own. It creates a profile for no other.
     @State private var derivedPublicKey: String = ""
     @State private var username: String = ""
     @State private var isLoading = false
@@ -39,11 +53,23 @@ struct CreateProfileView: View {
         .task {
             await loadInitialData()
         }
+        .onChange(of: otherPubkyWithoutProfile) { _, publicKey in
+            if let publicKey {
+                replace(publicKey)
+            }
+        }
         .onChange(of: username) { _, value in
             if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
                 username = capped
             }
         }
+    }
+
+    private var otherPubkyWithoutProfile: String? {
+        guard pubkyProfile.isProfileSetupPending, !derivedPublicKey.isEmpty, let publicKey = pubkyProfile.publicKey,
+              !PubkyPublicKeyFormat.matches(publicKey, derivedPublicKey)
+        else { return nil }
+        return publicKey
     }
 
     // MARK: - Form Content
@@ -170,15 +196,16 @@ struct CreateProfileView: View {
         defer { isLoading = false }
 
         do {
-            if openedFor == nil {
+            // Only the first look sets whom the page is for, so a pubky that signs in meanwhile doesn't become it.
+            if derivedPublicKey.isEmpty {
                 openedFor = pubkyProfile.publicKey
+                derivedPublicKey = if let openedFor {
+                    openedFor
+                } else {
+                    try await pubkyProfile.activePublicKey()
+                }
             }
-            let publicKey = if let openedFor {
-                openedFor
-            } else {
-                try await pubkyProfile.activePublicKey()
-            }
-            derivedPublicKey = publicKey
+            let publicKey = derivedPublicKey
 
             // Restore existing profile if one is found on the network
             if let remote = await remoteProfile(publicKey: publicKey) {
@@ -247,7 +274,8 @@ struct CreateProfileView: View {
                 baseRevision: existingProfile?.revision,
                 baseTagsUnread: existingProfile?.tagsUnread ?? false,
                 avatarImage: avatarImage,
-                onlyFor: openedFor
+                onlyFor: derivedPublicKey,
+                maySignIn: openedFor == nil
             )
             if PaykitFeatureFlags.isUIEnabled {
                 navigation.path = [.payContacts]

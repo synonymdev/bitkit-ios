@@ -374,6 +374,24 @@ final class ProfileDestinationViewTests: XCTestCase {
         }
     }
 
+    /// A page opened with nobody signed in is for the wallet's own pubky. Another one that signs in without a profile gets a
+    /// form of its own.
+    func testCreateProfileStartsOverForAnotherPubkyThatSignsInWithoutAProfile() async {
+        snapshotAppDefaultsDomain()
+        UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
+        let own = SignedInProfileManager.pubky
+        let other = "pubky" + String(repeating: "o", count: 52)
+        let lookups = ProfileLookups()
+        let manager = SignedInProfileManager(remoteProfileResolver: { try await lookups.resolve($0) })
+        let window = hostCreateProfile(manager)
+        defer { close(window) }
+        await eventually("the page looked up the wallet's own pubky") { await lookups.keys == [own] }
+
+        manager.publicKey = other
+
+        await eventually("a form for the other pubky looked it up") { await lookups.keys.last == other }
+    }
+
     private func hostCreateProfile(_ manager: PubkyProfileManager) -> UIWindow {
         let view = CreateProfileView()
             .environmentObject(manager)
@@ -613,6 +631,15 @@ private actor ProfileResponse {
         }
         guard let profile else { throw URLError(.notConnectedToInternet) }
         return profile
+    }
+}
+
+private actor ProfileLookups {
+    private(set) var keys: [String] = []
+
+    func resolve(_ publicKey: String) throws -> PubkyProfile {
+        keys.append(publicKey)
+        throw PubkyServiceError.profileNotFound
     }
 }
 

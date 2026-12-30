@@ -704,7 +704,8 @@ class PubkyProfileManager: ObservableObject {
         newImageUrl ?? existingImageUrl
     }
 
-    /// With `onlyFor`, a profile is made for that pubky alone: once it isn't the signed-in one any more, nothing is written.
+    /// With `onlyFor`, a profile is made for that pubky alone: under another one, nothing is written. It has to be signed in,
+    /// unless `maySignIn` lets the creation do that, as for a page opened with nobody signed in.
     func createIdentity(
         name: String,
         bio: String,
@@ -715,6 +716,7 @@ class PubkyProfileManager: ObservableObject {
         baseTagsUnread: Bool = false,
         avatarImage: UIImage? = nil,
         onlyFor: String? = nil,
+        maySignIn: Bool = false,
         loadStoredSecretKey: () async throws -> String? = {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
         },
@@ -728,7 +730,7 @@ class PubkyProfileManager: ObservableObject {
             try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: $0, epoch: $1)
         }
     ) async throws {
-        if let onlyFor, publicKey != onlyFor {
+        if let onlyFor, !(publicKey.map { PubkyPublicKeyFormat.matches($0, onlyFor) } ?? maySignIn) {
             throw PubkyServiceError.identityChanged
         }
         try Self.beginSessionMutation()
@@ -768,6 +770,10 @@ class PubkyProfileManager: ObservableObject {
                 },
                 createProfile: { publicKey in
                     isSignedIn = true
+                    // The key stored on this phone can be another pubky's than the one the page is for.
+                    if let onlyFor, !PubkyPublicKeyFormat.matches(publicKey, onlyFor) {
+                        throw PubkyServiceError.identityChanged
+                    }
                     try await self.createProfile(
                         publicKey: publicKey,
                         name: name,
