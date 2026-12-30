@@ -371,7 +371,7 @@ final class OnchainWalletFactsTests: XCTestCase {
     func testNoOtherWalletHandsOutAnAddressBeforeItsScan() async throws {
         settings.ldkIndexes = [index("native_segwit", 30)]
         let cases: [(String, () throws -> Void)] = [
-            ("imported from React Native, with an index in VSS", { try self.floorStore.update(walletIndex: 0) { _ in OnchainWalletFloors() } }),
+            ("not restored, with an index in VSS", { try self.floorStore.update(walletIndex: 0) { _ in OnchainWalletFloors() } }),
             ("reinstalled", { self.settings.ldkNodeRan = false }),
             ("lost store", { try self.floorStore.seed(floors: [self.nativeSegwit: 3], requiredGap: 1000, importOwed: true) }),
             ("lost record", { self.core.storeExists = true }),
@@ -445,7 +445,7 @@ final class OnchainWalletFactsTests: XCTestCase {
                 try settings.markCreated()
             }
             if !isCreated, random.next(2) == 0 {
-                try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
+                try await service.wipeForUsedSeed(walletIndex: 0)
             }
             var handedOut: Set<UInt32> = []
             var recordWasLost = false

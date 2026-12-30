@@ -1853,7 +1853,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         await service.setEventEffects(activities.effects)
         let wallet = core.willOpen()
         wallet.tipHeight = 100
-        try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true)
+        try await service.wipeForUsedSeed(walletIndex: 0)
         _ = try await service.open(walletIndex: 0)
         return wallet
     }
@@ -2105,21 +2105,15 @@ final class OnchainEventPumpServiceTests: XCTestCase {
     }
 
     func testAWalletThatWasNotRestoredAnnouncesAsBefore() async throws {
-        for isImport in [false, true] {
-            try setUpWithError()
-            activities.now = Date(timeIntervalSince1970: TimeInterval(Events.recentBlock))
-            await service.setEventEffects(activities.effects)
-            if isImport {
-                try await service.wipeForUsedSeed(walletIndex: 0, isRestore: false)
-            }
-            let wallet = core.willOpen()
-            wallet.tipHeight = 100
-            _ = try await service.open(walletIndex: 0)
-            wallet.syncEvents = [Events.confirmed(1, height: 90), Events.received(2)]
-            try await service.sync()
-            XCTAssertNil(try floorRecord().restoreTip)
-            XCTAssertEqual(Set(activities.notices.map { "\($0)" }), Set([notice(1), notice(2)].map { "\($0)" }), "import: \(isImport)")
-        }
+        activities.now = Date(timeIntervalSince1970: TimeInterval(Events.recentBlock))
+        await service.setEventEffects(activities.effects)
+        let wallet = core.willOpen()
+        wallet.tipHeight = 100
+        _ = try await service.open(walletIndex: 0)
+        wallet.syncEvents = [Events.confirmed(1, height: 90), Events.received(2)]
+        try await service.sync()
+        XCTAssertNil(try floorRecord().restoreTip)
+        XCTAssertEqual(Set(activities.notices.map { "\($0)" }), Set([notice(1), notice(2)].map { "\($0)" }))
     }
 
     // MARK: - Waits that end
@@ -2136,7 +2130,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
             let service = try XCTUnwrap(service)
             func wipe(within limit: Duration?) async throws {
                 if isRestore {
-                    try await service.wipeForUsedSeed(walletIndex: 0, isRestore: true, within: limit)
+                    try await service.wipeForUsedSeed(walletIndex: 0, within: limit)
                 } else {
                     try await service.wipe(walletIndex: 0, within: limit)
                 }

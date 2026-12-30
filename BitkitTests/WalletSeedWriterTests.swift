@@ -65,8 +65,8 @@ private final class RecordingPhone: @unchecked Sendable {
                 try self.step("stop")
                 await self.pause()
             },
-            replaceOnchainWallet: { _, isRestore, _ in
-                try self.step(isRestore ? "replace" : "replace for an import")
+            replaceOnchainWallet: { _, _ in
+                try self.step("replace")
                 await self.pause()
             },
             markCreated: { _, mnemonic, passphrase in try self.step("mark") { $0.marked = "\(mnemonic) \(passphrase ?? "")" } },
@@ -109,12 +109,6 @@ final class WalletSeedWriterTests: XCTestCase {
         }
         XCTAssertEqual(phone.steps, ["replace", "prepare", "delete passphrase", "save passphrase", "save seed", "saved"])
         XCTAssertEqual(phone.passphrase, "mine")
-    }
-
-    func testAnImportIsNoRestore() async throws {
-        let phone = RecordingPhone()
-        try await phone.writer().restore(walletIndex: 0, mnemonic: "words", passphrase: nil, isImport: true) {}
-        XCTAssertEqual(phone.steps.first, "replace for an import")
     }
 
     func testAWalletWhoseMarkCannotBeWrittenIsCreatedAnyway() async throws {
@@ -312,7 +306,7 @@ final class WalletSeedWriterTests: XCTestCase {
                 XCTAssertEqual(limit, .seconds(7))
                 throw OnchainTurnGate.TimedOut()
             }
-            writer.replaceOnchainWallet = { _, _, limit in
+            writer.replaceOnchainWallet = { _, limit in
                 XCTAssertEqual(limit, .seconds(7))
                 throw OnchainTurnGate.TimedOut()
             }
@@ -330,8 +324,8 @@ final class WalletSeedWriterTests: XCTestCase {
         writer.waitLimit = .milliseconds(20)
         let replace = writer.replaceOnchainWallet
         writer.replaceOnchainWallet = {
-            XCTAssertNil($2)
-            try await replace($0, $1, $2)
+            XCTAssertNil($1)
+            try await replace($0, $1)
         }
         let hold = Hold()
         let holder = Task { await turn.withTurn { await hold.wait() } }

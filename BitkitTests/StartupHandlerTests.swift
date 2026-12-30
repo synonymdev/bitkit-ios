@@ -31,7 +31,7 @@ final class StartupHandlerTests: XCTestCase {
             await SparkManager.shared.forgetDeposits()
         }
         let writer = WalletSeedWriter(
-            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
+            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in }, openOnchainWallet: { _ in }
         )
         for isRestore in [false, true] {
             try Keychain.delete(key: seed)
@@ -89,7 +89,7 @@ final class StartupHandlerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let atSeed = OSAllocatedUnfairLock<[String]>(initialState: [])
         let writer = WalletSeedWriter(
-            hasSeed: { _ in false }, stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in }, markCreated: { _, _, _ in },
+            hasSeed: { _ in false }, stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in }, markCreated: { _, _, _ in },
             openOnchainWallet: { _ in XCTFail("Opened without a seed") }, deletePassphrase: { _ in },
             savePassphrase: { _, _ in }, saveSeed: { _, _ in
                 atSeed.withLock {
@@ -127,7 +127,7 @@ final class StartupHandlerTests: XCTestCase {
         addTeardownBlock { try? Keychain.delete(key: seed) }
         UserDefaults.standard.removeObject(forKey: "addressTypesToMonitor")
         let writer = WalletSeedWriter(
-            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _, _ in throw OnchainTurnGate.TimedOut() }, markCreated: { _, _, _ in },
+            stopOnchainWallet: { _ in }, replaceOnchainWallet: { _, _ in throw OnchainTurnGate.TimedOut() }, markCreated: { _, _, _ in },
             openOnchainWallet: { _ in }
         )
         let wallet = WalletViewModel()
@@ -153,7 +153,7 @@ final class StartupHandlerTests: XCTestCase {
 
     func testARestoreRefusesAWrongNumberOfWordsBeforeItTouchesAnything() async {
         let writer = WalletSeedWriter(
-            replaceOnchainWallet: { _, _, _ in XCTFail("Replaced the on-chain wallet") },
+            replaceOnchainWallet: { _, _ in XCTFail("Replaced the on-chain wallet") },
             deletePassphrase: { _ in XCTFail("Deleted the passphrase") }
         )
         do {
