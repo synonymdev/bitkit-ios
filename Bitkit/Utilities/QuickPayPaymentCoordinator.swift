@@ -26,6 +26,8 @@ final class QuickPayPaymentCoordinator {
         /// attached to it since.
         var ownerSendStateGeneration: UUID?
         var paymentId: String?
+        /// Set once this run's own send leaves, nil before that send began and after it returned or threw.
+        var submission: SubmissionMark?
         var dispatched = false
         var emitted = false
         var runActive = false
@@ -206,6 +208,11 @@ final class QuickPayPaymentCoordinator {
             return .none
         }
         let op = operations[record.invoicePaymentHash] ?? record.paymentId.flatMap { operations[$0] }
+        // Nothing of this send left yet, so it is an earlier payment's end: a failure doesn't end this one, and a success isn't counted.
+        if op?.submission?.isSet == false {
+            guard success else { return .none }
+            store.releaseBound(paymentHash: record.invoicePaymentHash)
+        }
         if !success, !Self.isAttributedFailure(
             record: record,
             dispatched: op?.dispatched == true,
@@ -323,6 +330,13 @@ final class QuickPayPaymentCoordinator {
 
         app.beginQuickPay(paymentHash: invoiceHash)
 
+        // One that shows as pending, or whose screen is gone, is over once it was reported paid: its record is settled below.
+        if let existing = operations[invoiceHash], existing.emitted || !existing.runActive, reportedPaidFeeSats(invoiceHash) != nil {
+            existing.presentation = nil
+            existing.ownerSendStateGeneration = nil
+            removeOp(existing)
+        }
+
         if let existing = operations[invoiceHash] {
             currentOperation = existing
             existing.presentation = presentation
@@ -399,11 +413,23 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        let beforeSubmission = app.quickPaySubmissionCheck()
+        let check = app.quickPaySubmissionCheck()
+        let submission = SubmissionMark()
+        op.submission = submission
         op.dispatched = true
         do {
-            let paymentId = try await submit(bolt11, beforeSubmission)
-            store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: paymentId)
+            // One refused for an earlier payment of the invoice ends with that payment.
+            defer { op.submission = nil }
+            let paymentId = try await submit(bolt11) {
+                try check()
+                submission.set()
+            }
+            if submission.isSet {
+                store.markSubmitted(invoicePaymentHash: invoiceHash, paymentId: paymentId)
+            } else {
+                // An earlier payment settled the invoice, so nothing was sent that counts.
+                store.releaseBound(paymentHash: invoiceHash)
+            }
             op.paymentId = paymentId
             if !paymentId.isEmpty, paymentId != invoiceHash {
                 operations[paymentId] = op
@@ -432,7 +458,8 @@ final class QuickPayPaymentCoordinator {
             return
         }
 
-        if store.record(matching: invoiceHash) == nil || op.terminalSuccess == true {
+        // An earlier payment's fee isn't known yet, so that one is looked up below.
+        if op.terminalSuccess == true || (submission.isSet && store.record(matching: invoiceHash) == nil) {
             applyFee(op, app: app, wallet: wallet)
             emitSuccess(op)
             return
@@ -466,10 +493,10 @@ final class QuickPayPaymentCoordinator {
         }
 
         let rows = await loadPaymentRows()
-        let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let rows {
+        let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let match = settlingRow(of: record, in: rows) {
             applyAmbiguousLookup(
                 record: record,
-                rows: rows,
+                match: match,
                 duplicate: Self.isDuplicatePayment(error),
                 op: op
             )
@@ -530,8 +557,7 @@ final class QuickPayPaymentCoordinator {
             emitPending(op)
             return
         }
-        let match = rows.flatMap { QuickPaySpendStore.ledgerMatch(record: record, rows: $0) }
-        switch match?.status {
+        switch settlingRow(of: record, in: rows)?.status {
         case .succeeded:
             _ = complete(paymentId: record.paymentId, paymentHash: op.invoiceHash, success: true)
             emitSuccess(op)
@@ -555,15 +581,26 @@ final class QuickPayPaymentCoordinator {
         )
     }
 
+    /// The payment that settles `record`: as paid once it was reported so, and else as `rows` have it. Asked after `rows` were read,
+    /// as they can be missing, or still show it as pending or only an earlier attempt that failed.
+    private func settlingRow(of record: QuickPayLedgerRecord, in rows: [QuickPayReconcileRow]?) -> QuickPayReconcileRow? {
+        guard reportedPaidFeeSats(record.invoicePaymentHash) == nil else {
+            return QuickPayReconcileRow(
+                paymentId: record.invoicePaymentHash,
+                invoicePaymentHash: record.invoicePaymentHash,
+                isOutboundBolt11: true,
+                status: .succeeded
+            )
+        }
+        return rows.flatMap { QuickPaySpendStore.ledgerMatch(record: record, rows: $0) }
+    }
+
     private func applyAmbiguousLookup(
         record: QuickPayLedgerRecord,
-        rows: [QuickPayReconcileRow],
+        match: QuickPayReconcileRow,
         duplicate: Bool,
         op: InFlightOp
     ) -> AmbiguousApply {
-        guard let match = QuickPaySpendStore.ledgerMatch(record: record, rows: rows) else {
-            return .unchanged
-        }
         switch match.status {
         case .pending:
             return .unchanged

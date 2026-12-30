@@ -2136,6 +2136,8 @@ class LightningService: NodeLifecycleService {
         let hash = paymentHash.lowercased()
         eventCallbackLock.withLock {
             guard !unlessInFlight || !railSendsInFlight.contains(hash) else { return }
+            // Reported paid, so the failure is an earlier attempt's.
+            guard reportedPaidFees[hash] == nil else { return }
             // A send whose outcome is unknown may still go out, whatever an earlier attempt's state.
             guard uncertainRailSendFailedAt()[hash] == nil else { return }
             if let mark, attemptsLive(since: mark, key: Self.railAttemptsKey).contains(hash) {
@@ -2310,10 +2312,10 @@ class LightningService: NodeLifecycleService {
             let live = hashes(.pending).union(attemptsLive(since: mark, key: Self.railAttemptsKey))
                 .union(uncertainRailSendFailedAt().keys)
             let paid = hashes(.succeeded).subtracting(live)
+            // The list can still show only an earlier attempt of an invoice reported paid.
+            let failed = hashes(.failed).subtracting(paid).subtracting(live).subtracting(reportedPaidFees.keys)
             let listed = Set(outbound.map { $0.paymentHash.lowercased() })
-            trimSettledAttempts(
-                paid: paid, failed: hashes(.failed).subtracting(paid).subtracting(live), listed: listed, live: live, key: Self.railAttemptsKey
-            )
+            trimSettledAttempts(paid: paid, failed: failed, listed: listed, live: live, key: Self.railAttemptsKey)
             return live
         }
     }
@@ -3530,6 +3532,10 @@ extension LightningService {
         noteEnd(event)
         let callback = eventCallbackLock.withLock {
             if storedEventCallback == nil {
+                // Paid after all, so a failure of the invoice that still waits was an earlier attempt's. Its end is this event.
+                if case let .paymentSuccessful(_, paidHash, _, _) = event {
+                    dropWaitingRailFailures(paymentHash: paidHash)
+                }
                 pendingChannelFreeRailEvents.append(event)
             }
             return storedEventCallback
@@ -3553,10 +3559,20 @@ extension LightningService {
         }
     }
 
+    /// Callers hold `eventCallbackLock`.
+    private func dropWaitingRailFailures(paymentHash hash: String) {
+        pendingChannelFreeRailEvents.removeAll {
+            guard case let .paymentFailed(paymentId, paymentHash, _) = $0 else { return false }
+            return (paymentHash ?? paymentId)?.lowercased() == hash.lowercased()
+        }
+    }
+
     func noteAttempt(on rail: LightningPaymentRail, paymentHash: String) {
         eventCallbackLock.withLock {
             attemptRails[paymentHash.lowercased()] = rail
             nodeFailureReasons[paymentHash.lowercased()] = nil
+            // An earlier attempt's, which would read as the end of this one.
+            dropWaitingRailFailures(paymentHash: paymentHash)
         }
     }
 

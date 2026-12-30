@@ -70,6 +70,29 @@ final class ChannelFreeRailTests: XCTestCase {
         XCTAssertEqual(received, [hash])
     }
 
+    /// Only the failure of an earlier attempt, which waited as the invoice was reported paid or sent again.
+    func testAnEarlierFailureOfAnInvoicePaidOrSentAgainIsNotToldOnceTheNodeCallbackIsSet() {
+        let service = Bitkit.LightningService.shared
+        let paid = LDKNode.Event.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: 0)
+        let failed = { (hash: String, attempt: String) in LDKNode.Event.paymentFailed(paymentId: attempt, paymentHash: hash, reason: nil) }
+        for event in [failed("aa", "first"), failed("bb", "first"), paid, failed("aa", "second"), failed("d4d4", "first")] {
+            service.emitChannelFreeRailEvent(event)
+        }
+        service.noteAttempt(on: .channelFree, paymentHash: "d4d4")
+        service.emitChannelFreeRailEvent(failed("d4d4", "second"))
+        var told: [String] = []
+
+        service.setEventCallback { event in
+            switch event {
+            case let .paymentFailed(attempt?, hash?, _): told.append("\(hash) \(attempt) failed")
+            case let .paymentSuccessful(_, hash, _, _): told.append("\(hash) paid")
+            default: break
+            }
+        }
+
+        XCTAssertEqual(told, ["bb first failed", "aa paid", "aa second failed", "d4d4 second failed"])
+    }
+
     func testLightningWaitFinishesWhenTheRailSettledBeforeWatching() async throws {
         rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: "ff", direction: .outbound, status: .succeeded, preimage: nil)]
 
@@ -93,6 +116,24 @@ final class ChannelFreeRailTests: XCTestCase {
             XCTAssertEqual(settled.paymentHash, "f1")
             XCTAssertEqual(settled.feePaidSats, 2)
         }
+    }
+
+    /// The node doesn't answer yet, and no event reaches the wallet before it does.
+    func testAWaitThatRunsOutAfterItsInvoiceWasReportedPaidEndsAsPaid() async throws {
+        let service = Bitkit.LightningService.shared
+        let (silence, silenceEnds) = AsyncStream<Void>.makeStream()
+        defer { silenceEnds.finish() }
+        service.nodePayments = {
+            for await _ in silence {}
+            return nil
+        }
+        service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: "f3", paymentHash: "f3", paymentPreimage: nil, feePaidMsat: 2000))
+
+        let settled = try await WalletViewModel().waitForLightningPayment(hash: "f3", timeoutSeconds: 0.1, onTimeout: { _ in
+            XCTFail("It isn't pending")
+        })
+
+        XCTAssertEqual(settled.feePaidSats, 2)
     }
 
     func testQuickPayReadsAnInvoiceReportedPaidAsPaidWhileSparkStillListsAnEarlierFailure() async throws {
@@ -2455,6 +2496,26 @@ extension ChannelFreeRailTests {
 
         XCTAssertEqual(String(paid), hash)
         XCTAssertEqual(rail.sends, 0)
+    }
+
+    /// After a relaunch only the kept hash tells of it while Spark can't list its payments.
+    func testAnInvoiceReportedPaidStaysKeptWhateverSparkStillTellsOfAnEarlierAttempt() async throws {
+        let hash = Self.otherHash(7)
+        let service = Bitkit.LightningService.shared
+        let kept = { service.railAttemptsStore.stringArray(forKey: Self.railAttemptsKey) ?? [] }
+        service.recordRailAttempt(paymentHash: hash)
+        service.emitChannelFreeRailEvent(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: nil, feePaidMsat: 0))
+
+        service.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil))
+        XCTAssertTrue(kept().contains(hash), "released by its failure event")
+
+        await SparkManager.releaseFailedSendHolds { [Self.sparkPayment(hash: hash, status: .failed)] }
+        XCTAssertTrue(kept().contains(hash), "released by the list a sync reads")
+
+        rail.balanceSats = 100_000
+        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
+        _ = try await service.send(bolt11: Self.invoice)
+        XCTAssertTrue(kept().contains(hash), "released by the list another send reads")
     }
 
     /// The node could send it: a channel can pay it by now, or Spark no longer covers it.

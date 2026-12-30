@@ -1299,19 +1299,26 @@ class WalletViewModel: ObservableObject {
         timeoutSeconds: TimeInterval = 10,
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
-        try await withThrowingTaskGroup(of: SettledLightningPayment.self) { group in
-            group.addTask { try await self.watchSend(hash: hash) }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                if let onTimeout {
-                    await MainActor.run { onTimeout(hash) }
-                }
-                throw PaymentTimeoutError.timedOut
-            }
-            let first = try await group.next()!
-            group.cancelAll()
-            return first
+        let eventId = Self.newWatchSendId()
+        let limit = Task {
+            try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+            timeOutWatchSend(id: eventId, hash: hash, onTimeout: onTimeout)
         }
+        defer { limit.cancel() }
+        return try await watchSend(hash: hash, eventId: eventId)
+    }
+
+    /// Ends the watch and calls `onTimeout` in one step: a payment that ended before has its result returned instead, and the
+    /// event of one that ends later finds the screen `onTimeout` opened.
+    func timeOutWatchSend(id: String, hash: String, onTimeout: (@MainActor (String) -> Void)?) {
+        guard watchSendContinuations[id] != nil else { return }
+        // Reported paid meanwhile, its event can still wait for the node to start.
+        if let feeSats = lightningService.reportedPaidFeeSats(paymentHash: hash) {
+            finishWatchSend(id: id, result: .success(SettledLightningPayment(paymentHash: hash, feePaidSats: feeSats)))
+            return
+        }
+        onTimeout?(hash)
+        finishWatchSend(id: id, result: .failure(PaymentTimeoutError.timedOut))
     }
 
     /// Sends a lightning payment and waits for the result using async/await
@@ -1320,16 +1327,18 @@ class WalletViewModel: ObservableObject {
     /// So we need to handle all these cases here.
     func send(bolt11: String, sats: UInt64? = nil) async throws -> SettledLightningPayment {
         let hash = try await lightningService.send(bolt11: bolt11, sats: sats)
-        return try await watchSend(hash: String(hash))
+        return try await watchSend(hash: String(hash), eventId: Self.newWatchSendId())
     }
 
-    /// Observes task cancellation so `waitForLightningPayment`'s task group can unwind after its
-    /// timeout instead of awaiting a continuation that only an LDK event would resume.
-    private func watchSend(hash: String) async throws -> SettledLightningPayment {
-        // Of its own, as a payment can be waited for twice at once.
-        let eventId = "watch-send-\(UUID().uuidString)"
+    /// Of its own for each watch, as a payment can be waited for twice at once.
+    private static func newWatchSendId() -> String {
+        "watch-send-\(UUID().uuidString)"
+    }
 
-        return try await withTaskCancellationHandler {
+    /// Observes task cancellation, so a cancelled caller unwinds instead of awaiting a continuation that only an LDK event
+    /// would resume.
+    private func watchSend(hash: String, eventId: String) async throws -> SettledLightningPayment {
+        try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SettledLightningPayment, Error>) in
                 guard !Task.isCancelled else {
                     continuation.resume(throwing: CancellationError())
