@@ -652,6 +652,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
+    func testTheScreenReadsTheListOnceForItsRowsAndTheirPause() async throws {
+        try await wallet.set(views: [view(1, confirmationNeeded: true)])
+        let model = PaykitAllowancesModel(host: host())
+        await wallet.set(isComplete: false)
+        await model.load()
+        XCTAssertNil(model.paused, "A list that isn't complete shows no pause")
+
+        await wallet.set(isComplete: true)
+        let reads = await wallet.reads
+        await model.load()
+        let readsAfter = await wallet.reads
+
+        XCTAssertEqual(readsAfter - reads, 1)
+        XCTAssertEqual(model.entries.map(\.record), [Data([1])])
+        XCTAssertEqual(model.paused?.pause, .needsConfirmation)
+        XCTAssertEqual(model.paused?.offers.map(\.record), [Data([1])])
+
+        await wallet.set(isComplete: false)
+        await model.load()
+        XCTAssertNil(model.paused, "Nor does one that stopped being complete")
+    }
+
+    @MainActor
     func testTheAllowancesLoadUntilTheWalletHasReadWhatItHolds() async throws {
         let isOpen = OSAllocatedUnfairLock(initialState: true)
         let host = PaykitWalletAllowances(
@@ -873,9 +896,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let model = PaykitAllowancesModel(host: host)
             await model.load()
 
-            // The wallet closes between the rows and the notice.
+            // The wallet closes before the rows and the notice are read again.
             try await wallet.set(views: [view(2)])
-            await wallet.failReads(after: 1, with: error)
+            await wallet.failReads(after: 0, with: error)
             await model.load()
 
             XCTAssertEqual(model.entries.map(\.record), [Data([1])], "\(error)")
@@ -1950,10 +1973,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.holdNextRead()
         let newer = Task { @MainActor in await model.load() }
         try await waitUntil { await wallet.heldReads.count == 2 }
-        let reads = await wallet.reads
         await wallet.releaseRead()
-        // The first load ends with its second read, for the list.
-        try await waitUntil { await wallet.reads > reads }
+        // The load that was replaced says nothing, so the answer waits for the newer one.
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(underWay.action(on: .allowance(offered.record)))
         await wallet.releaseRead()
         try await accepting.value
         await newer.value
@@ -2272,7 +2295,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAnAskFromTheAlloweeOpensItsReviewOnceAndAnOfferNever() async throws {
+        var blocked = try view(5, status: .proposed, proposedHere: false)
+        blocked.blocked = true
         try await wallet.set(views: [
+            blocked,
             view(1, role: .allowee, status: .proposed, proposedHere: false),
             view(2, status: .proposed, proposedHere: true),
             view(3, status: .accepted, proposedHere: false),
@@ -2737,6 +2763,43 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await relaunched.afterReceive(wallet)
 
         XCTAssertEqual(told.withLock { $0 }, try [.offersAccepted(counterparties: [counterparty().publicKey])])
+    }
+
+    /// The contact can have been blocked since.
+    func testAnAskListedOnlyBeforeDoesNotOpenByItself() async throws {
+        try await wallet.set(views: [view(4, status: .proposed, proposedHere: false)])
+        let host = host()
+        let listed = try await host.allowances()
+        XCTAssertEqual(listed.map(\.record), [Data([4])])
+
+        await wallet.leaveOut([Data([4])])
+        let hidden = try await host.proposalForPresentation()
+        XCTAssertNil(hidden)
+
+        await wallet.leaveOut([])
+        let proposal = try await host.proposalForPresentation()
+        XCTAssertEqual(proposal?.record, Data([4]))
+    }
+
+    func testATappedAlertGetsTheAllowancesListedNowAndNoneOfAnEarlierList() async throws {
+        try await wallet.set(views: [offer()])
+        let host = host()
+        var now = try await host.allowancesNow()
+        XCTAssertEqual(now.entries.map(\.record), [Data([1])])
+        XCTAssertTrue(now.isWhole)
+
+        await wallet.leaveOut([Data([1])])
+        now = try await host.allowancesNow()
+        XCTAssertTrue(now.entries.isEmpty)
+        XCTAssertFalse(now.isWhole)
+        let shown = try await host.shownAllowancesAndPause().list
+        XCTAssertEqual(shown.entries.map(\.record), [Data([1])], "The screens keep it")
+
+        await wallet.leaveOut([])
+        await wallet.set(isComplete: false)
+        now = try await host.allowancesNow()
+        XCTAssertEqual(now.entries.map(\.record), [Data([1])])
+        XCTAssertFalse(now.isWhole)
     }
 
     func testAListThatIsntCompleteAcceptsNoOfferAndForgetsNone() async throws {
@@ -3453,7 +3516,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             amountLimit: PaykitBitcoin.amount(sats: 50000), paymentCountLimit: nil, period: .anchored(
                 every: 1,
                 unit: "day",
-                anchor: PaykitWalletAllowances.monthAnchor
+                anchor: AllowanceTerms.bitkitMonthAnchor
             )
         )]
         var otherMonths = own
@@ -3680,7 +3743,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     func testAShownPauseIsOnlyThatOfAllowancesInTheList() async throws {
         let (seen, later) = try (view(1, confirmationNeeded: true), view(2, confirmationNeeded: true))
         await wallet.set(views: [seen])
-        // The feed brings it between the two reads of the list.
+        // The feed brings it once the list was read.
         await wallet.set(viewsAfterRead: [seen, later])
         let model = PaykitAllowancesModel(host: host())
         await model.load()
@@ -3699,8 +3762,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     @MainActor
     func testAPausedAllowanceThatTheListLacksIsNotResumed() async throws {
         let (seen, missing) = try (view(1, confirmationNeeded: true), view(2, confirmationNeeded: true))
-        await wallet.set(views: [seen, missing])
-        await wallet.set(viewsAfterRead: [seen])
+        // With a counterparty that doesn't read, it is paused and has no row.
+        var unlisted = missing
+        unlisted.counterparty = Data()
+        await wallet.set(views: [seen, unlisted])
         let model = PaykitAllowancesModel(host: host())
         await model.load()
         XCTAssertEqual(model.entries.map(\.record), [Data([1])])
@@ -3972,5 +4037,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await first.value
 
         XCTAssertEqual(model.entries.map(\.record), [Data([2])])
+    }
+}
+
+private extension PaykitWalletAllowances {
+    /// The pause as the screen reads it.
+    func pausedPayments() async throws -> PaykitPausedPayments? {
+        try await shownAllowancesAndPause().paused.get()
     }
 }

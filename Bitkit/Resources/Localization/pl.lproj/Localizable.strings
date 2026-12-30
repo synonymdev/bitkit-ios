@@ -2261,3 +2261,9 @@
 "onboarding__connection_settings" = "Ustawienia połączenia";
 "onboarding__connection_saved" = "Zapisano. Spróbuj ponownie, aby kontynuować przywracanie.";
 "wallet__balance_updating" = "Aktualizowanie salda…";
+"notification__allowance_offer__body" = "{name} prosi o przydział. Otwórz Bitkit, aby przejrzeć prośbę.";
+"notification__allowance_offer__title" = "Nowa prośba o przydział";
+"notification__payment_request__body" = "{name} żąda płatności. Otwórz Bitkit, aby zapłacić.";
+"notification__payment_request__title" = "Nowe żądanie płatności";
+"notification__subscription_offer__body" = "{name} proponuje subskrypcję. Otwórz Bitkit, aby ją przejrzeć.";
+"notification__subscription_offer__title" = "Nowa prośba o subskrypcję";

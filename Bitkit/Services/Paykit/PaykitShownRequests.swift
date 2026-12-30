@@ -18,11 +18,14 @@ struct PaykitShownRequests: Sendable {
         save(shown.union(ids), identity)
     }
 
+    /// A wake must distinguish a failed read from an identity that has seen no requests yet.
+    static func shown(for identity: String) throws -> Set<PaykitIncomingRequest.ID> {
+        guard let key = PubkyPublicKeyFormat.normalized(identity) else { return [] }
+        return try Set(stored()[key, default: []].compactMap(requestId))
+    }
+
     static let keychain = PaykitShownRequests(
-        load: { identity in
-            guard let key = PubkyPublicKeyFormat.normalized(identity) else { return [] }
-            return Set(((try? PaykitShownRequests.stored()) ?? [:])[key, default: []].compactMap(PaykitShownRequests.requestId))
-        },
+        load: { (try? PaykitShownRequests.shown(for: $0)) ?? [] },
         save: { ids, identity in
             guard let key = PubkyPublicKeyFormat.normalized(identity) else { return }
             do {

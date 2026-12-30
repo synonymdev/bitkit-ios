@@ -2722,6 +2722,27 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(recorded, [])
     }
 
+    /// The session stays until the wallet stopped, so a write made later than its sign-in asks with that sign-in's epoch.
+    func testTheSessionSecretIsRefusedToASignInThatAWipeOvertook() async throws {
+        let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
+        _ = try await service.signUp(
+            secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil, epoch: service.admit()
+        )
+        let identity = "pubky\(Self.rawPublicKey)"
+        let epoch = try await service.admit()
+        let secret = try await service.requireSessionSecret(expectedIdentity: identity, epoch: epoch)
+        XCTAssertEqual(secret, "signup-secret")
+
+        await service.holdForWalletWipe()
+
+        do {
+            _ = try await service.requireSessionSecret(expectedIdentity: identity, epoch: epoch)
+            XCTFail("The wipe ended that sign-in")
+        } catch PubkyServiceError.identityChanged {}
+        let held = try await service.requireSessionSecret(expectedIdentity: identity)
+        XCTAssertEqual(held, "signup-secret")
+    }
+
     func testSignOutVoidsRegisteredIdentity() async throws {
         let service = PubkySessionService(backend: .stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") }))
         let identity = try await service.registerIdentity(secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil)

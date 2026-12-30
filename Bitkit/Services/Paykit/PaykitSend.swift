@@ -145,7 +145,7 @@ struct PaykitSend {
 
     private func tell(_ notice: PaykitAppOutcomeEffects.Notice) async {
         guard context.isPayerSignedIn else { return }
-        effects.notify(notice)
+        _ = await effects.notify(notice)
     }
 
     /// Paykit can throw why it refused a payment instead of returning it. For USDT, whose review stays open on any error, both end

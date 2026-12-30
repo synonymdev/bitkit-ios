@@ -39,6 +39,7 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         func incomingRequests() async throws -> [PaykitIncomingRequest] {
             reads += 1
+            readsSinceForgotten = readsSinceForgotten.map { $0 + 1 }
             if let failure {
                 throw failure
             }
@@ -48,8 +49,18 @@ final class PaymentRequestsModelTests: XCTestCase {
         /// Why the wallet's lists aren't complete, nil when they are.
         var refusal: PaykitRequestsError?
 
-        /// What reading the one-time requests ends with instead.
+        /// Whether the list of the one-time requests lacks none.
+        var isOneTimeWhole = true
+
+        private(set) var readsSinceForgotten: Int?
+
+        func forgetLists() {
+            readsSinceForgotten = 0
+        }
+
+        /// What reading the one-time requests, or the Billing Periods, ends with instead.
         var oneTimeFailure: Error?
+        var periodsFailure: Error?
 
         func shownRequests(
             partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
@@ -59,8 +70,13 @@ final class PaymentRequestsModelTests: XCTestCase {
                 await partRead(.periods, PaykitShownList(entries: requests.filter { $0.period != nil }, refusal: refusal))
                 throw oneTimeFailure
             }
-            await partRead(.oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: refusal))
+            await partRead(
+                .oneTime, PaykitShownList(entries: requests.filter { $0.period == nil }, refusal: refusal, isWhole: isOneTimeWhole)
+            )
             await beforePeriods?()
+            if let periodsFailure {
+                throw periodsFailure
+            }
             return PaykitShownList(entries: requests, refusal: refusal)
         }
 
@@ -199,6 +215,159 @@ final class PaymentRequestsModelTests: XCTestCase {
             id: UUID(), payer: "pubkypayer", sats: 1000, note: "", createdAt: start.addingTimeInterval(-age), expiresAt: nil, invoice: nil,
             address: "bcrt1qrequest", status: status
         )
+    }
+
+    private func tapped(_ id: PaykitIncomingRequest.ID, readLimit: Duration = .seconds(60)) throws -> PaykitPushTap.Pending {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PaykitPushContext.Store(directory: directory)
+        let context = PaykitPushContext(identity: "identity", appId: Data([1]), includesUsdt: false, names: [:], title: "", body: "")
+        try store.save(context)
+        let subject = PaykitPushSubject.request(id.request)
+        XCTAssertEqual(store.claimFirst([subject], for: context), subject)
+        let pending = PaykitPushTap.Pending(readLimit: readLimit)
+        pending.tap = try XCTUnwrap(PaykitPushTap(userInfo: [
+            PaykitPushContext.requestKey: subject.text,
+            PaykitPushContext.identityKey: context.identity,
+        ], store: store))
+        return pending
+    }
+
+    /// Opens what was tapped, which isn't let go.
+    private func open(
+        _ pending: PaykitPushTap.Pending, canOpen: @escaping @MainActor () -> Bool = { true },
+        onEnded: @escaping @MainActor (PaymentRequestObstacle) -> Void = { XCTFail("The tap has not ended: \($0)") }
+    ) async {
+        await model.openNotified(of: pending, canOpen: canOpen, onEnded: onEnded, onLetGo: { XCTFail("The tap isn't let go") })
+    }
+
+    func testNotificationWaitsForUnlockAndRechecksIdentityAfterReadingBeforeOpeningOnlyTheTappedRequest() async throws {
+        let pending = try tapped(received(1).id)
+        host.incoming = [received(2), received(1)]
+        var unlocked = false
+        await open(pending, canOpen: { unlocked })
+        XCTAssertEqual(host.reads, 0)
+        await open(pending, canOpen: { [host] in host.reads == 0 })
+        XCTAssertEqual(host.reads, 1)
+        XCTAssertNil(model.opening)
+        XCTAssertNotNil(pending.tap)
+        unlocked = true
+        await open(pending, canOpen: { unlocked })
+        XCTAssertNil(pending.tap)
+        XCTAssertTrue(model.isOpening(received(1).id))
+    }
+
+    func testATappedAlertOpensItsRequestAlsoWhileTheFileOfTheSentRequestsIsDamaged() async throws {
+        let pending = try tapped(received(1).id)
+        host.incoming = [received(2), received(1)]
+        damageTheFileOfTheSentRequests()
+
+        await open(pending)
+
+        XCTAssertNil(pending.tap)
+        XCTAssertTrue(model.isOpening(received(1).id))
+    }
+
+    func testATappedAlertOpensItsRequestAlsoWhileTheSubscriptionsCantBeRead() async throws {
+        let pending = try tapped(received(1).id)
+        host.incoming = [received(2), received(1)]
+        host.periodsFailure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
+        host.subscriptionsFailure = host.periodsFailure
+
+        await open(pending)
+
+        XCTAssertNil(pending.tap)
+        XCTAssertTrue(model.isOpening(received(1).id))
+    }
+
+    func testATappedAlertOpensItsRequestBeforeTheSubscriptionsAreRead() async throws {
+        host.incoming = [received(2), received(1)]
+        await model.load()
+        let pending = try tapped(received(1).id)
+        var wasOpen = false
+        host.beforePeriods = { [unowned self] in
+            wasOpen = pending.tap == nil && model.isOpening(received(1).id)
+            host.refusal = .recordsNotListed
+        }
+
+        await open(pending)
+
+        XCTAssertTrue(wasOpen)
+        XCTAssertTrue(model.isOpening(received(1).id), "Also where they aren't all listed")
+    }
+
+    /// What was listed before the tap says nothing of the request, nor does a list that isn't complete.
+    func testATapWaitsForAReadThatTellsOfItsRequest() async throws {
+        host.incoming = [received(1)]
+        await model.load()
+        let cases: [(name: String, change: () -> Void)] = [
+            ("not read", { [self] in host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy")) }),
+            ("not complete", { [self] in host.refusal = .recordsNotListed }),
+            ("missing for now", { [self] in (host.incoming, host.isOneTimeWhole) = ([], false) }),
+            ("as read before", { [self] in (host.incoming, host.isOneTimeWhole) = ([received(1).unread(since: nil)], false) }),
+        ]
+        for (name, change) in cases {
+            let pending = try tapped(received(1).id)
+            change()
+            for _ in 1 ... 3 {
+                await open(pending)
+                XCTAssertEqual(host.readsSinceForgotten, 1, "It asks the wallet anew")
+                XCTAssertNotNil(pending.tap, name)
+                XCTAssertNil(model.opening, name)
+            }
+            (host.failure, host.refusal, host.incoming, host.isOneTimeWhole) = (nil, nil, [received(1)], true)
+            await open(pending)
+            XCTAssertNil(pending.tap, name)
+            XCTAssertTrue(model.isOpening(received(1).id), name)
+            model.endOpening(model.opening?.id)
+        }
+    }
+
+    func testATapWhoseRequestCantBeReadIsLetGoAfterAWhile() async throws {
+        let pending = try tapped(received(1).id, readLimit: .milliseconds(200))
+        host.incoming = [received(1)]
+        host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
+        var letGo = 0
+        try await Task.sleep(for: .milliseconds(300))
+        for _ in 1 ... 3 {
+            XCTAssertNotNil(pending.tap, "Its time begins with the first read")
+            await model.openNotified(
+                of: pending, canOpen: { true }, onEnded: { _ in XCTFail("It isn't told") },
+                onLetGo: {
+                    XCTAssertNil(pending.tap, "Others may open")
+                    letGo += 1
+                }
+            )
+        }
+        await eventually("the tap is let go") { pending.tap == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(letGo, 1)
+        XCTAssertNil(model.opening)
+    }
+
+    func testOldNotificationOpensNoOtherRequestAndTellsWhyItsOwnCantBePaid() async throws {
+        var waiting = received(1)
+        waiting.awaitsAutomaticPayment = true
+        let cases: [(request: PaykitIncomingRequest?, obstacle: PaymentRequestObstacle)] = [
+            (nil, .unavailable), (received(1, status: .cancelled), .unavailable), (received(1, status: .blocked), .unavailable),
+            (received(1, status: .paid), .alreadyPaid), (received(1, status: .beingPaidHere), .beingPaid), (waiting, .beingPaid),
+            (received(1).shownBeingPaidAutomatically(), .beingPaid), (received(1, status: .mayBePaid), .mayBePaid),
+            (received(1, status: .held), .mayBePaid),
+            (received(1, status: .expired), .expired), (received(1, expiresIn: -1), .expired),
+        ]
+        for (request, obstacle) in cases {
+            let pending = try tapped(received(1).id)
+            host.incoming = [received(2)] + (request.map { [$0] } ?? [])
+            var told = [PaymentRequestObstacle]()
+            await open(pending, onEnded: {
+                XCTAssertNil(pending.tap)
+                told.append($0)
+            })
+            XCTAssertEqual(told, [obstacle], "\(String(describing: request?.status))")
+            XCTAssertNil(pending.tap)
+            XCTAssertNil(model.opening)
+        }
     }
 
     func testTheListsSplitWhatWaitsFromWhatEndedNewestFirst() async {

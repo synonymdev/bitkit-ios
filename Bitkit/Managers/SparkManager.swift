@@ -63,16 +63,26 @@ final class SparkManager: ChannelFreeLightningRail {
         isReady && hasReadableList
     }
 
-    /// The app was in the background and Spark hasn't synced since, so money that came meanwhile may be missing.
-    private(set) var isBalanceFromBeforeAway = false
+    /// The app was in the background or a deposit was claimed, and no balance read since comes with a wallet sync begun
+    /// after that, or the last read failed, so money may be missing.
+    var isBalanceFromBeforeAway: Bool {
+        balanceCountsFrom != nil || hasReadFailed
+    }
+
+    /// The first second in which a wallet sync must have begun for the balance to count.
+    private var balanceCountsFrom: UInt64?
+    /// How often that was set, as it can be the same second again.
+    @ObservationIgnored private var balanceMarks = 0
+    /// Whether the last read of the balance failed, so what it was to bring in is missing until the next one.
+    private var hasReadFailed = false
 
     func appEnteredBackground() {
-        isBalanceFromBeforeAway = true
+        countBalanceOnly(from: UInt64(Date().timeIntervalSince1970))
     }
 
     /// Spark can have synced while the app was still away, and money can have come after that.
     func appReturnedFromBackground() {
-        isBalanceFromBeforeAway = true
+        countBalanceFromSync(begunFrom: UInt64(Date().timeIntervalSince1970))
     }
 
     /// As `readySendableSats`, but observed.
@@ -465,6 +475,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     func start(walletIndex: Int) async {
         guard let network = Self.sparkNetwork, !isWiping else { return }
+        let generation = connectGeneration
         // A retry reads as connecting until it fails again.
         hasStartFailed = false
         self.walletIndex = walletIndex
@@ -472,7 +483,6 @@ final class SparkManager: ChannelFreeLightningRail {
         do {
             if sdk == nil {
                 if connectTask == nil {
-                    let generation = connectGeneration
                     connectTask = Task { try await connect(walletIndex: walletIndex, network: network, generation: generation) }
                 }
                 let task = connectTask
@@ -497,7 +507,7 @@ final class SparkManager: ChannelFreeLightningRail {
                     PaykitPublicEndpoints.republishInvoice()
                 }
             }
-            activitiesSynced = try await Self.startConnected(
+            let synced = try await Self.startConnected(
                 activitiesSynced: activitiesSynced,
                 refresh: { try await refresh() },
                 syncWallet: {
@@ -506,6 +516,9 @@ final class SparkManager: ChannelFreeLightningRail {
                 },
                 syncActivities: { try await syncActivities() }
             )
+            // A start that a wipe overtook leaves the next wallet its own first activity sync.
+            guard generation == connectGeneration else { return }
+            activitiesSynced = synced
             await settleContactWithdrawal(allowClear: false)
             await settleCrossChainSend()
         } catch {
@@ -759,10 +772,12 @@ final class SparkManager: ChannelFreeLightningRail {
             prepared = try await prepareSend(paymentRequest: bolt11, amountSats: sats)
         } catch {
             Logger.warn("Spark could not prepare the payment: \(error)", context: "SparkManager")
-            throw Self.expiredInvoiceRefusal(error) ?? ChannelFreeRailSendRefused(
+            var refusal = Self.expiredInvoiceRefusal(error) ?? ChannelFreeRailSendRefused(
                 reason: SparkErrorCopy.message(for: error, fallback: t("wallet__payment_failed_description")),
                 underlying: error
             )
+            refusal.isFailedQuote = true
+            throw refusal
         }
         guard case let .bolt11Invoice(invoiceDetails, sparkTransferFeeSats, lightningFeeSats) = prepared.paymentMethod else {
             Logger.error("Unexpected Spark payment method: \(prepared.paymentMethod)", context: "SparkManager")
@@ -773,9 +788,9 @@ final class SparkManager: ChannelFreeLightningRail {
         let balanceSats = await balanceSats
         guard Self.fitsBalance(amountSats: amountSats, feeSats: feeSats, balanceSats: balanceSats) else {
             Logger.info("Spark balance can't cover \(amountSats) sats plus its quoted fee of \(feeSats) sats", context: "SparkManager")
-            throw ChannelFreeRailSendRefused(reason: t("other__pay_insufficient_spending_description"))
+            throw ChannelFreeRailSendRefused(reason: t("other__pay_insufficient_spending_description"), quotedFeeSats: feeSats)
         }
-        // The fee limit is checked on the quote that is sent, not only on the earlier estimate.
+        // The fee limit is checked on the quote that is sent.
         try Self.checkSendFee(feeSats, maxFeeSats: maxFeeSats)
         guard let secret = await sendKeySecret else {
             throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
@@ -1078,14 +1093,19 @@ final class SparkManager: ChannelFreeLightningRail {
             vout: offer.vout,
             maxFee: MaxFee(onchain: .fixed(amount: max(earlyFeeSats, ceilingSats)), proportionalPpm: nil)
         )
+        let claimingSdk = try await requireSdk()
         let claim: SparkEarlyClaim
         do {
-            let outcome = try await requireSdk().claimDeposit(request: request).outcome
+            let outcome = try await claimingSdk.claimDeposit(request: request).outcome
             claim = SparkEarlyClaim(outcome)
         } catch SdkError.DepositClaimInProgress {
             claim = .submitted
         }
         Logger.info("Early claim of Spark deposit \(offer.txid): \(claim)", context: "SparkManager")
+        // A wipe during the claim leaves the next wallet alone.
+        if sdk === claimingSdk, claim == .claimed || claim == .submitted {
+            syncAfterClaim()
+        }
         await refreshState()
         return claim
     }
@@ -2276,7 +2296,15 @@ final class SparkManager: ChannelFreeLightningRail {
             defer { refreshTask = nil }
             repeat {
                 refreshAgain = false
-                try await refreshOnce()
+                let sdk = sdk
+                do {
+                    try await refreshOnce()
+                } catch {
+                    if let sdk, self.sdk === sdk {
+                        hasReadFailed = true
+                    }
+                    throw error
+                }
             } while refreshAgain
         }
         refreshTask = task
@@ -2287,6 +2315,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let sdk = try await requireSdk()
         // Taken before the read, so a sync that ends meanwhile doesn't count an older run's `lastSyncedAt` as this one's.
         let syncedBeforeRead = syncedThisRun
+        let (countsFrom, marks) = (balanceCountsFrom, balanceMarks)
         let info = try await sdk.getInfo(request: GetInfoRequest(ensureSynced: false))
         if let syncError = info.lastSyncError {
             Logger.warn("Spark's last sync failed: \(syncError)", context: "SparkManager")
@@ -2321,6 +2350,19 @@ final class SparkManager: ChannelFreeLightningRail {
             to: SparkBalances(readSats: info.balanceSats, keptSats: kept, pendingSats: pending)
         )
         balanceSats = info.balanceSats
+        hasReadFailed = false
+        // The list was read after the balance, so the money of a deposit no longer on it can be missing. Only those Spark
+        // listed count: one just sent stays off its list for a while.
+        if pending < deposits.filter({ !$0.isClaimed && $0.isListed }).reduce(0, { $0 + $1.amountSats }) {
+            syncAfterClaim()
+        }
+        // `lastSyncedAt` is when the last wallet sync that succeeded began. A return or a claim during this read stands.
+        if let countsFrom, marks == balanceMarks, Self.hasSynced(
+            after: countsFrom - 1, syncedThisRun: syncedBeforeRead, lastSyncFailed: info.lastSyncError != nil,
+            lastSyncedAt: info.lastSyncedAt
+        ) {
+            balanceCountsFrom = nil
+        }
         hasReadableList = isListed
         isReady = true
         keptBalanceSats = kept
@@ -2337,6 +2379,8 @@ final class SparkManager: ChannelFreeLightningRail {
             onStateChanged?()
         }
         for payment in Self.paymentsToRecordAgain(payments, unsaved: unsavedPayments, recordedWithoutFee: sendsRecordedWithoutFee) {
+            // A wipe during an earlier write leaves the rest out of the next wallet's activity.
+            guard self.sdk === sdk else { return }
             await recordActivity(payment)
         }
         let contactWithdrawals = Self.contactWithdrawalTxIds
@@ -2546,7 +2590,11 @@ final class SparkManager: ChannelFreeLightningRail {
     /// listed before it went out, or a failure of the stored pending send when Spark lists none. Returns the status saved,
     /// nil when it wasn't.
     private func recordExpiredSend(paymentHash: String) async -> LDKNode.PaymentStatus? {
-        guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments else { return nil }
+        let generation = connectGeneration
+        guard let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest()).payments,
+              // A wipe while the list was read leaves the next wallet's activity alone.
+              generation == connectGeneration
+        else { return nil }
         let isEarlierAttempt = { LightningService.shared.isEarlierRailAttempt(paymentHash: $0, createdAt: $1) }
         if let own = Self.expiredSendDecidingAttempt(payments, paymentHash: paymentHash, isEarlierAttempt: isEarlierAttempt) {
             guard await recordActivity(own) else { return nil }
@@ -2623,16 +2671,27 @@ final class SparkManager: ChannelFreeLightningRail {
         return failed.filter { !live.contains($0) }
     }
 
+    /// Stops at a wipe, so nothing read from the wiped wallet is written, settled or released for the next one. An exit's
+    /// reconnect meanwhile keeps the wallet, and the sync goes on.
     private func syncActivities() async throws {
+        let generation = connectGeneration
         let payments = try await requireSdk().listPayments(request: ListPaymentsRequest()).payments
         var recordError: Error?
         do {
-            try await Self.recordAll(payments) { await self.recordActivity($0) }
+            try await Self.recordAll(payments) { payment in
+                guard generation == self.connectGeneration else { return false }
+                return await self.recordActivity(payment)
+            }
         } catch {
             recordError = error
         }
+        guard generation == connectGeneration else { return }
         // A send that failed while the app was closed released no hold on a channel retry.
-        await Self.releaseFailedSendHolds { try await self.requireSdk().listPayments(request: ListPaymentsRequest()).payments }
+        await Self.releaseFailedSendHolds {
+            let latest = try await self.requireSdk().listPayments(request: ListPaymentsRequest()).payments
+            guard generation == self.connectGeneration else { throw CancellationError() }
+            return latest
+        }
         await LightningService.shared.endExpiredRailSendUncertainties()
         if let recordError {
             throw recordError
@@ -2674,13 +2733,42 @@ final class SparkManager: ChannelFreeLightningRail {
         payments.filter { unsaved.contains($0.id) || (recordedWithoutFee.contains($0.id) && sats($0.fees) > 0) }
     }
 
+    /// Spark drops a claimed deposit from its list before the money is in the balance, so the balance is old until a sync
+    /// begun after the claim. The sync that claimed it can have begun in this second.
+    private func syncAfterClaim() {
+        let next = UInt64(Date().timeIntervalSince1970) + 1
+        // The sync asked for in this second for another sign of the claim is enough.
+        guard balanceCountsFrom != next else { return }
+        countBalanceFromSync(begunFrom: next)
+    }
+
+    /// Keeps the later second: going away or coming back in the second of a claim doesn't move the claim's back.
+    @discardableResult
+    private func countBalanceOnly(from second: UInt64) -> UInt64 {
+        let later = max(balanceCountsFrom ?? 0, second)
+        balanceCountsFrom = later
+        balanceMarks += 1
+        return later
+    }
+
+    /// The balance counts again once a sync begun in `second` or later is read. One is asked for so that doesn't take
+    /// long, once that second is there, and not awaited, as Spark waits for its listeners.
+    private func countBalanceFromSync(begunFrom second: UInt64) {
+        let from = countBalanceOnly(from: second)
+        guard let sdk else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(max(Double(from) - Date().timeIntervalSince1970, 0)))
+            guard self.sdk === sdk else { return }
+            _ = try? await sdk.syncWallet(request: SyncWalletRequest())
+        }
+    }
+
     func onSdkEvent(_ event: SdkEvent) async {
         switch event {
         case .synced:
             syncedThisRun = true
             await LightningService.shared.listRailSendsIfUnseeded()
             await refreshState()
-            isBalanceFromBeforeAway = false
             await LightningService.shared.endExpiredRailSendUncertainties()
             if let pending = Self.pendingContactWithdrawal {
                 await Self.settleAfterSync(
@@ -2690,7 +2778,10 @@ final class SparkManager: ChannelFreeLightningRail {
                 )
             }
             await settleCrossChainSend()
-        case .newDeposits, .claimedDeposits:
+        case .newDeposits:
+            await refreshState()
+        case .claimedDeposits:
+            syncAfterClaim()
             await refreshState()
         case let .unclaimedDeposits(deposits):
             Logger.warn("Found '\(deposits.count)' unclaimed Spark deposits", context: "SparkManager")

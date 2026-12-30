@@ -57,6 +57,29 @@ struct PaykitPayment: Equatable {
     var unreadAttemptId: String?
 }
 
+/// The payment hashes of invoices already parsed, as every look-up of a received payment compares them.
+enum PaykitInvoiceHashes {
+    /// An empty one stands for a text that is no invoice.
+    private nonisolated(unsafe) static let parsed: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 10000
+        return cache
+    }()
+
+    static func removeAll() {
+        parsed.removeAllObjects()
+    }
+
+    static func hash(of invoice: String) -> String? {
+        if let hash = parsed.object(forKey: invoice as NSString) {
+            return hash.length == 0 ? nil : hash as String
+        }
+        let hash = (try? Bolt11Invoice.fromStr(invoiceStr: invoice)).map { String($0.paymentHash()) }
+        parsed.setObject((hash ?? "") as NSString, forKey: invoice as NSString)
+        return hash
+    }
+}
+
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
 struct PaykitSentRequest: Codable, Identifiable, Hashable {
     enum Status: String, Codable {
@@ -268,7 +291,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// The payment hash of its invoice.
     var paymentHash: String? {
-        invoice.flatMap { try? Bolt11Invoice.fromStr(invoiceStr: $0) }.map { String($0.paymentHash()) }
+        invoice.flatMap { PaykitInvoiceHashes.hash(of: $0) }
     }
 
     /// nil until Paykit credited its payment: one without a proof gets no receipt.
@@ -520,6 +543,11 @@ protocol PaykitRequestsHost: Sendable {
     ) async throws -> PaykitShownList<PaykitIncomingRequest>
     /// The requests received as the wallet has them now, never an answer kept for the screens. What a payment goes by asks this.
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest]
+    /// The same for the last look before money goes out: the lists are read one after the other, and what comes in between isn't in
+    /// those read before it, so they are read again until nothing did. Only the caller limits that.
+    func settledRequests() async throws -> [PaykitIncomingRequest]
+    /// The next lists are the wallet's own then, not answers kept for the screens.
+    func forgetLists()
     /// Every request the wallet has, subscriptions and those of a blocked payee included; nil while it can't read some.
     func listedRequests() async throws -> Set<RequestId>?
     /// The recurring requests both ways, those the user pays and those the user created.
@@ -544,8 +572,8 @@ protocol PaykitRequestsHost: Sendable {
     func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment
     /// Pays `request`'s Billing Period exactly as the user approved it.
     func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment
-    /// What a payment of `request` asks right before it goes out: whether it can still be paid, for as long as the payment
-    /// keeps it.
+    /// What a payment of `request` that is sent again asks right before it goes out: whether it can still be paid, for as long as
+    /// the payment keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     /// Accepts a subscription a contact proposed. Nothing is paid: each period is a payment of its own. `isHoldShown` when
     /// the user saw that the contact may have canceled it. Gives the period that can be paid now, unless Paykit tells only
@@ -610,6 +638,8 @@ extension PaykitRequestsHost {
         false
     }
 
+    func forgetLists() {}
+
     func shownRequests(
         partRead: @MainActor (PaykitReceivedPart, PaykitShownList<PaykitIncomingRequest>) async -> Void
     ) async throws -> PaykitShownList<PaykitIncomingRequest> {
@@ -632,6 +662,10 @@ extension PaykitRequestsHost {
 
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {
         try await incomingRequests()
+    }
+
+    func settledRequests() async throws -> [PaykitIncomingRequest] {
+        try await incomingRequestsNow()
     }
 
     func listedRequests() async throws -> Set<RequestId>? {

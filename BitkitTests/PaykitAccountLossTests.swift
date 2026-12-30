@@ -158,6 +158,32 @@ final class PaykitAccountLossTests: XCTestCase {
         }
     }
 
+    func testAnAccountThatStartedAgainHasThePhoneRegisterForNotificationsAgain() async {
+        for failure in [nil, WalletError.RetryLater(failure: PaykitFakeFailure(code: "unreachable"))] {
+            let ends = OSAllocatedUnfairLock(initialState: 0)
+            _ = try? await PaykitWalletService.startAccountAgain(
+                accountLoss(.lost(loss)), start: { _ in
+                    if let failure {
+                        throw failure
+                    }
+                }, pushEnded: { ends.withLock { $0 += 1 } }
+            )
+            XCTAssertEqual(ends.withLock { $0 }, failure == nil ? 1 : 0)
+        }
+    }
+
+    /// As after a start in Pubky Ring, or one whose answer was lost.
+    func testTheFirstReadThatFindsALostAccountRunningHasThePhoneRegisterForNotificationsAgain() async {
+        for state in [PaykitAccountLoss.State.none, .lost(loss), .inRing(loss)] {
+            let accountLoss = accountLoss(state)
+            let ends = OSAllocatedUnfairLock(initialState: 0)
+            for _ in 1 ... 2 {
+                await PaykitWalletService.accountRuns(at: accountLoss.version, accountLoss, pushEnded: { ends.withLock { $0 += 1 } })
+            }
+            XCTAssertEqual(ends.withLock { $0 }, state == .none ? 0 : 1, "\(state)")
+        }
+    }
+
     func testAStartWhoseAnswerWasLostIsNotOfferedOnceAReadFindsItDone() async throws {
         let accountLoss = accountLoss(.lost(loss))
         _ = try? await PaykitWalletService.startAccountAgain(accountLoss) { _ in

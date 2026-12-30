@@ -2328,3 +2328,9 @@
 "onboarding__connection_settings" = "Connection settings";
 "onboarding__connection_saved" = "Saved. Retry to continue restoring.";
 "wallet__balance_updating" = "Updating balance…";
+"notification__allowance_offer__body" = "{name} asks for an allowance. Open Bitkit to review it.";
+"notification__allowance_offer__title" = "New Allowance Request";
+"notification__payment_request__body" = "{name} requests a payment. Open Bitkit to pay it.";
+"notification__payment_request__title" = "New Payment Request";
+"notification__subscription_offer__body" = "{name} proposes a subscription. Open Bitkit to review it.";
+"notification__subscription_offer__title" = "New Subscription Request";

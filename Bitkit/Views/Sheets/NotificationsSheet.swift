@@ -30,7 +30,7 @@ struct NotificationsSheet: View {
 
     private func onEnable() {
         // Request permission and mark as seen
-        notificationManager.requestPermission()
+        notificationManager.requestPermission(enableOnGrant: true)
         app.hasSeenNotificationsIntro = true
         sheets.hideSheet()
     }

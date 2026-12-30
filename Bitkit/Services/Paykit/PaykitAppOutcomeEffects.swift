@@ -24,11 +24,15 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         case usdt(transferId: String)
     }
 
+    /// Nobody was told of an automatic payment.
+    private struct Untold: Error {}
+
     private static let context = "PaykitAppOutcomeEffects"
 
     let checks: PaykitPaymentChecks
     let linkContact: @Sendable (_ publicKey: String, _ activity: Activity) async throws -> Void
-    let notify: @MainActor @Sendable (Notice) -> Void
+    /// Returns whether the user was told.
+    let notify: @MainActor @Sendable (Notice) async -> Bool
     /// Shows a paid attempt that a hardware wallet signed in that wallet's activity, with its payee and tags: only its
     /// watcher would show it otherwise, later and without them.
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
@@ -68,7 +72,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 try PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
             }
         },
-        notify: { show($0) },
+        notify: { await deliver($0) },
         recordSigned: { attempt, publicKey in
             guard let signed = attempt.signedTransaction,
                   let sats = PaykitBitcoin.satsRoundedUp(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
@@ -147,7 +151,12 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
         guard attempt?.isToldPaid != true else { return }
         // By its ID, as the journal can fail to give the attempt.
-        guard await toldPayments.once(attemptId, { await tell(notice, removals: removals) }).value else { return }
+        guard await toldPayments.once(attemptId, { await tell(notice, removals: removals) }).value else {
+            // Paykit names it again with the next read of the feed, also once its identity is back, as this one isn't handled.
+            // By its Allowance, as the notice doesn't tell when the journal can't give the attempt.
+            guard payment?.allowance == nil, attempt?.allowance == nil else { throw Untold() }
+            return
+        }
         saveTold(attempt)
     }
 
@@ -171,13 +180,12 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
-    /// Whether it was told: the identity that paid can have left meanwhile.
+    /// Whether it was told: the identity that paid can leave until then.
     @MainActor
     @discardableResult
-    private func tell(_ notice: Notice, removals: Int) -> Bool {
+    private func tell(_ notice: Notice, removals: Int) async -> Bool {
         guard ToastWindowManager.paymentToastRemovals == removals else { return false }
-        notify(notice)
-        return true
+        return await notify(notice)
     }
 
     func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) throws {
@@ -186,14 +194,25 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         ))
     }
 
+    /// By what Paykit has of the payment where the journal can't give the attempt.
     private static func paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) -> Notice {
-        guard let payment, let attempt else { return .paid }
-        return automaticNotice(payee: payment.payee, attempt: attempt) ?? .paid
+        guard let payment else { return .paid }
+        let notice: Notice? = if let attempt {
+            automaticNotice(payee: payment.payee, attempt: attempt)
+        } else if payment.allowance != nil {
+            automaticNotice(payee: payment.payee, sats: PaykitBitcoin.satsRoundedUp(payment.paid ?? payment.amount))
+        } else {
+            nil
+        }
+        return notice ?? .paid
     }
 
     private static func automaticNotice(payee: Data, attempt: PaykitMethodAttempt) -> Notice? {
-        guard attempt.allowance != nil, let sats = attempt.sats, let counterparty = try? PaykitWalletContacts.publicKey(payee)
-        else { return nil }
+        attempt.allowance == nil ? nil : automaticNotice(payee: payee, sats: attempt.sats)
+    }
+
+    private static func automaticNotice(payee: Data, sats: UInt64?) -> Notice? {
+        guard let sats, let counterparty = try? PaykitWalletContacts.publicKey(payee) else { return nil }
         return .paidAutomatically(counterparty: counterparty, sats: sats)
     }
 
@@ -232,9 +251,20 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
+    /// Shows `notice` and returns whether the user was told. That of an automatic payment gets to iOS or a toast only later, and can be
+    /// dropped until then.
+    @MainActor
+    private static func deliver(_ notice: Notice) async -> Bool {
+        guard case .paidAutomatically = notice, !ToastWindowManager.areToastsDisabled() else {
+            show(notice)
+            return true
+        }
+        return await withCheckedContinuation { show(notice, delivery: PaykitNoticeDelivery($0)) }
+    }
+
     /// Nothing else tells such an end, so a message about another payment waits until this one was there to read.
     @MainActor
-    static func show(_ notice: Notice) {
+    static func show(_ notice: Notice, delivery: PaykitNoticeDelivery? = nil) {
         guard !ToastWindowManager.areToastsDisabled() else { return }
         switch notice {
         case .paid:
@@ -247,7 +277,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 interruptible: false
             ))
         case let .paidAutomatically(counterparty, sats):
-            PaykitWalletAllowances.tell(.paidAutomatically(counterparty: counterparty, sats: sats))
+            PaykitWalletAllowances.tell(.paidAutomatically(counterparty: counterparty, sats: sats, delivery: delivery))
         case .failed:
             showFailure(t("wallet__payment_request_failed"))
         case .contactPaymentFailed:

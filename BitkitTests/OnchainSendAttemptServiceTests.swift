@@ -444,7 +444,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     }
 
     func testSparkFundingThatGrewAfterApprovalIsRefusedBeforeBroadcast() async throws {
-        snapshotAppDefaults(WalletViewModel.satsWithoutSparkKey)
+        snapshotAppDefaults(WalletViewModel.satsWithoutSparkKey, "lastSparkMove")
         // The approved quote: 99000 reaches Spark for a 500 sat mining fee.
         for (isMax, amount, fee, valid): (Bool, UInt64, UInt64?, Bool) in [
             (true, 99000, 500, true), (true, 99000, 400, true),
@@ -478,13 +478,15 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
     /// What the node reported besides Spark's balance doesn't go with it once a funding goes out, also a second time.
     func testAFundingOfSparkForgetsWhatTheBalanceHoldsBesidesSpark() async throws {
         let key = WalletViewModel.satsWithoutSparkKey
-        snapshotAppDefaults(key)
+        snapshotAppDefaults(key, "lastSparkMove")
+        let movesUnderWay = { Bitkit.LightningService.shared.sparkMovesUnderWay.withLock { $0 } }
         for isSparkFunding in [true, false] {
             let store = MemoryAttemptStore()
             let funding = OnchainSendAttemptService(store: store)
             let sender = PreparedAttemptNodeMock()
             sender.onBroadcast = {
                 XCTAssertEqual(UserDefaults.standard.object(forKey: key) == nil, isSparkFunding, "As it goes out")
+                XCTAssertEqual(movesUnderWay(), isSparkFunding ? 1 : 0, "What the node reports now counts")
                 // The node reports while the funding goes out.
                 UserDefaults.standard.set([0, 0, 0], forKey: key)
             }
@@ -505,6 +507,7 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
             )
             XCTAssertEqual(sender.broadcasts, 2)
             XCTAssertEqual(UserDefaults.standard.object(forKey: key) == nil, isSparkFunding, "Sent again")
+            XCTAssertEqual(movesUnderWay(), 0)
         }
     }
 

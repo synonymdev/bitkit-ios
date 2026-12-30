@@ -23,7 +23,7 @@ contacts. One instance plays the payer (the one that sets the allowance), the ot
 sends requests). Automatic payments go over Lightning only, so the payer needs a spending balance above 50,000 sats
 with a usable channel, and the payee needs receiving capacity.
 
-Allow notifications for Bitkit on both instances when it asks: the payer's "Payment Executed" and
+Allow notifications for Bitkit on both instances when it asks, and leave them on in its settings: the payer's "Payment Executed" and
 "Limit Reached" events and the payee's "Allowance Added" event post a local notification when they can, and fall back to an in-app toast that the
 UI snapshot cannot see. "Limit Reached" posts nothing while Bitkit is in the foreground and
 unlocked, because the confirmation of the same request opens at the same time; behind the PIN

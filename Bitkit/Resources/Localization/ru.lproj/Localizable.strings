@@ -2243,3 +2243,9 @@
 "onboarding__connection_settings" = "Настройки подключения";
 "onboarding__connection_saved" = "Сохранено. Повторите попытку, чтобы продолжить восстановление.";
 "wallet__balance_updating" = "Обновление баланса…";
+"notification__allowance_offer__body" = "{name} просит лимит автооплаты. Откройте Bitkit, чтобы проверить его.";
+"notification__allowance_offer__title" = "Новый запрос лимита автооплаты";
+"notification__payment_request__body" = "{name} запрашивает платёж. Откройте Bitkit, чтобы оплатить его.";
+"notification__payment_request__title" = "Новый запрос на оплату";
+"notification__subscription_offer__body" = "{name} предлагает подписку. Откройте Bitkit, чтобы проверить её.";
+"notification__subscription_offer__title" = "Новый запрос на подписку";

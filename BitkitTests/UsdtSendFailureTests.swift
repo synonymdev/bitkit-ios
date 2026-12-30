@@ -129,7 +129,7 @@ final class UsdtSendFailureTests: XCTestCase {
             host.whilePaying = { await MainActor.run { app.contactPaymentContext = nil } }
             let effects = PaykitAppOutcomeEffects(
                 checks: PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")),
-                linkContact: { _, _ in }, notify: { _ in }, onchainSend: { _ in nil }
+                linkContact: { _, _ in }, notify: { _ in true }, onchainSend: { _ in nil }
             )
 
             let end = try await payRequest(in: app, core: CountingUsdtWallet(noPointer: .init()), sendPayment: { quote in
@@ -315,6 +315,10 @@ private final class CountingUsdtWallet: UsdtWallet, @unchecked Sendable {
 
     override func history() throws -> [UsdtTransfer] {
         []
+    }
+
+    override func balance() async throws -> UInt64 {
+        0
     }
 
     override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {

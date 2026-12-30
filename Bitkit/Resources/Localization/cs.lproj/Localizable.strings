@@ -2251,3 +2251,9 @@
 "onboarding__connection_settings" = "Nastavení připojení";
 "onboarding__connection_saved" = "Uloženo. Zkuste to znovu a pokračujte v obnově.";
 "wallet__balance_updating" = "Aktualizace zůstatku…";
+"notification__allowance_offer__body" = "{name} žádá o povolení plateb. Otevřete Bitkit a zkontrolujte žádost.";
+"notification__allowance_offer__title" = "Nová žádost o povolení plateb";
+"notification__payment_request__body" = "{name} žádá o platbu. Otevřete Bitkit a zaplaťte ji.";
+"notification__payment_request__title" = "Nová žádost o platbu";
+"notification__subscription_offer__body" = "{name} navrhuje předplatné. Otevřete Bitkit a zkontrolujte návrh.";
+"notification__subscription_offer__title" = "Nová žádost o předplatné";

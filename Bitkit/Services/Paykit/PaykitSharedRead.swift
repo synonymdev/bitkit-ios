@@ -141,6 +141,14 @@ struct PaykitShownList<Entry: Sendable>: Sendable {
     let entries: [Entry]
     /// As `PaykitRecordList.refusal`, or why others that belong in the list can't be read.
     let refusal: Error?
+    /// As `PaykitRecordList.isWhole`.
+    let isWhole: Bool
+
+    init(entries: [Entry], refusal: Error?, isWhole: Bool = true) {
+        self.entries = entries
+        self.refusal = refusal
+        self.isWhole = isWhole && refusal == nil
+    }
 
     func listed() throws -> [Entry] {
         if let refusal {
@@ -209,8 +217,6 @@ final class PaykitWalletReads: Sendable {
     func expire() {
         payments.expire()
         expireAllButPayments()
-        // Counted last, so a list asked for after it isn't one read before.
-        expired.withLock { $0 += 1 }
     }
 
     /// After a call that can have changed anything but the payments, which take the longest to read.
@@ -219,6 +225,8 @@ final class PaykitWalletReads: Sendable {
         recurring.expire()
         activity.expire()
         blocked.expire()
+        // Counted last, so a list asked for after it isn't one read before.
+        expired.withLock { $0 += 1 }
     }
 
     /// Runs a call that can change what the wallet lists, also when it fails.

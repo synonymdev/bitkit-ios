@@ -2262,3 +2262,9 @@
 "onboarding__connection_settings" = "Configurações de conexão";
 "onboarding__connection_saved" = "Salvo. Tente novamente para continuar a restauração.";
 "wallet__balance_updating" = "Atualizando saldo…";
+"notification__allowance_offer__body" = "{name} pede uma pré-aprovação. Abra a Bitkit para revisar.";
+"notification__allowance_offer__title" = "Nova solicitação de pré-aprovação";
+"notification__payment_request__body" = "{name} solicita um pagamento. Abra a Bitkit para pagar.";
+"notification__payment_request__title" = "Nova solicitação de pagamento";
+"notification__subscription_offer__body" = "{name} propõe uma assinatura. Abra a Bitkit para revisar.";
+"notification__subscription_offer__title" = "Nova solicitação de assinatura";

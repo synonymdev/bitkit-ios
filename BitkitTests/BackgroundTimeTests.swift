@@ -125,8 +125,10 @@ final class BackgroundTimeTests: XCTestCase {
 
         try await withHooks(tasks) {
             _ = try await ServiceQueue.background(.core) {
-                XCTAssertEqual(tasks.began.count, 1, "The time is asked for before the work")
-                XCTAssertTrue(tasks.ended.isEmpty, "And still held while it runs")
+                tasks.lock.withLock {
+                    XCTAssertEqual(tasks.began.count, 1, "The time is asked for before the work")
+                    XCTAssertTrue(tasks.ended.isEmpty, "And still held while it runs")
+                }
                 return 1
             }
             _ = try await ServiceQueue.background(.ldk) { 1 }
@@ -136,8 +138,10 @@ final class BackgroundTimeTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
 
-        XCTAssertEqual(tasks.began.count, 1)
-        XCTAssertEqual(tasks.ended, [UIBackgroundTaskIdentifier(rawValue: 7)])
+        tasks.lock.withLock {
+            XCTAssertEqual(tasks.began.count, 1)
+            XCTAssertEqual(tasks.ended, [UIBackgroundTaskIdentifier(rawValue: 7)])
+        }
     }
 
     func testOnlyDatabaseQueuesAskForBackgroundTime() {

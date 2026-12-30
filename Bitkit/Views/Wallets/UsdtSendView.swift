@@ -329,7 +329,6 @@ struct UsdtSendView: View {
                 }
                 if submittedStatus == .confirmed {
                     paymentComplete = true
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
                 busy = false
             }
@@ -1594,7 +1593,6 @@ struct UsdtSendView: View {
         if busy {
             if submittedStatus == .confirmed {
                 paymentComplete = true
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
             busy = false
         }

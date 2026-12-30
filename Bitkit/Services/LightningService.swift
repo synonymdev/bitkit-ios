@@ -72,6 +72,10 @@ struct ChannelFreeRailSendRefused: LocalizedError {
     var underlying: Error?
     /// A still-valid invoice created before the restore, as Spark can't show it didn't pay it then.
     var isRestoredInvoiceUnverified = false
+    /// The rail got no quote for the payment.
+    var isFailedQuote = false
+    /// The fee of a quote whose amount and fee the balance can't cover.
+    var quotedFeeSats: UInt64?
 
     static func restoredInvoiceUnverified() -> ChannelFreeRailSendRefused {
         ChannelFreeRailSendRefused(reason: t("wallet__payment_restored_invoice"), isRestoredInvoiceUnverified: true)
@@ -299,32 +303,50 @@ class LightningService: NodeLifecycleService {
     @MainActor private var cachedStatus: NodeStatus? {
         didSet {
             let isRunning = cachedStatus?.isRunning == true
-            runningState.withLock { $0 = isRunning }
+            runningState.withLock { state in
+                if isRunning, !state.isRunning {
+                    state.starts += 1
+                }
+                state.isRunning = isRunning
+            }
         }
     }
 
-    private let runningState = OSAllocatedUnfairLock(initialState: false)
+    private let runningState = OSAllocatedUnfairLock(initialState: (isRunning: false, starts: 0))
 
     /// Whether there is a node and its cached status says that it runs, for callers off the main actor that can't wait for the
     /// LDK queue.
     var isRunning: Bool {
-        hasNode && runningState.withLock { $0 }
+        hasNode && runningState.withLock { $0.isRunning }
     }
 
-    private let sparkMoveCount = OSAllocatedUnfairLock(initialState: 0)
-
-    /// Rises as money begins and ends to move between Savings and Spark.
-    var sparkMoves: Int {
-        sparkMoveCount.withLock { $0 }
+    /// How often `isRunning` became true, whoever started the node, so that a caller can tell whether it was off in between.
+    var nodeStarts: Int {
+        runningState.withLock { $0.starts }
     }
 
-    /// What `sparkMoves` was before the cached balances were read.
-    @MainActor private(set) var sparkMovesBeforeBalances = 0
+    private static let lastSparkMoveKey = "lastSparkMove"
+    private static let sparkMoveBeforeBalancesKey = "sparkMoveBeforeBalances"
 
-    /// The balances cached until now are then from before the move.
+    /// Another one each time money begins or ends to move between Savings and Spark, nil before any did. Kept across
+    /// launches like `sparkMoveBeforeBalances`, as a node that doesn't start answers with what it knew in an earlier one.
+    var lastSparkMove: String? {
+        UserDefaults.standard.string(forKey: Self.lastSparkMoveKey)
+    }
+
+    /// What `lastSparkMove` was before a running node's balances were last read.
+    @MainActor private(set) var sparkMoveBeforeBalances: String? {
+        get { UserDefaults.standard.string(forKey: Self.sparkMoveBeforeBalancesKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.sparkMoveBeforeBalancesKey) }
+    }
+
+    /// The balances read until now are then from before the move.
     func noteSparkMove() {
-        sparkMoveCount.withLock { $0 += 1 }
+        UserDefaults.standard.set(UUID().uuidString, forKey: Self.lastSparkMoveKey)
     }
+
+    /// How many moves between Savings and Spark are under way. In memory only, as the app takes none up again.
+    let sparkMovesUnderWay = OSAllocatedUnfairLock(initialState: 0)
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
@@ -1807,31 +1829,13 @@ class LightningService: NodeLifecycleService {
                     endRailSend(paymentHash: paymentHash)
                 }
             }
-            // Spark takes no route parameters, so a caller's routing fee cap is checked against its estimate instead.
-            if let maxFeeMsat = params?.maxTotalRoutingFeeMsat {
-                let feeSats: UInt64
-                do {
-                    feeSats = try await rail.estimateRoutingFees(bolt11: bolt11, amountSats: sats)
-                } catch {
-                    Logger.warn("Spark fee estimate failed: \(error)", context: "LightningService")
-                    try throwPendingIfInDoubt(paymentHash: paymentHash)
-                    throw error as? ChannelFreeRailSendRefused ?? ChannelFreeRailSendRefused(
-                        reason: t("wallet__payment_failed_description"),
-                        underlying: error
-                    )
-                }
-                guard feeSats * 1000 <= maxFeeMsat else {
-                    Logger.info("Spark routing fee of \(feeSats) sats exceeds the limit of \(maxFeeMsat / 1000) sats", context: "LightningService")
-                    try throwPendingIfInDoubt(paymentHash: paymentHash)
-                    throw ChannelFreeRailSendRefused(reason: t("wallet__max_possible_fee_rate"))
-                }
-            }
             var isRefusedAtAdmission = false
             var didRecordAttempt = false
             do {
                 return try await rail.send(
                     bolt11: bolt11,
                     sats: sats,
+                    // Spark takes no route parameters, so it checks a caller's routing fee cap against the quote it sends.
                     maxFeeSats: params?.maxTotalRoutingFeeMsat.map { $0 / 1000 }
                         ?? Self.paymentAmountSats(bolt11: bolt11, sats: sats).map(Self.defaultMaxFeeSats),
                     recheckBeforeSubmission: recheckBeforeSubmission,
@@ -1869,7 +1873,7 @@ class LightningService: NodeLifecycleService {
                     releaseRailAttempt(paymentHash: paymentHash, unlessInFlight: false)
                 }
                 try throwPendingIfInDoubt(paymentHash: paymentHash)
-                throw refusal
+                throw Self.refusal(refusal, underFeeLimitMsat: params?.maxTotalRoutingFeeMsat)
             } catch where isRefusedAtAdmission {
                 // Nothing of this send left. Refused for a Spark send recorded since the checks, its caller gets that
                 // send's outcome, as it may miss its completion.
@@ -2005,6 +2009,8 @@ class LightningService: NodeLifecycleService {
         UserDefaults.standard.removeObject(forKey: "channelCount")
         // The key, not `WalletViewModel`, which the other targets that compile this file don't have.
         UserDefaults.standard.removeObject(forKey: "satsWithoutSpark")
+        UserDefaults.standard.removeObject(forKey: Self.lastSparkMoveKey)
+        UserDefaults.standard.removeObject(forKey: Self.sparkMoveBeforeBalancesKey)
         eventCallbackLock.withLock {
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsSeededKey)
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)
@@ -2761,6 +2767,19 @@ class LightningService: NodeLifecycleService {
         throw Self.pendingDuplicate(paymentHash: paymentHash)
     }
 
+    /// What a caller that set its own fee limit is told: a payment the rail got no quote for only failed, and a quote over
+    /// that limit says so, also when the balance can't cover it either.
+    private static func refusal(_ refusal: ChannelFreeRailSendRefused, underFeeLimitMsat limit: UInt64?) -> ChannelFreeRailSendRefused {
+        guard let limit else { return refusal }
+        if refusal.isFailedQuote {
+            return ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"), underlying: refusal.underlying ?? refusal)
+        }
+        if let feeSats = refusal.quotedFeeSats, feeSats > limit / 1000 {
+            return ChannelFreeRailSendRefused(reason: t("wallet__max_possible_fee_rate"))
+        }
+        return refusal
+    }
+
     private static func pendingDuplicate(paymentHash: String?) -> NodeError {
         .DuplicatePayment(message: "An earlier attempt to pay '\(paymentHash ?? "")' is still pending")
     }
@@ -3220,7 +3239,9 @@ extension LightningService {
 
         do {
             let wipes = await MainActor.run { wipeCount }
-            let moves = sparkMoves
+            let move = lastSparkMove
+            // A report from during a move can miss the money, so it never counts, not even in the next launch
+            let isMoving = sparkMovesUnderWay.withLock { $0 > 0 }
             // Fetch all values in a single background queue call
             let (newStatus, newBalances, newPeers, newChannels) = try await ServiceQueue.background(.ldk) {
                 (
@@ -3238,8 +3259,8 @@ extension LightningService {
                 cachedStatus = newStatus
                 cachedBalances = newBalances
                 // A node whose start failed, or that stopped itself, answers with what it knew before the move
-                if newStatus.isRunning {
-                    sparkMovesBeforeBalances = moves
+                if newStatus.isRunning, !isMoving {
+                    sparkMoveBeforeBalances = move
                 }
                 cachedPeers = newPeers
                 cachedChannels = newChannels
@@ -3278,7 +3299,7 @@ extension LightningService {
     /// Replaces the cached balances in tests, which have no node to read them from.
     @MainActor
     func setCachedBalancesForTesting(_ balances: BalanceDetails?) {
-        (cachedBalances, sparkMovesBeforeBalances) = (balances, sparkMoves)
+        (cachedBalances, sparkMoveBeforeBalances) = (balances, lastSparkMove)
     }
 
     /// Replaces the cached channels in tests, which have no node to read them from.

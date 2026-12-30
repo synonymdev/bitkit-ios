@@ -1196,6 +1196,12 @@ final class ContactsManagerTests: XCTestCase {
             PubkyServiceError.identityChanged,
             WalletError.Closed,
             WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
+            WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed")),
+            WalletError.NeedsUser(failure: PaykitFakeFailure(code: "scope_missing")),
+            WalletError.NeedsUser(failure: PaykitFakeFailure(code: "device_clock_off")),
+            WalletError.NeedsUser(failure: PaykitFakeFailure(code: "dispatch_permission_missing")),
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "dispatch_cert_expired")),
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_stale_timestamp")),
         ]
         for failure in failures {
             let host = FakeContactsHost(saved: [])
@@ -1308,11 +1314,51 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.importContacts(contacts: [makeContact(publicKey: aliceKey), placeholder])
         await manager.waitForProfileRefreshForTesting()
 
+        var fetched = await lookups.fetchedKeys
+        XCTAssertEqual(fetched, [bobKey], "Only the follow whose profile was not found is looked up")
+
         try await manager.loadContacts(for: "owner")
         await manager.waitForProfileRefreshForTesting()
 
-        let fetched = await lookups.fetchedKeys
-        XCTAssertEqual(Set(fetched), [bobKey], "Only the follow whose profile was not found is looked up")
+        fetched = await lookups.fetchedKeys
+        XCTAssertEqual(fetched, [bobKey, bobKey], "And once again by the next load")
+        XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
+    }
+
+    /// Names not found by the time of the import are looked up afterwards, no more at once than during it.
+    func testTheContactsImportedUnderTheirKeysAreLookedUpSixAtOnce() async throws {
+        let keys = "abcdefgh".map { "pubky" + String(repeating: $0, count: 52) }
+        let lookups = HeldProfileLookups(profiles: [:])
+        await lookups.hold()
+        let manager = makeManager(host: FakeContactsHost(saved: []), lookups: lookups)
+
+        try await manager.importContacts(contacts: keys.map { Bitkit.PubkyContact(publicKey: $0, profile: .placeholder(publicKey: $0)) })
+        await waitForLookups(lookups, held: ContactsManager.maxConcurrentImportLookups)
+        try? await Task.sleep(for: .milliseconds(50))
+
+        var fetched = await lookups.fetchedKeys
+        XCTAssertEqual(fetched.count, ContactsManager.maxConcurrentImportLookups)
+
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+        fetched = await lookups.fetchedKeys
+        XCTAssertEqual(fetched.sorted(), keys, "Each of them once")
+    }
+
+    /// One under way when the import ends goes on, so its name shows though no later lookup would find it.
+    func testAnImportLeavesTheLookupsUnderWayRunning() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
+        await lookups.hold()
+        let manager = makeManager(host: host, lookups: lookups)
+        try await manager.loadContacts(for: "owner")
+        await waitForLookups(lookups, held: 1)
+        await lookups.fail()
+
+        try await manager.importContacts(contacts: [Bitkit.PubkyContact(publicKey: bobKey, profile: .placeholder(publicKey: bobKey))])
+        await lookups.release()
+        await manager.waitForProfileRefreshForTesting()
+
         XCTAssertEqual(manager.contacts.first { $0.publicKey == aliceKey }?.displayName, "Alice")
     }
 

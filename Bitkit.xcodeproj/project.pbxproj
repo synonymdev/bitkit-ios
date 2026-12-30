@@ -208,6 +208,7 @@
 				"Extensions/PaymentFailureReason+UserMessage.swift",
 				FeatureFlags/PaykitFeatureFlags.swift,
 				Models/LnPeer.swift,
+				Models/PaykitAmount.swift,
 				Models/PubkyPublicKeyFormat.swift,
 				Models/Toast.swift,
 				Services/CoreService.swift,
@@ -219,6 +220,9 @@
 				Services/Paykit/PaykitEnrollmentState.swift,
 				Services/Paykit/PaykitHomeserver.swift,
 				Services/Paykit/PaykitIncomingRequest.swift,
+				Services/Paykit/PaykitPushContext.swift,
+				Services/Paykit/PaykitPushSubject.swift,
+				Services/Paykit/PaykitPushWake.swift,
 				Services/Paykit/PaykitRecurrence.swift,
 				Services/Paykit/PaykitShownRequests.swift,
 				Services/Paykit/PaykitUsdt.swift,
@@ -1307,7 +1311,7 @@
 			repositoryURL = "https://github.com/pubky/paykit-rs";
 			requirement = {
 				kind = exactVersion;
-				version = "0.2.0-rc16";
+				version = "0.2.0-rc17";
 			};
 		};
 		18D65DFE2EB9649F00252335 /* XCRemoteSwiftPackageReference "vss-rust-client-ffi" */ = {

@@ -332,7 +332,19 @@ enum Env {
 
     /// The Pubky Dispatch the wallet enrolls at: staging off mainnet, none on mainnet until production is deployed.
     static var paykitDispatchOrigin: String? {
-        network == .bitcoin ? nil : "https://dispatch.staging.pubky.app"
+        if paykitPushRelayOrigin != nil {
+            return "https://dispatch.test"
+        }
+        return network == .bitcoin ? nil : "https://dispatch.staging.pubky.app"
+    }
+
+    /// A test build can route this name to its local relay. No staging or production endpoint is configured.
+    static var paykitPushRelayOrigin: String? {
+        #if DEBUG && PAYKIT_PUSH_TEST
+            network == .regtest ? "https://push.test" : nil
+        #else
+            nil
+        #endif
     }
 
     static func sparkStorage(walletIndex: Int) -> URL {

@@ -1,8 +1,10 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import Foundation
 import os
 import Paykit
+import UserNotifications
 import XCTest
 
 final class PaykitPaymentOutcomesTests: XCTestCase {
@@ -323,7 +325,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
-        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in true })
 
         try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
         try await effects.apply(failed, payment: nil, attempt: nil, isShown: false)
@@ -376,9 +378,14 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         // It ended before it got to the journal.
         try await effects.apply(failed, payment: payment, attempt: nil, isShown: false)
         XCTAssertEqual(notices.notices, [], "The request opens for the user instead")
-        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
 
-        XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
+        // Also while the journal can't be read.
+        for attempt in [attempt, nil] {
+            let notices = NoticeRecorder()
+            let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+            try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)], "Read: \(attempt != nil)")
+        }
     }
 
     func testAnAutomaticPaymentIsToldOnceAlsoWhileThatCantBeSaved() async throws {
@@ -408,7 +415,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let closed = OSAllocatedUnfairLock(initialState: [PaykitMethodAttempt]())
         let first = effects(on: store) { notice in
             closed.withLock { $0 = store.saved }
-            notices.record(notice)
+            return notices.record(notice)
         }
 
         first.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
@@ -424,50 +431,239 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
     /// It could write the payments of a store that a wipe removed meanwhile.
     func testAWalletThatClosesWaitsUntilItIsSavedThatAPaymentWasTold() async throws {
         let (payment, attempt, _) = try automaticPayment()
-        var effects = effects(on: PaykitMemoryJournalStore([attempt])) { _ in }
+        var effects = effects(on: PaykitMemoryJournalStore([attempt])) { _ in true }
         let (saving, release) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
         effects.noteToldPaid = { _ in
             saving.fulfill()
-            release.wait()
+            // Bounded, so the test can't hang a run.
+            if release.wait(timeout: .now() + 10) == .timedOut {
+                XCTFail("The test never ended the save")
+            }
         }
+        // What else a close waits for has ended before the one under test begins.
+        await PaykitWalletService.drain(toldPayments: PaykitToldPayments())
         effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
         await fulfillment(of: [saving], timeout: 5)
 
-        let isSaved = OSAllocatedUnfairLock(initialState: false)
+        let hasClosed = OSAllocatedUnfairLock(initialState: false)
         let closing = Task { [toldPayments = effects.toldPayments] in
             await PaykitWalletService.drain(toldPayments: toldPayments)
-            return isSaved.withLock { $0 }
+            hasClosed.withLock { $0 = true }
         }
-        try await Task.sleep(for: .milliseconds(50))
-        isSaved.withLock { $0 = true }
-        release.signal()
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(hasClosed.withLock { $0 }, "The close waits for the save")
 
-        let waited = await closing.value
-        XCTAssertTrue(waited)
+        release.signal()
+        await closing.value
     }
 
-    /// A sign-out keeps the payment, whose outcome can come once the same identity is back.
+    /// A sign-out keeps the payment, whose outcome can come once the same identity is back. Its notice counts only once iOS took it or
+    /// a toast showed it.
     @MainActor
     func testAnAutomaticPaymentIsToldByItsOutcomeWhenASignOutHeldItsNoticeBack() async throws {
-        let (payment, attempt, notice) = try automaticPayment()
-        let store = PaykitMemoryJournalStore([attempt])
-        let notices = NoticeRecorder()
-        let effects = effects(on: store) { notices.record($0) }
+        let (payment, attempt, _) = try automaticPayment()
+        let wasEnabled = SettingsViewModel.shared.enableNotifications
+        addTeardownBlock { @MainActor in SettingsViewModel.shared.enableNotifications = wasEnabled }
+        SettingsViewModel.shared.enableNotifications = true
+        let cases: [(name: String, leavesAt: NoticeWay.Step?, hasScreen: Bool, status: UNAuthorizationStatus)] = [
+            ("before the main thread", .main, true, .authorized), ("on its way to the screen", .screen, true, .authorized),
+            ("as iOS is asked", .status, true, .authorized), ("as iOS is asked, a toast", .status, true, .denied),
+            ("as iOS takes it", .taken, true, .authorized), ("without a screen", nil, false, .authorized),
+            ("a notification", nil, true, .authorized), ("a toast", nil, true, .denied),
+        ]
+        for (name, leavesAt, hasScreen, status) in cases {
+            let store = PaykitMemoryJournalStore([attempt])
+            let way = NoticeWay(leavesAt: leavesAt, hasScreen: hasScreen)
+            let effects = effects(on: store) { notice in
+                // Before the screen gets it, which takes the main queue's next turn.
+                DispatchQueue.main.async { way.reach(.screen) }
+                return await PaykitAppOutcomeEffects.live.notify(notice)
+            }
+            let screen = PaykitWalletAllowances.eventPublisher.sink { event in
+                guard way.hasScreen, case let .paidAutomatically(_, _, delivery) = event else { return }
+                PaykitAllowanceNotifier.post(
+                    title: "Paid", body: "Alex", delivery: delivery,
+                    authorization: {
+                        way.reach(.status)
+                        return status
+                    },
+                    add: { _ in
+                        way.shown += 1
+                        way.reach(.taken)
+                    },
+                    withdraw: { _ in way.shown -= 1 }
+                ) { way.shown += 1 }
+            }
+            defer { screen.cancel() }
+            let isDropped = leavesAt != nil || !hasScreen
 
-        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
-        // The notice needs the main thread, which this test holds.
-        ToastWindowManager.shared.removePaymentToasts()
-        await effects.toldPayments.settled()
-        XCTAssertEqual(notices.notices, [])
-        XCTAssertNil(store.saved.first?.isToldPaid)
-        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+            // The notice needs the main thread, which this test holds.
+            way.reach(.main)
+            await effects.toldPayments.settled()
+            XCTAssertEqual(store.saved.first?.isToldPaid, isDropped ? nil : true, name)
+            XCTAssertEqual(way.shown, isDropped ? 0 : 1, name)
 
-        XCTAssertEqual(notices.notices, [notice])
-        XCTAssertEqual(store.saved.first?.isToldPaid, true)
+            if !hasScreen {
+                var error: Error?
+                do {
+                    try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+                } catch let untold {
+                    error = untold
+                }
+                XCTAssertNotNil(error, "Paykit's outcome isn't handled while nobody can be told")
+            }
+            way.hasScreen = true
+            try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+            XCTAssertEqual(way.shown, 1, name)
+            XCTAssertEqual(store.saved.first?.isToldPaid, true, name)
+        }
+    }
+
+    /// iOS can take its time, and the wallet of the identity that leaves closes meanwhile.
+    @MainActor
+    func testAWalletThatClosesDoesNotWaitForIOSToTellAnAutomaticPayment() async throws {
+        let (payment, attempt, _) = try automaticPayment()
+        let wasEnabled = SettingsViewModel.shared.enableNotifications
+        addTeardownBlock { @MainActor in SettingsViewModel.shared.enableNotifications = wasEnabled }
+        SettingsViewModel.shared.enableNotifications = true
+        enum Step { case status, add }
+        for (name, held, isLate) in [
+            ("as iOS is asked", .status, false), ("as iOS takes it", .add, false), ("told only as the wallet closes", .status, true),
+        ] as [(String, Step, Bool)] {
+            let store = PaykitMemoryJournalStore([attempt])
+            let effects = effects(on: store) { await PaykitAppOutcomeEffects.live.notify($0) }
+            let (answers, answer) = AsyncStream<Void>.makeStream()
+            defer { answer.finish() }
+            var (isAsked, shown) = (false, 0)
+            var post: Task<Void, Never>?
+            @MainActor func ask(_ step: Step) async {
+                guard step == held else { return }
+                isAsked = true
+                for await _ in answers {}
+            }
+            let screen = PaykitWalletAllowances.eventPublisher.sink { event in
+                guard case let .paidAutomatically(_, _, delivery) = event else { return }
+                post = PaykitAllowanceNotifier.post(
+                    title: "Paid", body: "Alex", delivery: delivery,
+                    authorization: {
+                        await ask(.status)
+                        return .authorized
+                    },
+                    add: { _ in
+                        await ask(.add)
+                        shown += 1
+                    },
+                    withdraw: { _ in shown -= 1 }
+                ) { shown += 1 }
+            }
+            defer { screen.cancel() }
+
+            if isLate {
+                PaykitWalletService.operations.leaving()
+            }
+            effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+            await eventually("iOS is asked, \(name)") { isAsked }
+            if !isLate {
+                PaykitWalletService.operations.leaving()
+            }
+            let drained = expectation(description: "The wallet is closed, \(name)")
+            Task {
+                await PaykitWalletService.drain(toldPayments: effects.toldPayments)
+                drained.fulfill()
+            }
+            await fulfillment(of: [drained], timeout: 5)
+            XCTAssertNil(store.saved.first?.isToldPaid, name)
+            answer.finish()
+            await post?.value
+            XCTAssertEqual(shown, 0, name)
+
+            // The same identity is back.
+            try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+            XCTAssertEqual(shown, 1, name)
+            XCTAssertEqual(store.saved.first?.isToldPaid, true, name)
+        }
+    }
+
+    /// As when the app went to the background just before.
+    @MainActor
+    func testASignOutEndsAPaymentOnItsWayAlsoBehindACloseThatWaitsForIt() async {
+        let (told, operations) = (PaykitToldPayments(), PaykitWalletService.operations)
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" }, close: { _ in }, leaveAsked: operations.leaveAsked, leaving: operations.leaving, feed: { _, _ in },
+            removeStore: {}, drain: { await PaykitWalletService.drain(toldPayments: told) }
+        ))
+        await lifecycle.start()
+        let delivery = OSAllocatedUnfairLock<PaykitNoticeDelivery?>(initialState: nil)
+        let telling = told.once("a1") {
+            await withCheckedContinuation { waiting in delivery.withLock { $0 = PaykitNoticeDelivery(waiting) } }
+        }
+        await eventually("it is on its way") { delivery.withLock { $0 } != nil }
+        let pause = Task { await lifecycle.pause() }
+        await eventually("the wallet closes for the background") { await lifecycle.wallet == nil }
+
+        let signedOut = expectation(description: "Signed out")
+        Task {
+            await lifecycle.shutdown(identityLeaves: true)
+            signedOut.fulfill()
+        }
+        await fulfillment(of: [signedOut], timeout: 5)
+
+        delivery.withLock { $0 }?.end(isTold: true)
+        let isTold = await telling.value
+        XCTAssertFalse(isTold)
+        await pause.value
+    }
+
+    /// With notifications off the app itself shows it, which nobody would read behind the PIN screen. Behind another message it is
+    /// only queued.
+    @MainActor
+    func testAnAutomaticPaymentIsToldOnlyOnceTheAppCanShowItsMessage() async throws {
+        let (payment, attempt, _) = try automaticPayment()
+        addTeardownBlock { await self.hideToasts() }
+        for (name, isLocked) in [("behind the PIN screen", true), ("behind another message", false)] {
+            await hideToasts()
+            if !isLocked {
+                ToastWindowManager.shared.showToast(Bitkit.Toast(type: .warning, title: "Warning", autoHide: false, interruptible: false))
+            }
+            let store = PaykitMemoryJournalStore([attempt])
+            let effects = effects(on: store) { await PaykitAppOutcomeEffects.live.notify($0) }
+            var (isUnlocked, shown, reads) = (!isLocked, 0, 0)
+            let message = PaykitAllowanceMessage { reads += 1 }
+            let screen = PaykitWalletAllowances.eventPublisher.sink { event in
+                guard case let .paidAutomatically(_, _, delivery) = event else { return }
+                PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", delivery: delivery, authorization: { .denied }) {
+                    message.tell(if: isUnlocked, delivery: delivery) { shown += 1 }
+                }
+            }
+            defer { screen.cancel() }
+
+            effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+            // As a wallet that closes meanwhile does.
+            await effects.toldPayments.settled()
+            XCTAssertNil(store.saved.first?.isToldPaid, name)
+            do {
+                try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+                XCTFail("Paykit's outcome stays open \(name)")
+            } catch {}
+
+            message.show(if: false)
+            XCTAssertEqual(reads, 0, name)
+            isUnlocked = true
+            await hideToasts()
+            for _ in 0 ..< 2 {
+                message.show(if: isUnlocked)
+            }
+            XCTAssertEqual(reads, 1, "Paykit names it again at once, \(name)")
+            XCTAssertEqual(shown, 0, "It would come twice, \(name)")
+            try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+            XCTAssertEqual(shown, 1, name)
+            XCTAssertEqual(store.saved.first?.isToldPaid, true, name)
+        }
     }
 
     private func effects(
-        on store: PaykitMemoryJournalStore, notify: @escaping @MainActor @Sendable (PaykitAppOutcomeEffects.Notice) -> Void
+        on store: PaykitMemoryJournalStore, notify: @escaping @MainActor @Sendable (PaykitAppOutcomeEffects.Notice) async -> Bool
     ) -> PaykitAppOutcomeEffects {
         let journal = PaykitMethodJournal(store: store)
         return PaykitAppOutcomeEffects(
@@ -520,7 +716,13 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
                 checks: checks, linkContact: { _, _ in await leave() }, notify: { notices.record($0) }, isToldByApp: { _, _ in false }
             )
 
-            try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            var isHandled = true
+            do {
+                try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+            } catch {
+                isHandled = false
+            }
+            XCTAssertEqual(isHandled, !leaves, "Its identity is told once it is back")
             effects.isToldByApp = { _, _ in
                 await leave()
                 return false
@@ -581,7 +783,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
-        var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
+        var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in true })
         effects.onchainSend = { attemptId in
             var send = PaykitRailOnchainSend(route: attemptId == "swap" ? .swap : .savings, address: "bcrt1q", sats: 1000, startedAt: 1)
             send.holdHash = attemptId == "swap" ? "feed" : nil
@@ -614,7 +816,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let recorded = OSAllocatedUnfairLock(initialState: [(attemptId: String, publicKey: String?)]())
         let effects = PaykitAppOutcomeEffects(
             checks: PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json")),
-            linkContact: { _, _ in XCTFail("This wallet's own activity doesn't hold it") }, notify: { _ in },
+            linkContact: { _, _ in XCTFail("This wallet's own activity doesn't hold it") }, notify: { _ in true },
             recordSigned: { attempt, publicKey in recorded.withLock { $0.append((attempt.attemptId, publicKey)) } }
         )
         let payee = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "01", count: 32))
@@ -700,6 +902,29 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
     }
 }
 
+/// The way of a notice from a paid payment to iOS, with a sign-out at one of its steps.
+@MainActor
+private final class NoticeWay {
+    enum Step {
+        case main, screen, status, taken
+    }
+
+    private var leavesAt: Step?
+    var hasScreen: Bool
+    var shown = 0
+
+    init(leavesAt: Step?, hasScreen: Bool) {
+        self.leavesAt = leavesAt
+        self.hasScreen = hasScreen
+    }
+
+    func reach(_ step: Step) {
+        guard leavesAt == step else { return }
+        leavesAt = nil
+        ToastWindowManager.shared.removePaymentToasts()
+    }
+}
+
 private final class NoticeRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [PaykitAppOutcomeEffects.Notice] = []
@@ -708,7 +933,10 @@ private final class NoticeRecorder: @unchecked Sendable {
         lock.withLock { recorded }
     }
 
-    func record(_ notice: PaykitAppOutcomeEffects.Notice) {
+    /// Answers that it was told.
+    @discardableResult
+    func record(_ notice: PaykitAppOutcomeEffects.Notice) -> Bool {
         lock.withLock { recorded.append(notice) }
+        return true
     }
 }
