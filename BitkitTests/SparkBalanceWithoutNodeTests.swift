@@ -141,38 +141,49 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
         await spark.onSdkEvent(.synced)
         XCTAssertFalse(spark.isBalanceFromBeforeAway)
+
+        // Also one after a balance that counted: what it was to bring in is missing. The next read makes up for it.
+        sdk.failingReads = [3]
+        await spark.onSdkEvent(.newDeposits(newDeposits: []))
+        XCTAssertTrue(spark.isBalanceFromBeforeAway, "The balance from before the failed read counts")
+
+        await spark.refreshState()
+        XCTAssertFalse(spark.isBalanceFromBeforeAway)
     }
 
     func testAReturnWhileASyncedBalanceIsReadLeavesItOld() async {
-        spark.appReturnedFromBackground()
-        sdk.lastSyncedAt = now() + 60
-        sdk.heldReads = [1]
-        let synced = Task { await spark.onSdkEvent(.synced) }
-        await sdk.waitUntilHeld()
+        for (read, isInTheSameSecond) in [(1, false), (2, true)] {
+            await nextSecond()
+            spark.appReturnedFromBackground()
+            sdk.lastSyncedAt = now()
+            sdk.heldReads = [read]
+            let synced = Task { await spark.onSdkEvent(.synced) }
+            await sdk.waitUntilHeld()
 
-        try? await Task.sleep(for: .milliseconds(1100))
-        spark.appReturnedFromBackground()
-        sdk.release()
-        await synced.value
+            if !isInTheSameSecond {
+                await nextSecond()
+                sdk.lastSyncedAt = now() + 60
+            }
+            spark.appReturnedFromBackground()
+            sdk.release()
+            await synced.value
 
-        XCTAssertTrue(spark.isBalanceFromBeforeAway)
+            XCTAssertTrue(spark.isBalanceFromBeforeAway, "In the same second: \(isInTheSameSecond)")
+        }
     }
 
     func testTheSyncThatClaimedADepositDoesNotCountAndOneBegunLaterDoes() async {
-        sdk.balanceSats = 100
+        (sdk.balanceSats, sdk.deposits) = (100, [deposit(sats: 9000)])
         await spark.onSdkEvent(.synced)
         XCTAssertFalse(spark.isBalanceFromBeforeAway)
 
         // At the start of a second, so the claiming sync and the claim fall in the same one.
         await nextSecond()
-        sdk.lastSyncedAt = now()
+        (sdk.lastSyncedAt, sdk.deposits) = (now(), [])
         await spark.onSdkEvent(.claimedDeposits(claimedDeposits: []))
         await spark.onSdkEvent(.synced)
         XCTAssertTrue(spark.isBalanceFromBeforeAway)
-        for _ in 0 ..< 500 where sdk.syncsAsked == 0 {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(sdk.syncsAsked, 1)
+        await waitForSyncs(1)
         XCTAssertGreaterThan(sdk.syncAskedAt, sdk.lastSyncedAt, "A sync begun in the claim's second would not count")
 
         sdk.balanceSats = 9100
@@ -180,6 +191,30 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await spark.onSdkEvent(.synced)
         XCTAssertFalse(spark.isBalanceFromBeforeAway)
         XCTAssertEqual(spark.balanceSats, 9100)
+        XCTAssertEqual(sdk.syncsAsked, 1, "The claim and the deposit gone from the list each asked for a sync")
+    }
+
+    /// Spark tells of the claim only after it took the deposit off its list.
+    func testABalanceReadBesideADepositGoneFromTheListWaitsForOneSync() async {
+        (sdk.balanceSats, sdk.deposits) = (100, [deposit(sats: 9000)])
+        await spark.onSdkEvent(.synced)
+        // Spark doesn't list it yet, so it can't be gone from the list, however often that is read. Sending it asks for a sync.
+        spark.onDepositBroadcast(txid: "sent", amountSats: 5000)
+        await waitForSyncs(1)
+        await spark.refreshState()
+        await spark.refreshState()
+        XCTAssertFalse(spark.isBalanceFromBeforeAway)
+
+        sdk.deposits = []
+        await spark.refreshState()
+        XCTAssertTrue(spark.isBalanceFromBeforeAway, "A balance without the deposit's money counts")
+        await waitForSyncs(2)
+
+        (sdk.balanceSats, sdk.lastSyncedAt) = (9100, sdk.syncAskedAt)
+        await spark.onSdkEvent(.synced)
+        await spark.refreshState()
+        XCTAssertFalse(spark.isBalanceFromBeforeAway)
+        XCTAssertEqual(sdk.syncsAsked, 2)
     }
 
     func testGoingAwayAndComingBackInTheSecondOfAClaimKeepTheClaimsSecond() async {
@@ -214,6 +249,101 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
         XCTAssertFalse(spark.isBalanceFromBeforeAway)
         XCTAssertEqual(next.syncsAsked, 0)
+    }
+
+    func testAWipeWhilePaymentsAreWrittenAgainKeepsTheRestOutOfActivity() async throws {
+        let hashes = freshHashes()
+        // Written before Spark knew their fees, so the next read writes them again.
+        for hash in hashes {
+            await spark.onSdkEvent(.paymentPending(payment: sent(hash, fees: 0)))
+        }
+        sdk.payments = hashes.map { sent($0, fees: 2) }
+
+        try await wipe(whileWriting: hashes[0], of: hashes) { await self.spark.refreshState() }
+
+        let row = try await CoreService.shared.activity.getActivity(id: hashes[1])
+        XCTAssertNil(row, "A payment of the wiped wallet was written")
+    }
+
+    func testAWipeDuringTheFirstActivitySyncLeavesTheNextWalletItsOwn() async throws {
+        let (node, expired) = (self.node, self.node.railSendExpired)
+        addTeardownBlock { node.railSendExpired = expired }
+        let (hashes, nextHashes) = (freshHashes(), freshHashes())
+        sdk.payments = hashes.map { sent($0, fees: 2) }
+
+        try await wipe(whileWriting: hashes[0], of: hashes) { await self.spark.start(walletIndex: self.spark.walletIndex) }
+
+        let row = try await CoreService.shared.activity.getActivity(id: hashes[1])
+        XCTAssertNil(row, "A payment of the wiped wallet was written")
+
+        let next = BalanceSdk()
+        next.payments = nextHashes.map { sent($0, fees: 2) }
+        spark.sdk = next
+        await spark.start(walletIndex: spark.walletIndex)
+        for hash in nextHashes {
+            let own = try await CoreService.shared.activity.getActivity(id: hash)
+            XCTAssertNotNil(own, "The next wallet's first sync was skipped")
+        }
+    }
+
+    /// Two payments of this run only, as the activity store outlives it.
+    private func freshHashes() -> [String] {
+        let hashes = (0 ..< 2).map { _ in (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased() }
+        addTeardownBlock {
+            for hash in hashes {
+                _ = try? await CoreService.shared.activity.delete(id: hash)
+            }
+        }
+        return hashes
+    }
+
+    /// Wipes the wallet and empties its activity while `read` writes the payment `held`, which goes on only after that.
+    /// The app's own service is held: the tests have a copy of it, which `SparkManager` does not write with.
+    private func wipe(whileWriting held: String, of hashes: [String], _ read: @escaping @MainActor () async -> Void) async throws {
+        let previous = Bitkit.ActivityService.swapHoldActivity
+        defer { Bitkit.ActivityService.swapHoldActivity = previous }
+        let (writing, goOn) = (expectation(description: "The payment is being written"), DispatchSemaphore(value: 0))
+        Bitkit.ActivityService.swapHoldActivity = { row in
+            if row.id == held {
+                writing.fulfill()
+                XCTAssertEqual(goOn.wait(timeout: .now() + 10), .success, "The write went on before the wipe was over")
+            }
+            return nil
+        }
+        let reading = Task { await read() }
+        await fulfillment(of: [writing], timeout: 10)
+        try await spark.wipe(walletIndex: 97)
+        for hash in hashes {
+            _ = try? await CoreService.shared.activity.delete(id: hash)
+        }
+        goOn.signal()
+        await reading.value
+    }
+
+    private func sent(_ hash: String, fees: U128) -> Payment {
+        Payment(
+            id: hash, paymentType: .send, status: fees == 0 ? .pending : .completed, amount: 1000, fees: fees, timestamp: 100, method: .lightning,
+            details: .lightning(
+                description: nil, invoice: "lnbcrt1", destinationPubkey: "02",
+                htlcDetails: SparkHtlcDetails(paymentHash: hash, preimage: nil, expiryTime: 0, status: .waitingForPreimage),
+                lnurlPayInfo: nil, lnurlWithdrawInfo: nil, lnurlReceiveMetadata: nil, conversionInfo: nil
+            ),
+            conversionDetails: nil
+        )
+    }
+
+    private func deposit(sats: UInt64) -> DepositInfo {
+        DepositInfo(
+            txid: "deposit", vout: 0, amountSats: sats, isMature: true,
+            refundTx: nil, refundTxId: nil, refundState: nil, claimError: nil, instantClaimStatus: nil, maxClaimFee: nil
+        )
+    }
+
+    private func waitForSyncs(_ count: Int, line: UInt = #line) async {
+        for _ in 0 ..< 500 where sdk.syncsAsked < count {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(sdk.syncsAsked, count, line: line)
     }
 
     private func nextSecond() async {
@@ -475,7 +605,8 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
     }
 
-    /// The transfer refreshes the balance at its end, as the app has it do, and the stopped node left its last report.
+    /// The transfer refreshes the balance at its end, as the app has it do, and the stopped node left its last report. A node that runs
+    /// meanwhile can report before it hears of the money.
     func testAWithdrawalKeepsTheLastTotalUntilTheNodeReports() async throws {
         let wallet = try openWallet()
         nodeReports(savings: 0)
@@ -488,9 +619,14 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         transfer.sparkReadsSavingsChain = { true }
         transfer.sparkBalanceSats = { 40000 }
         transfer.priceSparkWithdrawal = { _ in 1470 }
-        transfer.withdrawSpark = { [sdk, spark] _, _ in
+        let kept = ["totalBalanceSats", "totalLightningSats", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances"]
+        var keptMeanwhile: [Any?] = []
+        transfer.withdrawSpark = { [self] _, _ in
             sdk.balanceSats = 0
             await spark.refreshState()
+            await readNode(isRunning: true, savings: 0)
+            await wallet.updateBalanceState()
+            keptMeanwhile = kept.map { self.defaults.object(forKey: $0) }
         }
         transfer.loadSparkWithdrawFee(balanceSats: 40000, savingsAddress: "bcrt1q-savings")
         for _ in 0 ..< 200 where transfer.sparkWithdrawFeeSats == nil {
@@ -515,6 +651,18 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         XCTAssertEqual(wallet.totalBalanceSats, 38530)
         XCTAssertEqual(wallet.totalLightningSats, 0)
         XCTAssertEqual(defaults.array(forKey: WalletViewModel.satsWithoutSparkKey) as? [Int], [0, 38530, 0])
+
+        // The app stopped during the withdrawal instead, and the node doesn't start the next time.
+        for (key, value) in zip(kept, keptMeanwhile) {
+            defaults.set(value, forKey: key)
+        }
+        let reopened = try openWallet()
+        await readNode(isRunning: false, savings: 0)
+        await reopened.updateBalanceState()
+        XCTAssertEqual(reopened.totalBalanceSats, 40000)
+        await readNode(isRunning: true, savings: 38530)
+        await reopened.updateBalanceState()
+        XCTAssertEqual(reopened.totalBalanceSats, 38530)
     }
 
     /// Savings held the 8,000 sats when the node was read, and Spark lists them as a deposit once the update goes on.
@@ -548,6 +696,46 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await wallet.updateBalanceState()
         XCTAssertEqual(wallet.totalBalanceSats, 49500)
         XCTAssertEqual(wallet.balanceInTransferToSpending, 8000)
+
+        // Another funding goes out, off the main actor, once the update found its report current: it asks about the exit
+        // as it begins, and again before it stores what isn't Spark's.
+        var asked = 0
+        wallet.isSparkExiting = {
+            asked += 1
+            if asked == 2 {
+                WalletViewModel.forgetSatsWithoutSpark()
+            }
+            return false
+        }
+        nodeReports(savings: 45000)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(asked, 2)
+        XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey), "A report from before the funding was stored again")
+        XCTAssertEqual(wallet.totalBalanceSats, 49500, "Nor does it show")
+        nodeReports(savings: 45000)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 53000)
+    }
+
+    /// The node answers with what it knew in an earlier launch, and that launch kept whether money moved since the node ran.
+    /// What isn't Spark's is unknown in both cases, as in a wallet that never stored it.
+    func testANodeThatDoesNotStartShowsItsBalanceUnlessMoneyMovedSinceItLastRan() async throws {
+        for (move, sats, shown): (String?, UInt64, Int) in [(nil, 30000, 30000), ("withdrawal", 0, 40000)] {
+            leave(channels: 0, spark: 40000, isKnown: false)
+            defaults.removeObject(forKey: "lastSparkMove")
+            node.setCachedBalancesForTesting(nil)
+            defaults.set(move, forKey: "lastSparkMove")
+            let wallet = try openWallet()
+            sdk.balanceSats = sats
+            await spark.onSdkEvent(.synced)
+
+            await readNode(isRunning: false, savings: 50000)
+            await assertStays(wallet, spending: shown)
+
+            await readNode(isRunning: true, savings: 50000)
+            await assertStays(wallet, spending: Int(sats))
+            XCTAssertEqual(defaults.string(forKey: "sparkMoveBeforeBalances"), move, "The next launch would wait for the node again")
+        }
     }
 
     /// Its last report tells what isn't Spark's, also after a transfer once the node has reported since.
@@ -776,6 +964,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     private let lock = NSLock()
     private var _balanceSats: UInt64 = 0
     private var _deposits: [DepositInfo] = []
+    private var _payments: [Payment] = []
     private var reads = 0
     private var held: CheckedContinuation<Void, Never>?
     /// The reads, counted from one, that fail and that wait for `release()`.
@@ -826,6 +1015,11 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
         set { lock.withLock { _deposits = newValue } }
     }
 
+    var payments: [Payment] {
+        get { lock.withLock { _payments } }
+        set { lock.withLock { _payments = newValue } }
+    }
+
     init() {
         super.init(noPointer: NoPointer())
     }
@@ -857,7 +1051,7 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     }
 
     override func listPayments(request _: ListPaymentsRequest) async throws -> ListPaymentsResponse {
-        ListPaymentsResponse(payments: [])
+        ListPaymentsResponse(payments: payments)
     }
 
     override func syncWallet(request _: SyncWalletRequest) async throws -> SyncWalletResponse {
