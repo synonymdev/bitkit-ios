@@ -94,21 +94,27 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
-    func testAMessageWaitsUntilItCanBeReadAndGoesWithItsIdentity() {
+    func testAMessageWaitsUntilItCanBeReadAndGoesWithItsIdentity() async {
+        await hideToasts()
         var shown = [String]()
         var message = PaykitAllowanceMessage()
         message.wait { shown.append("first") }
         message.show(if: false)
         XCTAssertEqual(shown, [], "Behind the PIN screen, or with the app not in front")
         message.wait { shown.append("second") }
-        message.show(if: true)
-        message.show(if: true)
-        XCTAssertEqual(shown, ["second"], "The latest, once")
+        // Behind the others it would only be queued.
+        _ = await withCheckedContinuation { (waiting: CheckedContinuation<Bool, Never>) in
+            message.tell(if: true, delivery: PaykitNoticeDelivery(waiting)) { shown.append("paid") }
+        }
+        message.show(if: true) {}
+        message.show(if: true) {}
+        XCTAssertEqual(shown, ["first", "second"], "In the order they came, each once")
 
         message.wait { shown.append("third") }
         ToastWindowManager.shared.removePaymentToasts()
+        message.wait { shown.append("the next identity's") }
         message.show(if: true)
-        XCTAssertEqual(shown, ["second"])
+        XCTAssertEqual(shown, ["first", "second", "the next identity's"])
     }
 
     @MainActor
@@ -128,6 +134,41 @@ final class ForegroundNotificationTests: XCTestCase {
         center.whileAdding = {}
         await postNotice()
         XCTAssertEqual(center.shown, ["spark-exit-1"] + center.added.suffix(1))
+
+        // One that iOS took and shows later, or while it answers which ones it has.
+        center.showsLater = true
+        for showsWhileAsked in [false, true] {
+            center.showsWhileAsked = showsWhileAsked
+            await postNotice()
+            XCTAssertEqual(center.pending, center.added.suffix(1))
+            await PaykitAllowanceNotifier.removeAll().value
+            center.showPending()
+            XCTAssertEqual(center.shown, ["spark-exit-1"], "Shows while asked: \(showsWhileAsked)")
+        }
+    }
+
+    @MainActor
+    func testASignOutLeavesNoNotificationOfAnAllowanceWhileTheWalletStillCloses() async throws {
+        snapshotAppDefaultsDomain()
+        TeardownSeams.stub()
+        let (closed, close) = AsyncStream<Void>.makeStream()
+        addTeardownBlock { @MainActor in
+            close.finish()
+            TeardownSeams.restore()
+        }
+        PubkyProfileManager.stopPaykitWallet = { _ in
+            for await _ in closed {}
+        }
+        let center = useNoticeCenter()
+        center.shown = ["spark-exit-1"]
+        await postNotice()
+
+        try await PubkyProfileManager().signOutOrForget(
+            allowDuringProfileDeletion: false, deadline: .now.advanced(by: .milliseconds(50)),
+            forgetSessionAccess: {}, signOutRestored: {}
+        )
+
+        XCTAssertEqual(center.shown, ["spark-exit-1"])
     }
 
     @MainActor
@@ -181,19 +222,48 @@ final class ForegroundNotificationTests: XCTestCase {
     private final class NoticeCenter: PaykitNoticeCenter {
         var shown = [String]()
         private(set) var added = [String]()
+        /// Those it took and hasn't shown, which `showsLater` keeps until `showPending`.
+        private(set) var pending = [String]()
+        var showsLater = false
+        /// Shows them once it answered either question.
+        var showsWhileAsked = false
         /// Runs before a notification shows.
         var whileAdding: @MainActor () -> Void = {}
 
         func add(_ request: UNNotificationRequest) async throws {
             await whileAdding()
             added.append(request.identifier)
-            shown.append(request.identifier)
+            pending.append(request.identifier)
+            if !showsLater {
+                showPending()
+            }
+        }
+
+        func showPending() {
+            shown += pending
+            pending = []
+        }
+
+        func pendingIds() async -> [String] {
+            defer { answered() }
+            return pending
         }
 
         /// Late, as iOS takes its time to answer.
         func deliveredIds() async -> [String] {
             try? await Task.sleep(for: .milliseconds(50))
+            defer { answered() }
             return shown
+        }
+
+        private func answered() {
+            if showsWhileAsked {
+                showPending()
+            }
+        }
+
+        func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+            pending.removeAll(where: identifiers.contains)
         }
 
         func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {

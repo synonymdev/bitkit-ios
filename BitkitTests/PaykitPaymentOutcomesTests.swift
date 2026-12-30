@@ -507,43 +507,52 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         }
     }
 
-    /// With notifications off the app itself shows it, which nobody would read behind the PIN screen.
+    /// With notifications off the app itself shows it, which nobody would read behind the PIN screen. Behind another message it is
+    /// only queued.
     @MainActor
     func testAnAutomaticPaymentIsToldOnlyOnceTheAppCanShowItsMessage() async throws {
         let (payment, attempt, _) = try automaticPayment()
-        let store = PaykitMemoryJournalStore([attempt])
-        let effects = effects(on: store) { await PaykitAppOutcomeEffects.live.notify($0) }
-        var message = PaykitAllowanceMessage()
-        var (isUnlocked, shown) = (false, 0)
-        let screen = PaykitWalletAllowances.eventPublisher.sink { event in
-            guard case let .paidAutomatically(_, _, delivery) = event else { return }
-            PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", delivery: delivery, authorization: { .denied }) {
-                message.tell(if: isUnlocked, delivery: delivery) { shown += 1 }
+        addTeardownBlock { await self.hideToasts() }
+        for (name, isLocked) in [("behind the PIN screen", true), ("behind another message", false)] {
+            await hideToasts()
+            if !isLocked {
+                ToastWindowManager.shared.showToast(Bitkit.Toast(type: .warning, title: "Warning", autoHide: false, interruptible: false))
             }
-        }
-        defer { screen.cancel() }
+            let store = PaykitMemoryJournalStore([attempt])
+            let effects = effects(on: store) { await PaykitAppOutcomeEffects.live.notify($0) }
+            var message = PaykitAllowanceMessage()
+            var (isUnlocked, shown) = (!isLocked, 0)
+            let screen = PaykitWalletAllowances.eventPublisher.sink { event in
+                guard case let .paidAutomatically(_, _, delivery) = event else { return }
+                PaykitAllowanceNotifier.post(title: "Paid", body: "Alex", delivery: delivery, authorization: { .denied }) {
+                    message.tell(if: isUnlocked, delivery: delivery) { shown += 1 }
+                }
+            }
+            defer { screen.cancel() }
 
-        effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
-        // As a wallet that closes behind the PIN screen does.
-        await effects.toldPayments.settled()
-        XCTAssertNil(store.saved.first?.isToldPaid)
-        do {
+            effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
+            // As a wallet that closes meanwhile does.
+            await effects.toldPayments.settled()
+            XCTAssertNil(store.saved.first?.isToldPaid, name)
+            do {
+                try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
+                XCTFail("Paykit's outcome stays open \(name)")
+            } catch {}
+
+            var reads = 0
+            message.show(if: false) { reads += 1 }
+            XCTAssertEqual(reads, 0, name)
+            isUnlocked = true
+            await hideToasts()
+            for _ in 0 ..< 2 {
+                message.show(if: isUnlocked) { reads += 1 }
+            }
+            XCTAssertEqual(reads, 1, "Paykit names it again at once, \(name)")
+            XCTAssertEqual(shown, 0, "It would come twice, \(name)")
             try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
-            XCTFail("Paykit's outcome stays open")
-        } catch {}
-
-        var reads = 0
-        message.show(if: isUnlocked) { reads += 1 }
-        XCTAssertEqual(reads, 0)
-        isUnlocked = true
-        for _ in 0 ..< 2 {
-            message.show(if: isUnlocked) { reads += 1 }
+            XCTAssertEqual(shown, 1, name)
+            XCTAssertEqual(store.saved.first?.isToldPaid, true, name)
         }
-        XCTAssertEqual(reads, 1, "Paykit names it again at once")
-        XCTAssertEqual(shown, 0, "It would come twice")
-        try await effects.apply(paid, payment: payment, attempt: store.saved.first, isShown: false)
-        XCTAssertEqual(shown, 1)
-        XCTAssertEqual(store.saved.first?.isToldPaid, true)
     }
 
     private func effects(

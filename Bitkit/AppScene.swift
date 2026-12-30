@@ -340,7 +340,10 @@ struct AppScene: View {
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
             }
-            .onReceive(ToastWindowManager.shared.becameFree) { showPendingSubscriptionsEndedToast() }
+            .onReceive(ToastWindowManager.shared.becameFree) {
+                showPendingAllowanceMessage()
+                showPendingSubscriptionsEndedToast()
+            }
             .onReceive(settings.settingsPublisher) { _ in hwWalletManager.reconcileForSettingsChange() }
             .onChange(of: migrations.isShowingMigrationLoading) { _, isLoading in
                 if !isLoading {

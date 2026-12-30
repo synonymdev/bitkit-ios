@@ -2318,6 +2318,8 @@ class PubkyProfileManager: ObservableObject {
         setProfileSetupPending(false)
         hasUnrestoredSession = false
         clearAuthenticatedState()
+        // The wallet, which takes them away too, may still be closing.
+        await PaykitAllowanceNotifier.removeAll().value
     }
 
     // MARK: - Cached Profile Metadata
