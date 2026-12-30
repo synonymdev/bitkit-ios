@@ -68,6 +68,8 @@ final class PaykitPaymentResumes: @unchecked Sendable {
     /// Those still open when it asked last, among them one that was paid but whose end it couldn't write.
     private var lastOpen: Set<String> = []
     private var readsAnswered = 0
+    /// The last of them that wasn't the feed's own, by its number.
+    private var readApart = 0
     /// The last whole read of which all it brought is handled, by its number.
     private var readHandled = 0
     /// How many whole reads there were when Paykit couldn't tell of each payment, until it is asked after the next one.
@@ -216,6 +218,20 @@ final class PaykitPaymentResumes: @unchecked Sendable {
             readsAnswered += 1
             return readsAnswered
         }
+    }
+
+    /// As `feedAnswered`, for a read that isn't the feed's own. It doesn't have Paykit asked by itself, as that would hold up a payment
+    /// by hand.
+    func feedAnsweredApart() {
+        lock.withLock {
+            readsAnswered += 1
+            readApart = readsAnswered
+        }
+    }
+
+    /// Has Paykit asked at once about what the last read that wasn't the feed's own can decide, as before a payment nobody waits for.
+    func askAfterReadApart() {
+        news { $0.readHandled = max($0.readHandled, $0.readApart) }
     }
 
     /// What the whole read with this number brought is handled, or won't be before the next read.

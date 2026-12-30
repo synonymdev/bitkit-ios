@@ -104,7 +104,7 @@ extension NativeWallet: PaykitRequestsWallet {
                 onAnswer(report)
                 // Paykit is asked after the feed's next read or before a payment under an Allowance, as it would hold up one by hand.
                 if report.leavesNothing {
-                    _ = PaykitPaymentResumes.shared.feedAnswered()
+                    PaykitPaymentResumes.shared.feedAnsweredApart()
                 }
             }
         })
@@ -1499,6 +1499,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let prepared = try await prepared(plan, for: id, to: destination, wallet: wallet, needsRead: true)
         // Before its turn, so that a payment by hand doesn't wait for that too.
         await readsUnderWayEnd(of: wallet, by: deadline)
+        // Also after a read that another payment just made, which counts for this one too.
+        resumes.askAfterReadApart()
         await resumes.owedAreAsked(by: deadline)
         return try await paying(prepared, for: id, wallet: wallet, isShown: false) {
             let readsBefore = lock.withLock { readsBegun }
@@ -1836,10 +1838,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             for _ in 0 ..< Self.maxFeedReads where end == .more {
                 end = try await wallet.catchUp()
                 await stopEndedPayments(wallet)
-            }
-            if sinceReturn {
-                // Has Paykit asked at once, as nobody waits for this payment.
-                resumes.feedWasRead(resumes.wholeReads)
             }
             return end
         } catch {
