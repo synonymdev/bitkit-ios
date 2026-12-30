@@ -116,8 +116,18 @@ final class PaykitContactListsTests: XCTestCase {
         /// Whom Paykit was asked about.
         private(set) var askedStandings: [Data] = []
 
+        private var duringStanding: (@Sendable () async -> Void)?
+
+        /// Runs once, while the next peer is asked about.
+        func duringNextStanding(_ run: @escaping @Sendable () async -> Void) {
+            duringStanding = run
+        }
+
         func keptPeer(peer: Data) async throws -> KeptPeer {
             askedStandings.append(peer)
+            let run = duringStanding
+            duringStanding = nil
+            await run?()
             if !standingFailures.isEmpty {
                 throw standingFailures.removeFirst()
             }
@@ -448,6 +458,29 @@ final class PaykitContactListsTests: XCTestCase {
         published = await wallet.published
         XCTAssertEqual(Set(published.map(\.recipient)), Set(people.map(\.bytes)))
         XCTAssertEqual(source.update { $0.backups }, 1)
+    }
+
+    func testAPassUnderWayGivesWayToARunThatSavesMany() async throws {
+        let people = try [key(1), key(2), key(3)]
+        let wallet = try makeWallet(people)
+        let lists = makeLists()
+        let isPublishing = expectation(description: "A list is on its way out")
+        await wallet.holdNextPublish { isPublishing.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isPublishing], timeout: 5)
+
+        let hold = await lists.beginSavingMany()
+        await wallet.releasePublish()
+        await lists.passEnded()
+
+        var published = await wallet.published
+        XCTAssertEqual(published.count, 1, "No other list goes out while contacts are saved")
+
+        await lists.endSavingMany(hold)
+        await lists.passEnded()
+
+        published = await wallet.published
+        XCTAssertEqual(Set(published.map(\.recipient)), Set(people.map(\.bytes)))
     }
 
     func testContactsSavedInARunTheAppWasClosedInGetTheirListsAfterTheNextStart() async throws {
@@ -1273,11 +1306,32 @@ final class PaykitContactListsTests: XCTestCase {
         }
     }
 
-    func testAListPaykitRefusesAsReusedIsMadeAnew() async throws {
+    /// The record has the fresh invoice by then, so a list that waits for the saves would no longer match one Paykit kept.
+    func testAListGoesOutWhenSavesOfManyBeginWhileItsFreshInvoiceIsMade() async throws {
         let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update {
+            $0.now += 24 * 60 * 60 + 1
+            $0.duringInvoice = { _ = await lists.beginSavingMany() }
+        }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt2"])
+    }
+
+    func testAListPaykitRefusesAsReusedIsMadeAnew() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
         await wallet.failNextPublishes([WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
         let lists = makeLists()
         await receive(lists, wallet)
+        // Read anew each time: an instance keeps what it read first.
+        XCTAssertEqual(try PaykitContactListFile(url: file).load().withdrawing, [alice.publicKey], "Paykit may hold their list")
         source.update { $0.now += 60 }
 
         await receive(lists, wallet)
@@ -1285,6 +1339,7 @@ final class PaykitContactListsTests: XCTestCase {
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist2"])
         XCTAssertEqual(published.map(\.invoice), ["lnbcrt2"])
+        XCTAssertEqual(try PaykitContactListFile(url: file).load().withdrawing, [], "The new list took the old one's place")
     }
 
     // MARK: - What Paykit asks for
@@ -2536,6 +2591,24 @@ final class PaykitContactListsTests: XCTestCase {
             XCTAssertEqual(withdrawn, [], "fails=\(fails)")
             XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, given, "fails=\(fails)")
         }
+    }
+
+    func testAContactWhoseEndingAnswerCameAsAnotherOneChangedIsAskedAboutAgainBeforeAnyNewList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.set(standing: .notKept, of: alice.bytes)
+        await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .used)])
+        // A removal that ends owes no pass by itself.
+        await wallet.duringNextStanding { await lists.removalEnded(bob.publicKey) }
+
+        await receive(lists, wallet)
+
+        let (tries, withdrawn, asked) = await (wallet.tries, wallet.withdrawn, wallet.askedStandings)
+        XCTAssertEqual(asked, [alice.bytes, alice.bytes])
+        XCTAssertEqual(tries.count, 1)
+        XCTAssertEqual(withdrawn, [alice.bytes])
     }
 
     func testAContactEndedWhileTheReadStillNamedThemGetsNoNewListAfterwards() async throws {
