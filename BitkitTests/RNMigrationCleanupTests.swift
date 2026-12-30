@@ -210,6 +210,38 @@ final class RNMigrationCleanupTests: XCTestCase {
         XCTAssertTrue(try imported.hasRNMnemonic(), "the import did not end")
     }
 
+    /// The phrase alone can be restored on a phone whose old passphrase exists nowhere else.
+    func testTheReactNativeKeychainStaysWhenItsPassphraseIsAnotherOrUnreadable() throws {
+        let service = try MigrationsService(userDefaults: makeDefaults(isCompleted: true))
+        let entry: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "\(rnWalletName)passphrase",
+            kSecAttrAccount as String: "\(rnWalletName)passphrase",
+        ]
+        try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: "test mnemonic")
+        let mine = Data("mine".utf8)
+        let cases: [(old: Data?, saved: String?, isDeleted: Bool)] = [
+            (mine, nil, false), (mine, "other", false), (nil, "other", false), (Data([0xFF, 0xFE]), nil, false),
+            (mine, "mine", true), (nil, nil, true), (Data(), nil, true),
+        ]
+        for (index, test) in cases.enumerated() {
+            migrations.cleanupRNKeychain()
+            try Keychain.delete(key: .bip39Passphrase(index: 0))
+            createRNKeychainEntry(walletName: rnWalletName, mnemonic: "test mnemonic")
+            if let old = test.old {
+                SecItemAdd(entry.merging([kSecValueData as String: old]) { $1 } as CFDictionary, nil)
+            }
+            if let saved = test.saved {
+                try Keychain.saveString(key: .bip39Passphrase(index: 0), str: saved)
+            }
+            service.removeImportedRNKeychain()
+            XCTAssertEqual(try service.hasRNMnemonic(), !test.isDeleted, "case \(index)")
+            if !test.isDeleted {
+                XCTAssertEqual(try service.loadFromRNKeychain(key: .passphrase(walletName: rnWalletName)), test.old, "case \(index)")
+            }
+        }
+    }
+
     /// The app dies once the seed is saved, or before it is.
     private func dieInTheImport(_ service: MigrationsService, savesSeed: Bool) async {
         struct DiedHere: Error {}

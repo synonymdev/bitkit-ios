@@ -294,13 +294,23 @@ extension MigrationsService {
     }
 
     /// Deletes the React Native seed, passphrase and PIN once this app has them: a wipe does not reach them, so they would
-    /// outlive it. Does nothing unless the import ended and the seed it saved can be read. Also run at each launch, for an
-    /// app that died here and for wallets an earlier version imported.
+    /// outlive it. Does nothing unless the import ended and this app has the same seed and the same passphrase. Also run at
+    /// each launch, for an app that died here and for wallets an earlier version imported.
     func removeImportedRNKeychain() {
-        guard userDefaults.bool(forKey: Self.rnMigrationCompletedKey),
-              let imported = try? loadStringFromRNKeychain(key: .mnemonic(walletName: rnWalletName)),
-              let saved = try? Keychain.loadString(key: .bip39Mnemonic(index: 0)), saved == imported
-        else { return }
+        guard userDefaults.bool(forKey: Self.rnMigrationCompletedKey) else { return }
+        do {
+            guard let imported = try loadStringFromRNKeychain(key: .mnemonic(walletName: rnWalletName)),
+                  try Keychain.loadString(key: .bip39Mnemonic(index: 0)) == imported
+            else { return }
+            let passphrase = try Self.rnPassphrase { try loadFromRNKeychain(key: .passphrase(walletName: rnWalletName)) }
+            guard try passphrase ?? "" == Keychain.loadString(key: .bip39Passphrase(index: 0)) ?? "" else {
+                Logger.warn("Kept the RN keychain: its passphrase is another one", context: "Migration")
+                return
+            }
+        } catch {
+            Logger.warn("Kept the RN keychain, a read failed: \(error)", context: "Migration")
+            return
+        }
         cleanupRNKeychain()
     }
 }
