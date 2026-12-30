@@ -5,8 +5,15 @@ struct CreateProfileView: View {
     /// The pubky the form started over for, as it signed in without a profile under a form for another one.
     @State private var replacedFor: String?
 
+    private let newPubkyLook: @MainActor () -> NewPubkyLook
+
+    /// Tests give a `newPubkyLook` that doesn't ask the network.
+    init(newPubkyLook: @escaping @MainActor () -> NewPubkyLook = { NewPubkyLook() }) {
+        self.newPubkyLook = newPubkyLook
+    }
+
     var body: some View {
-        CreateProfileForm(replace: { replacedFor = $0 })
+        CreateProfileForm(replace: { replacedFor = $0 }, newPubkyLook: newPubkyLook())
             .id(replacedFor)
     }
 }
@@ -31,6 +38,7 @@ private struct CreateProfileForm: View {
     @State private var existingProfile: PubkyProfile?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var avatarImage: UIImage?
+    @State var newPubkyLook: NewPubkyLook
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,6 +61,7 @@ private struct CreateProfileForm: View {
         .task {
             await loadInitialData()
         }
+        .onDisappear { newPubkyLook.leave() }
         .onChange(of: otherPubkyWithoutProfile) { _, publicKey in
             if let publicKey {
                 replace(publicKey)
@@ -61,6 +70,9 @@ private struct CreateProfileForm: View {
         .onChange(of: username) { _, value in
             if let capped = PubkyAppProfileLimits.capped(value, to: PubkyAppProfileLimits.nameLength.upperBound) {
                 username = capped
+            }
+            if !isSaving {
+                newPubkyLook.renew(publicKey: derivedPublicKey)
             }
         }
     }
@@ -229,7 +241,9 @@ private struct CreateProfileForm: View {
     /// "no profile": saving then could replace an existing profile with an empty one.
     private func remoteProfile(publicKey: String) async -> PubkyProfile? {
         guard openedFor != nil || PubkyProfileManager.hasLocalSecretKey(for: publicKey) else {
-            return await pubkyProfile.fetchRemoteProfile(publicKey: publicKey)
+            return await newPubkyLook.profile(publicKey: publicKey) {
+                await pubkyProfile.fetchRemoteProfile(publicKey: publicKey)
+            }
         }
 
         do {
@@ -291,6 +305,62 @@ private struct CreateProfileForm: View {
             Logger.error("Failed to save profile: \(error)", context: "CreateProfileView")
             app.toast(type: .error, title: t("profile__create_error_title"), description: AppViewModel.toastDescription(for: error))
         }
+    }
+}
+
+// MARK: - Look at a New Pubky
+
+/// What the page learns of a new pubky's homeserver record before its sign-up: without a record there is no profile to
+/// read, and a sign-up soon after looks less.
+@MainActor
+final class NewPubkyLook {
+    /// Renews the answer a little before the sign-up stops taking it, after a minute.
+    static let renewAfter: Duration = .seconds(50)
+
+    private let look: (String) async throws -> Bool
+    private let discard: () -> Void
+    private let now: () -> ContinuousClock.Instant
+    /// When the look that found no record answered, until the answer is renewed once or the page is left.
+    private var foundNoneAt: ContinuousClock.Instant?
+
+    init(
+        look: @escaping (String) async throws -> Bool = { try await PubkyService.prepareSignUp(publicKey: $0) },
+        discard: @escaping () -> Void = { PubkyService.discardPreparedSignUp() },
+        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
+        self.look = look
+        self.discard = discard
+        self.now = now
+    }
+
+    /// The profile `read` finds, without reading when the pubky has no record. A look that fails reads.
+    func profile(publicKey: String, read: () async -> PubkyProfile?) async -> PubkyProfile? {
+        foundNoneAt = nil
+        do {
+            if try await look(publicKey) {
+                // The minute the sign-up takes the answer for begins with the answer.
+                foundNoneAt = now()
+                return nil
+            }
+        } catch {
+            Logger.warn("Failed to look up the new pubky's record: \(error)", context: "CreateProfileView")
+        }
+        return await read()
+    }
+
+    /// Looks once more when the answer got old while the user is still on the page.
+    @discardableResult
+    func renew(publicKey: String) -> Task<Void, Never>? {
+        guard let foundNoneAt, now() - foundNoneAt >= Self.renewAfter else { return nil }
+        self.foundNoneAt = nil
+        return Task { [look] in
+            _ = try? await look(publicKey)
+        }
+    }
+
+    func leave() {
+        foundNoneAt = nil
+        discard()
     }
 }
 

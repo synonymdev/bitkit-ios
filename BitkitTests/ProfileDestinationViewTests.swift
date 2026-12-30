@@ -401,7 +401,8 @@ final class ProfileDestinationViewTests: XCTestCase {
     }
 
     private func hostCreateProfile(_ manager: PubkyProfileManager) -> UIWindow {
-        let view = CreateProfileView()
+        // Every pubky has a record here, so the page reads its profile.
+        let view = CreateProfileView(newPubkyLook: { NewPubkyLook(look: { _ in false }, discard: {}) })
             .environmentObject(manager)
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
