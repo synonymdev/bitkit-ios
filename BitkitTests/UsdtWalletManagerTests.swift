@@ -478,7 +478,7 @@ final class UsdtWalletManagerTests: XCTestCase {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         let wallet = SyncingUsdtWallet(noPointer: .init())
-        wallet.transfers = [transfer("saved")]
+        wallet.transfers = [transfer("saved"), transfer("sent", incoming: false, status: .pending)]
         wallet.syncResults = [false, false, true]
         let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
                                         loadCredentials: { throw UsdtError.InvalidCredentials })
@@ -489,22 +489,24 @@ final class UsdtWalletManagerTests: XCTestCase {
         await manager.refresh(includeHistory: true)
         XCTAssertTrue(announced.isEmpty)
 
-        let received = transfer("received", timestamp: 1_800_000_030)
+        let received = [transfer("received", timestamp: 1_800_000_030), transfer("received too", timestamp: 1_800_000_031)]
         // The refresh reads the balance before it syncs the history.
-        wallet.syncedTransfers = [received, transfer("saved"), transfer("discovered", timestamp: 1_700_000_000)]
+        wallet.syncedTransfers = received + [
+            transfer("saved"), transfer("sent", incoming: false), transfer("discovered", timestamp: 1_700_000_000),
+        ]
         wallet.balances = [0, 0, 5]
         clock.addTimeInterval(20)
         await manager.refresh(includeHistory: true)
         XCTAssertFalse(manager.historyComplete)
-        XCTAssertEqual(announced, [received.id])
+        XCTAssertEqual(announced, received.map(\.id))
         await eventually("the balance shows what was received") { manager.balance == 5 }
 
         clock.addTimeInterval(20)
         await manager.refresh(includeHistory: true)
         XCTAssertTrue(manager.historyComplete)
-        XCTAssertEqual(announced, [received.id], "The completing sync must not announce the receipt again")
+        XCTAssertEqual(announced, received.map(\.id), "The completing sync must not announce the receipts again")
         XCTAssertEqual(wallet.syncCalls, 3)
-        XCTAssertEqual(wallet.balanceReads, 4, "By each refresh, and once for the receipt")
+        XCTAssertEqual(wallet.balanceReads, 4, "By each refresh, and once for all that the sync brought")
     }
 
     func testATransferThatIsNoLongerPendingHasTheOpenPaykitPaymentsLookedUp() async throws {
@@ -553,6 +555,36 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(wallet.balanceReads, 2, "Once for each payment, besides the one that failed")
     }
 
+    /// A refresh reads the balance while the read after a payment is still under way.
+    func testTheBalanceReadAfterAPaymentShowsUnlessALaterReadDid() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        for laterFails in [true, false] {
+            let wallet = SyncingUsdtWallet(noPointer: .init())
+            wallet.transfers = [transfer("sent", incoming: false)]
+            wallet.balances = [5, 3]
+            wallet.heldBalances = [0]
+            wallet.failedBalances = laterFails ? [1] : []
+            wallet.balanceFailure = .RateLimited
+            let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                            loadCredentials: { throw UsdtError.InvalidCredentials })
+            await manager.waitForTransfer("sent")
+            await eventually("the payment has the balance read") { wallet.balanceReads == 1 }
+            await manager.refresh()
+            XCTAssertEqual(manager.balance, laterFails ? nil : 3)
+
+            wallet.heldBalances = []
+            if laterFails {
+                await eventually("the read after the payment shows") { manager.balance == 5 }
+            } else {
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(manager.balance, 3)
+            }
+            XCTAssertEqual(wallet.balanceReads, 2)
+        }
+    }
+
+    private static let sync = "a sync of the history"
+
     func testWhateverFindsAPaymentConfirmedReadsTheBalanceAfterIt() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let pending = transfer("sent", incoming: false, status: .pending)
@@ -560,15 +592,23 @@ final class UsdtWalletManagerTests: XCTestCase {
             // The refresh reads the balance before it asks how the payment ended.
             ("a refresh", [pending], 2, { await $0.refresh() }),
             ("a refresh that was running as it was sent", [], 2, { await $0.refresh() }),
+            (Self.sync, [pending], 2, { await $0.refresh(includeHistory: true) }),
             ("a retry", [pending], 1, { try await $0.retryTransfer("sent") }),
             ("the check before USDT is turned off", [pending], 1, { await self.assertStaysOn($0, .cannotDisable) }),
         ]
         for (name, stored, reads, find) in finds {
             let wallet = SyncingUsdtWallet(noPointer: .init())
             wallet.transfers = stored + [transfer("earlier", incoming: false)]
-            wallet.refreshedTransfers = [transfer("sent", incoming: false), transfer("earlier", incoming: false)]
-            wallet.balances = [10]
-            wallet.refreshedBalance = 7
+            let ended = [transfer("sent", incoming: false), transfer("earlier", incoming: false)]
+            if name == Self.sync {
+                // It was still pending as the refresh asked right before.
+                wallet.syncedTransfers = ended
+                wallet.balances = [10, 7]
+            } else {
+                wallet.refreshedTransfers = ended
+                wallet.balances = [10]
+                wallet.refreshedBalance = 7
+            }
             let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
                                             loadCredentials: { throw UsdtError.InvalidCredentials })
 
@@ -585,7 +625,7 @@ final class UsdtWalletManagerTests: XCTestCase {
             let wallet = SyncingUsdtWallet(noPointer: .init())
             wallet.transfers = [transfer("paid", incoming: false)]
             wallet.balances = [0, 0, 5]
-            wallet.heldBalances.withLock { $0 = Set(held) }
+            wallet.heldBalances = Set(held)
             let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
                                             loadCredentials: { throw UsdtError.InvalidCredentials })
             await manager.refresh()
@@ -596,10 +636,10 @@ final class UsdtWalletManagerTests: XCTestCase {
             // A payment has the balance read as well, which ends before the check's own read or after it.
             await manager.waitForTransfer("paid")
             await eventually("the payment has it read") { held.contains(2) ? wallet.balanceReads == 3 : manager.balance == 5 }
-            _ = wallet.heldBalances.withLock { $0.remove(1) }
+            wallet.heldBalances.remove(1)
 
             await check.value
-            wallet.heldBalances.withLock { $0 = [] }
+            wallet.heldBalances = []
             await eventually("the payment's read shows") { manager.balance == 5 }
         }
     }
@@ -608,7 +648,7 @@ final class UsdtWalletManagerTests: XCTestCase {
     func testUsdtIsNotTurnedOffBeforeTheReadAfterAPaymentBegan() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let wallet = SyncingUsdtWallet(noPointer: .init())
-        wallet.heldBalances.withLock { $0 = [1] }
+        wallet.heldBalances = [1]
         wallet.verified = UsdtVerifiedPayment(
             paymentId: "received", transferId: "received", sender: "payer", recipient: "payee", amount: 5, timestamp: 1
         )
@@ -623,7 +663,7 @@ final class UsdtWalletManagerTests: XCTestCase {
         _ = try await manager.verifyPayment(
             binding: binding, proof: UsdtPaymentProof(chainId: "42161", transactionHash: "0x", receiptLogIndex: "1", signature: "0x")
         )
-        wallet.heldBalances.withLock { $0 = [] }
+        wallet.heldBalances = []
 
         await check.value
         XCTAssertEqual(wallet.balanceReads, 2)
@@ -1169,13 +1209,26 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     /// What a send stores, also when it fails after that.
     var sent: UsdtTransfer?
     var sendFails = false
+    private let reads = OSAllocatedUnfairLock(initialState: (count: 0, answers: [UInt64(0)], held: Set<Int>()))
+    var balanceReads: Int {
+        reads.withLock { $0.count }
+    }
+
     /// What each read of the balance answers, the last one from then on.
-    var balances: [UInt64] = [0]
-    var balanceReads = 0
+    var balances: [UInt64] {
+        get { reads.withLock { $0.answers } }
+        set { reads.withLock { $0.answers = newValue } }
+    }
+
     /// Which reads of the balance, counted from 0, don't answer yet.
-    let heldBalances = OSAllocatedUnfairLock<Set<Int>>(initialState: [])
+    var heldBalances: Set<Int> {
+        get { reads.withLock { $0.held } }
+        set { reads.withLock { $0.held = newValue } }
+    }
+
     /// Which reads of the balance, counted from 0, fail.
     var failedBalances: Set<Int> = []
+    var balanceFailure = UsdtError.NetworkUnavailable
     /// What the balance is once the network was asked how the payments ended.
     var refreshedBalance: UInt64?
     /// What a sync of the history stores.
@@ -1199,12 +1252,14 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     }
 
     override func balance() async throws -> UInt64 {
-        let (read, answer) = (balanceReads, balances[min(balanceReads, balances.count - 1)])
-        balanceReads += 1
-        while heldBalances.withLock({ $0.contains(read) }) {
+        let (read, answer) = reads.withLock { reads in
+            defer { reads.count += 1 }
+            return (reads.count, reads.answers[min(reads.count, reads.answers.count - 1)])
+        }
+        while heldBalances.contains(read) {
             try await Task.sleep(for: .milliseconds(5))
         }
-        guard !failedBalances.contains(read) else { throw UsdtError.NetworkUnavailable }
+        guard !failedBalances.contains(read) else { throw balanceFailure }
         return answer
     }
 

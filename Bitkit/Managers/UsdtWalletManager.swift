@@ -76,9 +76,9 @@ final class UsdtWalletManager {
     private var wipeTask: Task<Void, Error>?
     private var nextHistoryRefresh = Date.distantPast
     private var historyRefreshRequested = false
-    /// The confirmed payments the balance was read for, so it is read once for each.
+    /// The confirmed payments the balance was read for, so none has it read again.
     private var balanceReadFor: Set<String> = []
-    /// Counts the balance reads asked for, so one that ends after a later one was asked for shows nothing.
+    /// Counts the balance reads asked for, so one that ends after a later one did shows nothing.
     private var balanceReads = 0
     /// Which of them `balance` was last set by.
     private var balanceRead = 0
@@ -263,10 +263,11 @@ final class UsdtWalletManager {
                 nextHistoryRefresh = now().addingTimeInterval(10)
                 let complete = try await BackgroundTime.during("usdt syncHistory") { try await wallet.syncHistory() }
                 historyComplete = historyComplete || complete
+                // Not the older ones that the history only now brings.
+                let pending = Self.pendingSends(transfers)
                 transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
-                for receipt in announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil) {
-                    readBalanceAfterPayment(receipt.id)
-                }
+                let received = announceReceipts(after: epoch == receiptEpoch ? previousTransfers : nil).map(\.id)
+                readBalance(after: Self.confirmedSends(transfers).intersection(pending).union(received))
             }
             if let settlementError {
                 throw settlementError
@@ -297,12 +298,10 @@ final class UsdtWalletManager {
         Set(transfers.filter { !$0.isIncoming && $0.status == .confirmed }.map(\.id))
     }
 
-    /// Asks how the pending payments ended, and has the balance read for each that is confirmed now and isn't one of `confirmed`.
+    /// Asks how the pending payments ended, and has the balance read when more than those of `confirmed` are confirmed now.
     private func refreshTransfers(of wallet: UsdtWallet, confirmed: Set<String>) async throws {
         transfers = try await BackgroundTime.during("usdt refreshTransfers") { try await wallet.refreshTransfers() }
-        for id in Self.confirmedSends(transfers).subtracting(confirmed) {
-            readBalanceAfterPayment(id)
-        }
+        readBalance(after: Self.confirmedSends(transfers).subtracting(confirmed))
     }
 
     @discardableResult
@@ -526,7 +525,7 @@ final class UsdtWalletManager {
         defer { finishOperation() }
         let verified = try await wallet().verifyPaymentProof(binding: binding, proof: proof)
         if let verified {
-            readBalanceAfterPayment(verified.transferId)
+            readBalance(after: [verified.transferId])
         }
         return verified
     }
@@ -552,7 +551,7 @@ final class UsdtWalletManager {
                 transfers.insert(transfer, at: 0)
                 errorMessage = nil
                 if transfer.status == .confirmed {
-                    readBalanceAfterPayment(transfer.id)
+                    readBalance(after: [transfer.id])
                 }
                 guard transfer.status == .pending, clock.now < deadline else { return }
                 try await Task.sleep(for: .seconds(1))
@@ -569,11 +568,13 @@ final class UsdtWalletManager {
         }
     }
 
-    /// Reads the balance after payment `id`, sent or received, was confirmed: once, and without anything waiting for it.
-    private func readBalanceAfterPayment(_ id: String) {
-        guard !balanceReadFor.contains(id) else { return }
+    /// Reads the balance once after the payments `ids`, sent or received, were confirmed, unless it was read for each of them.
+    /// Nothing waits for it.
+    private func readBalance(after ids: Set<String>) {
+        let ids = ids.subtracting(balanceReadFor)
+        guard !ids.isEmpty else { return }
         do { try beginOperation() } catch { return }
-        balanceReadFor.insert(id)
+        balanceReadFor.formUnion(ids)
         balanceReads += 1
         let read = balanceReads
         Task {
@@ -582,9 +583,10 @@ final class UsdtWalletManager {
                 let wallet = try await wallet()
                 try await withRateLimit { try await updateBalance(from: wallet, read: read) }
             } catch {
-                balanceReadFor.remove(id)
+                balanceReadFor.subtract(ids)
                 nextRefresh = max(nextRefresh, rateLimitedUntil)
-                Logger.warn("Failed to read the USDT balance after payment '\(id)': \(Self.message(for: error))", context: "UsdtWalletManager")
+                let message = Self.message(for: error)
+                Logger.warn("Failed to read the USDT balance after '\(ids.sorted())': \(message)", context: "UsdtWalletManager")
             }
         }
     }
@@ -596,7 +598,8 @@ final class UsdtWalletManager {
 
     private func updateBalance(from wallet: UsdtWallet, read: Int) async throws {
         let current = try await wallet.balance()
-        if read == balanceReads {
+        // A later one can still be under way, or have failed.
+        if read > balanceRead {
             balance = current
             balanceRead = read
         }
