@@ -76,6 +76,22 @@ final class PaykitOnchainRailTests: XCTestCase {
         await fulfillment(of: [looked], timeout: 5)
     }
 
+    /// A status look-up settles an accepted send too, and must not start a sync each time.
+    func testALookUpOfAnAcceptedSavingsPaymentAsksForNoLook() async throws {
+        let txid = try await send(PaykitSavingsChoice(coins: [coin]))
+        // As if the app ended before the record kept the txid, so the look-up settles the send from the journal
+        XCTAssertTrue(sends.update("attempt-1") { $0.txid = nil })
+        let live = rails()
+        let looked = expectation(description: "a look at the chain")
+        looked.isInverted = true
+        live.lookAtSavings = { looked.fulfill() }
+
+        let status = try await live.onchainSend(attemptId: "attempt-1")
+
+        XCTAssertEqual(status, .sent(txid: txid))
+        await fulfillment(of: [looked], timeout: 0.5)
+    }
+
     func testNoOtherCoinsPayWhatThePickedOnesCant() async {
         node.inputs = [coin, OnchainSendInput(txid: String(repeating: "cd", count: 32), vout: 2)]
         await assertNotSent("on-chain send not prepared") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
