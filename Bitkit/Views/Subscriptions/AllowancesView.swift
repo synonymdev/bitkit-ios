@@ -71,6 +71,8 @@ final class PaykitAllowancesModel {
             guard load == loads else { return }
             (entries, hasEntries) = (list.entries, list.refusal == nil)
             if let refusal = list.refusal {
+                // A pause is said only of a list read to the end, not of rows that came after it.
+                self.paused = nil
                 throw refusal
             }
             var shown = try paused.get()
