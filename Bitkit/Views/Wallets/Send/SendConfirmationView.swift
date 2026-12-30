@@ -574,8 +574,8 @@ struct SendConfirmationView: View {
                 }
             }
             // A payment from Savings can open here with no rate, which would leave the swipe loading. It is asked for as the
-            // screen opens, as a switch to Savings made on it loads its own.
-            .task(id: preparingRequest == nil && !isSetupPending) {
+            // screen opens, as a switch to Savings made on it loads its own, and again for another speed named meanwhile.
+            .task(id: preparingRequest == nil && !isSetupPending ? wallet.selectedSpeed : nil) {
                 guard asksForFeeRate, !wallet.feeRateLoadFailed else { return }
                 await loadMissingFeeRate()
             }

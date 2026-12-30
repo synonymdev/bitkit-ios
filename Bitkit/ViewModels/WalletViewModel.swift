@@ -2524,7 +2524,8 @@ class WalletViewModel: ObservableObject {
     func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
         let earlier = speedBeforeChoice ?? selectedSpeed
         selectedSpeed = speed
-        speedBeforeChoice = earlier
+        // Lightning needs no rate, so it is taken at once
+        speedBeforeChoice = speed == .instant ? nil : earlier
         let choice = UUID()
         feeRateChoice = choice
         return choice
@@ -2537,7 +2538,14 @@ class WalletViewModel: ObservableObject {
 
     /// Puts the earlier speed back after the choice's rate could not be read, unless something was chosen since.
     func dropFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
-        guard isCurrentFeeRateChoice(choice, speed: speed), let speedBeforeChoice else { return }
+        guard isCurrentFeeRateChoice(choice, speed: speed) else { return }
+        dropPendingFeeRateChoice()
+    }
+
+    /// Takes back a choice whose rate has not come: the earlier speed returns and a rate that still comes is not written.
+    func dropPendingFeeRateChoice() {
+        guard let speedBeforeChoice else { return }
+        feeRateChoice = nil
         selectedSpeed = speedBeforeChoice
     }
 

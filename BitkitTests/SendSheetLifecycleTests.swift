@@ -724,6 +724,66 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
     }
 
+    func testASpeedLeftOnAFeePageBeforeItsRateCameIsNotTaken() async throws {
+        let rates = Gate()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        // Navigation transitions need a scene-backed window.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        defer {
+            rates.open()
+            close(sheets, window)
+        }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+
+        wallet.resetSendState(speed: .normal)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        wallet.sendAmountSats = 1500
+        flow.navigationPath = [.confirm, .feeRate, .feeCustom]
+        try await Task.sleep(for: .milliseconds(500))
+        // What Continue on the custom fee does before its rate comes
+        let choice = wallet.beginFeeRateChoice(.custom(satsPerVByte: 4))
+
+        flow.navigationPath = [.confirm, .feeRate]
+
+        try await waitUntil { wallet.selectedSpeed == .normal }
+        XCTAssertEqual(wallet.selectedSpeed, .normal)
+        XCTAssertFalse(wallet.isCurrentFeeRateChoice(choice, speed: .custom(satsPerVByte: 4)))
+    }
+
+    /// Dropping a pick puts the speed back while Confirm may be loading the rate of the picked one.
+    func testConfirmAsksAgainWhenTheSpeedItNamesChangesWhileItsRateLoads() async throws {
+        let rates = Gate()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        FeeEstimatesManager().devOverrideFeeEstimates = false
+        // Navigation transitions need a scene-backed window.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        defer {
+            rates.open()
+            close(sheets, window)
+        }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil && !flow.isSetupPending }
+
+        wallet.resetSendState(speed: .normal)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        wallet.sendAmountSats = 1500
+        flow.navigationPath = [.confirm]
+        try await waitUntil { rates.isWaitedOn }
+
+        wallet.selectedSpeed = .slow
+        try await Task.sleep(for: .milliseconds(100))
+        rates.open()
+
+        try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 1)
+    }
+
     /// A hardware wallet pays without the sheet's rate, and Savings is on-chain like it, so no change of source loads one.
     func testLeavingAHardwareWalletForSavingsOnConfirmAsksForTheMissingFeeRate() async throws {
         let rates = Gate()
