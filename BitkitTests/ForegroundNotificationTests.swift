@@ -450,7 +450,7 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     private enum Return: CaseIterable {
-        case staysAway, hasReminder, turnsNotificationsOff, isRefused, refreshesMeanwhile
+        case staysAway, hasReminder, turnsNotificationsOff, isRefused, isRefusedAfterTheFirst, refreshesMeanwhile
     }
 
     /// The same subscription's reminder has the same ID once its pubky is back.
@@ -478,10 +478,17 @@ final class ForegroundNotificationTests: XCTestCase {
             PaykitSubscriptionReminders.Generation.identityLeft()
             let next = PaykitSubscriptionReminders.Generation.shared
             center.whileAdding = {
-                if comesBack == .isRefused {
+                switch comesBack {
+                case .isRefused:
                     throw CancellationError()
-                } else if comesBack == .refreshesMeanwhile {
+                case .isRefusedAfterTheFirst:
+                    answer.finish()
+                    _ = await first.value
+                    throw CancellationError()
+                case .refreshesMeanwhile:
                     await PaykitSubscriptionReminders.refresh(in: next, from: { nil })
+                case .staysAway, .hasReminder, .turnsNotificationsOff:
+                    break
                 }
             }
             if comesBack != .staysAway {
