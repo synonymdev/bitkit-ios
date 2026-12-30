@@ -1129,9 +1129,10 @@ final class SendSheetLifecycleTests: XCTestCase {
             }
             let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
             defer { close(sheets, window) }
+            let spark = SparkStub()
             if isExpired {
                 // Spark covers the amount, but not an expired invoice
-                connect(SparkStub())
+                connect(spark)
             }
             wallet.nodeLifecycleState = .starting
             app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500, isExpired: isExpired)
@@ -1154,6 +1155,7 @@ final class SendSheetLifecycleTests: XCTestCase {
                 XCTAssertFalse(flow.syncTimedOut, name)
             }
             XCTAssertNotNil(sheets.sendSheetItem, "Send stays open: \(name)")
+            withExtendedLifetime(spark) {}
         }
     }
 
