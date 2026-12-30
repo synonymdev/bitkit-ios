@@ -1827,14 +1827,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(outcome, paidOutcome)
     }
 
-    /// `testNewsBeforeAPauseEndsIt` shows that what was heard here ends the first pause.
+    /// `testNewsBeforeAPauseEndsIt` shows that news heard before the first pause ends it.
     func testNewsThatCameDuringTheSendIsNotLost() async throws {
         rails.lightningGate = { [rails = rails!, hash = preimageHash] in rails.ends.send(hash) }
 
-        let outcome = try await pay(until: lightningPaid(), afterLooks: 1, eachWithNewsOf: nil)
+        let outcome = try await pay(until: lightningPaid(), afterLooks: looksOnlyNewsBrings, eachWithNewsOf: preimageHash)
 
         XCTAssertEqual(outcome, paidOutcome)
-        XCTAssertEqual(rails.heardNews, [preimageHash])
+        XCTAssertEqual(rails.heardNews.count, 1 + looksOnlyNewsBrings, "That of the send and of each look")
     }
 
     func testNewsOfAFailedPaymentEndsTheWaitToo() async throws {
