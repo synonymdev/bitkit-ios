@@ -82,9 +82,10 @@ extension LightningService {
         guard try await !mayHaveBeenSent() else { return false }
         if sparkAlonePaysOnceSynced(bolt11: bolt11, amountSats: amountSats) {
             let deadline = ContinuousClock.now + timeout
-            repeat {
+            while true {
                 try await Task.sleep(for: .milliseconds(50))
-            } while ContinuousClock.now < deadline && sparkAlonePaysOnceSynced(bolt11: bolt11, amountSats: amountSats)
+                guard ContinuousClock.now < deadline, sparkAlonePaysOnceSynced(bolt11: bolt11, amountSats: amountSats) else { break }
+            }
             guard try await !mayHaveBeenSent() else { return false }
         }
         // Asked after the read, so it counts what is known now.

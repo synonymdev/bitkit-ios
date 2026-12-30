@@ -217,11 +217,12 @@ final class SparkAlonePaymentTests: XCTestCase {
     func testAnOrdinarySendAsksTheNodeOnceSparksFirstSyncTakesTooLong() async throws {
         spark.listsPayments = false
         syncTimeout = .milliseconds(120)
+        let start = ContinuousClock.now
 
         let paid = try await service.send(bolt11: Self.invoice)
 
         try XCTAssertEqual(paid, invoiceHash)
-        XCTAssertGreaterThan(rounds, 1, "It waited")
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, syncTimeout, "It waited")
         XCTAssertEqual(nodeAsked, 1)
         XCTAssertEqual(spark.sends, 1)
     }
