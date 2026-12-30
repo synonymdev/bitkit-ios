@@ -550,12 +550,14 @@ extension AppViewModel {
     func validateLnurlAmount(_ lnurlPayData: LnurlPayData, amountSats: UInt64) -> Bool {
         guard let refusal = lnurlRefusal(lnurlPayData, amountSats: amountSats) else { return true }
         if refusal == .belowMinimum {
+            let minimum = max(1, lnurlPayData.minSendableSat)
             toast(
                 type: .error,
                 title: t("wallet__lnurl_pay__error_min__title"),
-                description: t(
+                // The screens show whole sats, so a minimum that reads the same as the amount says nothing.
+                description: minimum == amountSats ? nil : t(
                     "wallet__lnurl_pay__error_min__description",
-                    variables: ["amount": CurrencyFormatter.formatSats(max(1, lnurlPayData.minSendableSat))]
+                    variables: ["amount": CurrencyFormatter.formatSats(minimum)]
                 ),
                 accessibilityIdentifier: "LnurlPayAmountTooLowToast"
             )
