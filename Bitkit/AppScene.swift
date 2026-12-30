@@ -1608,7 +1608,7 @@ struct AppScene: View {
 
     /// Takes the alerts of offers away once the user answered them or they ended.
     private func clearSettledOffers() {
-        guard let context = PaykitPushContext.load() else { return }
+        guard Env.paykitPushRelayOrigin != nil, let context = PaykitPushContext.load() else { return }
         Task { await PaykitOpenOffers.clearSettled(of: context) }
     }
 
