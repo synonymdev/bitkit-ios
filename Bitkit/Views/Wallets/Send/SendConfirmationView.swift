@@ -718,9 +718,11 @@ struct SendConfirmationView: View {
                 retainedOrdinarySignedTx = nil
                 guard preparingRequest == nil else { return }
                 Task { await calculateTransactionFee(afterFundingSwitch: true) }
-                // A hardware wallet pays without a rate here, so leaving it for Savings can find none. The source stays
-                // on-chain, so nothing else loads one.
-                if asksForFeeRate, !wallet.feeRateLoadFailed {
+                // Savings and a hardware wallet both pay at the sheet's rate and both are on-chain, so a change between them
+                // can find none with nothing else to load it, also when it ended the load of a switch made just before.
+                if !isSetupPending, app.selectedWalletToPayFrom == .onchain, wallet.selectedFeeRateSatsPerVByte == nil,
+                   ownsSend(), !wallet.feeRateLoadFailed
+                {
                     Task { await loadMissingFeeRate() }
                 }
             }

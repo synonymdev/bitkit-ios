@@ -780,6 +780,38 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
     }
 
+    /// The switch to a hardware wallet ends the load the switch to Savings started, and its review loads none of its own.
+    func testSwitchingOnToAHardwareWalletWhileTheSavingsRateLoadsStillLoadsARate() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let wallet = ControlledSendWallet(operation: .fee)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .lightning
+        wallet.sendAmountSats = 6007
+        wallet.selectedSpeed = .instant
+        wallet.selectedFeeRateSatsPerVByte = 10
+        let hwSend = HwSendCoordinator(retainedSends: .inMemory())
+        let window = host(app: app, wallet: wallet, sheets: sheets, path: .constant([]), hwSend: hwSend)
+        defer {
+            wallet.resume()
+            close(window)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+
+        app.selectedWalletToPayFrom = .onchain
+        try await waitFor(wallet.started)
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+        hwSend.selectWallet("trezor:test-wallet", initialAvailableSats: 1_000_000)
+
+        await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
+        XCTAssertEqual(wallet.selectedFeeRateSatsPerVByte, 2)
+        let defaultSpeed = SettingsViewModel.shared.defaultTransactionSpeed
+        XCTAssertEqual(wallet.feeRateSpeeds, [defaultSpeed, defaultSpeed])
+    }
+
     func testRetiringConfirmationDoesNotPrepareAReplacementPresentation() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -2382,6 +2414,7 @@ private final class ControlledSendWallet: WalletViewModel {
     var feeSats: UInt64 = 10
     private(set) var routingAmounts: [UInt64?] = []
     private(set) var paidInvoices: [String] = []
+    private(set) var feeRateSpeeds: [TransactionSpeed] = []
     var whileCalculatingMax: () -> Void = {}
     var whileLoadingFeeRate: @MainActor () -> Void = {}
 
@@ -2404,6 +2437,7 @@ private final class ControlledSendWallet: WalletViewModel {
     override func refreshAndSyncState() async {}
 
     override func setFeeRate(speed: TransactionSpeed, isCurrentSend: () -> Bool = { true }) async throws {
+        feeRateSpeeds.append(speed)
         if operation == .fee {
             try await suspend()
         }
