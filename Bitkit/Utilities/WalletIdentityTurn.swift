@@ -157,6 +157,10 @@ enum SavedOnchainDisplay {
         defaults.set(0, forKey: "spendableOnchainBalanceSats")
         // The parts of the node and of Spark are told from it while none is saved
         defaults.set(0, forKey: "totalLightningSats")
+        defaults.set(0, forKey: "totalBalanceSats")
+        defaults.set(0, forKey: "maxSendLightningSats")
+        // Not reported yet, see `WalletViewModel`
+        defaults.set(-1, forKey: "maxSendChannelSats")
         CoreOnchainReader.clearSyncTime(defaults: defaults)
         BalanceManager.clearInTransfer(defaults: defaults)
         SparkSentDeposits(defaults: defaults).clear()
