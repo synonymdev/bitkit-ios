@@ -9704,6 +9704,45 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testARestoreTakesTwoCopiesOfARequestAsOne() throws {
+        let payer = try key(2).publicKey
+        func request() -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer, sats: 1500, note: "Coffee", createdAt: paidAt, expiresAt: nil, invoice: "lnbc", address: nil
+            )
+        }
+        let hash = Data(repeating: 7, count: 32)
+        let here = request()
+        let twin = request()
+        var own = here
+        (own.requestHash, own.status) = (hash, .requested)
+        var listed = request()
+        (listed.requestHash, listed.status) = (hash, .requested)
+        var again = request()
+        (again.requestHash, again.status) = (hash, .requested)
+        // What is here, what the backup holds, and the hashes left here.
+        let cases: [(here: [PaykitSentRequest], backup: [PaykitSentRequest], kept: [Data?])] = [
+            // Its copy under another ID belongs to it once its hash is known, not to the twin with the same terms.
+            ([here, twin], [own, listed], [hash, nil]),
+            // Two copies with one hash are one request.
+            ([here], [listed, again], [hash]),
+        ]
+
+        for (present, backup, kept) in cases {
+            for backedUp in [backup, Array(backup.reversed())] {
+                orders = PaykitMemorySentRequests(present)
+                let host = host()
+
+                for _ in 0 ..< 2 {
+                    try host.restore(backedUp)
+
+                    XCTAssertEqual(orders.saved.map(\.id), present.map(\.id))
+                    XCTAssertEqual(orders.saved.map(\.requestHash), kept)
+                }
+            }
+        }
+    }
+
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {
         let order = usdtOrder()
         await start(order, .proofReceived)

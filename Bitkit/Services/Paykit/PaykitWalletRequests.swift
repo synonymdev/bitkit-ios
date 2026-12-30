@@ -2892,41 +2892,43 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Each request of `backedUp` added to `orders`, or filled into the one that is there. Those that match one here by ID or hash
-    /// go first. A send that is unclear here is then matched by its terms only where one copy and one request have them: otherwise
-    /// the order of the copies would say which of them it is.
+    /// go first. A send that is unclear here is then matched by its terms only where one request of the backup and one here have
+    /// them: otherwise the order of the copies would say which of them it is.
     private static func merged(_ backedUp: [PaykitSentRequest], into orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
         func key(_ copy: PaykitSentRequest) -> (String, String) {
             (copy.requestHash?.hex ?? copy.id.uuidString, copy.id.uuidString)
         }
-        var known: [(copy: PaykitSentRequest, index: Int)] = []
+        var filled = orders
+        var matched: Set<Int> = []
         var others: [PaykitSentRequest] = []
         for copy in backedUp.sorted(by: { key($0) < key($1) }) {
             if let index = index(of: copy, in: orders) {
-                known.append((copy, index))
+                filled[index].fill(from: copy)
+                matched.insert(index)
             } else {
                 others.append(copy)
             }
         }
-        let unclear = orders.indices.filter { index in orders[index].isSendUnclear && !known.contains { $0.index == index } }
-        var byTerms: [UUID: Int] = [:]
+        // One whose hash is known here by now belongs to that request.
+        let new = others.filter { index(of: $0, in: filled) == nil }
+        let unclear = filled.indices.filter { filled[$0].isSendUnclear && !matched.contains($0) }
+        var byTerms: [Data: Int] = [:]
         for index in unclear {
-            let fitting = others.filter { hasTerms($0, ofUnclear: orders[index]) }
-            if fitting.count == 1, fitting[0].requestHash != nil, unclear.count(where: { hasTerms(fitting[0], ofUnclear: orders[$0]) }) == 1 {
-                byTerms[fitting[0].id] = index
+            let hashes = Set(new.filter { hasTerms($0, ofUnclear: filled[index]) }.map(\.requestHash))
+            guard hashes.count == 1, let hash = hashes.first ?? nil else { continue }
+            let here = unclear.filter { other in new.contains { $0.requestHash == hash && hasTerms($0, ofUnclear: filled[other]) } }
+            if here.count == 1 {
+                byTerms[hash] = index
             }
-        }
-        var orders = orders
-        for (copy, index) in known {
-            orders[index].fill(from: copy)
         }
         for copy in others {
-            if let index = byTerms[copy.id] ?? index(of: copy, in: orders) {
-                orders[index].fill(from: copy)
+            if let index = copy.requestHash.flatMap({ byTerms[$0] }) ?? index(of: copy, in: filled) {
+                filled[index].fill(from: copy)
             } else {
-                orders.append(copy)
+                filled.append(copy)
             }
         }
-        return orders
+        return filled
     }
 
     /// Where the request with the ID or the hash of a backup's `copy` is.
