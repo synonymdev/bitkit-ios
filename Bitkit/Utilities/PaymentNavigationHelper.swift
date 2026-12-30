@@ -16,7 +16,7 @@ struct PaymentNavigationHelper {
         spendStore: QuickPaySpendStore = .shared,
         coordinator: QuickPayPaymentCoordinator? = nil
     ) -> Bool {
-        guard !app.isRoutingDeepLinkFromLock, !app.isQuickPaySuppressed, !app.mayBeSentBefore,
+        guard !app.isRoutingDeepLinkFromLock, !app.isQuickPaySuppressed, app.wasSentBefore == false,
               let amountSats = QuickPayLimits.paymentAmountSats(app: app), amountSats > 0
         else {
             return false

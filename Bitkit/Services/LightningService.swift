@@ -2493,9 +2493,10 @@ class LightningService: NodeLifecycleService {
         Int(clamping: min(invoice.secondsSinceEpoch(), .max - invoice.expiryTimeSeconds()) + invoice.expiryTimeSeconds())
     }
 
-    /// What a send of `bolt11` asks first: the payment hash where an earlier one paid it, an error where one still can or
-    /// that can't be told, nil where there is none that didn't fail. It doesn't wait for a node that isn't running, whose
-    /// kept hashes answer then.
+    /// What a send of `bolt11` asks first: the payment hash where an earlier one paid it, `DuplicatePayment` where one still
+    /// can, another error where that can't be told, nil where there is none that didn't fail. It doesn't wait for a node that
+    /// isn't running, whose kept hashes answer then. An invoice from before a restore is asked about after its expiry too, as
+    /// a code's address doesn't expire with it.
     func earlierSend(bolt11: String) async throws -> PaymentHash? {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: bolt11)
         return try await settledEarlierAttempt(
@@ -2504,7 +2505,7 @@ class LightningService: NodeLifecycleService {
             bolt11: bolt11,
             sats: nil,
             invoiceCreatedAt: invoice.secondsSinceEpoch(),
-            invoiceExpiresAt: Self.expiresAt(invoice),
+            invoiceExpiresAt: nil,
             asksNode: isRunning
         )
     }

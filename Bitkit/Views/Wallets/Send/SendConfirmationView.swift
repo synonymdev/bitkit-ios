@@ -539,6 +539,7 @@ struct SendConfirmationView: View {
                 swipeProgress: $swipeProgress,
                 resetCount: swipeLock.idleReturns,
                 confirms: swipeConfirms,
+                onSwipe: beginSwipe,
                 onComplete: paySwiped
             )
         }
@@ -576,7 +577,10 @@ struct SendConfirmationView: View {
                 guard isSettled, navigationPath.last != .lnurlPayConfirm, let firstPayment else { return }
                 // The PIN screen cancels this view's own tasks.
                 Task {
-                    await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped)
+                    await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview) {
+                        beginSwipe()
+                        try await paySwiped()
+                    }
                 }
             }
             // A payment from Savings can open here with no rate, which would leave the swipe loading. It is asked for as the
@@ -1193,8 +1197,13 @@ struct SendConfirmationView: View {
         return AnyHashable(terms)
     }
 
-    private func paySwiped() async throws {
+    /// As the finger lifts, so that nothing changes what the swipe pays before `paySwiped` starts.
+    private func beginSwipe() {
         swipeLock.begin()
+        app.stopLeavingLightning()
+    }
+
+    private func paySwiped() async throws {
         defer { swipeLock.end() }
         try await submitPayment()
     }
