@@ -518,11 +518,12 @@ final class QuickPayPaymentCoordinator {
         // An earlier payment failed before this send was refused for it, while the list can still show it as pending, so the list
         // is read again. It alone says how the payment stands.
         if op.refusedAsDuplicate, op.earlierPaymentFailed {
-            for _ in 1 ... 3 where isOpen(op.invoiceHash, in: rows) {
+            for _ in 1 ... 3 where !isTakenOver(op) && isOpen(op.invoiceHash, in: rows) {
                 try? await Task.sleep(for: .milliseconds(500))
                 rows = await loadPaymentRows()
             }
         }
+        guard !isTakenOver(op) else { return }
         let applied: AmbiguousApply = if let record = store.record(matching: op.invoiceHash), let match = settlingRow(of: record, in: rows) {
             applyAmbiguousLookup(
                 record: record,
@@ -567,6 +568,7 @@ final class QuickPayPaymentCoordinator {
         }
         let reserved = store.record(matching: op.invoiceHash)
         let rows = await loadPaymentRows()
+        guard !isTakenOver(op) else { return }
         // The end can have arrived while the list was read, and taken the record with it.
         // A payment reported paid beats the failure of an earlier attempt told before it.
         if let success = reportedPaidFeeSats(op.invoiceHash) != nil ? true : op.terminalSuccess {
@@ -688,6 +690,12 @@ final class QuickPayPaymentCoordinator {
             return true
         }
         return false
+    }
+
+    /// Whether `op` ended while it read the payments and a later operation holds its invoice now, with a reservation and page of
+    /// its own.
+    private func isTakenOver(_ op: InFlightOp) -> Bool {
+        operations[op.invoiceHash].map { $0 !== op } ?? false
     }
 
     private func register(_ op: InFlightOp) {

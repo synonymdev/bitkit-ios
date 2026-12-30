@@ -575,6 +575,54 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(store.spentCentsToday(), 0)
     }
 
+    func testALookUpThatEndsAfterTheInvoiceWasPaidAgainLeavesTheNewReservation() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let holder = CoordinatorHolder()
+        var sends = 0
+        var reads = 0
+        var heldRead: CheckedContinuation<Void, Never>?
+        var heldSend: CheckedContinuation<Void, Never>?
+        let coordinator = QuickPayPaymentCoordinator(store: store, submit: { _, beforeSubmission, _ in
+            sends += 1
+            if sends == 1 {
+                _ = holder.coordinator?.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
+                try beforeSubmission()
+                throw NodeError.DuplicatePayment(message: "dup")
+            }
+            await withCheckedContinuation { heldSend = $0 }
+            throw NodeError.InvalidInvoice(message: "over")
+        }, listRows: {
+            reads += 1
+            if reads == 1 {
+                return [Self.row(invoiceHash, .pending)]
+            }
+            await withCheckedContinuation { heldRead = $0 }
+            return [Self.row(invoiceHash, .failed)]
+        })
+        holder.coordinator = coordinator
+        defer { coordinator.detach() }
+        let wallet = WalletViewModel()
+        let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
+        coordinator.pay(app: appWithInvoice, wallet: wallet, settings: settings, currency: currency,
+                        presentation: presentation(onRoute: { _ in }, onConfirm: { _ in }))
+        await eventually("the list is read again") { heldRead != nil }
+        // The failure arrives during that read, and the invoice is scanned again.
+        coordinator.complete(paymentId: invoiceHash, paymentHash: invoiceHash, success: false)
+        XCTAssertNil(store.record(matching: invoiceHash))
+        coordinator.detach()
+        coordinator.pay(app: appWithInvoice, wallet: wallet, settings: settings, currency: currency,
+                        presentation: presentation(onRoute: { _ in }, onConfirm: { _ in }))
+        await eventually("the second payment waits to be sent") { heldSend != nil }
+
+        try XCTUnwrap(heldRead).resume()
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertNotNil(store.record(matching: invoiceHash))
+        XCTAssertGreaterThan(store.spentCentsToday(), 0)
+        try XCTUnwrap(heldSend).resume()
+        await eventually("the second payment ends") { store.record(matching: invoiceHash) == nil }
+    }
+
     func testAnotherSendsSuccessDuringTheLookUpOfARefusedDuplicateIsntCounted() async throws {
         let invoiceHash = try Self.invoiceHash
         let holder = CoordinatorHolder()
