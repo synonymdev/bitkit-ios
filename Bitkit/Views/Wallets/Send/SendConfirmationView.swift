@@ -1038,9 +1038,9 @@ struct SendConfirmationView: View {
 
             HStack(alignment: .top, spacing: 16) {
                 Button(action: {
-                    if canSwitchWallet {
-                        navigationPath.append(.feeRate)
-                    }
+                    guard canSwitchWallet else { return }
+                    // A speed picked there pays from Savings.
+                    leaveLightning { navigationPath.append(.feeRate) }
                 }) {
                     SendSectionView(t("wallet__send_fee_and_speed")) {
                         HStack(spacing: 0) {
@@ -1129,9 +1129,22 @@ struct SendConfirmationView: View {
 
     private func selectNextFundingSource() {
         guard canSwitchFundingSource else { return }
-        let currentIndex = fundingSources.firstIndex(of: selectedFundingSource)
-        let nextIndex = currentIndex.map { ($0 + 1) % fundingSources.count } ?? 0
-        selectFundingSource(fundingSources[nextIndex])
+        leaveLightning {
+            guard canSwitchFundingSource else { return }
+            let currentIndex = fundingSources.firstIndex(of: selectedFundingSource)
+            let nextIndex = currentIndex.map { ($0 + 1) % fundingSources.count } ?? 0
+            selectFundingSource(fundingSources[nextIndex])
+        }
+    }
+
+    /// `AppViewModel.leaveLightning`, unless Confirm was left or swiped meanwhile.
+    private func leaveLightning(_ leave: @escaping () -> Void) {
+        let visit = screenVisit
+        app.leaveLightning {
+            if !visit.isLeft, isTopScreen, !swipeLock.isRunning {
+                leave()
+            }
+        }
     }
 
     private func selectFundingSource(_ source: SendFundingSource) {

@@ -585,6 +585,52 @@ final class SparkAlonePaymentTests: XCTestCase {
         XCTAssertFalse(try service.hasLdkAttempt(paymentHash: invoiceHash))
     }
 
+    /// Asked before a code with this invoice is paid from Savings. The node isn't running, so the hashes kept of its sends
+    /// answer for it.
+    func testAnInvoiceMayHaveBeenSentUnlessEveryRecordShowsNoSendOrAFailedOne() async throws {
+        let hash = try invoiceHash
+        func activity(_ status: BitkitCore.PaymentState, _ type: BitkitCore.PaymentType = .sent) -> () throws -> Activity? {
+            let activity = Activity.lightning(LightningActivity(
+                walletId: WalletScope.default, id: hash, txType: type, status: status, value: 20, fee: 0, invoice: Self.invoice,
+                message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+            ))
+            return { activity }
+        }
+        func onSpark(_ status: LDKNode.PaymentStatus) -> [Bitkit.ChannelFreeRailPayment] {
+            [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: status, preimage: nil)]
+        }
+        let cases: [(String, Bool, () -> Void)] = [
+            ("never sent", false, {}),
+            ("a sent activity", true, { self.recorded = activity(.succeeded) }),
+            ("a pending activity", true, { self.recorded = activity(.pending) }),
+            ("a failed activity", false, { self.recorded = activity(.failed) }),
+            ("a received activity", false, { self.recorded = activity(.succeeded, .received) }),
+            ("the activity not read", true, { self.recorded = { throw CancellationError() } }),
+            ("a kept node send", true, { self.service.recordLdkAttempt(paymentHash: hash) }),
+            ("node sends not all kept", true, { self.markNeverListed() }),
+            ("paid over Spark", true, { self.spark.payments = onSpark(.succeeded) }),
+            ("pending over Spark", true, { self.spark.payments = onSpark(.pending) }),
+            ("failed over Spark", false, { self.spark.payments = onSpark(.failed) }),
+        ]
+        for (name, expected, arrange) in cases {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.railAttemptsStore.set(1, forKey: Self.listedAtKey)
+            recorded = { nil }
+            spark.payments = []
+            arrange()
+
+            let mayHaveSent = await service.mayHaveSent(bolt11: Self.invoice, paymentHash: hash, activity: { id in
+                XCTAssertEqual(id, hash)
+                return try recorded()
+            })
+
+            XCTAssertEqual(mayHaveSent, expected, name)
+        }
+        XCTAssertEqual(nodeAsked, 0)
+        XCTAssertEqual(spark.sends, 0)
+    }
+
     private func markNeverListed() {
         service.railAttemptsStore.removeObject(forKey: Self.listedAtKey)
     }

@@ -166,6 +166,8 @@ struct ScanPaymentOperations {
     var canRouteThroughSpark: @MainActor () -> Bool = { PaykitRouteService.canRouteThroughSpark }
     /// A QuickPay already tracks this payment hash, so a rescan replays its status.
     var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
+    /// Whether this invoice may have a Lightning payment that went through or still can.
+    var mayHaveSent: @MainActor (_ bolt11: String, _ paymentHash: String) async -> Bool = { _, _ in false }
     var detailsLimit = LnurlHelper.detailsLimit
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
@@ -195,7 +197,8 @@ struct ScanPaymentOperations {
                 )
             },
             canSendLightning: lightningService.canSend,
-            sparkAlonePays: lightningService.sparkAlonePays
+            sparkAlonePays: lightningService.sparkAlonePays,
+            mayHaveSent: { await lightningService.mayHaveSent(bolt11: $0, paymentHash: $1) }
         )
     }
 }
@@ -235,6 +238,9 @@ class AppViewModel: ObservableObject {
     }
 
     private(set) var didRejectScannedPayment = false
+    /// The invoice of the scanned code may have been sent before, so the code is only reviewed over Lightning, where the
+    /// swipe shows the earlier payment.
+    @Published private(set) var mayBeSentBefore = false
     /// The contact's payment was read while the node was off, so what can pay it isn't known: Send waits for the node and
     /// reads it again.
     @Published private(set) var contactPaymentAwaitsNode = false
@@ -1429,6 +1435,21 @@ extension AppViewModel {
                         return
                     }
 
+                    // Paykit tells a contact's payments apart itself.
+                    if lnNetworkMatch, contactPaymentContext == nil, !paysNowOrLater(lightningInvoice, paymentState) {
+                        let mayBeSentBefore = await mayHaveSent(lightningInvoice)
+                        try ensureScannedDataHandlingOwnership(
+                            handlingId,
+                            claimedContactPaymentContext: claimedContactPaymentContext,
+                            isCurrentScan: isCurrentScanGeneration
+                        )
+                        if mayBeSentBefore {
+                            handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice)
+                            self.mayBeSentBefore = true
+                            return
+                        }
+                    }
+
                     if lnNetworkMatch, !lightningInvoice.isExpired,
                        contactPaymentContext?.acceptsLightningInvoiceAmount(satoshis: lightningInvoice.amountSatoshis) != false
                     {
@@ -1736,6 +1757,55 @@ extension AppViewModel {
         return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats > amountSats
     }
 
+    /// Whether a code's invoice is still paid over Lightning, now or once the node or a channel is back, and doesn't leave the
+    /// code to Savings.
+    private func paysNowOrLater(_ invoice: LightningInvoice, _ state: ScanPaymentState) -> Bool {
+        guard !invoice.isExpired else { return false }
+        if scanPaymentOperations.canSendLightning(invoice.amountSatoshis) {
+            return true
+        }
+        return state.isNodeRunning
+            ? Self.awaitsChannel(state, amountSats: invoice.amountSatoshis)
+            : !Self.onlySparkCanPayAndCannot(state, canSendLightning: false)
+    }
+
+    private func mayHaveSent(_ invoice: LightningInvoice) async -> Bool {
+        let paymentHash = invoice.paymentHash.hex
+        if scanPaymentOperations.hasOpenQuickPay(paymentHash) {
+            return true
+        }
+        return await scanPaymentOperations.mayHaveSent(invoice.bolt11, paymentHash)
+    }
+
+    /// The invoice of a code that Savings or a hardware wallet could pay too, while Spending does.
+    var unifiedInvoiceOnLightning: LightningInvoice? {
+        guard contactPaymentContext == nil, scannedOnchainInvoice != nil, selectedWalletToPayFrom == .lightning else { return nil }
+        return scannedLightningInvoice
+    }
+
+    /// Asked before a code moves to Savings or a hardware wallet. Where its invoice may have been sent before, they are no
+    /// longer offered. Also true once another payment or source took over meanwhile.
+    func staysOnLightning() async -> Bool {
+        guard let invoice = unifiedInvoiceOnLightning else { return false }
+        let generation = sendStateGeneration
+        let mayBeSentBefore = await mayHaveSent(invoice)
+        guard sendStateGeneration == generation, unifiedInvoiceOnLightning != nil else { return true }
+        guard mayBeSentBefore else { return false }
+        scannedOnchainInvoice = nil
+        self.mayBeSentBefore = true
+        return true
+    }
+
+    /// Runs `leave`, which moves the payment to Savings or a hardware wallet, unless it stays on Lightning.
+    func leaveLightning(_ leave: @escaping () -> Void) {
+        guard unifiedInvoiceOnLightning != nil else { return leave() }
+        Task {
+            if await !staysOnLightning() {
+                leave()
+            }
+        }
+    }
+
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
         selectedWalletToPayFrom = .onchain
         scannedOnchainInvoice = invoice
@@ -2029,6 +2099,7 @@ extension AppViewModel {
         paykitPaymentTerms = nil
         scannedLightningInvoice = nil
         scannedOnchainInvoice = nil
+        mayBeSentBefore = false
         selectedWalletToPayFrom = .onchain // Reset to default
         lnurlPayData = nil
         contactLnurlPayload = nil

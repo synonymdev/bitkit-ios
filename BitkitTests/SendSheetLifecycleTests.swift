@@ -1113,6 +1113,41 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(flow.hwSend?.isActive, true)
     }
 
+    /// The node runs after the review opened, and Spending turns out not to cover the code, which a hardware wallet would.
+    func testACodeSpendingCantPayGoesToSavingsOnlyIfItsInvoiceWasNeverSent() async throws {
+        for (route, mayHaveSent) in [(SendRoute.confirm, true), (.quickpay, true), (.confirm, false)] {
+            var asked = 0
+            var operations = NodeStub().operations()
+            operations.mayHaveSent = { _, _ in
+                asked += 1
+                return mayHaveSent
+            }
+            let (app, sheets, _, window, wallet) = try makeHost(scanPaymentOperations: operations, hardware: fundedHardware(sats: 50000))
+            defer { close(sheets, window) }
+            wallet.nodeLifecycleState = .starting
+            app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500)
+            app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+            app.selectedWalletToPayFrom = .lightning
+            sheets.showSheet(.send, data: SendConfig(view: route))
+            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+            try await waitUntil { flow.setupTask != nil }
+            XCTAssertEqual(asked, 0)
+
+            wallet.nodeLifecycleState = .running
+            try await waitUntil { asked > 0 && !flow.fallbackAwaitsEarlierSend }
+
+            XCTAssertEqual(asked, 1)
+            XCTAssertEqual(app.selectedWalletToPayFrom, mayHaveSent ? .lightning : .onchain)
+            XCTAssertEqual(app.scannedLightningInvoice != nil, mayHaveSent)
+            XCTAssertEqual(app.scannedOnchainInvoice == nil, mayHaveSent)
+            if mayHaveSent {
+                XCTAssertEqual(flow.navigationPath.last ?? flow.rootRoute, .confirm)
+                XCTAssertFalse(flow.syncTimedOut)
+            }
+            XCTAssertNotNil(sheets.sendSheetItem, "Send stays open")
+        }
+    }
+
     func testAHeldLightningPaymentGoesOnOnceSparkIsReady() async throws {
         let node = NodeStub()
         let spark = SparkStub()

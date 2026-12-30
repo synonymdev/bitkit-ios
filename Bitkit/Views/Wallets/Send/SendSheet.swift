@@ -108,6 +108,8 @@ final class SendPresentationState {
     var quickPayAwaitsValidation = false
     /// A unified invoice Spending can't pay waits for the first Savings sync before it falls back, with Spending still selected.
     var fallbackAwaitsSavings = false
+    /// Before that, the wallet is asked whether the invoice may have been sent before.
+    var fallbackAwaitsEarlierSend = false
     /// The first Savings sync found the Spending review unpayable while a screen on top of Confirm showed, so it is
     /// decided again when Confirm shows.
     var rechecksSpendingOnConfirm = false
@@ -512,6 +514,9 @@ struct SendSheet: View {
         ) {
             return waits
         }
+        if flow.fallbackAwaitsEarlierSend {
+            return true
+        }
         // QuickPay pays as it appears, which comes before the node-start validation can pick another route
         if Self.holdsQuickPay(
             route: route,
@@ -555,7 +560,7 @@ struct SendSheet: View {
             isNodeRunning: wallet.nodeLifecycleState == .running,
             isLightningPayment: isLightningPayment,
             hasAnyChannels: Self.channelCanPay(app.contactPaymentContext, paysBySwap: app.paykitSwapRoute != nil)
-                && ((wallet.channels?.isEmpty == false) || wallet.channelCount > 0),
+                && ((wallet.channels?.isEmpty == false) || wallet.channelCount > 0) && !app.mayBeSentBefore,
             hasUsableChannels: wallet.hasUsableChannels,
             sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount),
             isPaykitPayment: app.contactPaymentContext != nil && !sparkAlonePaysScannedInvoice
@@ -1726,6 +1731,8 @@ struct SendSheet: View {
         if canFallBackToOnchain {
             flow.channelWaitExpired = true
             fallback = validatePaymentAfterSync(ignoreChannelWait: true)
+            // Its answer goes on with the timeout
+            guard !flow.fallbackAwaitsEarlierSend else { return }
         }
         if Self.timeoutShowsConnectionIssues(fallback: fallback, isWaitingForSavings: isWaitingForSavings) {
             flow.syncTimedOut = true
@@ -1827,9 +1834,10 @@ struct SendSheet: View {
     /// For lightning: falls back to onchain for unified invoices, shows error for pure lightning invoices
     /// For onchain: validates balance and shows error if insufficient
     /// Pass `ignoreChannelWait: true` to validate even while channels are unusable (sync timeout).
+    /// A unified invoice falls back only with `isSurelyUnsent`, which `askForEarlierSend` passes.
     @discardableResult
-    private func validatePaymentAfterSync(ignoreChannelWait: Bool = false) -> PaymentValidationResult {
-        guard !flow.isResumingAcceptedOrdinarySend else { return .ready }
+    private func validatePaymentAfterSync(ignoreChannelWait: Bool = false, isSurelyUnsent: Bool = false) -> PaymentValidationResult {
+        guard !flow.isResumingAcceptedOrdinarySend, !app.mayBeSentBefore else { return .ready }
         guard !holdsContactPayment else { return .waiting }
         flow.fallbackAwaitsSavings = false
         if app.paykitUsesUsdt || (app.contactPaymentPicksSource && currentRoot == .amount && flow.navigationPath.isEmpty) {
@@ -1884,6 +1892,10 @@ struct SendSheet: View {
             if !canSend {
                 // For unified invoices, fall back to onchain
                 if let onchainInvoice = app.scannedOnchainInvoice {
+                    if !isSurelyUnsent, app.unifiedInvoiceOnLightning != nil {
+                        askForEarlierSend(ignoreChannelWait: ignoreChannelWait)
+                        return .waiting
+                    }
                     let savingsAmount = request == nil
                         ? onchainInvoice.amountSatoshis
                         : app.contactPaymentContext?.requestedSats(.onchain) ?? onchainInvoice.amountSatoshis
@@ -1979,6 +1991,31 @@ struct SendSheet: View {
 
         flow.hasValidatedAfterSync = true
         return .ready
+    }
+
+    /// A unified invoice Spending can't pay stays on Lightning where it may have been sent before, and is otherwise validated
+    /// again, which falls back to Savings.
+    private func askForEarlierSend(ignoreChannelWait: Bool) {
+        guard !flow.fallbackAwaitsEarlierSend else { return }
+        flow.fallbackAwaitsEarlierSend = true
+        let generation = app.sendStateGeneration
+        Task {
+            let staysOnLightning = await app.staysOnLightning()
+            flow.fallbackAwaitsEarlierSend = false
+            guard isCurrentPresentation, app.sendStateGeneration == generation else { return }
+            let route = flow.navigationPath.last ?? currentRoot
+            guard !staysOnLightning else {
+                if app.mayBeSentBefore, route == .quickpay {
+                    showHeldPayment(at: .confirm)
+                }
+                return
+            }
+            guard Self.reviewsBitcoinTarget(route), wallet.nodeLifecycleState == .running, !hasSubmittedPayment else { return }
+            let result = validatePaymentAfterSync(ignoreChannelWait: ignoreChannelWait, isSurelyUnsent: true)
+            if ignoreChannelWait, shouldShowSyncOverlay, Self.timeoutShowsConnectionIssues(fallback: result) {
+                flow.syncTimedOut = true
+            }
+        }
     }
 
     private func requestPinCheck() async -> Bool {
