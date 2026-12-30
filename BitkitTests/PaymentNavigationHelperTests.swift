@@ -441,6 +441,51 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertEqual(app.sendStateGeneration, replacementGeneration)
     }
 
+    func testAManualContinueDecodesBesideItsFeeRate() async throws {
+        for (waits, fails) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (answer, giveAnswer) = AsyncStream.makeStream(of: Void.self)
+            var (isDecoded, isLoaded, isDone) = (false, false, false)
+            var told: [Bool] = []
+            let continued = Task {
+                defer { isDone = true }
+                try await SendEnterManuallyView.decodeBesideFeeRate(
+                    loadFeeRate: {
+                        for await _ in answer {}
+                        isLoaded = true
+                    },
+                    decode: {
+                        isDecoded = true
+                        if fails {
+                            throw AppError(message: "Undecodable", debugMessage: nil)
+                        }
+                    },
+                    waitsForFeeRate: {
+                        told.append($0)
+                        return waits
+                    }
+                )
+            }
+
+            await eventually("it decodes while the fee rate loads") { isDecoded }
+            if !waits {
+                await eventually("it goes on without the fee rate") { isDone }
+                XCTAssertFalse(isLoaded)
+            } else {
+                await eventually("it was asked whether it waits") { !told.isEmpty }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertFalse(isDone, "It waits for the fee rate")
+            }
+            giveAnswer.finish()
+
+            switch await continued.result {
+            case .success: XCTAssertFalse(fails)
+            case .failure: XCTAssertTrue(fails)
+            }
+            await eventually("the fee rate loaded") { isLoaded }
+            XCTAssertEqual(told, [!fails])
+        }
+    }
+
     func testLockCheckTurnsFalseOnceTheAppLocks() {
         let app = AppViewModel()
         let isBeforeLock = app.lockCheck()

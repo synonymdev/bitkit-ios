@@ -140,6 +140,29 @@ struct SendEnterManuallyView: View {
         isShowing && path == pathAtContinue
     }
 
+    /// Decodes a Continue's input at once, its fee rate loading beside it. `waitsForFeeRate`, told whether the input was
+    /// decoded, says whether what follows needs that load to have ended.
+    @MainActor
+    static func decodeBesideFeeRate(
+        loadFeeRate: @escaping @MainActor () async -> Void,
+        decode: () async throws -> Void,
+        waitsForFeeRate: (_ isDecoded: Bool) -> Bool
+    ) async throws {
+        let load = Task { await loadFeeRate() }
+        var failure: Error?
+        do {
+            try await decode()
+        } catch {
+            failure = error
+        }
+        if waitsForFeeRate(failure == nil) {
+            await load.value
+        }
+        if let failure {
+            throw failure
+        }
+    }
+
     func handleContinue() async {
         let uri = app.normalizeManualEntry(app.manualEntryInput).removingLightningSchemes()
 
@@ -180,31 +203,35 @@ struct SendEnterManuallyView: View {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
             let defaultSpeed = settings.defaultTransactionSpeed
-            do {
-                try await wallet.setFeeRate(speed: defaultSpeed) {
-                    isCurrentContinue() || Self.abandonedLookupFillsRate(
-                        feeRate: wallet.selectedFeeRateSatsPerVByte,
-                        selectedSpeed: wallet.selectedSpeed,
-                        defaultSpeed: defaultSpeed
+            try await Self.decodeBesideFeeRate(
+                loadFeeRate: {
+                    do {
+                        try await wallet.setFeeRate(speed: defaultSpeed) {
+                            isCurrentContinue() || Self.abandonedLookupFillsRate(
+                                feeRate: wallet.selectedFeeRateSatsPerVByte,
+                                selectedSpeed: wallet.selectedSpeed,
+                                defaultSpeed: defaultSpeed
+                            )
+                        }
+                    } catch {
+                        Logger.error("Failed to set default fee rate: \(error)")
+                    }
+                },
+                decode: {
+                    try await app.handleScannedData(
+                        uri,
+                        scope: hwSend.isActive ? .onchainPayments : .unrestricted,
+                        alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+                        // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
+                        hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
+                        sendPresentationID: presentationID,
+                        isCurrentScan: isCurrentContinue
                     )
+                },
+                // Spending needs no fee rate. An abandoned Continue waits, so that its reload never overlaps this lookup.
+                waitsForFeeRate: { isDecoded in
+                    !isCurrentContinue() || (isDecoded && (hwSend.isActive || app.selectedWalletToPayFrom != .lightning))
                 }
-            } catch {
-                Logger.error("Failed to set default fee rate: \(error)")
-            }
-
-            guard sheets.activeSheetConfiguration?.presentationID == presentationID, isBeforeLock() else { return }
-            guard ownsVisit() else {
-                abandonContinue()
-                return
-            }
-            try await app.handleScannedData(
-                uri,
-                scope: hwSend.isActive ? .onchainPayments : .unrestricted,
-                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
-                // Manual entry admits a request before the first sync, so its Savings refusal waits for that sync too
-                hasSyncedSavings: hwSend.isActive || wallet.hasSyncedOnchainSinceStart,
-                sendPresentationID: presentationID,
-                isCurrentScan: isCurrentContinue
             )
 
             guard isBeforeLock() else { return }
