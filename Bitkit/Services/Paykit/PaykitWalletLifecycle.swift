@@ -16,6 +16,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var leave: @Sendable (Wallet) async -> Void = { _ in }
         /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
+        /// Called as soon as such a close is asked for, as it can wait for one before it.
+        var leaveAsked: @Sendable () -> Void = {}
         /// Called at such a close as soon as nobody gets the wallet any more, also when none is open: what the close still does can
         /// wait for a server.
         var leaving: @Sendable () -> Void = {}
@@ -188,6 +190,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         isUnreached = false
         attempt?.end(identityLeaves: identityLeaves, appLeaves: appLeaves, takesBack: !onlyTeardown)
         attempt = nil
+        if identityLeaves {
+            operations.leaveAsked()
+        }
         try await run(.close(
             identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, onlyTeardown: onlyTeardown, installed, then: body
         ))

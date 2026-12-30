@@ -572,6 +572,36 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         }
     }
 
+    /// As when the app went to the background just before.
+    @MainActor
+    func testASignOutEndsAPaymentOnItsWayAlsoBehindACloseThatWaitsForIt() async {
+        let (told, operations) = (PaykitToldPayments(), PaykitWalletService.operations)
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" }, close: { _ in }, leaveAsked: operations.leaveAsked, leaving: operations.leaving, feed: { _, _ in },
+            removeStore: {}, drain: { await PaykitWalletService.drain(toldPayments: told) }
+        ))
+        await lifecycle.start()
+        let delivery = OSAllocatedUnfairLock<PaykitNoticeDelivery?>(initialState: nil)
+        let telling = told.once("a1") {
+            await withCheckedContinuation { waiting in delivery.withLock { $0 = PaykitNoticeDelivery(waiting) } }
+        }
+        await eventually("it is on its way") { delivery.withLock { $0 } != nil }
+        let pause = Task { await lifecycle.pause() }
+        await eventually("the wallet closes for the background") { await lifecycle.wallet == nil }
+
+        let signedOut = expectation(description: "Signed out")
+        Task {
+            await lifecycle.shutdown(identityLeaves: true)
+            signedOut.fulfill()
+        }
+        await fulfillment(of: [signedOut], timeout: 5)
+
+        delivery.withLock { $0 }?.end(isTold: true)
+        let isTold = await telling.value
+        XCTAssertFalse(isTold)
+        await pause.value
+    }
+
     /// With notifications off the app itself shows it, which nobody would read behind the PIN screen. Behind another message it is
     /// only queued.
     @MainActor

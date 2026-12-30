@@ -1180,6 +1180,7 @@ final class PaykitWalletService: Sendable {
             }
         },
         identityLeaves: { await takeBackAtSignOut(from: $0) },
+        leaveAsked: { PaykitNoticeDelivery.identityLeaves() },
         leaving: {
             // Neither its requests nor its contacts' names show from here on, however long the rest takes. The lists wait for no payment any
             // more, none starts, and none is told.
