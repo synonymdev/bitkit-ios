@@ -17,7 +17,8 @@ final class AddressTypeSettingsTests: XCTestCase {
         snapshotAppDefaultsDomain()
         settings.resetToDefaults()
         settings.addressTypeWork = OnchainAddressTypeWork(
-            wallet: { ObservingBackend() }, node: ObservingBackend(), hasNode: { false }, isHistoryComplete: { true }, accountAdded: {}
+            wallet: { ObservingBackend() }, node: ObservingBackend(), hasNode: { false }, hasNoChannels: { true },
+            isHistoryComplete: { true }, accountAdded: {}
         )
         addTeardownBlock { @MainActor in SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork() }
     }

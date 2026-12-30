@@ -8,6 +8,9 @@ struct OnchainAddressTypeWork {
     /// ldk-node, which follows the on-chain wallet: it pays closed channels to its own addresses.
     var node: any OnchainBackend = LdkOnchainBackend.shared
     var hasNode: @MainActor () -> Bool = { LightningService.shared.hasNode }
+    /// The node pays a closed channel to an address of the type that was selected when the channel was opened, and a restore
+    /// does not tell which one that was. False also while the channels are not known.
+    var hasNoChannels: @MainActor () -> Bool = { LightningService.shared.channels?.isEmpty == true }
     /// The node may have read the setting already and does not take a change yet.
     var isNodeStarting: @MainActor () -> Bool = { LightningService.shared.isStarting }
     /// How long the removal of a type waits for a node that began to start during it.

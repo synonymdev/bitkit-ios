@@ -28,8 +28,8 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         wallet.onTypeChange = { [weak self] in try self?.step("wallet \($0)") }
         node.onTypeChange = { [weak self] in try self?.step("node \($0)") }
         settings.addressTypeWork = OnchainAddressTypeWork(
-            wallet: { [wallet] in wallet }, node: node, hasNode: { true }, isNodeStarting: { false }, isHistoryComplete: { true },
-            accountAdded: { [weak self] in self?.steps.append("look") }
+            wallet: { [wallet] in wallet }, node: node, hasNode: { true }, hasNoChannels: { true }, isNodeStarting: { false },
+            isHistoryComplete: { true }, accountAdded: { [weak self] in self?.steps.append("look") }
         )
         addTeardownBlock { @MainActor in
             SettingsViewModel.shared.addressTypeWork = OnchainAddressTypeWork()
@@ -170,6 +170,21 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
             XCTAssertEqual(saved, enabled ? "nativeSegwit+taproot+legacy" : "nativeSegwit+legacy")
             XCTAssertFalse(settings.isChangingAddressType)
         }
+    }
+
+    /// A channel opened while Taproot was selected pays its close there.
+    func testTheCleanupOfARestoreKeepsEveryTypeWhileTheNodeHasAChannel() async {
+        settings.addressTypesToMonitor = [.nativeSegwit, .taproot]
+        settings.addressTypeWork.hasNoChannels = { false }
+        var isDone = await settings.pruneEmptyAddressTypesAfterRestore()
+        XCTAssertFalse(isDone, "It is asked again")
+        XCTAssertEqual(saved, "nativeSegwit+taproot")
+        XCTAssertEqual(steps, [])
+
+        settings.addressTypeWork.hasNoChannels = { true }
+        isDone = await settings.pruneEmptyAddressTypesAfterRestore()
+        XCTAssertTrue(isDone)
+        XCTAssertEqual(saved, "nativeSegwit")
     }
 
     func testTheCleanupOfARestoreKeepsATypeTheSettingGotBack() async {

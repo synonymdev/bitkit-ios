@@ -749,10 +749,11 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     /// After restore, disables monitoring for address types with zero balance. Native SegWit, which Lightning needs, and
-    /// the selected type stay. Answers whether it looked at every type, so that it need not run again.
+    /// the selected type stay, and every type while the node has a channel. Answers whether it looked at every type, so that
+    /// it need not run again.
     @discardableResult
     func pruneEmptyAddressTypesAfterRestore(using backend: (any OnchainBackend)? = nil) async -> Bool {
-        guard !isChangingAddressType, !addressTypeWork.isNodeStarting() else { return false }
+        guard !isChangingAddressType, !addressTypeWork.isNodeStarting(), addressTypeWork.hasNoChannels() else { return false }
 
         let isSameWallet = addressTypeWork.sameWallet()
         let onchainBackend = backend ?? onchainBackend
