@@ -61,12 +61,15 @@ final class OnchainReadinessSourceTests: XCTestCase {
         changes["unavailable"] = { $0.state = .unavailable(.other) }
         changes["never synced"] = { $0.syncedOnce = false }
         changes["scan owed"] = { $0.scanOwed = true }
-        changes["import owed"] = { $0.importOwed = true }
         for (name, change) in changes {
             var readiness = OnchainReadiness.ready
             change(&readiness)
             XCTAssertFalse(readiness.isHistoryComplete, name)
         }
+        // The scan found what was paid. An import that can never be read would leave every type on for good
+        var importing = OnchainReadiness.ready
+        importing.importOwed = true
+        XCTAssertTrue(importing.isHistoryComplete)
     }
 
     func testACancelIsAlsoRefusedWhileAScanRuns() {

@@ -655,11 +655,6 @@ actor OnchainSendAttemptService {
                 // The approved transaction is sent as it is, or not at all.
                 prepared = reapproved
                 try checkWallet(wallet, index: walletIndex, sendingWallet: sendingWallet)
-                if let spendable = try await wallet.spendableOnchainInputs(),
-                   !Set(reapproved.inputs).isSubset(of: spendable)
-                {
-                    throw OnchainSendCandidateUnavailable()
-                }
             } else if isMaxAmount {
                 prepared = try await wallet.prepareSendAll(
                     address: address, satsPerVByte: UInt64(satsPerVbyte), utxos: utxosToSpend, deadline: paymentDeadline

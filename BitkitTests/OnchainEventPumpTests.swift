@@ -2029,6 +2029,86 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(activities.notices, [notice(2)])
     }
 
+    func testWhatTheLookFoundIsQuietAlsoWhenAnotherDrainReadsIt() async throws {
+        try await assertTheLookIsQuiet(appDies: false)
+    }
+
+    func testWhatTheLookFoundIsQuietAlsoWhenTheAppDiesBeforeItIsRead() async throws {
+        try await assertTheLookIsQuiet(appDies: true)
+    }
+
+    /// The scan is on record, and its own drain reads nothing.
+    private func assertTheLookIsQuiet(appDies: Bool) async throws {
+        var wallet = try await restore()
+        try await service.sync()
+        XCTAssertFalse(try floorRecord().scanEventsUnread, "no scan is on record")
+        wallet.fullScanEvents = [Events.received(1)]
+        wallet.listEventsError = OnchainWalletError.Persistence(reason: "died")
+        try await service.runOwedScan()
+        XCTAssertFalse(try floorRecord().isScanOwed(nativeSegwit))
+        XCTAssertTrue(try floorRecord().scanEventsUnread)
+        XCTAssertNil(activities.activity(1))
+
+        if appDies {
+            let left = wallet.pendingEvents
+            try await service.stop()
+            wallet = core.willOpen()
+            wallet.tipHeight = 100
+            wallet.addEvents(left)
+            _ = try await service.open(walletIndex: 0)
+        } else {
+            wallet.listEventsError = nil
+            _ = try await service.drainEvents()
+        }
+        XCTAssertNotNil(activities.activity(1))
+        XCTAssertEqual(activities.notices, [])
+        XCTAssertFalse(try floorRecord().scanEventsUnread)
+
+        wallet.syncEvents = [Events.received(2)]
+        try await service.sync()
+        XCTAssertEqual(activities.notices, [notice(2)], "what comes after the look is announced")
+    }
+
+    func testADrainThatReadTheEndBeforeTheScanKeepsTheLookOpen() async throws {
+        let wallet = try await restore()
+        try await service.sync()
+        wallet.fullScanEvents = [Events.received(1)]
+        let hold = Hold()
+        wallet.listedNoEventsHold = hold
+        let service = try XCTUnwrap(service)
+        let drain = Task { try await service.drainEvents() }
+        await hold.waitUntilReached()
+
+        let scan = Task { try await service.runOwedScan() }
+        for _ in 0 ..< 500 where try !floorRecord().scanEventsUnread {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(try floorRecord().scanEventsUnread)
+        hold.release()
+        _ = try await drain.value
+        _ = try await scan.value
+
+        XCTAssertNotNil(activities.activity(1))
+        XCTAssertEqual(activities.notices, [])
+        XCTAssertFalse(try floorRecord().scanEventsUnread)
+    }
+
+    func testADrainThatFailsKeepsTheLookOpen() async throws {
+        let wallet = try await restore()
+        try await service.sync()
+        wallet.fullScanEvents = [Events.received(1)]
+        activities.isDatabaseDown = true
+        try await service.runOwedScan()
+        await service.drainEventsLogged()
+        XCTAssertTrue(try floorRecord().scanEventsUnread)
+
+        activities.isDatabaseDown = false
+        try await service.sync()
+        XCTAssertNotNil(activities.activity(1)?.seenAt)
+        XCTAssertEqual(activities.notices, [])
+        XCTAssertFalse(try floorRecord().scanEventsUnread)
+    }
+
     func testAnEventOfTheLookThatCouldNotBeAppliedIsStillQuietAfterIt() async throws {
         let wallet = try await restore()
         wallet.syncEvents = [Events.received(1)]
@@ -2055,6 +2135,9 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertFalse(floors.withLostStore().owesRestoreLook(of: accounts), "no restore any more")
         floors.unlistedHidden = true
         XCTAssertFalse(floors.owesRestoreLook(of: accounts))
+        floors.scanEventsUnread = true
+        XCTAssertTrue(floors.owesRestoreLook(of: accounts), "what the scan found was not read")
+        XCTAssertFalse(floors.withLostStore().scanEventsUnread)
     }
 
     /// The wallet is not complete before the scan ends, and a payment made meanwhile is seen first in its block.
@@ -2287,7 +2370,7 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         XCTAssertEqual(wallet.electrumUrl, settings.electrumUrl)
     }
 
-    func testNothingIsHiddenWhileAScanOrTheImportIsOwed() async throws {
+    func testNothingIsHiddenWhileAScanIsOwedAndAnImportThatFailsHoldsNothingBack() async throws {
         let wallet = try await openUsedSeed()
         settings.ldkReadError = OnchainWalletError.Connection(reason: "down")
         wallet.fullScanError = OnchainWalletError.Connection(reason: "down")
@@ -2297,17 +2380,13 @@ final class OnchainEventPumpServiceTests: XCTestCase {
         } catch {}
         XCTAssertEqual(activities.activity(2)?.doesExist, true)
 
-        // The scan ran, the import has no answer yet
-        wallet.fullScanError = nil
-        try await service.runOwedScan()
-        XCTAssertEqual(activities.activity(2)?.doesExist, true)
         XCTAssertEqual(try floorRecord().unlistedHidden, false)
         XCTAssertFalse(wallet.eventCalls.contains("transactions"))
 
-        // The import and the scan it owes are through
-        settings.ldkReadError = nil
-        try await service.importLdkIndexes()
-        try await service.syncAndScan()
+        // The scan ran, the import has no answer and may never get one. It stays owed
+        wallet.fullScanError = nil
+        try await service.runOwedScan()
+        XCTAssertTrue(try floorRecord().importOwed)
         XCTAssertEqual(activities.activity(2)?.doesExist, false)
         XCTAssertEqual(try floorRecord().unlistedHidden, true)
     }

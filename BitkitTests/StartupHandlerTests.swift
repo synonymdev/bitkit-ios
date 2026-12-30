@@ -69,8 +69,12 @@ final class StartupHandlerTests: XCTestCase {
         }
         snapshotAppDefaultsDomain()
         try Keychain.delete(key: seed)
+        // As a restore leaves them that the app did not live to end
+        LightningService.shared.markSparkHistoryUnseeded()
 
         let mnemonic = try await StartupHandler.createNewWallet(bip39Passphrase: "first", walletIndex: walletIndex)
+        XCTAssertNil(LightningService.shared.sparkRestoredAt)
+        XCTAssertNil(LightningService.shared.sparkHistoryUnseededSince)
         do {
             _ = try await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: walletIndex)
             XCTFail("Created a second wallet")
@@ -147,6 +151,7 @@ final class StartupHandlerTests: XCTestCase {
             XCTAssertEqual(error as? WalletSeedError, .refused)
         }
         XCTAssertFalse(wallet.isRestoringWallet)
+        XCTAssertEqual(wallet.nodeLifecycleState, .stopped, "nothing is being set up")
         XCTAssertNil(UserDefaults.standard.string(forKey: "addressTypesToMonitor"))
         XCTAssertFalse(try Keychain.exists(key: seed))
 

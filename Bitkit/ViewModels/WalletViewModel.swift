@@ -406,6 +406,7 @@ class WalletViewModel: ObservableObject {
     /// Runs `save`, which stores the seed the user restores. When it fails there is no restore: a wallet created next must
     /// not start as a restored one.
     func restoreSeed(_ save: () async throws -> Void) async throws {
+        let state = nodeLifecycleState
         nodeLifecycleState = .initializing
         isRestoringWallet = true
 
@@ -420,6 +421,7 @@ class WalletViewModel: ObservableObject {
             try setWalletExistsState()
         } catch {
             isRestoringWallet = false
+            nodeLifecycleState = state
             LightningService.shared.clearSparkRestore()
             BackupService.shared.setRestoring(false)
             throw error

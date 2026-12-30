@@ -68,6 +68,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// The accounts whose stored index of ldk-node was refused and that owed a scan for it. The index is read again at
     /// each start of the node, and the same refusal must not cost a scan each time.
     var refusedIndex: Set<String> = []
+    /// A scan that owed the look of a restore is on record, and the events up to its end were not all read yet. They are
+    /// from before that end, whichever drain reads them, also when the app starts again in between. A lost store clears it.
+    var scanEventsUnread = false
 
     /// As many unused addresses after the known index as the first sync asks for.
     static let maxHandedOutEarly: UInt32 = 20
@@ -182,8 +185,9 @@ struct OnchainWalletFloors: Codable, Equatable {
     /// sync finds it. `unlistedHidden` is set after that and stays, so a scan owed later does not make this true again. It is
     /// not set while a used address type is switched off: switching that type on makes this true until its scan ends.
     /// A watch-only account does not count, it owes a scan again whenever it is revealed further.
+    /// The look ends with the last event it stored, see `scanEventsUnread`.
     func owesRestoreLook(of accounts: [OnchainAccount]) -> Bool {
-        isRestored && !unlistedHidden && accounts.contains { $0.accountIndex == 0 && isScanOwed($0) }
+        scanEventsUnread || isRestored && !unlistedHidden && accounts.contains { $0.accountIndex == 0 && isScanOwed($0) }
     }
 
     /// A sync or a scan ended with the chain at `tip`. The first one counts, also of a wallet that is not complete: whichever
@@ -230,6 +234,7 @@ struct OnchainWalletFloors: Codable, Equatable {
         copy.restoreTip = nil
         copy.nodeStarted = false
         copy.indexed = []
+        copy.scanEventsUnread = false
         copy.handedOutEarly = [:]
         copy.syncedOnce = false
         copy.completeOnce = false
@@ -415,5 +420,6 @@ extension OnchainWalletFloors {
         restoreTip = try container.decodeIfPresent(UInt32.self, forKey: .restoreTip)
         syncOwed = try container.decodeIfPresent(Set<String>.self, forKey: .syncOwed) ?? []
         refusedIndex = try container.decodeIfPresent(Set<String>.self, forKey: .refusedIndex) ?? []
+        scanEventsUnread = try container.decodeIfPresent(Bool.self, forKey: .scanEventsUnread) ?? false
     }
 }

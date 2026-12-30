@@ -250,6 +250,26 @@ final class OnchainWalletFactsTests: XCTestCase {
         await assertHandsOutNothing()
     }
 
+    /// The scan ended the look, and the wallet hands out addresses before the import has its answer.
+    func testAnImportAfterTheScanNeverHandsAnAddressOutAgain() async throws {
+        for (imported, next) in [(UInt32(1), UInt32(3)), (40, 41)] {
+            try await service.wipe(walletIndex: 0)
+            settings.ldkReadError = URLError(.timedOut)
+            try await open()
+            try await service.syncAndScan()
+            for expected in UInt32(0) ... 2 {
+                await assertHandsOut(expected)
+            }
+            settings.ldkReadError = nil
+            settings.ldkIndexes = [index("native_segwit", imported)]
+            try await service.importLdkIndexes()
+            let facts = try await service.facts()
+            XCTAssertFalse(facts.importOwed)
+            try await service.syncAndScan()
+            await assertHandsOut(next)
+        }
+    }
+
     func testAScanAndTheFactItSetsAreOneWrite() async throws {
         settings.ldkReadError = URLError(.timedOut)
         let wallet = try await open()
@@ -422,6 +442,17 @@ final class OnchainWalletFactsTests: XCTestCase {
     }
 
     // MARK: - Property
+
+    /// A restore that gave up, and then a wallet created on a phone that could not write the created mark.
+    func testAWalletWhoseRecordWasForgottenIsNoRestoredOne() async throws {
+        try await service.wipeForUsedSeed(walletIndex: 0)
+        XCTAssertTrue(try record().isRestored)
+        try await service.forgetRecord(walletIndex: 0)
+        _ = try await open()
+        let facts = try await service.facts()
+        XCTAssertFalse(facts.isRestored)
+        XCTAssertTrue(facts.scanOwed, "nothing says that it is new")
+    }
 
     /// While the record is kept no index is handed out twice; none at or below the last paid or imported one ever; and
     /// none at all before an import or a scan told the wallet what was handed out.

@@ -70,6 +70,7 @@ private final class RecordingPhone: @unchecked Sendable {
                 await self.pause()
             },
             markCreated: { _, mnemonic, passphrase in try self.step("mark") { $0.marked = "\(mnemonic) \(passphrase ?? "")" } },
+            forgetRecord: { _, _ in try self.step("forget the record") },
             openOnchainWallet: { _ in try? self.step("open") },
             deletePassphrase: { _ in try self.step("delete passphrase") { $0._passphrase = nil } },
             savePassphrase: { _, passphrase in
@@ -116,7 +117,7 @@ final class WalletSeedWriterTests: XCTestCase {
         phone.diesBefore = "mark"
         try await phone.writer().create(walletIndex: 0, mnemonic: "words", passphrase: nil) {}
         XCTAssertEqual(phone.seed, "words")
-        XCTAssertEqual(phone.steps.last, "open")
+        XCTAssertEqual(phone.steps, ["stop", "forget the record", "delete passphrase", "save seed", "open"])
     }
 
     /// The first open can take long, and a wipe that is asked for meanwhile must not wait for it.
@@ -403,6 +404,9 @@ final class WalletSeedWriterTests: XCTestCase {
         defaults.set("bc1qold", forKey: "onchainAddress")
         defaults.set("bitcoin:bc1qold", forKey: "bip21")
         defaults.set(7, forKey: "totalLightningSats")
+        defaults.set(5007, forKey: "totalBalanceSats")
+        defaults.set(6, forKey: "maxSendLightningSats")
+        defaults.set(4, forKey: "maxSendChannelSats")
         defaults.set("bc1qold", forKey: "spentReceiveAddress")
         shown.setLastShown("bc1qold")
         XCTAssertEqual(shown.tell(address: "bc1qtold", sats: 5, listed: []), 5)
@@ -419,6 +423,9 @@ final class WalletSeedWriterTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: "totalOnchainSats") as? Int, 0)
         XCTAssertEqual(defaults.string(forKey: "bip21"), "")
         XCTAssertEqual(defaults.object(forKey: "totalLightningSats") as? Int, 0)
+        XCTAssertEqual(defaults.object(forKey: "totalBalanceSats") as? Int, 0)
+        XCTAssertEqual(defaults.object(forKey: "maxSendLightningSats") as? Int, 0)
+        XCTAssertEqual(defaults.object(forKey: "maxSendChannelSats") as? Int, -1, "no limit was reported")
         XCTAssertEqual(defaults.string(forKey: "spentReceiveAddress"), "")
     }
 

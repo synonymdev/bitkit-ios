@@ -43,8 +43,11 @@ struct OnchainReadiness: Equatable, Sendable {
 
     /// The wallet was looked at, and it has found everything it ever will from before this moment. Address types without
     /// money may be switched off then. False for a wallet that is not open: owing nothing is no knowledge there.
+    ///
+    /// An import that is still owed does not count: the scan found what was paid, and an import that can never be read
+    /// would hold this back for good.
     var isHistoryComplete: Bool {
-        isOpen && state == .ready && syncedOnce && !scanOwed && !importOwed
+        isOpen && state == .ready && syncedOnce && !scanOwed
     }
 
     /// The number shown is not final.

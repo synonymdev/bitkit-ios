@@ -1577,7 +1577,7 @@
 "wallet__onchain_unavailable" = "Não é possível abrir a sua poupança neste momento. Os seus bitcoins estão seguros. Reinicie a Bitkit para tentar novamente.";
 "wallet__onchain_unavailable_storage" = "Não é possível abrir a sua poupança neste momento. Os seus bitcoins estão seguros. Liberte espaço de armazenamento e reinicie a Bitkit.";
 "wallet__onchain_catching_up" = "Os seus bitcoins estão seguros. A sua poupança ainda está a sincronizar. Poderá enviar da poupança quando terminar.";
-"wallet__onchain_retry_invalid_fee" = "Introduza uma taxa em número inteiro entre 1 e 4 294 967 295 sat/vB.";
+"wallet__onchain_retry_invalid_fee" = "Introduza uma taxa em número inteiro entre 1 e {max} sat/vB.";
 "wallet__onchain_retry_max_note" = "Repetir {amount} sats para {address} com as mesmas moedas originais e a taxa original de {fee} sat/vB. Enviar tudo não deixa moedas para uma taxa mais alta sem reduzir o montante do destinatário. O montante mantém-se. Isto não pode criar um pagamento separado.";
 "usdt__address" = "Endereço do destinatário";
 "usdt__amount" = "Montante";

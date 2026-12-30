@@ -198,6 +198,12 @@ actor OnchainWalletService: OnchainBackend {
         Logger.info("Wiped on-chain wallet \(walletIndex) for a restored seed", context: Self.context)
     }
 
+    /// Removes the record of `walletIndex`, which has no seed. A restore that gave up leaves one that says the wallet was
+    /// restored. For a new wallet whose created mark cannot be written, as nothing else would tell them apart.
+    func forgetRecord(walletIndex: Int, within limit: Duration? = nil) async throws {
+        try await storeTurn.withTurn(within: limit) { try floorStore.remove(walletIndex: walletIndex) }
+    }
+
     private func wipeLocked(walletIndex: Int, within limit: Duration?) async throws {
         if opened?.walletIndex == walletIndex {
             try await stopLocked()
@@ -373,8 +379,6 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     private func scan(_ open: OpenedWallet, stopGap: UInt32) async throws {
-        // Asked before the scan pays for it: an event that an earlier drain could not apply is from before its end
-        let owedRestoreLook = await (try? owesRestoreLook(open)) ?? false
         do {
             // Cleared once the result is on record and before the events are applied, which syncs need not wait for
             defer { open.work.isScanning = false }
@@ -384,7 +388,7 @@ actor OnchainWalletService: OnchainBackend {
             await drainEventsLogged()
             throw error
         }
-        await drainEventsLogged(owedRestoreLook: owedRestoreLook)
+        await drainEventsLogged()
     }
 
     private func scanAndRecord(_ open: OpenedWallet, stopGap: UInt32) async throws {
@@ -419,12 +423,15 @@ actor OnchainWalletService: OnchainBackend {
             let loaded = try await Self.loadedAccounts(wallet)
             try updateFloors(open) {
                 var floors = $0.scanned(stopGap: stopGap, accounts: covered).synced(synced)
+                // Also for an event of before that an earlier drain could not apply
+                floors.scanEventsUnread = $0.owesRestoreLook(of: loaded)
                 // In the same write: a wallet that owes no scan and is not complete would never become complete
                 if !loaded.contains(where: floors.isScanOwed) {
                     floors.completeOnce = true
                 }
                 return floors.withRestoreTip(result.tipHeight)
             }
+            open.work.scansRecorded += 1
             Logger.info("Ran full scan with stop gap \(stopGap) of \(covered.count) accounts", context: Self.context)
         }
     }
@@ -495,24 +502,33 @@ actor OnchainWalletService: OnchainBackend {
     /// `sync`, `runOwedScan` and `setElectrumServer` do this themselves and only log a failure; this call reports it.
     @discardableResult
     func drainEvents() async throws -> OnchainEventDrainResult {
-        try await drainEvents(owedRestoreLook: false)
-    }
-
-    /// `owedRestoreLook`: the look of the restore was owed when the scan began whose events these are.
-    private func drainEvents(owedRestoreLook: Bool) async throws -> OnchainEventDrainResult {
         let open = try requireOpen()
+        let scansBefore = open.work.scansRecorded
         let owesLook = try await owesRestoreLook(open)
-        return try await pump.drain(
-            open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight, owesRestoreLook: owedRestoreLook || owesLook
+        let result = try await pump.drain(
+            open.wallet, walletIndex: open.walletIndex, historyHeight: floors(open).historyHeight, owesRestoreLook: owesLook
         ) { [weak self] in
             await self?.isOpen(open.wallet) == true
         }
+        // A scan recorded meanwhile can have left more. Its own drain ends the mark, or the next one when this write fails
+        if !result.leftSome, open.work.scansRecorded == scansBefore, (try? floors(open).scanEventsUnread) == true {
+            do {
+                try updateFloors(open) {
+                    var floors = $0
+                    floors.scanEventsUnread = false
+                    return floors
+                }
+            } catch {
+                Logger.warn("Failed to record that the events of a scan were read: \(Self.redacted(error))", context: Self.context)
+            }
+        }
+        return result
     }
 
     private func owesRestoreLook(_ open: OpenedWallet) async throws -> Bool {
         let floors = try floors(open)
         // Nothing more is asked of any other wallet
-        guard floors.isRestored, !floors.unlistedHidden else { return false }
+        guard floors.isRestored, !floors.unlistedHidden || floors.scanEventsUnread else { return false }
         return try await floors.owesRestoreLook(of: Self.loadedAccounts(open.wallet))
     }
 
@@ -536,8 +552,8 @@ actor OnchainWalletService: OnchainBackend {
         await pump.setEffects(effects)
     }
 
-    /// Once per store of a seed that was used before, when every loaded account has had its scan and its import:
-    /// the wallet's list is then everything the seed has, and an unconfirmed activity that is not in it belongs to a
+    /// Once per store of a seed that was used before, when every loaded account has had its scan: the
+    /// wallet's list is then everything the seed has, and an unconfirmed activity that is not in it belongs to a
     /// transaction that is gone, see `OnchainEventPump.hideUnlisted`. The store keeps what its full scan found, so
     /// the list is as complete after a later sync, and a step that failed or that the app did not live to run is
     /// made up for then. Nothing else depends on it: a failure is logged and leaves the mark unset.
@@ -548,7 +564,8 @@ actor OnchainWalletService: OnchainBackend {
                 let floors = try floors(open)
                 guard floors.requiredGap != nil, !floors.unlistedHidden else { return }
                 let loaded = try await Self.loadedAccounts(open.wallet)
-                guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isImportOwed($0) || floors.isSyncOwed($0) }) else { return }
+                // An owed import holds nothing back, it may never be read. It asks for a look of its own when it raises a floor
+                guard !loaded.contains(where: { floors.isScanOwed($0) || floors.isSyncOwed($0) }) else { return }
                 // The same for an address type that handed out addresses and is switched off now: the wallet looks once
                 // the type is loaded again
                 let reserved = try environment.reservedIndexes()
@@ -579,10 +596,10 @@ actor OnchainWalletService: OnchainBackend {
     }
 
     /// As `drainEvents`, for whoever does not depend on it: a failure is logged, and the next sync applies what is left.
-    func drainEventsLogged(owedRestoreLook: Bool = false) async {
+    func drainEventsLogged() async {
         guard opened != nil else { return }
         do {
-            let skipped = try await drainEvents(owedRestoreLook: owedRestoreLook).skippedTxids
+            let skipped = try await drainEvents().skippedTxids
             if !skipped.isEmpty {
                 Logger.warn("Gave up \(skipped.count) on-chain events", context: Self.context)
             }
@@ -1343,13 +1360,20 @@ actor OnchainWalletService: OnchainBackend {
     func cpfpFeeRate(parentTxid: String, ownSatsPerVByte: UInt64?) async throws -> UInt64 {
         let open = try wallet()
         do {
-            return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true, destinationAddress: nil))
-        } catch OnchainWalletError.FeeEstimateUnavailable {
-            guard let ownSatsPerVByte, ownSatsPerVByte > 0 else { throw OnchainWalletError.FeeEstimateUnavailable }
-            Logger.info("The server has no fee estimate, using the app's rate for the boost", context: Self.context)
-            return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRateForTarget(
-                parentTxid: parentTxid, targetFeeRate: Self.feeRate(satsPerVByte: ownSatsPerVByte), destinationAddress: nil
-            ))
+            do {
+                return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRate(parentTxid: parentTxid, urgent: true, destinationAddress: nil))
+            } catch OnchainWalletError.FeeEstimateUnavailable {
+                guard let ownSatsPerVByte, ownSatsPerVByte > 0 else { throw OnchainWalletError.FeeEstimateUnavailable }
+                Logger.info("The server has no fee estimate, using the app's rate for the boost", context: Self.context)
+                return try await Self.satsPerVByteCeil(open.calculateCpfpFeeRateForTarget(
+                    parentTxid: parentTxid, targetFeeRate: Self.feeRate(satsPerVByte: ownSatsPerVByte), destinationAddress: nil
+                ))
+            }
+        } catch OnchainWalletError.TransactionFeeUnknown {
+            // No rate for both together can be told, so the child pays the app's rate for itself
+            guard let ownSatsPerVByte, ownSatsPerVByte > 0 else { throw OnchainWalletError.TransactionFeeUnknown }
+            Logger.info("The fee of the received payment is not known, boosting it at the app's rate", context: Self.context)
+            return ownSatsPerVByte
         }
     }
 
@@ -1970,6 +1994,8 @@ private struct OpenedWallet {
 /// What runs on the network for one opened wallet. Only the service reads and changes it.
 private final class NetworkWork: @unchecked Sendable {
     var isScanning = false
+    /// Counts the scans on record, for a drain that has to know of one that ended meanwhile.
+    var scansRecorded = 0
     /// Syncs that began and did not end, also those that wait for the import.
     var syncs = 0
     var serverChanges = 0
