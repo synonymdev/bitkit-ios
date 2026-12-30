@@ -2847,6 +2847,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    private static func key(_ order: PaykitSentRequest) -> String {
+        order.requestHash?.hex ?? order.id.uuidString
+    }
+
     /// The requests with `backedUp` merged in. All but their USDT transfers is merged first, which nothing else depends on. Then
     /// each transfer goes to one request and each request gets one, in an order that doesn't depend on that of the copies, and none
     /// that the request's own receipt doesn't name. One whose payments aren't known takes a transfer only from who has that same
@@ -2884,33 +2888,34 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let copies = backedUp.compactMap { copy in
             index(of: copy, in: result).map { (index: $0, copy: copy, isPaid: copy.status == .paid || copy.paidAtMs != nil) }
         }
-        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, if that one is still
-        // free and no request holds it here, and unless two receipts name the one held, which then stays.
-        for (index, order) in orders.enumerated() {
+        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, unless two receipts
+        // name the one held. That other one is given at once, where it is free and each request that holds it here got another: only then
+        // is the one held let go. In the order of the hashes, not the phone's.
+        for (index, order) in orders.enumerated().sorted(by: { key($0.element) < key($1.element) }) {
             guard let held = order.usdtReceived else { continue }
-            let isReplaced = namings[held.transfer, default: 0] < 2 && order.status != .paid && order.paidAtMs == nil &&
-                copies.contains { entry in
-                    guard entry.index == index, entry.isPaid, let other = entry.copy.usdtReceived?.transfer else { return false }
-                    return !given.contains(other) && !orders.contains { $0.usdtReceived?.transfer == other }
+            if namings[held.transfer, default: 0] < 2, order.status != .paid, order.paidAtMs == nil {
+                let paid = copies.filter { $0.index == index && $0.isPaid }.map(\.copy)
+                for copy in paid.sorted(by: { ($0.usdtReceived?.transfer ?? "") < ($1.usdtReceived?.transfer ?? "") }) {
+                    let isHeld = orders.indices.contains { other in
+                        orders[other].usdtReceived?.transfer == copy.usdtReceived?.transfer && result[other].usdtReceived == nil
+                    }
+                    if !isHeld {
+                        give(copy.usdtReceived, to: index, from: copy.receipt?.msgId)
+                    }
                 }
-            if !isReplaced {
-                give(held, to: index, from: order.receipt?.msgId)
             }
+            give(held, to: index, from: order.receipt?.msgId)
         }
         // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid.
         func rank(_ entry: (index: Int, copy: PaykitSentRequest, isPaid: Bool)) -> (Int, Int, String, String) {
             let order = result[entry.index]
             return (
-                order.receipt == nil ? 1 : 0, entry.isPaid ? 0 : 1, order.requestHash?.hex ?? order.id.uuidString,
+                order.receipt == nil ? 1 : 0, entry.isPaid ? 0 : 1, key(order),
                 entry.copy.usdtReceived?.transfer ?? ""
             )
         }
         for entry in copies.sorted(by: { rank($0) < rank($1) }) {
             give(entry.copy.usdtReceived, to: entry.index, from: entry.copy.receipt?.msgId)
-        }
-        // One that was to be replaced stays after all, when the one replacing it went to another request.
-        for (index, order) in orders.enumerated() {
-            give(order.usdtReceived, to: index, from: order.receipt?.msgId)
         }
         return result
     }
@@ -2919,13 +2924,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// go first. A send that is unclear here is then matched by its terms only where one request of the backup and one here have
     /// them: otherwise the order of the copies would say which of them it is.
     private static func merged(_ backedUp: [PaykitSentRequest], into orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
-        func key(_ copy: PaykitSentRequest) -> (String, String) {
-            (copy.requestHash?.hex ?? copy.id.uuidString, copy.id.uuidString)
-        }
         var filled = orders
         var matched: Set<Int> = []
         var others: [PaykitSentRequest] = []
-        for copy in backedUp.sorted(by: { key($0) < key($1) }) {
+        for copy in backedUp.sorted(by: { (key($0), $0.id.uuidString) < (key($1), $1.id.uuidString) }) {
             if let index = index(of: copy, in: orders) {
                 filled[index].fill(from: copy)
                 matched.insert(index)
