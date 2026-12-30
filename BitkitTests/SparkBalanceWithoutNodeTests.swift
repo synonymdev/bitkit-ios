@@ -725,6 +725,12 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
 
             await wallet.updateBalanceState()
             XCTAssertEqual(wallet.totalBalanceSats, 38530, "From before: \(isFromBefore)")
+
+            WalletViewModel.sparkMoveBegins()
+            WalletViewModel.sparkMoveEnds()
+            await readNode(isRunning: true, savings: 30000)
+            await wallet.updateBalanceState()
+            XCTAssertEqual(wallet.totalBalanceSats, 30000, "What the node reports after the next transfer counts")
         }
     }
 
