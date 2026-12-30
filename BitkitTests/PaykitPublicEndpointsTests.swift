@@ -997,14 +997,24 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         try lists.update { $0.identity = "pubky\(String(repeating: "b", count: 52))" }
         left = await isLeft()
         XCTAssertFalse(left, "It's another identity's")
+        let push = PaykitPushContext.Store(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        try FileManager.default.createDirectory(at: push.directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: push.directory) }
+        let context = PaykitPushContext(identity: identity, appId: FakePublicWallet.appId, includesUsdt: false, names: [:], title: "", body: "")
+        try push.save(context)
+        try push.suspend(context.installation)
         for (appLeaves, isRemoved) in [(false, false), (true, false), (true, true)] {
             var enrollment = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
             enrollment.appId = FakePublicWallet.appId
             enrollment.removedAppId = isRemoved ? FakePublicWallet.appId : nil
             let opens = await PaykitWalletService.opensOnceMore(
-                enrollment, of: identity, appLeaves: appLeaves, endpoints: endpoints, lists: lists
+                enrollment, of: identity, appLeaves: appLeaves, push: nil, endpoints: endpoints, lists: lists
             )
             XCTAssertEqual(opens, appLeaves && !isRemoved, "Only one that leaves for good has to say whether another phone took over")
+            let withdraws = await PaykitWalletService.opensOnceMore(
+                enrollment, of: identity, appLeaves: appLeaves, push: push, endpoints: endpoints, lists: lists
+            )
+            XCTAssertEqual(withdraws, !isRemoved, "A remaining push registration alone needs withdrawal on sign-out")
         }
     }
 

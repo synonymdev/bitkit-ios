@@ -153,6 +153,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
+    /// A wake may have read the feed while this process was gone. The marker belongs to the wallet's directory.
+    private var wakeCheck: URL {
+        PaykitWalletWake.missedAllowanceCheck(in: file.url.deletingLastPathComponent())
+    }
+
     /// The looks for waiting messages, one before each read of the feed.
     private struct Looks {
         var readsUnderWay = 0
@@ -981,7 +986,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var isAnyToRead = false
         try mutateState { state in
             let new = Set(paying.allowances.filter { Self.isNew($0, in: state) }.map(\.record.hex))
-            if looks.missed > 0 || state.hasMissedLook == true, !new.isSubset(of: state.stoppedAllowances) {
+            if !new.isSubset(of: state.stoppedAllowances),
+               looks.missed > 0 || state.hasMissedLook == true || FileManager.default.fileExists(atPath: wakeCheck.path)
+            {
                 state.stoppedAllowances.formUnion(new)
                 isAnyStopped = true
             }
@@ -1100,9 +1107,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     ///
     /// The look doesn't count for more than `isOneRead`: the second one can judge what the first one brought.
     func beginRead(of wallet: PaykitAutomaticPaymentsWallet, isOneRead: Bool = true) async throws {
+        let woke = FileManager.default.fileExists(atPath: wakeCheck.path)
+        let checkedWake = woke ? try? Data(contentsOf: wakeCheck) : nil
         let (isAlone, missed) = lock.withLock {
             let isAlone = looks.readsUnderWay == 0
-            if !isAlone {
+            if !isAlone || woke {
                 looks.missed += 1
             }
             looks.readsUnderWay += 1
@@ -1139,6 +1148,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard !isClosed, !isStoreLost() else { return }
         do {
             try mutateState { $0.hasMissedLook = looks.missed > 0 ? true : nil }
+            // A wake is covered only after the stored requests and Allowances were checked and the result was saved.
+            if let checkedWake, isAlone, isComplete, !Task.isCancelled, !isStoreLost() {
+                PaykitWalletWake.clearWake(at: wakeCheck, checked: checkedWake)
+            }
         } catch {
             // One whose content can't be decoded never gets better, and nothing is paid under an Allowance from it: stopping would
             // only hold back the requests the user pays by hand.

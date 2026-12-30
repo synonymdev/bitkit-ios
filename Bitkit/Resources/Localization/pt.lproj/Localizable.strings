@@ -1911,3 +1911,5 @@
 "wallet__balance_updating" = "A atualizar o saldo…";
 "other__error_keychain" = "Problema de Ligação de Dados";
 "other__error_keychain_msg" = "Não foi possível carregar a chave principal do porta-chaves.";
+"notification__payment_request__body" = "{name} pede um pagamento. Abra a Bitkit para pagar.";
+"notification__payment_request__title" = "Novo pedido de pagamento";

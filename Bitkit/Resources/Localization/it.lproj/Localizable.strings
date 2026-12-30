@@ -2222,3 +2222,5 @@
 "onboarding__connection_settings" = "Impostazioni di connessione";
 "onboarding__connection_saved" = "Salvato. Riprova per continuare il ripristino.";
 "wallet__balance_updating" = "Aggiornamento del saldo…";
+"notification__payment_request__body" = "{name} richiede un pagamento. Apri Bitkit per pagarlo.";
+"notification__payment_request__title" = "Nuova richiesta di pagamento";

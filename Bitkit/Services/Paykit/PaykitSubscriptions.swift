@@ -79,7 +79,7 @@ enum SubscriptionFrequency: String, Codable, CaseIterable, CustomStringConvertib
 /// opens the payment due. The schedule follows the subscriptions after each `receive`.
 enum PaykitSubscriptionReminders {
     static let action = "paykit_subscription_due"
-    static let idPrefix = "paykit-subscription-"
+    static let idPrefix = PaykitPushWake.reminderIdPrefix
     /// iOS keeps 64 pending notifications an app; the rest stay for the others.
     static let maximumReminders = 32
 

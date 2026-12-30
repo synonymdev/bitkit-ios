@@ -1931,3 +1931,5 @@
 "wallet__balance_updating" = "جارٍ تحديث الرصيد…";
 "other__error_keychain" = "مشكلة في الاتصال بالبيانات";
 "other__error_keychain_msg" = "تعذر تحميل المفتاح الأساسي من سلسلة المفاتيح.";
+"notification__payment_request__body" = "{name} يطلب دفعة. افتح Bitkit لدفعها.";
+"notification__payment_request__title" = "طلب دفع جديد";

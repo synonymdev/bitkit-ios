@@ -284,6 +284,13 @@ struct AppScene: View {
                 }
             }
             .task(id: PaykitSubscriptionReminders.Tap.shared.due) { await openDueSubscriptionPayment() }
+            .task(id: PaykitPushTap.Pending.shared.tap) { await openNotifiedRequest() }
+            .task(id: wakeRegistrationInputs) { await updateRequestNotifications() }
+            .onReceive(contactsManager.$contacts) { _ in
+                if Env.paykitPushRelayOrigin != nil {
+                    Task { await updateRequestNotifications() }
+                }
+            }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
             .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) {
                 guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
@@ -406,12 +413,21 @@ struct AppScene: View {
                     presentIfReady()
                 }
             }
-            .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
+            .onReceive(PaykitWalletService.feedReadPublisher) {
+                presentIfReady()
+                if Env.paykitPushRelayOrigin != nil {
+                    Task { await updateRequestNotifications() }
+                }
+            }
             .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
             .onReceive(PaykitWalletAllowances.eventPublisher) { event in
                 handlePaykitAllowanceEvent(event)
             }
             .onNewPaymentRequest(in: paymentRequests) { presentIfReady() }
+            .onChange(of: settledRequestsWithAlerts) { _, settled in
+                guard let context = PaykitPushContext.load() else { return }
+                Task { await PaykitPushWake.clearSettled(settled, of: context) }
+            }
             // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
             // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
             .task(id: PaymentRequestSheetState(id: sheets.activeSheetConfiguration?.id, isReplacing: sheets.isReplacingSheet)) {
@@ -463,6 +479,9 @@ struct AppScene: View {
             .onChange(of: pubkyProfile.automaticPaykitSession, initial: true) {
                 paymentRequestPresenter.forgetFailed()
                 presentIfReady()
+                if Env.paykitPushRelayOrigin != nil {
+                    Task { await updateRequestNotifications() }
+                }
                 PaykitAutomaticPayments.profile = pubkyProfile
                 Task { await PaykitAutomaticPayments.shared.payWaiting() }
             }
@@ -1383,6 +1402,9 @@ struct AppScene: View {
     /// The Dev Settings switch. Off ends what a sign-out ends, while the user stays signed in and keeps the profile.
     private func handlePaykitSwitch(_ isEnabled: Bool) {
         guard isEnabled else {
+            if Env.paykitPushRelayOrigin != nil {
+                PaykitPushRegistration.shared.suspend()
+            }
             contactsManager.reset()
             paymentRequestPresenter.reset()
             paykitShutdown = Task {
@@ -1571,6 +1593,18 @@ struct AppScene: View {
         }
     }
 
+    private func updateRequestNotifications() async {
+        guard Env.paykitPushRelayOrigin != nil, !wipeCoordinator.isGateUp else { return }
+        await PaykitPushRegistration.shared.refresh(
+            inputs: wakeRegistrationInputs, signedIn: pubkyProfile.automaticPaykitSession?.publicKey, contacts: contactsManager
+        )
+    }
+
+    /// The requests in the list whose alerts go, none in a build without request notifications.
+    private var settledRequestsWithAlerts: Set<PaykitIncomingRequest.ID> {
+        Env.paykitPushRelayOrigin == nil ? [] : PaykitPushContext.settledIDs(paymentRequests.incoming)
+    }
+
     private var wakeRegistrationInputs: WakeRegistrationInputs {
         WakeRegistrationInputs(
             isNodeReady: wallet.nodeLifecycleState == .running && !wipeCoordinator.isGateUp,
@@ -1596,6 +1630,10 @@ struct AppScene: View {
     /// coming to the foreground, the main view coming up, as after an unlock, a feed read, a new request in the list or a
     /// sheet closing. Everything is read again after the wallet answers. While an Allowance is about to pay, that comes first.
     private func presentIfReady() {
+        if PaykitPushTap.Pending.shared.tap != nil {
+            Task { await openNotifiedRequest() }
+            return
+        }
         guard PaykitSubscriptionReminders.Tap.shared.due == nil else {
             Task { await openDueSubscriptionPayment() }
             return
@@ -1606,7 +1644,7 @@ struct AppScene: View {
                 session: { pubkyProfile.automaticPaykitSession },
                 identity: { $0.publicKey },
                 lastFeedReadIdentity: { PaykitWalletService.lastFeedReadIdentity },
-                isReady: { canPresentPaymentRequest },
+                isReady: { canPresentPaymentRequest && PaykitPushTap.Pending.shared.tap == nil && paymentRequests.opening == nil },
                 present: { openPaymentRequest($0, destinations: $1) }
             ))
         }
@@ -1634,6 +1672,29 @@ struct AppScene: View {
         else { return false }
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceReview(proposal)))
         return true
+    }
+
+    /// A tapped request alert opens that request alone, once a payment request may be shown, or says why it can't be paid. No other
+    /// request opens in its place.
+    private func openNotifiedRequest() async {
+        let pending = PaykitPushTap.Pending.shared
+        guard let tap = pending.tap, canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession else { return }
+        guard PubkyPublicKeyFormat.matches(session.publicKey, tap.identity), tap.matches(PaykitPushContext.load())
+        else {
+            pending.tap = nil
+            PaymentRequestObstacle.unavailable.toast(in: app)
+            return
+        }
+        paymentRequestPresenter.reset()
+        await paymentRequests.openNotified(
+            of: pending,
+            canOpen: {
+                canPresentPaymentRequest && pubkyProfile.automaticPaykitSession == session
+                    && PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, tap.identity)
+                    && tap.matches(PaykitPushContext.load())
+            },
+            onEnded: { $0.toast(in: app) }
+        )
     }
 
     /// A tapped subscription reminder opens the payment it was for before any other request opens on its own, once a payment
@@ -1871,12 +1932,22 @@ struct AppScene: View {
         HwQrOverlayWindow.shared.setPresented(HwQrSigner.shared.request != nil && isUnlocked && !wipeCoordinator.isGateUp)
     }
 
-    /// Removes all delivered notifications from Notification Center so the app can handle them when opened.
+    /// Leave the other request shortcuts available when the user opens the app or taps one request.
     private func clearDeliveredNotifications() async {
         let center = UNUserNotificationCenter.current()
         let deliveredNotifications = await center.deliveredNotifications()
         guard !deliveredNotifications.isEmpty else { return }
-        center.removeDeliveredNotifications(withIdentifiers: deliveredNotifications.map(\.request.identifier))
+        let keepRequests = Env.paykitPushRelayOrigin != nil && settings.enableNotifications
+        let settled = keepRequests ? PaykitPushContext.settledIDs(paymentRequests.incoming) : []
+        let clear = deliveredNotifications.compactMap { notification -> String? in
+            let request = notification.request
+            if keepRequests, PaykitPushTap.keepDelivered(request.content.userInfo, settled: settled) {
+                return nil
+            }
+            return request.identifier
+        }
+        guard !clear.isEmpty else { return }
+        center.removeDeliveredNotifications(withIdentifiers: clear)
     }
 
     /// Feed both vendors' device snapshots into the watch-only manager. This is the only link between

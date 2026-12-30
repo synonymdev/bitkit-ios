@@ -187,6 +187,11 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             defer { denyListChanged() }
             do {
                 try await notingRemoval(of: peer) { try await wallet.block(peer: peer) }
+                if Env.paykitPushRelayOrigin != nil, let wallet = wallet as? NativeWallet,
+                   let identity = try? await Self.publicKey(wallet.identity())
+                {
+                    await PaykitPushWake.clearDelivered(for: identity, blocked: [peer])
+                }
             } catch {
                 if isSaved {
                     await lists.removalFailed(publicKey, with: error)

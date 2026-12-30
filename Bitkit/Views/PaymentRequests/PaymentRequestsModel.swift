@@ -314,16 +314,34 @@ final class PaymentRequestsModel {
         }
     }
 
+    /// A request alert may be hours old. Only the exact request, checked again after unlocking, can open a review. Otherwise
+    /// `onEnded` gets why it doesn't: one an Allowance may still pay, or that may be paid already, opens from the list alone.
+    func openNotified(of pending: PaykitPushTap.Pending, canOpen: () -> Bool, onEnded: (PaymentRequestObstacle) -> Void) async {
+        guard let tap = pending.tap, canOpen(), await loadToOpenTapped(), pending.tap == tap, canOpen() else { return }
+        pending.tap = nil
+        if let obstacle = obstacle(toPaying: tap.id, opensByItself: true) {
+            return onEnded(obstacle)
+        }
+        guard let request = incoming.first(where: { $0.id == tap.id }), request.isAskedFor else { return onEnded(.unavailable) }
+        guard !request.awaitsAutomaticPayment else { return onEnded(.beingPaid) }
+        guard request.status == .payable, !request.mayBeBehind else { return onEnded(.mayBePaid) }
+        open(request)
+    }
+
     /// Opens the payment a tapped subscription reminder was for once the list has it. The tap waits while `canOpen` doesn't
     /// hold, or the wallet or the payments to check can't be read; one paid or ended meanwhile opens nothing.
     func openDue(of tap: PaykitSubscriptionReminders.Tap, canOpen: () -> Bool, onEnded: () -> Void) async {
-        guard let due = tap.due, canOpen() else { return }
-        let isRead = await load()
-        // What was sent has no reminder, so a damaged file of it doesn't hold the tap up.
-        guard isRead || isOnlySentUnread, isCheckedRead, tap.due == due, canOpen() else { return }
+        guard let due = tap.due, canOpen(), await loadToOpenTapped(), tap.due == due, canOpen() else { return }
         tap.due = nil
         guard let request = incoming.first(where: { due.isFor($0) && $0.isPayable }) else { return onEnded() }
         open(request)
+    }
+
+    /// Whether a load read what a tapped alert or reminder needs. Neither is of a sent request, so a damaged file of those doesn't hold
+    /// the tap up.
+    private func loadToOpenTapped() async -> Bool {
+        let isRead = await load()
+        return (isRead || isOnlySentUnread) && isCheckedRead
     }
 
     /// Opens the first payment of a subscription in place of the sheet that accepted it, while the user is still in that one. False

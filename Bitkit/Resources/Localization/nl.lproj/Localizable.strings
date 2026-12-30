@@ -2256,3 +2256,5 @@
 "onboarding__connection_settings" = "Verbindingsinstellingen";
 "onboarding__connection_saved" = "Opgeslagen. Probeer opnieuw om het herstel voort te zetten.";
 "wallet__balance_updating" = "Saldo bijwerken…";
+"notification__payment_request__body" = "{name} vraagt een betaling aan. Open Bitkit om te betalen.";
+"notification__payment_request__title" = "Nieuw betaalverzoek";
