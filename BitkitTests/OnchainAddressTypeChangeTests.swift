@@ -194,6 +194,7 @@ final class OnchainAddressTypeChangeTests: XCTestCase {
         wallet.onSync = { [weak self] in
             syncs += 1
             guard syncs == 1, let self else { return }
+            XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot), "The cleanup has removed nothing yet")
             wallet.typeBalances[.legacy] = 900
             change = await settings.setMonitoring(.legacy, enabled: true)
         }
