@@ -5,6 +5,8 @@ import UserNotifications
 
 /// Hold a tap through a cold launch or PIN unlock. Neither the APNs payload nor the extension decides what can be paid.
 struct PaykitPushTap: Equatable, Sendable {
+    /// Each tap has its own, so a second one on the same alert is read again, for its own time.
+    private let id = UUID()
     let subject: PaykitPushSubject
     let identity: String
     /// The installation whose alert it was. Nil for an alert the installation no longer knows, as once its request or offer ended, which
@@ -63,8 +65,8 @@ struct PaykitPushTap: Equatable, Sendable {
         func readBegins(canOpen: @escaping @MainActor () -> Bool, onLetGo: @escaping @MainActor () -> Void) {
             guard limit == nil, let tap else { return }
             limit = Task { [readLimit] in
-                // The same alert can be tapped again just as the time is over. That tap has its own.
-                guard await (try? Task.sleep(for: readLimit)) != nil, !Task.isCancelled, self.tap == tap else { return }
+                // Another tap can come just as the time is over.
+                guard await (try? Task.sleep(for: readLimit)) != nil, self.tap == tap else { return }
                 guard canOpen() else {
                     self.limit = nil
                     return

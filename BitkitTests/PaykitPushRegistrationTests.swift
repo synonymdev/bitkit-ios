@@ -2,6 +2,7 @@
 import BitkitCore
 import Foundation
 import Paykit
+import SwiftUI
 import UserNotifications
 import XCTest
 
@@ -600,11 +601,15 @@ final class PaykitPushRegistrationTests: XCTestCase {
         try store.save(context())
         XCTAssertEqual(store.claimFirst([subject], for: context()), subject)
         let pending = PaykitPushTap.Pending(readLimit: readLimit)
-        pending.tap = try XCTUnwrap(PaykitPushTap(
-            userInfo: [PaykitPushContext.requestKey: subject.text, PaykitPushContext.identityKey: context().identity], store: store
-        ))
+        pending.tap = try tap(on: subject)
         XCTAssertEqual(pending.tap?.matches(store.load()), true)
         return pending
+    }
+
+    private func tap(on subject: PaykitPushSubject) throws -> PaykitPushTap {
+        try XCTUnwrap(PaykitPushTap(
+            userInfo: [PaykitPushContext.requestKey: subject.text, PaykitPushContext.identityKey: context().identity], store: store
+        ))
     }
 
     private var tappedSubscription: PaykitPushSubject {
@@ -724,13 +729,54 @@ final class PaykitPushRegistrationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         // Its time ends while the main thread is busy, and the tap comes before that is told.
         usleep(300_000)
-        let tap = pending.tap
-        pending.tap = tap
+        pending.tap = try tap(on: tappedSubscription)
         await open()
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertNotNil(pending.tap)
         XCTAssertEqual(letGo, 0)
         await eventually("the second one is let go too") { letGo == 1 }
+        XCTAssertNil(pending.tap)
+    }
+
+    /// Reads what the alert named with each tap, as the app's scene does.
+    private struct Scene: View {
+        let pending: PaykitPushTap.Pending
+        let open: @MainActor () async -> Void
+
+        var body: some View {
+            Color.clear.task(id: pending.tap) { await open() }
+        }
+    }
+
+    func testTheSameAlertTappedAgainWhileItIsReadIsReadAgainInItsOwnTime() async throws {
+        let pending = try tapped(tappedSubscription, readLimit: .milliseconds(500))
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        var (reads, letGo) = (0, 0)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: Scene(pending: pending) {
+            await pending.openOffer(
+                canOpen: { true },
+                read: { _ in
+                    reads += 1
+                    for await _ in answers {}
+                    throw CancellationError()
+                },
+                open: { _ in XCTFail("Nothing was read") }, onEnded: { _ in XCTFail("It isn't told") }, onLetGo: { letGo += 1 }
+            )
+        })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await eventually("the first tap has it read") { reads == 1 }
+
+        pending.tap = try tap(on: tappedSubscription)
+
+        await eventually("the second one too") { reads == 2 }
+        XCTAssertEqual(letGo, 0)
+        await eventually("the second one is let go") { letGo == 1 }
         XCTAssertNil(pending.tap)
     }
 
@@ -740,7 +786,6 @@ final class PaykitPushRegistrationTests: XCTestCase {
         ]
         for read in reads {
             let pending = try tapped(tappedSubscription, readLimit: .milliseconds(200))
-            let tap = try XCTUnwrap(pending.tap)
             var letGo = 0
             func open() async {
                 await pending.openOffer(
@@ -754,7 +799,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
             }
             // A new tap on the same alert has its own time.
             try await Task.sleep(for: .milliseconds(100))
-            pending.tap = tap
+            pending.tap = try tap(on: tappedSubscription)
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertNotNil(pending.tap)
             XCTAssertEqual(letGo, 0)
