@@ -214,6 +214,9 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
                 taken?.state = state
             }
             receipt = taken
+        } else if let transfer = copy.usdtReceived, receiptNames(transfer.transfer) {
+            // The receipt this phone has names the transfer that the backup has, which it can lack after a restore.
+            usdtReceived = transfer
         }
         // Paykit's record may not be on this phone to say that the request is paid.
         if copy.status == .paid || receipt != nil {

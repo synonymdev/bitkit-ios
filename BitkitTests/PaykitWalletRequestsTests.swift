@@ -9374,6 +9374,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map(\.usdtReceived), [credited])
     }
 
+    func testARestoredUsdtTransferReachesTheRequestOnlyIfItsReceiptNamesIt() throws {
+        let credited = transfer(units: 5_000_000)
+        var here = usdtOrder()
+        (here.status, here.receipt) = (.paid, PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [credited.transfer]))
+        let other = PaykitUsdtReceived(transfer: "0xcd:1", units: 4_000_000, receivedAtMs: credited.receivedAtMs)
+
+        for (backedUpTransfer, kept) in [(credited, credited), (other, nil)] {
+            var backedUp = here
+            (backedUp.receipt, backedUp.usdtReceived) = (nil, backedUpTransfer)
+            orders = PaykitMemorySentRequests([here])
+
+            try host().restore([XCTUnwrap(PaykitBackedUpRequest(backedUp)?.order(id: backedUp.id))])
+
+            XCTAssertEqual(orders.saved.map(\.usdtReceived), [kept])
+        }
+    }
+
     func testAReceiptAndTheUsdtTransferItIsForAreSavedTogether() async {
         let order = usdtOrder()
         await start(order, .proofReceived)
