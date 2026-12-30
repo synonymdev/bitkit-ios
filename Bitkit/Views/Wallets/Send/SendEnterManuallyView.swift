@@ -22,8 +22,34 @@ struct SendEnterManuallyView: View {
 
     final class Visit {
         var isShowing = true
-        /// A Continue started here is waiting on its fee lookup or scan.
-        var continueInFlight = false
+        /// Grows with each Continue and each time the screen goes away.
+        private var number = 0
+        /// The number of the Continue that has not ended yet.
+        private var runningNumber: Int?
+
+        /// The number of a new Continue; nil while the current one still runs, as a second tap finds it.
+        func beginContinue() -> Int? {
+            guard runningNumber != number else { return nil }
+            number += 1
+            runningNumber = number
+            return number
+        }
+
+        func endContinue(_ ended: Int) {
+            if runningNumber == ended {
+                runningNumber = nil
+            }
+        }
+
+        func leave() {
+            isShowing = false
+            number += 1
+        }
+
+        /// Whether nothing came after the Continue: no other one, and the screen stayed. Its fee lookup can outlast it.
+        func isCurrent(_ asked: Int) -> Bool {
+            asked == number
+        }
     }
 
     private var manualEntryBinding: Binding<String> {
@@ -102,7 +128,7 @@ struct SendEnterManuallyView: View {
             }
         }
         .onDisappear {
-            visit.isShowing = false
+            visit.leave()
             app.invalidateManualEntryValidation()
         }
     }
@@ -167,6 +193,10 @@ struct SendEnterManuallyView: View {
         let uri = app.normalizeManualEntry(app.manualEntryInput).removingLightningSchemes()
 
         guard !uri.isEmpty, app.isManualEntryInputValid else { return }
+        let visit = visit
+        // The button stays tappable while a Continue runs
+        guard let number = visit.beginContinue() else { return }
+        defer { visit.endContinue(number) }
         let presentationID = sheets.activeSheetConfiguration?.presentationID
 
         if !hwSend.isActive, let route = resolvePubkyRoute(
@@ -193,12 +223,13 @@ struct SendEnterManuallyView: View {
         let isBeforeLock = app.lockCheck()
         // Back while the lookup runs abandons it, so its target must not open on top of the step the payer went to
         let pathAtContinue = navigationPath
-        let visit = visit
-        visit.continueInFlight = true
-        defer { visit.continueInFlight = false }
+        // A link or request that replaced the Send sheet owns the send, also before this screen is gone
+        let isSameSheet = { sheets.activeSheetConfiguration?.presentationID == presentationID }
         // A recipient pasted or scanned after Back owns the send; the abandoned Continue must not write its fee or target
-        let ownsVisit = { Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath) }
-        let isCurrentContinue = { isBeforeLock() && ownsVisit() }
+        let ownsVisit = {
+            visit.isCurrent(number) && Self.continueOwnsVisit(isShowing: visit.isShowing, pathAtContinue: pathAtContinue, path: navigationPath)
+        }
+        let isCurrentContinue = { isBeforeLock() && isSameSheet() && ownsVisit() }
         do {
             wallet.resetSendState(speed: settings.defaultTransactionSpeed)
 
@@ -234,7 +265,7 @@ struct SendEnterManuallyView: View {
                 }
             )
 
-            guard isBeforeLock() else { return }
+            guard isBeforeLock(), isSameSheet() else { return }
             guard ownsVisit() else {
                 abandonContinue()
                 return
@@ -249,7 +280,7 @@ struct SendEnterManuallyView: View {
         } catch {
             Logger.error(error, context: "Failed to read data from clipboard")
             // A lookup from before a lock that fails after the unlock is dropped without a toast.
-            guard isBeforeLock() else { return }
+            guard isBeforeLock(), isSameSheet() else { return }
             guard ownsVisit() else {
                 abandonContinue()
                 return

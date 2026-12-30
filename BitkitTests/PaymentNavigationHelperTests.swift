@@ -486,6 +486,31 @@ final class PaymentNavigationHelperTests: XCTestCase {
         }
     }
 
+    func testAManualEntryRunsOneContinueAtATimeAndOnlyTheNewestIsCurrent() throws {
+        let visit = SendEnterManuallyView.Visit()
+        let first = try XCTUnwrap(visit.beginContinue())
+        XCTAssertNil(visit.beginContinue(), "A second tap while it runs")
+        XCTAssertTrue(visit.isCurrent(first))
+
+        // It ended while its fee lookup still runs, and another one follows on the same screen
+        visit.endContinue(first)
+        let second = try XCTUnwrap(visit.beginContinue())
+        XCTAssertFalse(visit.isCurrent(first))
+        XCTAssertTrue(visit.isCurrent(second))
+
+        // The screen goes away and comes back while that one runs, so another one may start
+        visit.leave()
+        visit.isShowing = true
+        XCTAssertFalse(visit.isCurrent(second))
+        let third = try XCTUnwrap(visit.beginContinue())
+
+        // The late end of the one left behind frees nothing
+        visit.endContinue(second)
+        XCTAssertNil(visit.beginContinue())
+        visit.endContinue(third)
+        XCTAssertNotNil(visit.beginContinue())
+    }
+
     func testLockCheckTurnsFalseOnceTheAppLocks() {
         let app = AppViewModel()
         let isBeforeLock = app.lockCheck()
