@@ -447,9 +447,14 @@ actor ProfileIOStub {
     private var isSessionEnded = false
     private var canSignIn = false
     private var heldCopyWrite: AsyncGate?
+    private var heldCopyRead: AsyncGate?
+    private var publishesAfterCopyRead = false
+    private nonisolated let earlierCopyStored = AsyncGate()
     private var signInEpoch = 0
     private var isSigningOut = false
     private var nextPublishError: Error?
+    private var nextCopyWriteError: Error?
+    private var nextCopyAnswerError: Error?
     private(set) var profileReads = 0
 
     init(copy: Result<PubkyProfileData?, Error>, pubkyProfile: PubkyProfileSnapshot? = nil, copyWriteError: Error? = nil) {
@@ -462,13 +467,19 @@ actor ProfileIOStub {
         PubkyAppProfileStore.ProfileIO(
             currentPublicKey: { signedIn },
             fetchPubkyProfile: { _ in await self.readProfile() },
-            publishPubkyProfile: { update, revision, identity in try await self.publish(update, revision: revision, identity: identity) },
-            fetchBitkitProfile: { _ in try await self.readCopy() },
+            publishPubkyProfile: { update, revision, identity in
+                if revision == nil, await self.publishesAfterCopyRead {
+                    await self.earlierCopyStored.wait()
+                }
+                return try await self.publish(update, revision: revision, identity: identity)
+            },
+            fetchBitkitProfile: { _ in try await self.answerCopyRead() },
             publishBitkitProfile: { data, _, signIn in try await self.writeCopy(data, signIn: signIn) },
             deletePubkyProfile: { _, _ in try await self.delete("profile") },
             deleteBitkitProfile: { _ in try await self.delete("copy") },
             reauthenticate: { _ in try await self.reauthenticate() },
-            admitSignIn: { try await self.admitSignIn() }
+            admitSignIn: { try await self.admitSignIn() },
+            earlierCopyStored: { self.earlierCopyStored.open() }
         )
     }
 
@@ -477,6 +488,25 @@ actor ProfileIOStub {
         let gate = AsyncGate()
         heldCopyWrite = gate
         return gate
+    }
+
+    /// Has a new profile's publish answer only after the save stored what the read of the earlier copy answered.
+    func publishAfterCopyRead() {
+        publishesAfterCopyRead = true
+    }
+
+    /// The next read of the copy answers, with what the copy holds by then, only once the gate opens.
+    func holdNextCopyRead() -> AsyncGate {
+        let gate = AsyncGate()
+        heldCopyRead = gate
+        return gate
+    }
+
+    private func answerCopyRead() async throws -> PubkyProfileData? {
+        let gate = heldCopyRead
+        heldCopyRead = nil
+        await gate?.wait()
+        return try readCopy()
     }
 
     private func admitSignIn() throws -> Int {
@@ -532,6 +562,20 @@ actor ProfileIOStub {
         isSessionEnded = false
     }
 
+    func changeCopyElsewhere(to data: PubkyProfileData?) {
+        copy = .success(data)
+    }
+
+    /// Makes the store's next write of the copy fail with `error`.
+    func failNextCopyWrite(_ error: Error) {
+        nextCopyWriteError = error
+    }
+
+    /// The server takes the next write of the copy, and its answer is lost.
+    func loseNextCopyAnswer(_ error: Error) {
+        nextCopyAnswerError = error
+    }
+
     /// Makes the store's next read of the copy fail with `error`.
     func failNextCopyRead(_ error: Error) {
         nextCopyReadError = error
@@ -556,8 +600,16 @@ actor ProfileIOStub {
         if let copyWriteError {
             throw copyWriteError
         }
+        if let error = nextCopyWriteError {
+            nextCopyWriteError = nil
+            throw error
+        }
         copyWrites.append(data)
         copy = .success(data)
+        if let error = nextCopyAnswerError {
+            nextCopyAnswerError = nil
+            throw error
+        }
     }
 
     private func publish(_ update: PubkyProfileUpdate, revision: String?, identity: String) throws -> PubkyProfileSnapshot {

@@ -15,6 +15,8 @@ struct PubkyProfileData: Codable, Equatable {
     var baseTagsUnread = false
     /// Identifies the save, so its caller can read back the profile it stored; never part of the published copy.
     var saveId: UUID?
+    /// Whether a new profile gets its photo with a save that follows, which writes the copy; never published.
+    var isPhotoToFollow = false
 
     private enum CodingKeys: String, CodingKey {
         case name, bio, image, links, tags

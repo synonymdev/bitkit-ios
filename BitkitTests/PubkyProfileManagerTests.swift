@@ -4108,8 +4108,9 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     func testANewProfileIsStoredBeforeItsPicture() async throws {
         enum Failure { case upload, save }
-        for failure in [nil, Failure.upload, .save] {
-            let name = failure.map { "\($0) fails" } ?? "nothing fails"
+        let cases = [[], ["friend"]].flatMap { tags in [nil, Failure.upload, .save].map { (tags: tags, failure: $0) } }
+        for (tags, failure) in cases {
+            let name = "\(failure.map { "\($0) fails" } ?? "nothing fails"), tags: \(tags)"
             try await withPictureProfile { io, publish, makeManager in
                 let manager = makeManager { data, identity in
                     if failure == .save, data.image != nil {
@@ -4118,6 +4119,9 @@ final class PubkyProfileManagerTests: XCTestCase {
                     try await publish(data, identity)
                 } _: { _, identity in
                     XCTAssertEqual(identity, ringKeyA, name)
+                    // With tags the first copy comes before the picture.
+                    let earlier = await io.copyWrites
+                    XCTAssertEqual(earlier.map(\.tags), tags.isEmpty ? [] : [tags], name)
                     if failure == .upload {
                         throw AvatarUploadError()
                     }
@@ -4126,21 +4130,50 @@ final class PubkyProfileManagerTests: XCTestCase {
                 PubkyProfileManager.publishPublicEndpoints = { endpointsPublished += 1 }
 
                 try await manager.createIdentity(
-                    name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(),
+                    name: "Alice", bio: "", links: [], tags: tags, avatarImage: makeAvatarImage(),
                     loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
                 )
 
                 let published = await io.published
                 XCTAssertEqual(published.map(\.revision), failure == nil ? [nil, "r1"] : [nil], name)
                 XCTAssertEqual(published.map(\.update.image), failure == nil ? [nil, uploadedAvatarUri] : [nil], name)
+                // Without tags one copy, with the picture, or without it in the background.
+                var images: [String?] = tags.isEmpty ? [] : [nil]
+                if failure == nil {
+                    images.append(uploadedAvatarUri)
+                } else if tags.isEmpty {
+                    images.append(nil)
+                }
+                for _ in 0 ..< 200 where await io.copyWrites.count < images.count {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let copies = await io.copyWrites
+                XCTAssertEqual(copies.map(\.image), images, name)
                 XCTAssertEqual(manager.profile?.name, "Alice", name)
-                XCTAssertEqual(manager.profile?.tags, ["friend"], name)
+                XCTAssertEqual(manager.profile?.tags, tags, name)
                 XCTAssertEqual(manager.profile?.imageUrl, failure == nil ? uploadedAvatarUri : nil, name)
                 XCTAssertEqual(manager.profile?.revision, failure == nil ? "r2" : "r1", name)
                 XCTAssertTrue(manager.isAuthenticated, name)
                 XCTAssertFalse(manager.isProfileSetupPending, name)
                 XCTAssertEqual(endpointsPublished, 1, name)
             }
+        }
+    }
+
+    @MainActor
+    func testTheTagsAFormCouldNotShowStayWithTheNewPicture() async throws {
+        let copy = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: ["friend"])
+        try await withPictureProfile(copy: copy) { io, publish, makeManager in
+            let manager = makeManager(publish) { _, _ in }
+
+            try await manager.createIdentity(
+                name: "Alice", bio: "", links: [], tags: ["vip"], baseTagsUnread: true, avatarImage: makeAvatarImage(),
+                loadStoredSecretKey: { "key" }, signIn: { _, _ in ringKeyA }
+            )
+
+            let copies = await io.copyWrites
+            XCTAssertEqual(copies.map(\.tags), [["friend", "vip"], ["friend", "vip"]])
+            XCTAssertEqual(manager.profile?.tags, ["friend", "vip"])
         }
     }
 
@@ -4241,6 +4274,7 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     private func withPictureProfile(
         stored: PubkyProfileSnapshot? = nil,
+        copy: PubkyProfileData? = nil,
         _ body: (
             _ io: ProfileIOStub,
             _ publish: @escaping PubkyProfileManager.ProfilePublisher,
@@ -4256,7 +4290,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             defer { PubkyProfileManager.publishPublicEndpoints = publishEndpoints }
             PubkyProfileManager.publishPublicEndpoints = {}
             UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
-            let io = ProfileIOStub(copy: .success(nil), pubkyProfile: stored)
+            let io = ProfileIOStub(copy: .success(copy), pubkyProfile: stored)
             let profileIO = io.profileIO(signedIn: ringKeyA)
             let store = PubkyAppProfileStore(profileIO: profileIO)
             if stored != nil {
@@ -4273,7 +4307,8 @@ final class PubkyProfileManagerTests: XCTestCase {
                             }
                             try await upload(data, identity)
                             return uploadedAvatarUri
-                        }
+                        },
+                        heldCopyWriter: { await store.writeHeldCopy(publicKey: $0) }
                     )
                 }
             }
