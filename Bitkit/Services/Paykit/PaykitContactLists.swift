@@ -737,7 +737,11 @@ actor PaykitContactLists {
         } catch {
             PaykitWalletPause.shared.isTold(by: error, at: version)
             Logger.warn("Contacts not read: \(PaykitWalletService.describe(error))", context: Self.context)
-            guard !PaykitWalletService.canPass(error) || Self.refusalCode(error) == "transport_answer_too_large" else { throw error }
+            var isTooLarge = false
+            if case let WalletError.OutcomeUnknown(failure) = error {
+                isTooLarge = failure.code() == "transport_answer_too_large"
+            }
+            guard isTooLarge || !PaykitWalletService.canPass(error) else { throw error }
             return []
         }
     }
