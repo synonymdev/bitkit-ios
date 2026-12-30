@@ -65,8 +65,10 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     }
 
     /// As the app reads a node that is set up, which also answers when its start failed or it stopped itself.
-    private func readNode(isRunning: Bool, savings: UInt64) async {
-        node.setNodeForTesting(SetUpNode(isRunning: isRunning, savings: savings))
+    private func readNode(isRunning: Bool, savings: UInt64, claims: [LightningBalance] = []) async {
+        let read = SetUpNode(isRunning: isRunning, savings: savings)
+        read.claims = claims
+        node.setNodeForTesting(read)
         await node.refreshCache()
         node.setNodeForTesting(nil)
     }
@@ -609,11 +611,11 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
     /// meanwhile can report before it hears of the money.
     func testAWithdrawalKeepsTheLastTotalUntilTheNodeReports() async throws {
         let wallet = try openWallet()
-        nodeReports(savings: 0)
+        nodeReports(savings: 500)
         sdk.balanceSats = 40000
         await spark.onSdkEvent(.synced)
         await wallet.updateBalanceState()
-        XCTAssertEqual(wallet.totalBalanceSats, 40000)
+        XCTAssertEqual(wallet.totalBalanceSats, 40500)
         let service = try Bitkit.TransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
         let transfer = TransferViewModel(transferService: service, sheetViewModel: SheetViewModel()) { await wallet.updateBalanceState() }
         transfer.sparkReadsSavingsChain = { true }
@@ -621,12 +623,15 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         transfer.priceSparkWithdrawal = { _ in 1470 }
         let kept = ["totalBalanceSats", "totalLightningSats", WalletViewModel.satsWithoutSparkKey, "lastSparkMove", "sparkMoveBeforeBalances"]
         var keptMeanwhile: [Any?] = []
-        transfer.withdrawSpark = { [self] _, _ in
+        sdk.onSend = { [unowned self] in
             sdk.balanceSats = 0
             await spark.refreshState()
             await readNode(isRunning: true, savings: 0)
             await wallet.updateBalanceState()
             keptMeanwhile = kept.map { self.defaults.object(forKey: $0) }
+            // A deposit confirms meanwhile.
+            await readNode(isRunning: true, savings: 5000)
+            wallet.syncState()
         }
         transfer.loadSparkWithdrawFee(balanceSats: 40000, savingsAddress: "bcrt1q-savings")
         for _ in 0 ..< 200 where transfer.sparkWithdrawFeeSats == nil {
@@ -634,12 +639,22 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         }
         try await transfer.confirmSavingsSwipe(channels: [], withdrawsSpark: true)
 
-        _ = try await transfer.closeSelectedChannels()
+        // Spark is asked for a new quote first. Until that comes, if it does, no money moves and the node's reports count.
+        sdk.holdsQuote = true
+        let closing = Task { try await transfer.closeSelectedChannels() }
+        await sdk.waitUntilHeld()
+        await readNode(isRunning: true, savings: 0)
+        await wallet.updateBalanceState()
+        XCTAssertEqual(wallet.totalBalanceSats, 40000)
+        sdk.release()
+
+        _ = try await closing.value
         await wallet.updateBalanceState()
 
         XCTAssertNil(transfer.sparkWithdrawError)
         XCTAssertEqual(wallet.totalBalanceSats, 40000)
         XCTAssertNil(defaults.object(forKey: WalletViewModel.satsWithoutSparkKey))
+        XCTAssertEqual(wallet.spendableOnchainBalanceSats, 5000, "Only the total waits for the next report")
 
         await readNode(isRunning: false, savings: 0)
         await wallet.updateBalanceState()
@@ -663,6 +678,83 @@ final class SparkBalanceWithoutNodeTests: XCTestCase {
         await readNode(isRunning: true, savings: 38530)
         await reopened.updateBalanceState()
         XCTAssertEqual(reopened.totalBalanceSats, 38530)
+    }
+
+    /// The height is kept once, as the channel closes.
+    func testAChannelThatClosesDuringAWithdrawalKeepsWhenItsMoneyCanBeClaimed() async throws {
+        transfers = try HeldTransferService(storage: Bitkit.TransferStorage(defaults: makeIsolatedDefaults()), lightningService: node)
+        let wallet = try openWallet()
+        nodeReports(savings: 0)
+        WalletViewModel.sparkMoveBegins()
+        await readNode(isRunning: true, savings: 0, claims: [.claimableAwaitingConfirmations(
+            channelId: "closed", counterpartyNodeId: "02", amountSatoshis: 1000, confirmationHeight: 900, source: .counterpartyForceClosed
+        )])
+
+        await wallet.refreshAfterChannelClosed(channelId: "closed", reason: .commitmentTxConfirmed)
+        WalletViewModel.sparkMoveEnds()
+
+        XCTAssertEqual(wallet.forceCloseClaimableAtHeight, 900)
+    }
+
+    /// What the node reported besides Spark's balance doesn't go with it once a withdrawal is sent, however that ends.
+    func testAWithdrawalForgetsWhatTheBalanceHoldsBesidesSpark() async {
+        let key = WalletViewModel.satsWithoutSparkKey
+        for isSent in [true, false] {
+            sdk.balanceSats = 40000
+            await spark.onSdkEvent(.synced)
+            var sends = 0
+            sdk.onSend = { [unowned self] in
+                sends += 1
+                XCTAssertNil(defaults.object(forKey: key), "As it is sent")
+                // The node reports while the withdrawal runs.
+                defaults.set([0, 0, 0], forKey: key)
+                if !isSent {
+                    throw URLError(.timedOut)
+                }
+            }
+            defaults.set([0, 0, 0], forKey: key)
+
+            try? await spark.withdrawAll(to: "bcrt1q-savings", maxFeeSats: 1470)
+
+            XCTAssertEqual(sends, 1, "Sent: \(isSent)")
+            XCTAssertNil(defaults.object(forKey: key), "Sent: \(isSent)")
+        }
+    }
+
+    /// The reads of the node take turns, but each task that asked goes on by itself.
+    func testAReportFromBeforeOrDuringATransferThatArrivesLastLeavesTheTotal() async throws {
+        let wallet = try openWallet()
+        await spark.onSdkEvent(.synced)
+        for isFromBefore in [false, true] {
+            // Before it, the node hadn't started yet and answered with what it knew.
+            let transferring = SetUpNode(isRunning: !isFromBefore, savings: 0)
+            transferring.holds = true
+            node.setNodeForTesting(transferring)
+            if !isFromBefore {
+                WalletViewModel.sparkMoveBegins()
+            }
+            let refresh = Task { await node.refreshCache() }
+            await fulfillment(of: [transferring.isHeld], timeout: 5)
+
+            if isFromBefore {
+                WalletViewModel.sparkMoveBegins()
+            }
+            WalletViewModel.sparkMoveEnds()
+            transferring.savings = 38530
+            nodeReports(savings: 38530)
+            transferring.release.signal()
+            await refresh.value
+            node.setNodeForTesting(nil)
+
+            await wallet.updateBalanceState()
+            XCTAssertEqual(wallet.totalBalanceSats, 38530, "From before: \(isFromBefore)")
+
+            WalletViewModel.sparkMoveBegins()
+            WalletViewModel.sparkMoveEnds()
+            await readNode(isRunning: true, savings: 30000)
+            await wallet.updateBalanceState()
+            XCTAssertEqual(wallet.totalBalanceSats, 30000, "What the node reports after the next transfer counts")
+        }
     }
 
     /// Savings held the 8,000 sats when the node was read, and Spark lists them as a deposit once the update goes on.
@@ -912,7 +1004,12 @@ private final class HeldTransferService: Bitkit.TransferService, @unchecked Send
 /// Answers what a refresh of the cached values reads.
 private final class SetUpNode: Node, @unchecked Sendable {
     private let running: Bool
-    private let savings: UInt64
+    var savings: UInt64
+    var claims: [LightningBalance] = []
+    /// Whether the next refresh waits for `release` with what it read.
+    var holds = false
+    let isHeld = XCTestExpectation(description: "read")
+    let release = DispatchSemaphore(value: 0)
 
     init(isRunning: Bool, savings: UInt64) {
         (running, self.savings) = (isRunning, savings)
@@ -941,7 +1038,7 @@ private final class SetUpNode: Node, @unchecked Sendable {
     override func listBalances() -> BalanceDetails {
         BalanceDetails(
             totalOnchainBalanceSats: savings, spendableOnchainBalanceSats: savings, totalAnchorChannelsReserveSats: 0,
-            totalLightningBalanceSats: 0, lightningBalances: [], pendingBalancesFromChannelClosures: []
+            totalLightningBalanceSats: 0, lightningBalances: claims, pendingBalancesFromChannelClosures: []
         )
     }
 
@@ -955,7 +1052,12 @@ private final class SetUpNode: Node, @unchecked Sendable {
     }
 
     override func listChannels() -> [ChannelDetails] {
-        []
+        if holds {
+            holds = false
+            isHeld.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        return []
     }
 }
 
@@ -971,6 +1073,9 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
     var failingReads: Set<Int> = []
     var heldReads: Set<Int> = []
     var holdsClaim = false
+    var holdsQuote = false
+    /// Runs as a withdrawal is sent, which fails with what it throws.
+    var onSend: @MainActor () async throws -> Void = {}
     private var _lastSyncedAt: UInt64 = 1
     private var _syncsAsked = 0
     private var _syncAskedAt: UInt64 = 0
@@ -998,8 +1103,8 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
 
     func release() {
         lock.withLock {
-            // A claim that only gets here now isn't left waiting.
-            holdsClaim = false
+            // A claim or a quote that only gets here now isn't left waiting.
+            (holdsClaim, holdsQuote) = (false, false)
             defer { held = nil }
             return held
         }?.resume()
@@ -1067,6 +1172,30 @@ private final class BalanceSdk: BreezSdk, @unchecked Sendable {
             await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
         }
         return ClaimDepositResponse(outcome: .submitted)
+    }
+
+    override func prepareSendPayment(request _: PrepareSendPaymentRequest) async throws -> PrepareSendPaymentResponse {
+        if holdsQuote {
+            await withCheckedContinuation { continuation in lock.withLock { held = continuation } }
+        }
+        let fee = SendOnchainSpeedFeeQuote(userFeeSat: 1000, l1BroadcastFeeSat: 470)
+        let savings = BitcoinAddressDetails(
+            address: "bcrt1q-savings", network: .regtest, source: PaymentRequestSource(bip21Uri: nil, bip353Address: nil)
+        )
+        return PrepareSendPaymentResponse(
+            paymentMethod: .bitcoinAddress(address: savings, feeQuote: SendOnchainFeeQuote(
+                id: "quote", expiresAt: 0, speedFast: fee, speedMedium: fee, speedSlow: fee, isEstimate: false
+            )),
+            amount: 40000, tokenIdentifier: nil, conversionEstimate: nil, feePolicy: .feesIncluded
+        )
+    }
+
+    override func sendPayment(request _: SendPaymentRequest) async throws -> SendPaymentResponse {
+        try await onSend()
+        return SendPaymentResponse(payment: Payment(
+            id: "withdrawal", paymentType: .send, status: .pending, amount: 38530, fees: 1470, timestamp: 1, method: .withdraw,
+            details: .withdraw(txId: "withdrawal", vout: 0, destinationAddress: "bcrt1q-savings"), conversionDetails: nil
+        ))
     }
 
     /// An exit then asks the chain.
