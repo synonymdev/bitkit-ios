@@ -876,7 +876,7 @@ final class PaykitPushRegistrationTests: XCTestCase {
                     isOn = after
                     return PaykitShownList(entries: [], refusal: nil)
                 })
-            }, isBlocked: { _ in false })
+            })
             XCTAssertEqual(settled.all, [tappedAllowance], "Its alert goes")
             // As long as the alerts still have their text.
             store.forgetNotified(settled.over, for: context())
@@ -893,26 +893,15 @@ final class PaykitPushRegistrationTests: XCTestCase {
 
     func testAnOfferWhoseAlertGoesAsItsContactIsBlockedIsNotNamedAgain() async throws {
         try store.save(context())
-        // Before and after the offers are read, nil where the wallet can't tell.
-        let answers: [(before: Bool?, after: Bool?, isForgotten: Bool)] = [
-            (true, true, false), (nil, nil, false), (true, false, false), (false, true, false), (false, false, true),
+        let subscription = RequestId(payee: PaykitTestIdentity.payee, requestHash: Data(repeating: 1, count: 32))
+        let reads = try [
+            (offers: PaykitOpenOffers(subscriptions: [], blocked: [subscription], allowances: [allowance(isBlocked: true)]), isForgotten: false),
+            (offers: PaykitOpenOffers(subscriptions: [], allowances: []), isForgotten: true),
         ]
         for offer in [tappedSubscription, tappedAllowance] {
             XCTAssertEqual(store.claimFirst([offer], for: context()), offer)
-            for (before, after, isForgotten) in answers {
-                var answer = before
-                let settled = await PaykitOpenOffers.settled(
-                    [offer],
-                    read: { _ in
-                        answer = after
-                        return PaykitOpenOffers(subscriptions: [], allowances: [])
-                    },
-                    isBlocked: {
-                        XCTAssertEqual($0, offer.contact)
-                        guard let answer else { throw CancellationError() }
-                        return answer
-                    }
-                )
+            for (offers, isForgotten) in reads {
+                let settled = await PaykitOpenOffers.settled([offer], read: { _ in offers })
                 XCTAssertEqual(settled.all, [offer], "Its alert goes")
                 store.forgetNotified(settled.over, for: context())
                 XCTAssertEqual(store.claimFirst([offer], for: context()), isForgotten ? offer : nil)

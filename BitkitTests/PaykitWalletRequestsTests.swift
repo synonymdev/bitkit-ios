@@ -1560,9 +1560,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (first, second) = try (recurring(status: .open, payee: key(1).bytes), recurring(status: .open, payee: key(2).bytes))
         await wallet.set(recurring: [first])
         let host = host()
-        func now() async throws -> (ids: [RequestId?], isWhole: Bool) {
-            let list = try await host.incomingSubscriptionsNow()
-            return (list.entries.map(\.incomingRequest), list.isWhole)
+        func now() async throws -> (ids: [RequestId?], blocked: Set<RequestId>, isWhole: Bool) {
+            let (list, blocked) = try await host.incomingSubscriptionsNow()
+            return (list.entries.map(\.incomingRequest), blocked, list.isWhole)
         }
         var read = try await now()
         XCTAssertEqual(read.ids, [first.id])
@@ -1580,7 +1580,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await wallet.set(blocked: [key(2).bytes])
         read = try await now()
         XCTAssertEqual(read.ids, [first.id])
+        XCTAssertEqual(read.blocked, [second.id])
         XCTAssertTrue(read.isWhole)
+
+        var listedAsBlocked = second
+        listedAsBlocked.status = .blocked
+        await wallet.changesUntold(recurring: [first, listedAsBlocked], leftOut: 0)
+        await wallet.set(blocked: [])
+        read = try await now()
+        XCTAssertEqual(read.ids, [first.id])
+        XCTAssertEqual(read.blocked, [second.id], "Unblocked since the list was read")
 
         await wallet.set(isComplete: false)
         read = try await now()
@@ -1594,12 +1603,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(rejectError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
         let host = host()
         try await host.decline(proposal.id)
-        var now = try await host.incomingSubscriptionsNow()
+        var now = try await host.incomingSubscriptionsNow().list
         XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id])
         XCTAssertEqual(now.entries.map(\.lifecycleState), [.rejected], "Paykit still has to send it")
 
         _ = await host.reading(wallet) { report() }
-        now = try await host.incomingSubscriptionsNow()
+        now = try await host.incomingSubscriptionsNow().list
         XCTAssertEqual(now.entries.map(\.incomingRequest), [proposal.id])
         XCTAssertEqual(now.entries.map(\.lifecycleState), [.proposed], "As its record says")
     }

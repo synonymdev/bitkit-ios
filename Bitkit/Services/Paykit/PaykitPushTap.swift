@@ -103,18 +103,21 @@ struct PaykitOpenOffers {
     private let allowances: [PaykitAllowance]
     /// All that are listed, whether they wait or not.
     private let listed: (subscriptions: Set<RequestId>, allowances: Set<Data>)
+    /// Those of a blocked contact, which can wait again once the block ends.
+    private let blocked: (subscriptions: Set<RequestId>, allowances: Set<Data>)
     /// Whether an offer that isn't here no longer waits, and isn't only missing.
     let isWhole: Bool
     /// Whether Allowances are left out as they are off, which says of none that it is over.
     private let leavesOutAllowances: Bool
 
     init(
-        subscriptions: [PaykitSubscription], allowances: [PaykitAllowance], isWhole: Bool = true, leavesOutAllowances: Bool = false,
-        at date: Date = Date()
+        subscriptions: [PaykitSubscription], blocked: Set<RequestId> = [], allowances: [PaykitAllowance], isWhole: Bool = true,
+        leavesOutAllowances: Bool = false, at date: Date = Date()
     ) {
         self.isWhole = isWhole
         self.leavesOutAllowances = leavesOutAllowances
         listed = (Set(subscriptions.compactMap(\.incomingRequest)), Set(allowances.map(\.record)))
+        self.blocked = (blocked, Set(allowances.filter { $0.isBlocked && $0.isAnswerable }.map(\.record)))
         self.subscriptions = subscriptions.filter { $0.isPayer && $0.isProposalVisible(at: date) }
         self.allowances = allowances.filter(\.opensReview)
     }
@@ -127,8 +130,8 @@ struct PaykitOpenOffers {
     ) async throws -> Self {
         switch offer {
         case .subscription:
-            let list = try await PaykitWalletRequests.shared.incomingSubscriptionsNow()
-            return try Self(subscriptions: list.listed(), allowances: [], isWhole: list.isWhole)
+            let (list, blocked) = try await PaykitWalletRequests.shared.incomingSubscriptionsNow()
+            return try Self(subscriptions: list.listed(), blocked: blocked, allowances: [], isWhole: list.isWhole)
         case .allowance where areAllowancesEnabled():
             let list = try await allowances()
             guard areAllowancesEnabled() else { return Self(subscriptions: [], allowances: [], leavesOutAllowances: true) }
@@ -157,6 +160,14 @@ struct PaykitOpenOffers {
         }
     }
 
+    private func isBlocked(_ offer: PaykitPushSubject) -> Bool {
+        switch offer {
+        case .request: false
+        case let .subscription(id): blocked.subscriptions.contains(id)
+        case let .allowance(record, _): blocked.allowances.contains(record)
+        }
+    }
+
     /// Takes the alerts of offers away that wait no more. The offers are read only while there is such an alert.
     static func clearSettled(of context: PaykitPushContext) async {
         let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
@@ -168,18 +179,13 @@ struct PaykitOpenOffers {
     /// Those of the `offers` that wait no more, and which of them are over, so that no alert can name them again. A blocked contact's can
     /// wait again.
     static func settled(
-        _ offers: Set<PaykitPushSubject>, read: (PaykitPushSubject) async throws -> Self = { try await PaykitOpenOffers.read(for: $0) },
-        isBlocked: (Data) async throws -> Bool = {
-            try await PaykitWalletService.shared.nativeWallet?.blockedCounterparties().contains($0) != false
-        }
+        _ offers: Set<PaykitPushSubject>, read: (PaykitPushSubject) async throws -> Self = { try await PaykitOpenOffers.read(for: $0) }
     ) async -> (all: Set<PaykitPushSubject>, over: Set<PaykitPushSubject>) {
         var (all, over) = (Set<PaykitPushSubject>(), Set<PaykitPushSubject>())
         for offer in offers {
-            // The contact can be unblocked after the read left the offer out.
-            let wasBlocked = await (try? isBlocked(offer.contact)) != false
             guard let open = try? await read(offer), open.isWhole, open.review(of: offer) == nil else { continue }
             all.insert(offer)
-            if !wasBlocked, !open.leavesOutAllowances, await (try? isBlocked(offer.contact)) == false {
+            if !open.leavesOutAllowances, !open.isBlocked(offer) {
                 over.insert(offer)
             }
         }
