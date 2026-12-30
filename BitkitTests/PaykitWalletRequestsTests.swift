@@ -12496,9 +12496,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// The draft can have been filled in long before, and a month is the one that follows the proposal.
     func testAProposalsOfferCountsFromWhenItIsProposed() async throws {
         await wallet.set(sendResult: .success(queued))
-        let calendar = Calendar.current
-        let proposed = try XCTUnwrap(calendar.date(from: DateComponents(year: 2030, month: 3, day: 1, hour: 12)))
-        let monthLater = try XCTUnwrap(calendar.date(from: DateComponents(year: 2030, month: 4, day: 1, hour: 12)))
+        // The first of March 2030, a month of 31 days.
+        let proposed = Date(timeIntervalSince1970: 1_898_596_800)
+        let monthLater = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: proposed))
 
         let order = try await host(now: { proposed }).sendSubscription(proposal(expiration: .month), to: key(2).publicKey)
 

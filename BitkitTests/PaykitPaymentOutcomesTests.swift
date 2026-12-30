@@ -427,21 +427,26 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
     func testAWalletThatClosesWaitsUntilItIsSavedThatAPaymentWasTold() async throws {
         let (payment, attempt, _) = try automaticPayment()
         var effects = effects(on: PaykitMemoryJournalStore([attempt])) { _ in true }
-        let (saving, closed) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
-        let isSaved = OSAllocatedUnfairLock(initialState: false)
+        let (saving, release) = (expectation(description: "It is being saved"), DispatchSemaphore(value: 0))
         effects.noteToldPaid = { _ in
             saving.fulfill()
-            // Only a close that doesn't wait ends before this does.
-            _ = closed.wait(timeout: .now() + 0.5)
-            isSaved.withLock { $0 = true }
+            release.wait()
         }
+        // What else a close waits for has ended before the one under test begins.
+        await PaykitWalletService.drain(toldPayments: PaykitToldPayments())
         effects.tellPaid(attempt, to: payment.payee, removals: ToastWindowManager.paymentToastRemovals)
         await fulfillment(of: [saving], timeout: 5)
 
-        await PaykitWalletService.drain(toldPayments: effects.toldPayments)
+        let hasClosed = OSAllocatedUnfairLock(initialState: false)
+        let closing = Task { [toldPayments = effects.toldPayments] in
+            await PaykitWalletService.drain(toldPayments: toldPayments)
+            hasClosed.withLock { $0 = true }
+        }
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(hasClosed.withLock { $0 }, "The close waits for the save")
 
-        XCTAssertTrue(isSaved.withLock { $0 })
-        closed.signal()
+        release.signal()
+        await closing.value
     }
 
     /// A sign-out keeps the payment, whose outcome can come once the same identity is back. Its notice counts only once iOS took it or
