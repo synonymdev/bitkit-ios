@@ -1612,7 +1612,7 @@ final class PaykitSendTests: XCTestCase {
             let linked = OSAllocatedUnfairLock(initialState: [String]())
             var send = send(contact)
             send.effects = PaykitAppOutcomeEffects(
-                checks: send.effects.checks, linkContact: { payee, _ in linked.withLock { $0.append(payee) } }, notify: { _ in },
+                checks: send.effects.checks, linkContact: { payee, _ in linked.withLock { $0.append(payee) } }, notify: { _ in true },
                 onchainSend: { _ in nil }
             )
             host.answer = .success(PaykitPayment(result: .outcome(outcome), attempt: attempt(.lightning)))
@@ -1698,7 +1698,12 @@ final class PaykitSendTests: XCTestCase {
             context: context, host: host, sends: sends, attempts: OnchainSendAttemptService(store: journal),
             effects: PaykitAppOutcomeEffects(
                 checks: PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite!).json")),
-                linkContact: { _, _ in }, notify: { [notices] notice in notices.withLock { $0.append(notice) } }, onchainSend: { _ in nil }
+                linkContact: { _, _ in },
+                notify: { [notices] notice in
+                    notices.withLock { $0.append(notice) }
+                    return true
+                },
+                onchainSend: { _ in nil }
             )
         )
     }

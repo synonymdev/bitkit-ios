@@ -1055,12 +1055,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     private func paymentEntry(
         _ attemptId: String, stage: PaymentStage = .finished, of request: RequestId? = nil, period: BillingPeriod? = nil,
-        endpoint: String = PaykitBitcoin.lightningBolt11, paidByMethod: Bool = true
+        endpoint: String = PaykitBitcoin.lightningBolt11, paidByMethod: Bool = true, allowance: Data? = nil
     ) -> PaymentEntry {
         PaymentEntry(
             attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]),
             payee: request?.payee ?? Data([2]), requestHash: request?.requestHash,
-            period: period, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
+            period: period, allowance: allowance, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
             commitPending: false, restored: false, paidByMethod: paidByMethod, proofJson: nil, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
@@ -2870,14 +2870,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("the app closes before Paykit's answer", .paid, false, nil, .pending(attemptId: "a1"), [notice], [notice]),
             ("still open as Paykit answers", .submitting, false, nil, .pending(attemptId: "a1"), [], [notice]),
             ("failed", .failed, false, nil, .failed(attemptId: "a1", reason: "no route"), [], []),
-            ("signed out", .paid, true, nil, paid, [], []),
+            ("signed out, not read as Paykit answers", .paid, true, { $0.breakStore() }, paid, [], [notice]),
         ]
         for (name, state, leaves, breaks, answer, early, inAll) in cases {
             ledger = PaykitMemoryLedger()
             let wallet = FakeWallet(plans: plans, orders: orders)
             self.wallet = wallet
             await wallet.set(requests: [request])
-            await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [])
+            await wallet.set(payments: [paymentEntry("a1", of: request.id, allowance: Data([1]))], outcomes: [])
             await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: answer), publicFailures: []))
             await wallet.set(begins: "a1")
             await wallet.holdPay()
@@ -2886,11 +2886,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let told = OSAllocatedUnfairLock(initialState: Notices())
             func effects(_ journal: PaykitMethodJournal) -> PaykitAppOutcomeEffects {
                 PaykitAppOutcomeEffects(
-                    checks: noChecks, linkContact: { _, _ in }, notify: { notice in told.withLock { $0.append(notice) } },
+                    checks: noChecks, linkContact: { _, _ in },
+                    notify: { notice in
+                        told.withLock { $0.append(notice) }
+                        return true
+                    },
                     isToldByApp: { _, _ in false }, noteToldPaid: { try journal.noteToldPaid($0) }
                 )
             }
-            let host = host(destinations: destinations, effects: effects(journal), journal: journal)
+            let first = effects(journal)
+            let host = host(destinations: destinations, effects: first, journal: journal)
             let payment = Task { try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true }) }
             await eventually("Paykit pays, \(name)") { await wallet.isPaying }
             if leaves {
@@ -2899,18 +2904,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             try journal.update("a1") { $0.state = state }
 
-            if early.isEmpty {
-                try await Task.sleep(for: .milliseconds(50))
-            } else {
-                await eventually("it is told, \(name)") { !told.withLock { $0 }.isEmpty }
-                await eventually("that is saved, \(name)") { store.saved.first?.isToldPaid == true }
-            }
+            await first.toldPayments.settled()
             XCTAssertEqual(told.withLock { $0 }, early, name)
+            XCTAssertEqual(store.saved.first?.isToldPaid == true, !early.isEmpty, name)
             breaks?(store)
 
             await wallet.endPay()
-            _ = try await payment.value
+            let result = try await payment.value
+            XCTAssertEqual(result, .outcome(answer), name)
             await host.outcomesHandled()
+            if leaves {
+                let untold = await wallet.acknowledged
+                XCTAssertEqual(untold, [], "Paykit names it again once its identity is back")
+                store.repairStore()
+                try await host.handleOutcomes(fromFeed: [paid], wallet: wallet)
+            }
             if case .pending = answer {
                 // As after a restart, when Paykit has written the end of it.
                 try journal.update("a1") { $0.state = .paid }
@@ -6853,7 +6861,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             journalStore = PaykitMemoryJournalStore([lightningAttempt("a1", paymentHash: "abcd")])
             let checks = noChecks
             defer { try? FileManager.default.removeItem(at: checks.url) }
-            let host = host(effects: PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in }))
+            let host = host(effects: PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in true }))
             await wallet.set(payError: payError)
             await wallet.set(payResult: PaymentResult(decision: .error(error: answer), publicFailures: []))
 
@@ -6881,7 +6889,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: outcome), publicFailures: []))
         let checks = noChecks
         defer { try? FileManager.default.removeItem(at: checks.url) }
-        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in true })
 
         let payment = try await host(effects: effects).pay(request.id, plan: lightningPlan)
 
@@ -6919,7 +6927,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             journalStore = PaykitMemoryJournalStore([attempt])
             await wallet.set(begins: begins)
             let checks = noChecks
-            let host = host(effects: PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in }))
+            let host = host(effects: PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in true }))
 
             _ = try? await host.pay(request.id, plan: lightningPlan)
             await host.outcomesHandled()
@@ -10239,7 +10247,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         for (leaves, count) in [(false, 2), (true, 0)] {
             ledger = PaykitMemoryLedger()
             let told = OSAllocatedUnfairLock(initialState: 0)
-            var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in told.withLock { $0 += 1 } })
+            var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in
+                told.withLock { $0 += 1 }
+                return true
+            })
             effects.isToldByApp = { attemptId, _ in
                 if leaves, attemptId == "a1" {
                     await ToastWindowManager.shared.removePaymentToasts()
@@ -10281,7 +10292,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 await wallet.set(duringOutcomes: leave)
                 await wallet.set(beforePaying: leave)
                 let told = OSAllocatedUnfairLock(initialState: 0)
-                var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in told.withLock { $0 += 1 } })
+                var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in
+                    told.withLock { $0 += 1 }
+                    return true
+                })
                 effects.isToldByApp = { _, _ in false }
 
                 try await ask(host(destinations: destinations, effects: effects), wallet)
@@ -10301,7 +10315,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(payments: [paymentEntry("a1")], outcomes: [outcome])
             await wallet.holdPayments()
             let told = OSAllocatedUnfairLock(initialState: 0)
-            var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in told.withLock { $0 += 1 } })
+            var effects = PaykitAppOutcomeEffects(checks: noChecks, linkContact: { _, _ in }, notify: { _ in
+                told.withLock { $0 += 1 }
+                return true
+            })
             effects.isToldByApp = { _, _ in false }
             let (host, asked) = try (host(effects: effects), XCTUnwrap(wallet))
 
