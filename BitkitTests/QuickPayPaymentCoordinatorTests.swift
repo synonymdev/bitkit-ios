@@ -418,6 +418,53 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
         XCTAssertEqual(wallet.sendAmountSats, 1012)
     }
 
+    func testASendThatThrowsAfterItsSuccessWasHandledGoesToSuccess() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let wallet = WalletViewModel()
+        let holder = CoordinatorHolder()
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            sendBolt11: { _ in
+                _ = holder.coordinator?.complete(paymentId: nil, paymentHash: invoiceHash, success: true, feePaidMsat: 12000)
+                throw NodeError.PersistenceFailed(message: "io")
+            },
+            listRows: { [] }
+        )
+        holder.coordinator = coordinator
+
+        let route = await firstRoute(from: coordinator, wallet: wallet)
+
+        guard case .success = route else {
+            return XCTFail("Expected success, got \(String(describing: route))")
+        }
+        XCTAssertEqual(wallet.sendAmountSats, 1012)
+    }
+
+    func testAnInvoiceReportedPaidGoesToSuccessWithoutCountingAgainstTheDailyLimit() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let wallet = WalletViewModel()
+        var sendCount = 0
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            sendBolt11: { _ in
+                sendCount += 1
+                return invoiceHash
+            },
+            listRows: { [] },
+            reportedPaidFeeSats: { $0 == invoiceHash ? 12 : nil }
+        )
+
+        let route = await firstRoute(from: coordinator, wallet: wallet)
+
+        guard case .success = route else {
+            return XCTFail("Expected success, got \(String(describing: route))")
+        }
+        XCTAssertEqual(sendCount, 0)
+        XCTAssertNil(store.record(matching: invoiceHash))
+        XCTAssertEqual(store.backupSnapshot().spentCents, 0)
+        XCTAssertEqual(wallet.sendAmountSats, 1012)
+    }
+
     func testAnEndingPaymentLeavesAnotherSendsAmountAlone() async throws {
         let invoiceHash = try Self.invoiceHash
         let (app, wallet) = (appWithInvoice, WalletViewModel())

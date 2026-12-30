@@ -252,22 +252,27 @@ class LightningService: NodeLifecycleService {
     /// The payment hash of each Lightning payment the node or the channel-free rail reports as paid or failed.
     let paymentEnds = PassthroughSubject<String, Never>()
 
-    /// The hashes the node or the channel-free rail told of as paid since launch, under `eventCallbackLock`.
-    private var reportedPaidHashes: Set<String> = []
+    /// The fee in sats of each hash the node or the channel-free rail told of as paid since launch, under `eventCallbackLock`.
+    private var reportedPaidFees: [String: UInt64] = [:]
 
-    private func noteReportedPaid(_ paymentHash: String) {
-        eventCallbackLock.withLock { _ = reportedPaidHashes.insert(paymentHash.lowercased()) }
+    private func noteReportedPaid(_ paymentHash: String, feePaidMsat: UInt64?) {
+        eventCallbackLock.withLock { reportedPaidFees[paymentHash.lowercased()] = (feePaidMsat ?? 0) / 1000 }
     }
 
     func wasReportedPaid(paymentHash: String) -> Bool {
-        eventCallbackLock.withLock { reportedPaidHashes.contains(paymentHash.lowercased()) }
+        reportedPaidFeeSats(paymentHash: paymentHash) != nil
+    }
+
+    /// The fee reported with the success of `paymentHash`, nil when none was reported.
+    func reportedPaidFeeSats(paymentHash: String) -> UInt64? {
+        eventCallbackLock.withLock { reportedPaidFees[paymentHash.lowercased()] }
     }
 
     private func noteEnd(_ event: Event) {
         switch event {
-        case let .paymentSuccessful(_, paymentHash, _, _):
+        case let .paymentSuccessful(_, paymentHash, _, feePaidMsat):
             // Before the news, whose reader asks for it.
-            noteReportedPaid(paymentHash)
+            noteReportedPaid(paymentHash, feePaidMsat: feePaidMsat)
             paymentEnds.send(paymentHash)
         case let .paymentFailed(paymentId, paymentHash, _):
             if let hash = paymentHash ?? paymentId {
@@ -2206,7 +2211,7 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.railAttemptsKey))
             attemptRecordedAt[Self.railAttemptsKey] = nil
             railFailureCreatedAt = [:]
-            reportedPaidHashes = []
+            reportedPaidFees = [:]
         }
         railInvoicesLock.withLock { railInvoices.removeAll() }
     }
@@ -2217,7 +2222,7 @@ class LightningService: NodeLifecycleService {
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsKey)
             railAttemptsStore.removeObject(forKey: Self.expiriesKey(Self.ldkAttemptsKey))
             attemptRecordedAt[Self.ldkAttemptsKey] = nil
-            reportedPaidHashes = []
+            reportedPaidFees = [:]
             railAttemptsStore.set(true, forKey: Self.ldkAttemptsSeededKey)
             railAttemptsStore.removeObject(forKey: Self.ldkAttemptsListedAtKey)
             ldkWipes += 1
@@ -2414,7 +2419,13 @@ class LightningService: NodeLifecycleService {
         let isPaidOverTheNode = statuses.contains(.succeeded)
         if rails.contains(.channelFree) {
             let mark = attemptMark
-            if let payments = await readableRailPayments() {
+            let listed = await readableRailPayments()
+            // Asked after the list is read, as that can still show only an earlier attempt of an invoice already reported paid.
+            if wasReportedPaid(paymentHash: paymentHash) {
+                Logger.info("Skipped paying '\(paymentHash)', it was reported paid", context: "LightningService")
+                return paymentHash
+            }
+            if let payments = listed {
                 let live = keepRailAttempts(from: payments, since: mark)
                 let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: paymentHash)
                 // A send in doubt under its derived key goes out again under that key over Spark, which can't pay twice:
@@ -2825,29 +2836,27 @@ class LightningService: NodeLifecycleService {
     }
 
     /// The outcome of the Spark send of `paymentHash` recorded since `mark` that refused this one at admission: its hash
-    /// once Spark lists it paid, the failure once it lists it failed with no send of the invoice live before or after
-    /// the listing is read and none recorded while it is, otherwise nil, as it may still pay.
+    /// once Spark lists it paid or the invoice was reported paid, the failure once Spark lists it failed with no send of
+    /// the invoice live before or after the listing is read and none recorded while it is, otherwise nil, as it may still
+    /// pay.
     private func settledRecordedRailSend(paymentHash: String, since mark: AttemptMark) async throws -> PaymentHash? {
         let hash = paymentHash.lowercased()
         // Read before the liveness check, so a send recorded right after that check still counts as recorded meanwhile.
         let listingMark = attemptMark
         let wasLive = isSendLive(paymentHash: hash, since: mark)
-        guard let payments = await readableRailPayments(),
-              let send = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: hash)
-        else { return nil }
+        let listed = await readableRailPayments()
+        let send = listed.flatMap { ChannelFreeRailPayment.latestOutboundAttempt($0, paymentHash: hash) }
         let isLive = wasLive || isSendLive(paymentHash: hash, since: mark) || eventCallbackLock.withLock {
             attemptsRecorded(since: listingMark.records, key: Self.railAttemptsKey).contains(hash)
         }
-        switch send.status {
-        case .succeeded:
+        // Asked after the list is read, as that can still show only an earlier attempt of an invoice already reported paid.
+        if send?.status == .succeeded || wasReportedPaid(paymentHash: hash) {
             Logger.info("Settled the refused Spark send '\(hash)' as paid", context: "LightningService")
             return paymentHash
-        case .failed where !isLive:
-            Logger.info("Settled the refused Spark send '\(hash)' as failed", context: "LightningService")
-            throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
-        default:
-            return nil
         }
+        guard send?.status == .failed, !isLive else { return nil }
+        Logger.info("Settled the refused Spark send '\(hash)' as failed", context: "LightningService")
+        throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description"))
     }
 
     /// Whether a send of `hash` is in flight on either rail, or the node recorded one since `mark`.
@@ -3500,9 +3509,9 @@ extension LightningService {
             }
             // The failure of the send itself, which may arrive while its send call is still returning.
             releaseRailAttempt(paymentHash: paymentHash, unlessInFlight: false)
-        case let .paymentSuccessful(_, paymentHash, _, _):
+        case let .paymentSuccessful(_, paymentHash, _, feePaidMsat):
             // Before the hold ends, so no lookup in between takes an earlier attempt's failure for this one's.
-            noteReportedPaid(paymentHash)
+            noteReportedPaid(paymentHash, feePaidMsat: feePaidMsat)
             endRailSendUncertainty(paymentHash: paymentHash)
         default:
             break

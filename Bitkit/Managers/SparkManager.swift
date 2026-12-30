@@ -573,9 +573,7 @@ final class SparkManager: ChannelFreeLightningRail {
             try? await connected.disconnect()
             throw CancellationError()
         }
-        listenerId = await connected.addEventListener(listener: SparkEventListener { [weak self] event in
-            await self?.onSdkEvent(event)
-        })
+        listenerId = await connected.addEventListener(listener: SparkEventListener(handler: eventHandler()))
         sdk = connected
         sendKeySecret = secret
         Logger.info("Connected Spark wallet on '\(network)'", context: "SparkManager")
@@ -2766,7 +2764,16 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    func onSdkEvent(_ event: SdkEvent) async {
+    /// What a listener registered now does with each event. It keeps the wallet's generation, as an event can still arrive after
+    /// a wipe and must not count for the next wallet.
+    func eventHandler() -> @Sendable (SdkEvent) async -> Void {
+        let generation = connectGeneration
+        return { [weak self] event in await self?.onSdkEvent(event, generation: generation) }
+    }
+
+    func onSdkEvent(_ event: SdkEvent, generation listened: Int? = nil) async {
+        let generation = listened ?? connectGeneration
+        guard generation == connectGeneration else { return }
         switch event {
         case .synced:
             syncedThisRun = true
@@ -2792,7 +2799,12 @@ final class SparkManager: ChannelFreeLightningRail {
             await Self.handleSettledPayment(
                 payment,
                 record: { await self.recordActivity($0) },
-                emit: { LightningService.shared.emitChannelFreeRailEvent($0, paymentCreatedAt: payment.timestamp) },
+                emit: { event in
+                    // A wallet wiped while its payment was saved reports nothing, or the next one's payment of the same
+                    // invoice would read as paid.
+                    guard generation == self.connectGeneration, !self.isWiping else { return }
+                    LightningService.shared.emitChannelFreeRailEvent(event, paymentCreatedAt: payment.timestamp)
+                },
                 refresh: { try await self.refresh() }
             )
         case let .paymentPending(payment):

@@ -115,7 +115,7 @@ struct QuickPayReconcileRow {
     let paymentId: String
     let invoicePaymentHash: String
     let isOutboundBolt11: Bool
-    let status: Status
+    var status: Status
 
     enum Status {
         case succeeded
