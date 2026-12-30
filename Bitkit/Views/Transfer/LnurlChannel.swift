@@ -138,9 +138,9 @@ struct LnurlChannel: View {
         }
 
         do {
-            try await WalletSessions.shared.bound {
-                try await LnurlHelper.handleLnurlChannel(params: channelData, nodeId: nodeId)
-            }
+            // Not `bound`: a slow server must not hold the next wallet back.
+            try WalletSession.requireCallerActive()
+            try await LnurlHelper.handleLnurlChannel(params: channelData, nodeId: nodeId)
             isConnecting = false
             guard !WalletSession.isCallerEnded else { return }
             navigation.navigate(.fundManualSuccess)

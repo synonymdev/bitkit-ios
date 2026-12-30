@@ -822,6 +822,9 @@ final class HwSendCoordinator {
                         // A queued retry can expire without changing the uncertainty of an earlier attempt.
                         let cleared: Bool = if hadPriorBroadcastAttempt {
                             false
+                        } else if WalletSession.isCallerEnded {
+                            // The wipe removes the record with the rest of the wallet.
+                            true
                         } else {
                             await clearBeforeDispatch()
                         }

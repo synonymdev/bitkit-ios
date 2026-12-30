@@ -857,12 +857,12 @@ actor OnchainSendAttemptService {
             try await beforeBroadcastAttempt()
             try checkWallet(lightningService, index: walletIndex, node: dispatchNode)
         } catch {
+            // The wipe removes the receipt with the rest of the wallet, and refuses to clear it here.
+            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(error) }
             if case OnchainSendAttemptError.preDispatchCleanupFailed = error {
                 throw OnchainSendAttemptError.unresolved
             }
             let preDispatchError = error
-            // The wipe removes the receipt with the rest of the wallet, and refuses this write.
-            guard !WalletSession.isCallerEnded else { throw OnchainSendAttemptError.preDispatch(preDispatchError) }
             do { try clearBeforeDispatch(attemptId: attemptId) }
             catch { throw OnchainSendAttemptError.unresolved }
             throw OnchainSendAttemptError.preDispatch(preDispatchError)

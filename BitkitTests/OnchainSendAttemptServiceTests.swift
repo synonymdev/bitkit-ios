@@ -255,25 +255,33 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(sender.broadcasts, 1)
     }
 
-    func testAWipeBeforeTheBroadcastReportsASendThatNeverWentOut() async throws {
-        let sessions = Bitkit.WalletSessions()
-        let store = MemoryAttemptStore()
-        let service = OnchainSendAttemptService(store: store)
-        let sender = PreparedAttemptNodeMock()
-        sender.onNativeQueueDispatch = {
-            sessions.end()
-            // As the keychain refuses a wiped wallet's writes.
-            store.failSave = true
-        }
-        do {
-            _ = try await sessions.bound {
-                try await service.send(
-                    using: sender, address: "original", amountSats: sender.amount, satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false
-                )
+    func testASendStoppedByAWipeReportsThatItNeverWentOut() async throws {
+        for isQueued in [true, false] {
+            let sessions = Bitkit.WalletSessions()
+            let store = MemoryAttemptStore()
+            let service = OnchainSendAttemptService(store: store)
+            let sender = PreparedAttemptNodeMock()
+            let wipe = {
+                sessions.end()
+                // As the keychain refuses a wiped wallet's writes.
+                store.failSave = true
             }
-            XCTFail("The send must stop before its broadcast")
-        } catch OnchainSendAttemptError.preDispatch {}
-        XCTAssertEqual(sender.broadcasts, 0)
+            sender.onNativeQueueDispatch = isQueued ? wipe : nil
+            do {
+                _ = try await sessions.bound {
+                    try await service.send(
+                        using: sender, address: "original", amountSats: sender.amount, satsPerVbyte: 1, utxosToSpend: nil, isMaxAmount: false,
+                        beforeBroadcastAttempt: {
+                            guard !isQueued else { return }
+                            wipe()
+                            throw OnchainSendAttemptError.preDispatchCleanupFailed
+                        }
+                    )
+                }
+                XCTFail("The send must stop before its broadcast")
+            } catch OnchainSendAttemptError.preDispatch {}
+            XCTAssertEqual(sender.broadcasts, 0)
+        }
     }
 
     func testOriginalRetryChecksDeadlineAfterAuthorizationBeforeNativeDispatch() async throws {
