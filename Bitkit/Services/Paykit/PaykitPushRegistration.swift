@@ -100,6 +100,10 @@ final class PaykitPushRegistration {
                     registered = (registration, date())
                 }
             } catch {
+                // Turned off meanwhile, so the withdrawal that follows doesn't wait for the pause of this one.
+                if active != installation, retry?.installation == installation {
+                    retry = nil
+                }
                 Logger.warn("Request notification registration did not complete", context: "PaykitPush")
             }
         }
@@ -225,6 +229,8 @@ final class PaykitPushRegistration {
         isUserPaying: () -> Bool = { PaykitStoreBackups.shared.isPayScreenOpen }, isCurrent: () -> Bool, _ call: () async throws -> Void
     ) async throws {
         await payments.areMade()
+        // Looked at before `callPush` too, as that counts as a read of the feed whether it makes the call or not.
+        guard isCurrent(), !isUserPaying(), !payments.isAnyAwaited else { throw CancellationError() }
         try await callPush(of: wallet, payments: payments, isCurrent: { isCurrent() && !isUserPaying() && !payments.isAnyAwaited }, call)
     }
 

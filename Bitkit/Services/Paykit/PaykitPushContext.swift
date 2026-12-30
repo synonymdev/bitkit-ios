@@ -67,7 +67,8 @@ struct PaykitPushContext: Codable, Equatable, Sendable {
                 withdrawals = try container.decode(Set<Installation>.self, forKey: .withdrawals)
                 do {
                     context = try container.decodeIfPresent(PaykitPushContext.self, forKey: .context)
-                    notified = try container.decode(Set<String>.self, forKey: .notified)
+                    // Without it a request is only named once more.
+                    notified = (try? container.decode(Set<String>.self, forKey: .notified)) ?? []
                 } catch {
                     context = nil
                     try withdrawals.insert(container.decode(Installation.self, forKey: .context))
