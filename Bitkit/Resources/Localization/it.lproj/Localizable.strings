@@ -1092,12 +1092,7 @@
 "sweep__prompt_title" = "Recupera Fondi";
 "sweep__prompt_headline" = "RECUPERA VECCHI\n<accent>FONDI BITKIT</accent>";
 "sweep__prompt_sweep" = "Recupera";
-"migration__title" = "Migrazione Portafoglio";
-"migration__headline" = "MIGRAZIONE\n<accent>PORTAFOGLIO</accent>";
-"migration__description" = "Attendi mentre i dati del tuo vecchio portafoglio vengono migrati a questa nuova versione di Bitkit...";
 "migration__passphrase_unreadable" = "I tuoi bitcoin sono al sicuro, ma Bitkit non è riuscito a leggere la passphrase del tuo vecchio portafoglio. Ripristina il portafoglio con la frase di recupero e la passphrase.";
-"migration__network_required_title" = "Rilevati Problemi di Rete";
-"migration__network_required_msg" = "Assicurati di avere una connessione a internet stabile. I dati potrebbero essere mostrati in modo errato durante il tentativo di connessione.";
 "settings__adv__suggestions_reset" = "Reimposta suggerimenti";
 "settings__adv__reset_title" = "Resettare i Suggerimenti?";
 "settings__adv__reset_desc" = "Sei sicuro di voler resettare i suggerimenti? Riappariranno nel caso in cui li abbia rimossi dalla panoramica del portafoglio Bitkit.";

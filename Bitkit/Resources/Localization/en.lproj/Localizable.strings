@@ -1099,12 +1099,7 @@
 "sweep__prompt_headline" = "SWEEP OLD\n<accent>BITKIT FUNDS</accent>";
 "sweep__prompt_description" = "Bitkit found funds on unsupported Bitcoin address types. Sweep to move the funds to your new wallet balance.";
 "sweep__prompt_sweep" = "Sweep";
-"migration__title" = "Wallet Migration";
-"migration__headline" = "MIGRATING\n<accent>WALLET</accent>";
-"migration__description" = "Please wait while your old wallet data migrates to this new Bitkit version...";
 "migration__passphrase_unreadable" = "Your bitcoin is safe, but Bitkit could not read the passphrase of your old wallet. Restore your wallet with your recovery phrase and your passphrase.";
-"migration__network_required_title" = "Network Issues Detected";
-"migration__network_required_msg" = "Please ensure you have a stable internet connection. Data may show incorrectly while trying to connect.";
 "settings__adv__suggestions_reset" = "Reset Suggestions";
 "settings__adv__reset_title" = "Reset Suggestions?";
 "settings__adv__reset_desc" = "Are you sure you want to reset the suggestions? They will reappear in case you have removed them from your Bitkit wallet overview.";

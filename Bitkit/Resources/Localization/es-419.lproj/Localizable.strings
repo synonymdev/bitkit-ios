@@ -1106,12 +1106,7 @@
 "sweep__confirm_title" = "Confirmar transferencia";
 "sweep__view_details" = "Ver detalles";
 "sweep__prompt_title" = "Barrer fondos";
-"migration__title" = "Migración de billetera";
-"migration__headline" = "MIGRANDO\n<accent>BILLETERA</accent>";
-"migration__description" = "Por favor, espere mientras los datos de su antigua billetera migran a esta nueva versión de Bitkit...";
 "migration__passphrase_unreadable" = "Sus bitcoins están a salvo, pero Bitkit no pudo leer la frase de acceso de su antigua billetera. Restaure su billetera con su frase de recuperación y su frase de acceso.";
-"migration__network_required_title" = "Problemas de red detectados";
-"migration__network_required_msg" = "Asegúrese de tener una conexión a internet estable. Los datos podrían mostrarse incorrectamente mientras se intenta conectar.";
 "settings__adv__suggestions_reset" = "Resetear sugerencias";
 "settings__adv__reset_title" = "¿Restablecer sugerencias?";
 "settings__adv__reset_desc" = "¿Está seguro de que desea restablecer las sugerencias? Volverán a aparecer en caso de que las haya eliminado de la vista general de su monedero Bitkit.";

@@ -169,79 +169,53 @@ final class RNMigrationCleanupTests: XCTestCase {
         XCTAssertFalse(migrations.hasRNWalletData())
     }
 
-    // MARK: - RN Files Cleanup Tests
+    // MARK: - After the import
 
-    func testCleanupRNFilesDeletesMmkvDirectory() throws {
-        // Setup: Create MMKV directory
-        try createRNMmkvDirectory()
-        XCTAssertTrue(fileManager.fileExists(atPath: rnMmkvPath.path))
-
-        // Clean up
-        migrations.cleanupRNFiles()
-
-        // MMKV directory should be deleted
-        XCTAssertFalse(fileManager.fileExists(atPath: rnMmkvPath.path))
-    }
-
-    func testCleanupRNFilesDeletesLdkDirectory() throws {
-        // Setup: Create LDK directory
-        try createRNLdkDirectory()
-        XCTAssertTrue(fileManager.fileExists(atPath: rnLdkPath.path))
-
-        // Clean up
-        migrations.cleanupRNFiles()
-
-        // LDK directory should be deleted
-        XCTAssertFalse(fileManager.fileExists(atPath: rnLdkPath.path))
-    }
-
-    func testCleanupRNFilesDeletesBothDirectories() throws {
-        // Setup: Create both directories
+    /// An earlier version imported this wallet and was closed before it had finished the rest.
+    func testALaunchAfterAnInterruptedMigrationDeletesTheImportedKeychainAndNothingElse() throws {
+        let words = "test mnemonic"
+        let defaults = try makeDefaults(isCompleted: true)
+        let pending = Data("pending".utf8)
+        defaults.set(true, forKey: "rnNeedsPostMigrationSync")
+        defaults.set(pending, forKey: "rnPendingChannelMigration")
+        createRNKeychainEntry(walletName: rnWalletName, mnemonic: words)
         try createRNMmkvDirectory()
         try createRNLdkDirectory()
-        XCTAssertTrue(fileManager.fileExists(atPath: rnMmkvPath.path))
-        XCTAssertTrue(fileManager.fileExists(atPath: rnLdkPath.path))
+        try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: words)
+        let service = MigrationsService(userDefaults: defaults)
 
-        // Clean up
-        migrations.cleanupRNFiles()
+        service.removeImportedRNKeychain()
 
-        // Both directories should be deleted
-        XCTAssertFalse(fileManager.fileExists(atPath: rnMmkvPath.path))
-        XCTAssertFalse(fileManager.fileExists(atPath: rnLdkPath.path))
+        XCTAssertFalse(try service.hasRNMnemonic())
+        XCTAssertEqual(try Keychain.loadString(key: .bip39Mnemonic(index: 0)), words)
+        XCTAssertTrue(service.hasRNMmkvData())
+        XCTAssertTrue(service.hasRNLdkData())
+        XCTAssertEqual(defaults.data(forKey: "rnPendingChannelMigration"), pending)
+        XCTAssertTrue(service.isMigrationChecked, "nothing is imported again")
     }
 
-    func testCleanupRNFilesHandlesMissingDirectories() {
-        // No directories exist
-        XCTAssertFalse(fileManager.fileExists(atPath: rnMmkvPath.path))
-        XCTAssertFalse(fileManager.fileExists(atPath: rnLdkPath.path))
-
-        // Cleanup should not throw
-        migrations.cleanupRNFiles()
-
-        // Still no directories (no crash)
-        XCTAssertFalse(fileManager.fileExists(atPath: rnMmkvPath.path))
-        XCTAssertFalse(fileManager.fileExists(atPath: rnLdkPath.path))
-    }
-
-    // MARK: - Full Cleanup Tests
-
-    func testCleanupAfterMigrationDeletesEverything() throws {
-        // Setup: Create all RN data
+    func testTheReactNativeKeychainStaysWithoutAnImportOfItsSeed() throws {
         createRNKeychainEntry(walletName: rnWalletName, mnemonic: "test mnemonic")
-        try createRNMmkvDirectory()
-        try createRNLdkDirectory()
+        let imported = try MigrationsService(userDefaults: makeDefaults(isCompleted: true))
+        imported.removeImportedRNKeychain()
+        XCTAssertTrue(try imported.hasRNMnemonic(), "no seed is saved")
 
-        // Verify data exists
-        XCTAssertTrue(migrations.hasRNWalletData())
-        XCTAssertTrue(fileManager.fileExists(atPath: rnMmkvPath.path))
-        XCTAssertTrue(fileManager.fileExists(atPath: rnLdkPath.path))
+        try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: "another mnemonic")
+        imported.removeImportedRNKeychain()
+        XCTAssertTrue(try imported.hasRNMnemonic(), "the saved seed is another one")
 
-        // Full cleanup
-        migrations.cleanupAfterMigration()
+        try Keychain.delete(key: .bip39Mnemonic(index: 0))
+        try Keychain.saveString(key: .bip39Mnemonic(index: 0), str: "test mnemonic")
+        try MigrationsService(userDefaults: makeDefaults(isCompleted: false)).removeImportedRNKeychain()
+        XCTAssertTrue(try imported.hasRNMnemonic(), "the import did not end")
+    }
 
-        // Everything should be deleted
-        XCTAssertFalse(migrations.hasRNWalletData())
-        XCTAssertFalse(fileManager.fileExists(atPath: rnMmkvPath.path))
-        XCTAssertFalse(fileManager.fileExists(atPath: rnLdkPath.path))
+    private func makeDefaults(isCompleted: Bool) throws -> UserDefaults {
+        let suite = "RNMigrationCleanup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(isCompleted, forKey: "rnMigrationCompleted")
+        defaults.set(isCompleted, forKey: "rnMigrationChecked")
+        return defaults
     }
 }

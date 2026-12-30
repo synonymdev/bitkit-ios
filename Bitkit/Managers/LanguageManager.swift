@@ -45,9 +45,8 @@ final class LanguageManager: ObservableObject {
         Self.mirrorToAppGroup(code: code)
     }
 
-    /// Thread-safe mirror of the language code into the App Group, suitable for callers that
-    /// can't reach the `@MainActor` instance (e.g. `MigrationsService` writing during restore
-    /// flows). `UserDefaults` and `WidgetCenter` are both safe to call off the main actor.
+    /// Thread-safe mirror of the language code into the App Group. `UserDefaults` and `WidgetCenter` are both safe to call
+    /// off the main actor.
     nonisolated static func mirrorToAppGroup(code: String) {
         guard let defaults = UserDefaults(suiteName: appGroupSuiteName) else { return }
         defaults.set(code, forKey: selectedLanguageCodeKey)

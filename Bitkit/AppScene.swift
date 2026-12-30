@@ -381,7 +381,6 @@ enum AppRootContent: Equatable {
     case wipeGate
     case trezorEmulatorTest
     case profileRecovery
-    case migrationLoading
     case recovery
     case criticalUpdate
     case wallet
@@ -389,7 +388,6 @@ enum AppRootContent: Equatable {
     static func resolve(
         isWipeGateUp: Bool,
         isTrezorEmulatorTesting: Bool,
-        isShowingMigrationLoading: Bool,
         isRecoveryShown: Bool,
         hasCriticalUpdate: Bool,
         isProfileRecoveryBlocking: Bool = false
@@ -402,9 +400,6 @@ enum AppRootContent: Equatable {
         }
         if isProfileRecoveryBlocking, !hasCriticalUpdate {
             return .profileRecovery
-        }
-        if isShowingMigrationLoading {
-            return .migrationLoading
         }
         if isRecoveryShown {
             return .recovery
@@ -438,7 +433,6 @@ struct AppScene: View {
     @StateObject private var suggestionsManager = SuggestionsManager()
     @StateObject private var tagManager = TagManager()
     @StateObject private var transferTracking: TransferTrackingManager
-    @StateObject private var migrations = MigrationsService.shared
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @ObservedObject private var onchain = OnchainReadinessSource.shared
     @StateObject private var languageManager = LanguageManager.shared
@@ -716,26 +710,6 @@ struct AppScene: View {
                 }
             }
             .onReceive(settings.settingsPublisher) { _ in hwWalletManager.reconcileForSettingsChange() }
-            .onChange(of: migrations.isShowingMigrationLoading) { _, isLoading in
-                if !isLoading {
-                    SettingsViewModel.shared.updatePinEnabledState()
-                    widgets.loadSavedWidgets()
-                    suggestionsManager.reloadDismissed()
-                    tagManager.reloadLastUsedTags()
-                    if UserDefaults.standard.bool(forKey: "pinOnLaunch") && settings.pinEnabled {
-                        isPinVerified = false
-                    }
-
-                    if migrations.needsPostMigrationSync {
-                        app.toast(
-                            type: .warning,
-                            title: t("migration__network_required_title"),
-                            description: t("migration__network_required_msg"),
-                            visibilityTime: 8.0
-                        )
-                    }
-                }
-            }
             .environmentObject(app)
             .environmentObject(navigation)
             .environmentObject(network)
@@ -984,7 +958,6 @@ struct AppScene: View {
             switch AppRootContent.resolve(
                 isWipeGateUp: wipeCoordinator.isGateUp,
                 isTrezorEmulatorTesting: Env.isTrezorEmulatorTesting,
-                isShowingMigrationLoading: migrations.isShowingMigrationLoading,
                 isRecoveryShown: showRecoveryScreen,
                 hasCriticalUpdate: hasCriticalUpdate,
                 isProfileRecoveryBlocking: pubkyProfile.removalRecovery.blocksWalletStartup
@@ -995,8 +968,6 @@ struct AppScene: View {
                 trezorEmulatorTestContent
             case .profileRecovery:
                 NavigationStack { ProfileRemovalRecoveryView() }
-            case .migrationLoading:
-                migrationLoadingContent
             case .recovery:
                 RecoveryRouter()
                     .accentColor(.white)
@@ -1014,47 +985,6 @@ struct AppScene: View {
                     .opacity(hideSplash ? 0 : 1)
             }
         }
-    }
-
-    private var migrationLoadingContent: some View {
-        VStack(spacing: 0) {
-            NavigationBar(title: t("migration__title"), showBackButton: false, showMenuButton: false)
-
-            VStack(spacing: 0) {
-                VStack {
-                    Spacer()
-
-                    Image("wallet")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity)
-                        .aspectRatio(1, contentMode: .fit)
-
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-                .frame(maxHeight: .infinity)
-                .layoutPriority(1)
-
-                VStack(alignment: .leading, spacing: 14) {
-                    DisplayText(t("migration__headline"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    BodyMText(t("migration__description"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                ActivityIndicator(size: 32)
-                    .padding(.top, 32)
-            }
-            .padding(.horizontal, 16)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 16)
-        .bottomSafeAreaPadding()
-        .background(Color.customBlack)
-        .keepsScreenAwake()
     }
 
     @ViewBuilder
@@ -1277,12 +1207,6 @@ struct AppScene: View {
         // Check network before attempting to start - LDK hangs when VSS is unreachable
         guard network.isConnected else {
             Logger.warn("Network offline, skipping wallet start", context: "AppScene")
-            if MigrationsService.shared.isShowingMigrationLoading {
-                await MainActor.run {
-                    MigrationsService.shared.isShowingMigrationLoading = false
-                    SettingsViewModel.shared.updatePinEnabledState()
-                }
-            }
             return
         }
 
@@ -1314,13 +1238,6 @@ struct AppScene: View {
             }
             if playsErrorHaptic {
                 Haptics.notify(.error)
-            }
-
-            if MigrationsService.shared.isShowingMigrationLoading {
-                await MainActor.run {
-                    MigrationsService.shared.isShowingMigrationLoading = false
-                    SettingsViewModel.shared.updatePinEnabledState()
-                }
             }
         }
     }
@@ -1406,6 +1323,7 @@ struct AppScene: View {
 
     private func checkAndPerformRNMigration() async {
         let migrations = MigrationsService.shared
+        migrations.removeImportedRNKeychain()
 
         guard !migrations.isMigrationChecked else {
             Logger.debug("RN migration already checked, skipping", context: "AppScene")
@@ -1425,21 +1343,24 @@ struct AppScene: View {
             return
         }
 
-        await MainActor.run { migrations.isShowingMigrationLoading = true }
         Logger.info("RN wallet data found, starting migration...", context: "AppScene")
 
         do {
             try await migrations.migrateFromReactNative { mnemonic, passphrase in
                 try await StartupHandler.restoreWallet(mnemonic: mnemonic, bip39Passphrase: passphrase, isImport: true)
             }
+            // As after a restore: all address types are looked at, and the ones without money are switched off again
+            settings.pendingRestoreAddressTypePrune = true
+            settings.updatePinEnabledState()
+            if settings.pinEnabled {
+                isPinVerified = false
+            }
         } catch WalletSeedError.refused {
             // A wipe is asked for: nothing was imported, and the next launch looks again
             Logger.warn("RN migration refused", context: "AppScene")
-            await MainActor.run { migrations.isShowingMigrationLoading = false }
         } catch {
             Logger.error("RN migration failed: \(error)", context: "AppScene")
             migrations.markMigrationChecked()
-            await MainActor.run { migrations.isShowingMigrationLoading = false }
             app.toast(
                 type: .error,
                 title: "Migration Failed",

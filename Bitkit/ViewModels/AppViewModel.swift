@@ -171,31 +171,9 @@ struct ScanPaymentOperations {
 }
 
 @MainActor
-struct PostMigrationSyncOperations {
-    /// The addresses ldk-node gave out are being read, which brings more history. Only a try that runs is waited for: a
-    /// server that is down can leave the import owed for good.
-    var waitForRunningImport: () async -> Void = {}
-    var syncPayments: () async -> Void
-    var markActivitiesSeen: () async -> Void
-    var reapplyMetadata: (Bool) async -> Void
-
-    static func live(migrations: MigrationsService) -> Self {
-        Self(
-            waitForRunningImport: { _ = await OnchainWalletService.shared.waitForRunningImport() },
-            syncPayments: { try? await CoreService.shared.activity.syncLdkNodePayments(LightningService.shared.listPayments() ?? []) },
-            markActivitiesSeen: { _ = await CoreService.shared.activity.markAllUnseenActivitiesAsSeen() },
-            reapplyMetadata: { await migrations.reapplyMetadataAfterSync(includeLocalMetadata: $0) }
-        )
-    }
-}
-
-@MainActor
 class AppViewModel: ObservableObject {
-    private var isSyncingMigration = false
-    private var isResettingMigration = false
-    private(set) var postMigrationSyncTask: Task<Void, Never>?
-    private let migrations: MigrationsService
-    private let postMigrationSyncOperations: PostMigrationSyncOperations
+    /// A wipe is under way, so the address types are not switched off any more.
+    private var isWiping = false
     // Send flow
     @Published var scannedLightningInvoice: LightningInvoice?
     @Published var scannedOnchainInvoice: OnChainInvoice?
@@ -509,12 +487,8 @@ class AppViewModel: ObservableObject {
         navigationViewModel: NavigationViewModel,
         scanPaymentOperations: ScanPaymentOperations? = nil,
         usdtBalance: @escaping () -> UInt64? = { nil },
-        migrations: MigrationsService = .shared,
-        postMigrationSyncOperations: PostMigrationSyncOperations? = nil,
         onchainReadiness: OnchainReadinessSource? = nil
     ) {
-        self.migrations = migrations
-        self.postMigrationSyncOperations = postMigrationSyncOperations ?? .live(migrations: migrations)
         self.lightningService = lightningService
         self.onchainReadiness = onchainReadiness ?? .shared
         self.coreService = coreService
@@ -534,7 +508,7 @@ class AppViewModel: ObservableObject {
         setupManualEntryValidationDebounce()
         onchainReadinessCancellable = self.onchainReadiness.$current
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.startWorkAfterOnchainSync() }
+            .sink { [weak self] _ in self?.startRestorePruneOnceHistoryIsComplete() }
 
         Task {
             // Check for app updates on startup
@@ -2031,7 +2005,7 @@ extension AppViewModel {
         delay: Duration = .seconds(30),
         prune: @escaping @MainActor () async -> Bool = { await SettingsViewModel.shared.pruneEmptyAddressTypesAfterRestore() }
     ) {
-        guard SettingsViewModel.shared.pendingRestoreAddressTypePrune, restorePruneTask == nil, !isResettingMigration else { return }
+        guard SettingsViewModel.shared.pendingRestoreAddressTypePrune, restorePruneTask == nil, !isWiping else { return }
         restorePruneTask = Task { @MainActor in
             defer { restorePruneTask = nil }
             guard await (try? Task.sleep(for: delay)) != nil, await prune() else { return }
@@ -2039,81 +2013,16 @@ extension AppViewModel {
         }
     }
 
-    /// Invalidates captured retries and drains queued activity writes before databases/defaults are wiped.
-    func cancelMigrationSyncForWipe() async {
-        isResettingMigration = true
-        migrations.invalidatePendingRetries()
-        postMigrationSyncTask?.cancel()
-        await postMigrationSyncTask?.value
-        // The next wallet's address types are not this one's to judge
+    /// The next wallet's address types are not this one's to judge.
+    func stopRestorePruneForWipe() async {
+        isWiping = true
         restorePruneTask?.cancel()
         await restorePruneTask?.value
     }
 
-    /// Keep the retiring app paused on success, but resume retained metadata if the wipe aborts.
-    func withMigrationSyncPausedForWipe(_ wipe: () async throws -> Void) async rethrows {
-        await cancelMigrationSyncForWipe()
-        do {
-            try await wipe()
-        } catch {
-            isResettingMigration = false
-            throw error
-        }
-    }
-
-    /// What waits until Savings are known: the end of an import from the React Native app, and switching off the address
-    /// types a restored wallet never used.
-    private func startWorkAfterOnchainSync() {
-        let readiness = onchainReadiness.current
-        if readiness.syncedOnce, lightningService.status?.isRunning == true {
-            beginPostMigrationSync()
-        }
-        // The work of the import stays asked for, and the next sync that succeeds does it
-        if readiness.lastSyncFailed, !readiness.syncedOnce, migrations.isShowingMigrationLoading {
-            Logger.warn("The first sync after the import failed, so its screen ends", context: "AppViewModel")
-            migrations.isShowingMigrationLoading = false
-        }
-        if readiness.isHistoryComplete {
+    private func startRestorePruneOnceHistoryIsComplete() {
+        if onchainReadiness.current.isHistoryComplete {
             startRestorePrune()
-        }
-    }
-
-    private func beginPostMigrationSync() {
-        guard !isResettingMigration, !isSyncingMigration,
-              migrations.needsPostMigrationSync || migrations.shouldRetryPendingMigrationData
-        else { return }
-        let completingMigration = migrations.needsPostMigrationSync
-        let generation = migrations.retryGeneration
-        isSyncingMigration = true
-        postMigrationSyncTask = Task { @MainActor in
-            defer {
-                self.isSyncingMigration = false
-                self.postMigrationSyncTask = nil
-            }
-            await postMigrationSyncOperations.waitForRunningImport()
-            guard migrations.isRetryCurrent(generation) else { return }
-            if completingMigration {
-                await postMigrationSyncOperations.syncPayments()
-                guard migrations.isRetryCurrent(generation) else { return }
-                await postMigrationSyncOperations.markActivitiesSeen()
-                guard migrations.isRetryCurrent(generation) else { return }
-            }
-            await postMigrationSyncOperations.reapplyMetadata(completingMigration)
-            guard migrations.isRetryCurrent(generation) else { return }
-            migrations.needsPostMigrationSync = false
-            migrations.recordPendingMigrationRetry()
-
-            if migrations.canCleanupAfterMigration {
-                if migrations.isShowingMigrationLoading {
-                    try? await LightningService.shared.restart()
-                    guard migrations.isRetryCurrent(generation) else { return }
-                }
-                SettingsViewModel.shared.updatePinEnabledState()
-                migrations.cleanupAfterMigration()
-            } else {
-                Logger.info("Post-migration sync incomplete, pending data will retry with backoff", context: "AppViewModel")
-            }
-            migrations.isShowingMigrationLoading = false
         }
     }
 
@@ -2244,8 +2153,8 @@ extension AppViewModel {
             Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
         case let .ldk(.syncCompleted(syncType, syncedBlockHeight)):
             Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
-            // The import's channel data needs the node, and Savings may have been ready before it
-            startWorkAfterOnchainSync()
+            // Another try for a prune that could not end
+            startRestorePruneOnceHistoryIsComplete()
 
         // MARK: Balance Events
 

@@ -1047,12 +1047,7 @@
 "sweep__found_description" = "Bitkit ha trobat fons en adreces no compatibles (Legacy, Nested SegWit i Taproot).";
 "sweep__confirm_title" = "Confirma l\'escombrat";
 "sweep__prompt_title" = "Escombrar fons";
-"migration__title" = "Migració de cartera";
-"migration__headline" = "MIGRANT\n<accent>CARTERA</accent>";
-"migration__description" = "Si us plau, espera mentre les dades de la teva cartera antiga es migren a aquesta nova versió de Bitkit...";
 "migration__passphrase_unreadable" = "Els teus bitcoins estan segurs, però Bitkit no ha pogut llegir la frase de pas de la teva cartera antiga. Restaura la cartera amb la frase de recuperació i la frase de pas.";
-"migration__network_required_title" = "S'han detectat problemes de xarxa";
-"migration__network_required_msg" = "Assegura't que tens una connexió a Internet estable. És possible que les dades es mostrin incorrectament mentre s'intenta connectar.";
 "settings__adv__suggestions_reset" = "Restablir suggeriments";
 "settings__adv__reset_title" = "Restablir suggeriments?";
 "settings__adv__reset_desc" = "Estàs segur que vols restablir els suggeriments? Tornaran a aparèixer en cas que els hagis eliminat de la vista general de la teva cartera Bitkit.";

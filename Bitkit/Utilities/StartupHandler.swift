@@ -37,8 +37,7 @@ class StartupHandler {
     /// - Parameters:
     ///   - mnemonic: 12 or 24 word mnemonic
     ///   - bip39Passphrase: optional bip39 passphrase
-    ///   - isImport: the seed comes from the React Native app on this phone, which brings its own settings. A seed the user
-    ///     restores can have been paid at any address type, so all of them are monitored
+    ///   - isImport: the seed comes from the React Native app on this phone and not from the user
     ///   - walletIndex: wallet index, defaults to zero for first
     static func restoreWallet(
         mnemonic: String, bip39Passphrase: String?, isImport: Bool, walletIndex: Int = 0,
@@ -51,10 +50,9 @@ class StartupHandler {
 
         try await writer.restore(walletIndex: walletIndex, mnemonic: mnemonic, passphrase: bip39Passphrase, isImport: isImport, prepare: {
             SavedOnchainDisplay.clear()
-            if !isImport {
-                let types = AddressScriptType.allAddressTypes.map(\.stringValue).joined(separator: ",")
-                UserDefaults.standard.set(types, forKey: "addressTypesToMonitor")
-            }
+            // The seed can have been paid at any address type, so all of them are monitored
+            let types = AddressScriptType.allAddressTypes.map(\.stringValue).joined(separator: ",")
+            UserDefaults.standard.set(types, forKey: "addressTypesToMonitor")
         }, whenSaved: {
             await forgetVssClient()
             // Loaded at launch, before the kept ones were cleared above

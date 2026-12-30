@@ -291,5 +291,9 @@ final class VssStoreIdProviderTests: XCTestCase {
         XCTAssertEqual(try Keychain.loadString(key: .bip39Passphrase(index: 0)), "passphrase")
         XCTAssertNotEqual(importedId, staleId)
         XCTAssertGreaterThan(clientResetsAfter, clientResetsBefore, "A client set up before the import must not serve the wallet")
+        XCTAssertTrue(migrations.isMigrationChecked)
+        for key in [mnemonicKey, passphraseKey] {
+            XCTAssertNil(try migrations.loadFromRNKeychain(key: key), "A copy left behind would outlive a wipe")
+        }
     }
 }

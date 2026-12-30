@@ -979,12 +979,7 @@
 "settings__adv__cs_single_random_draw" = "سحب عشوائي واحد";
 "settings__adv__cs_single_random_draw_description" = "اختيار عشوائي للخصوصية";
 "settings__adv__address_viewer" = "عارض العناوين";
-"migration__title" = "ترحيل المحفظة";
-"migration__headline" = "جارٍ\n<accent>ترحيل المحفظة</accent>";
-"migration__description" = "يرجى الانتظار أثناء ترحيل بيانات محفظتك القديمة إلى إصدار Bitkit الجديد...";
 "migration__passphrase_unreadable" = "عملات البيتكوين الخاصة بك آمنة، لكن تعذّر على Bitkit قراءة عبارة المرور لمحفظتك القديمة. استعد محفظتك باستخدام عبارة الاسترداد وعبارة المرور.";
-"migration__network_required_title" = "تم اكتشاف مشاكل في الشبكة";
-"migration__network_required_msg" = "يرجى التأكد من أن لديك اتصالاً مستقرًا بالإنترنت. قد تظهر البيانات بشكل غير صحيح أثناء محاولة الاتصال.";
 "settings__adv__reset_title" = "إعادة تعيين الاقتراحات؟";
 "settings__adv__reset_desc" = "هل أنت متأكد من رغبتك في إعادة تعيين الاقتراحات؟ ستظهر مرة أخرى في حال إزالتها من نظرة عامة محفظة Bitkit.";
 "settings__adv__reset_confirm" = "نعم، إعادة التعيين";

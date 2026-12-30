@@ -168,7 +168,7 @@ final class AppReset: WipeStepExecutor {
         switch step {
         case .quiesce:
             try await Self.bounded("backup uploads") { await BackupService.shared.stopObservingBackups() }
-            try await Self.bounded("migration sync") { [app] in await app.cancelMigrationSyncForWipe() }
+            try await Self.bounded("address types") { [app] in await app.stopRestorePruneForWipe() }
         case .stopNode:
             try await wallet.stopForWipe()
         case .removeRemoteEndpoints:

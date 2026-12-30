@@ -805,10 +805,6 @@ class WalletViewModel: ObservableObject {
             return
         }
 
-        if MigrationsService.shared.isShowingMigrationLoading {
-            return
-        }
-
         isSyncingWallet = true
         isManualSyncInFlight = true
         defer { isManualSyncInFlight = false }

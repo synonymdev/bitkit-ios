@@ -104,11 +104,13 @@ final class StartupHandlerTests: XCTestCase {
             defaults.set(5000, forKey: "totalOnchainSats")
         }
 
-        leaveAnEarlierWallet()
-        try? await StartupHandler.restoreWallet(
-            mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: false, walletIndex: 97, writer: writer
-        )
-        XCTAssertEqual(atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0"])
+        for isImport in [false, true] {
+            leaveAnEarlierWallet()
+            try? await StartupHandler.restoreWallet(
+                mnemonic: FakeSettings.mnemonic, bip39Passphrase: nil, isImport: isImport, walletIndex: 97, writer: writer
+            )
+            XCTAssertEqual(atSeed.withLock { $0 }, ["legacy,nestedSegwit,nativeSegwit,taproot", "", "0"], "import: \(isImport)")
+        }
 
         leaveAnEarlierWallet()
         _ = try? await StartupHandler.createNewWallet(bip39Passphrase: nil, walletIndex: 97, writer: writer)
