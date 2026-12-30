@@ -190,6 +190,7 @@ struct SendFeeCustom: View {
             } catch is CancellationError {
                 return
             } catch {
+                wallet.dropFeeRateChoice(choice, speed: speed)
                 Logger.error("Failed to set custom fee rate: \(error)")
                 app.toast(
                     type: .warning,

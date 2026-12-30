@@ -112,6 +112,8 @@ class WalletViewModel: ObservableObject {
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
     private var feeRateChoice: UUID?
+    /// The speed picked before the choices whose rate has not arrived.
+    private var speedBeforeChoice: TransactionSpeed?
     @Published var selectedUtxos: [SpendableUtxo]? {
         didSet { selectionPredatesSync = false }
     }
@@ -944,6 +946,7 @@ class WalletViewModel: ObservableObject {
 
         selectedFeeRateSatsPerVByte = speed.getFeeRate(from: feeEstimates)
         feeRateLoadFailed = false
+        speedBeforeChoice = nil
 
         Logger.info("Selected fee rate: \(selectedFeeRateSatsPerVByte ?? 0) sats/vbyte for speed: \(speed)")
     }
@@ -2516,6 +2519,7 @@ class WalletViewModel: ObservableObject {
     /// Selects a fee speed and returns the token of this choice. A later choice, of the same speed too, and a reset of
     /// the send replace it, so a rate fetched for an earlier choice is neither applied nor allowed to navigate.
     func beginFeeRateChoice(_ speed: TransactionSpeed) -> UUID {
+        speedBeforeChoice = speedBeforeChoice ?? selectedSpeed
         selectedSpeed = speed
         let choice = UUID()
         feeRateChoice = choice
@@ -2527,8 +2531,16 @@ class WalletViewModel: ObservableObject {
         feeRateChoice == choice && selectedSpeed == speed
     }
 
+    /// Puts the earlier speed back after the choice's rate could not be read, unless something was chosen since.
+    func dropFeeRateChoice(_ choice: UUID, speed: TransactionSpeed) {
+        guard isCurrentFeeRateChoice(choice, speed: speed), let speedBeforeChoice else { return }
+        selectedSpeed = speedBeforeChoice
+        self.speedBeforeChoice = nil
+    }
+
     func resetSendState(speed: TransactionSpeed) {
         feeRateChoice = nil
+        speedBeforeChoice = nil
         sendAmountSats = nil
         sendAmountDraftGeneration = nil
         selectedFeeRateSatsPerVByte = nil
