@@ -91,35 +91,21 @@ final class CryptoTests: XCTestCase {
         XCTAssertEqual(String(data: value, encoding: .utf8), decryptedPayload)
     }
 
-    /// Expected values computed with an independent secp256k1 implementation (RFC 6979 nonces, low-S).
-    func testGetPublicKeyMatchesReferenceVector() throws {
-        let privateKey = "cc74b1a4fdcd35916c766d3318c5a93b7e33a36ebeff0463128bf284975c2680".hexaData
-        let publicKey = try Crypto.getPublicKey(privateKey: privateKey)
-        XCTAssertEqual(publicKey.hex, "02f7c231fe139475b8193194b42043ae546768167e5cf836f5a4063f5d448a127f")
-    }
-
-    func testSignMatchesReferenceVector() throws {
-        let privateKey = "cc74b1a4fdcd35916c766d3318c5a93b7e33a36ebeff0463128bf284975c2680".hexaData
-        let signature = try Crypto.sign(message: "hello bitkit", privateKey: privateKey)
-        XCTAssertEqual(
-            signature,
-            "204b84a4bfc77965c2ea561930829fca5a05610027d3591268e13f4e0cbb65aea2176f20bd78ca453a23214323ac1a6df88045f71b40f2e9dadab360743606a655"
-        )
-    }
-
     func testGenerateKeyPairPublicKeyMatchesPrivateKey() throws {
         let keyPair = try Crypto.generateKeyPair()
+        let other = try Crypto.generateKeyPair()
         XCTAssertEqual(keyPair.privateKey.count, 32)
         XCTAssertEqual(keyPair.publicKey.count, 33)
-        XCTAssertEqual(try Crypto.getPublicKey(privateKey: keyPair.privateKey), keyPair.publicKey)
+        XCTAssertEqual(
+            try Crypto.generateSharedSecret(privateKey: keyPair.privateKey, nodePubkey: Data(other.publicKey).hex),
+            try Crypto.generateSharedSecret(privateKey: other.privateKey, nodePubkey: Data(keyPair.publicKey).hex)
+        )
     }
 
     /// All operations share one randomized context; concurrent use must stay correct and deterministic.
     func testConcurrentOperationsOnSharedContextMatchReferenceVectors() {
         let privateKey = "cc74b1a4fdcd35916c766d3318c5a93b7e33a36ebeff0463128bf284975c2680".hexaData
-        let expectedSignature =
-            "204b84a4bfc77965c2ea561930829fca5a05610027d3591268e13f4e0cbb65aea2176f20bd78ca453a23214323ac1a6df88045f71b40f2e9dadab360743606a655"
-        let expectedPublicKey = "02f7c231fe139475b8193194b42043ae546768167e5cf836f5a4063f5d448a127f"
+        let publicKey = "02f7c231fe139475b8193194b42043ae546768167e5cf836f5a4063f5d448a127f"
         let expectedSharedSecret = "028ce542975d6d7b2307c92e527d507b03ffb3d897eb2e0830d29f40d5efd80ee3"
         let serverPublicKey = "031e9923e689a181a803486b7d8c0d4a5aad360edb70c8bb413a98458d91652213"
 
@@ -130,20 +116,14 @@ final class CryptoTests: XCTestCase {
         DispatchQueue.concurrentPerform(iterations: iterations) { index in
             let outcome: String
             do {
-                switch index % 4 {
-                case 0:
-                    let signature = try Crypto.sign(message: "hello bitkit", privateKey: privateKey)
-                    outcome = signature == expectedSignature ? "" : "sign: \(signature)"
-                case 1:
-                    let publicKey = try Crypto.getPublicKey(privateKey: privateKey).hex
-                    outcome = publicKey == expectedPublicKey ? "" : "getPublicKey: \(publicKey)"
-                case 2:
+                if index.isMultiple(of: 2) {
                     let secret = try Crypto.generateSharedSecret(privateKey: privateKey, nodePubkey: serverPublicKey).hex
                     outcome = secret == expectedSharedSecret ? "" : "generateSharedSecret: \(secret)"
-                default:
+                } else {
                     let keyPair = try Crypto.generateKeyPair()
-                    let derived = try Crypto.getPublicKey(privateKey: keyPair.privateKey)
-                    outcome = derived == keyPair.publicKey ? "" : "generateKeyPair mismatch"
+                    let ours = try Crypto.generateSharedSecret(privateKey: privateKey, nodePubkey: Data(keyPair.publicKey).hex)
+                    let theirs = try Crypto.generateSharedSecret(privateKey: keyPair.privateKey, nodePubkey: publicKey)
+                    outcome = ours == theirs ? "" : "generateKeyPair mismatch"
                 }
             } catch {
                 outcome = "threw \(error)"
@@ -158,7 +138,7 @@ final class CryptoTests: XCTestCase {
         XCTAssertEqual(mismatches, [])
     }
 
-    // MARK: - Input validation (regression: sign/getPublicKey read past the end of short keys)
+    // MARK: - Input validation (regression: short keys were read past their end)
 
     private static let validPrivateKey = "cc74b1a4fdcd35916c766d3318c5a93b7e33a36ebeff0463128bf284975c2680".hexaData
     private static let validPublicKey = "031e9923e689a181a803486b7d8c0d4a5aad360edb70c8bb413a98458d91652213"
@@ -175,28 +155,6 @@ final class CryptoTests: XCTestCase {
                 return XCTFail("Expected \(expected), got \(error)", file: file, line: line)
             }
         }
-    }
-
-    func testSignRejectsPrivateKeyOfWrongLength() {
-        for length in [0, 1, 31, 33, 64] {
-            assertThrows(.invalidPrivateKey) { try Crypto.sign(message: "hello", privateKey: Data(repeating: 1, count: length)) }
-        }
-    }
-
-    func testSignRejectsOutOfRangePrivateKey() {
-        assertThrows(.signingFailed) { try Crypto.sign(message: "hello", privateKey: Data(repeating: 0, count: 32)) }
-        assertThrows(.signingFailed) { try Crypto.sign(message: "hello", privateKey: Self.curveOrder) }
-    }
-
-    func testGetPublicKeyRejectsPrivateKeyOfWrongLength() {
-        for length in [0, 1, 31, 33, 64] {
-            assertThrows(.invalidPrivateKey) { try Crypto.getPublicKey(privateKey: Data(repeating: 1, count: length)) }
-        }
-    }
-
-    func testGetPublicKeyRejectsOutOfRangePrivateKey() {
-        assertThrows(.publicKeyCreationFailed) { try Crypto.getPublicKey(privateKey: Data(repeating: 0, count: 32)) }
-        assertThrows(.publicKeyCreationFailed) { try Crypto.getPublicKey(privateKey: Self.curveOrder) }
     }
 
     func testGenerateSharedSecretRejectsPrivateKeyOfWrongLength() {
@@ -216,8 +174,8 @@ final class CryptoTests: XCTestCase {
         }
     }
 
-    func testGenerateSharedSecretRejectsInvalidPublicKeys() throws {
-        let compressedHex = try Crypto.getPublicKey(privateKey: Self.validPrivateKey).hex
+    func testGenerateSharedSecretRejectsInvalidPublicKeys() {
+        let compressedHex = "02f7c231fe139475b8193194b42043ae546768167e5cf836f5a4063f5d448a127f"
         let xCoordinate = String(compressedHex.dropFirst(2))
         let offCurveX = String(repeating: "0", count: 63) + "5" // x = 5 has no y on secp256k1
 
