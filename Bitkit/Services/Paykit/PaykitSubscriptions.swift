@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import Paykit
 import UserNotifications
 
@@ -154,9 +155,18 @@ enum PaykitSubscriptionReminders {
     /// Counts the removals and refreshes, so a schedule whose requests were read before a later one adds nothing after
     /// it. Refreshes and removals run one at a time.
     actor Generation {
-        static let shared = Generation()
+        /// That of the identity signed in. One that left keeps its own, so the next one waits for nothing iOS doesn't answer for it.
+        static var shared: Generation {
+            current.withLock { $0 }
+        }
+
+        private static let current = OSAllocatedUnfairLock(initialState: Generation())
         private(set) var value = 0
         private var tail: Task<Void, Never>?
+
+        static func identityLeft() {
+            current.withLock { $0 = Generation() }
+        }
 
         /// Counts one more and runs `operation` with that count after every earlier one, in one step, so nothing counted
         /// later runs first. Returns while it still runs when iOS takes its time to answer, as a wallet that opens or closes waits for
@@ -207,8 +217,9 @@ enum PaykitSubscriptionReminders {
     /// any schedule still in flight stops, so it adds none back.
     static func removeAll(
         in generation: Generation = .shared,
-        removePending: @escaping @Sendable () async -> Void = { await removePending(center: .current()) }
+        removePending: (@Sendable () async -> Void)? = nil
     ) async {
+        let removePending = removePending ?? { await Self.removePending(center: UNUserNotificationCenter.current(), in: generation) }
         // Always removes: a newer refresh runs after it and schedules its own, and one that reads no requests adds none.
         await generation.next { _ in await removePending() }
     }
@@ -247,8 +258,13 @@ enum PaykitSubscriptionReminders {
         return UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
     }
 
-    private static func removePending(center: UNUserNotificationCenter) async {
-        let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(idPrefix) }
+    static func removePending(center: PaykitNoticeCenter, in generation: Generation) async {
+        let pending = await center.pendingIds().filter { $0.hasPrefix(idPrefix) }
+        // iOS can answer only once the next identity's refresh is under way. That one takes them away too, and these can be its own.
+        let next = Generation.shared
+        if next !== generation, await next.value > 0 {
+            return
+        }
         center.removePendingNotificationRequests(withIdentifiers: pending)
     }
 
@@ -262,7 +278,7 @@ enum PaykitSubscriptionReminders {
         now: Date = Date()
     ) async {
         guard await isCurrent(started, in: generation) else { return }
-        await removePending(center: center)
+        await removePending(center: center, in: generation)
         let settings = await center.notificationSettings()
         guard PaykitFeatureFlags.isUIEnabled, UserDefaults.standard.bool(forKey: "enableNotifications"),
               [.authorized, .provisional].contains(settings.authorizationStatus)

@@ -386,6 +386,56 @@ final class ForegroundNotificationTests: XCTestCase {
         await eventually("only the first notice goes") { center.shown == center.added.suffix(1) }
     }
 
+    @MainActor
+    func testTheNextIdentitysRemindersWaitForNoneOfTheOneBefore() async throws {
+        try isolatePaykitStorage()
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        defer { answer.finish() }
+        let isReading = expectation(description: "The identity that leaves has a refresh under way")
+        let before = Task {
+            await PaykitSubscriptionReminders.refresh {
+                isReading.fulfill()
+                for await _ in answers {}
+                return nil
+            }
+        }
+        await fulfillment(of: [isReading], timeout: 5)
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: true)
+        let isScheduled = expectation(description: "The next identity's are scheduled")
+        await PaykitSubscriptionReminders.refresh(from: { [] }, schedule: { _, _ in isScheduled.fulfill() })
+        await fulfillment(of: [isScheduled], timeout: 1)
+
+        answer.finish()
+        await before.value
+    }
+
+    @MainActor
+    func testRemindersFoundLateGoOnlyWhileTheNextIdentityHasNone() async throws {
+        for hasOwn in [false, true] {
+            let center = NoticeCenter()
+            center.showsLater = true
+            let content = UNMutableNotificationContent()
+            let id = PaykitSubscriptionReminders.idPrefix + "1"
+            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            let (answers, answer) = AsyncStream<Void>.makeStream()
+            defer { answer.finish() }
+            center.answers = answers
+            let left = PaykitSubscriptionReminders.Generation.shared
+            let removal = Task { await PaykitSubscriptionReminders.removePending(center: center, in: left) }
+            await eventually("iOS is asked for them") { center.isAsked }
+
+            PaykitSubscriptionReminders.Generation.identityLeft()
+            if hasOwn {
+                await PaykitSubscriptionReminders.refresh(from: { [] }, schedule: { _, _ in })
+            }
+            answer.finish()
+            await removal.value
+
+            XCTAssertEqual(center.pending, hasOwn ? [id] : [])
+        }
+    }
+
     /// An opening closes the wallet of a pubky that isn't signed in any more.
     @MainActor
     func testTheMessagesAboutPaymentsAreGoneOnceTheWalletOfAnotherIdentityIsClosed() async throws {

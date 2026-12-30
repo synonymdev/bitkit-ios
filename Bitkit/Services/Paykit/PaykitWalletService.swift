@@ -741,6 +741,7 @@ final class PaykitWalletService: Sendable {
             await forgetReminders()
             await notices.value
         }
+        PaykitSubscriptionReminders.Generation.identityLeft()
     }
 
     /// iOS shows a scheduled reminder whether or not Paykit is on, and a tap would open nothing. The next wallet's first feed
