@@ -81,6 +81,24 @@ final class ForegroundNotificationTests: XCTestCase {
     }
 
     @MainActor
+    func testAMessageWaitsUntilItCanBeReadAndGoesWithItsIdentity() {
+        var shown = [String]()
+        var message = PaykitAllowanceMessage()
+        message.wait { shown.append("first") }
+        message.show(if: false)
+        XCTAssertEqual(shown, [], "Behind the PIN screen, or with the app not in front")
+        message.wait { shown.append("second") }
+        message.show(if: true)
+        message.show(if: true)
+        XCTAssertEqual(shown, ["second"], "The latest, once")
+
+        message.wait { shown.append("third") }
+        ToastWindowManager.shared.removePaymentToasts()
+        message.show(if: true)
+        XCTAssertEqual(shown, ["second"])
+    }
+
+    @MainActor
     func testTheNotificationsOfAnAllowanceGoWithTheIdentityTheyAreFor() async {
         let center = useNoticeCenter()
         center.shown = ["spark-exit-1"]

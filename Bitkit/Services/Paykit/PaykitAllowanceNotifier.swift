@@ -23,6 +23,25 @@ enum PaykitAllowanceEvent: Equatable {
     case limitReached(counterparty: String, sats: UInt64)
 }
 
+/// The latest message about an Allowance, until the app can show it. It goes with the identity it is for.
+struct PaykitAllowanceMessage {
+    private var waiting: (removals: Int, show: @MainActor () -> Void)?
+
+    @MainActor
+    mutating func wait(_ show: @escaping @MainActor () -> Void) {
+        waiting = (ToastWindowManager.paymentToastRemovals, show)
+    }
+
+    /// `isVisible` is false behind the PIN screen and while the app isn't in front, where nobody would read it.
+    @MainActor
+    mutating func show(if isVisible: Bool) {
+        guard isVisible, let message = waiting else { return }
+        waiting = nil
+        guard ToastWindowManager.paymentToastRemovals == message.removals else { return }
+        message.show()
+    }
+}
+
 /// Allowance outcomes reach the user as a notification banner when notifications are allowed in iOS and in Bitkit's settings, or as a
 /// toast.
 enum PaykitAllowanceNotifier {
